@@ -23999,28 +23999,6 @@
         }
       }
     },
-    "Each memory in the book shows who wrote it. These are the same names as in Settings." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Es sind dieselben Namen wie in den Einstellungen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Each memory in the book shows who wrote it. These are the same names as in Settings."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "册子里每条回忆都会写明是谁写的。这里的名字和设置里的是同一组。"
-          }
-        }
-      }
-    },
     "Make a Memory Book" : {
       "localizations" : {
         "de" : {
@@ -33617,6 +33595,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
+          }
+        }
+      }
+    },
+    "Each memory in the book shows who wrote it. The names come from the people marked Me and Sweetheart in People." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Die Namen kommen von den Personen, die unter „Personen“ als „Ich“ und „Partner/in“ markiert sind."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each memory in the book shows who wrote it. The names come from the people marked Me and Sweetheart in People."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "册子里每条回忆都会写明是谁写的。名字取自「人物」里标成「我」和「恋人」的人。"
           }
         }
       }

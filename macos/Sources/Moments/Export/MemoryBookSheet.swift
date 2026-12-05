@@ -284,7 +284,7 @@ struct MemoryBookSheet: View {
                         .accessibilityIdentifier("memoryBook.changeNames")
                 }
             }
-            Text(String(localized: "Each memory in the book shows who wrote it. These are the same names as in Settings."))
+            Text(String(localized: "Each memory in the book shows who wrote it. The names come from the people marked Me and Sweetheart in People."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
