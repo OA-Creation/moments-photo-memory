@@ -62,37 +62,164 @@ final class FootprintsTests: XCTestCase {
             result: FootprintsGeocodeResult(countryCode: "MA", countryName: "Morocco", cityName: "Tangier")
         )
         let city = cluster(id: "city", stopIDs: ["photo"], latitude: 35.78, longitude: -5.81)
-        let first = FootprintsGeocodeResolver(
-            geocoder: fake,
-            cache: FootprintsGeocodeCache(fileURL: cacheURL),
-            minimumRequestInterval: 0
-        )
+        let first = resolver(fake, cacheURL: cacheURL)
         _ = await first.resolve(clusters: [city])
         XCTAssertEqual(fake.requestCount, 1)
 
-        let second = FootprintsGeocodeResolver(
-            geocoder: fake,
-            cache: FootprintsGeocodeCache(fileURL: cacheURL),
-            minimumRequestInterval: 0
-        )
+        let second = resolver(fake, cacheURL: cacheURL)
         let batch = await second.resolve(clusters: [city])
         XCTAssertEqual(fake.requestCount, 1)
         XCTAssertEqual(batch.results[city.id]?.countryCode, "MA")
     }
 
-    func testUnresolvedAndOceanClustersHaveClearPanelLabels() {
-        let city = cluster(id: "city", stopIDs: ["photo"], latitude: 0, longitude: 0)
+    func testAPlaceNoLookupNamedIsWrittenByWhereItIsNeverAsOpenSea() {
+        let unnamed = cluster(id: "unnamed", stopIDs: ["photo"], latitude: 30.1234, longitude: 122.4512)
+        let south = cluster(id: "south", stopIDs: ["a", "b"], latitude: -33.86, longitude: -70.6)
+        let paris = cluster(id: "paris", stopIDs: ["c"], latitude: 48.8566, longitude: 2.3522)
+        let geocoding: [String: FootprintsGeocodeResult] = [
+            paris.id: FootprintsGeocodeResult(countryCode: "FR", countryName: "France", cityName: "Paris")
+        ]
 
-        let unresolved = FootprintsCountrySummary.build(clusters: [city], geocoding: [:])
-        XCTAssertEqual(unresolved.first?.name, "Unknown location")
-        XCTAssertEqual(unresolved.first?.flag, "🌐")
+        let countries = FootprintsCountrySummary.build(clusters: [unnamed, south, paris], geocoding: geocoding)
+        XCTAssertEqual(countries.map(\.name), ["France", "Unknown location"], "No country goes last, under Unknown location")
+        XCTAssertEqual(countries.last?.flag, "🌐")
+        XCTAssertEqual(countries.last?.photoCount, 3)
 
-        let ocean = FootprintsCountrySummary.build(
-            clusters: [city],
-            geocoding: [city.id: .ocean]
+        let unknown = FootprintsCitySummary.unknownPlaces(
+            clusters: [unnamed, south, paris],
+            nothingFound: [unnamed.id, south.id, paris.id],
+            geocoding: geocoding
         )
-        XCTAssertEqual(ocean.first?.name, "Open ocean")
-        XCTAssertEqual(ocean.first?.flag, "🌊")
+        XCTAssertEqual(unknown.map(\.name), [
+            "Unknown place · 33.86° S, 70.60° W",
+            "Unknown place · 30.12° N, 122.45° E"
+        ], "One row per place, by where it is; Paris has its name and is not one")
+        XCTAssertEqual(unknown.first?.clusterIDs, [south.id])
+        XCTAssertEqual(unknown.first?.photoCount, 2)
+        for name in countries.map(\.name) + unknown.map(\.name) {
+            XCTAssertFalse(name.localizedCaseInsensitiveContains("ocean"))
+        }
+
+        let snapshot = FootprintsSnapshot(
+            cityClusters: [unnamed, south, paris],
+            overviewSegments: [],
+            cameraTarget: FootprintsCalculator.cameraTarget(for: [unnamed, south, paris])
+        )
+        let statistics = FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding)
+        XCTAssertEqual(statistics.countryCount, 1)
+        XCTAssertEqual(statistics.cityCount, 1, "A place no lookup named is not counted as a city")
+    }
+
+    func testEachClusterIsAskedAtItsPhotosNearestTheCentreFirst() {
+        let stops: [PhotoStop] = [
+            PhotoStop(id: "west", date: origin, coordinate: GeoPoint(latitude: 0.30, longitude: 0.10)),
+            PhotoStop(id: "east", date: origin.addingTimeInterval(60), coordinate: GeoPoint(latitude: 0.30, longitude: 0.18)),
+            PhotoStop(id: "far", date: origin.addingTimeInterval(120), coordinate: GeoPoint(latitude: 5, longitude: 5))
+        ]
+        let snapshot = FootprintsCalculator.snapshot(for: FootprintsInput(stops: stops))
+        let bay = snapshot.cityClusters.first { $0.stopIDs.contains("west") }
+
+        let probes: [GeoPoint] = snapshot.probes[bay?.id ?? ""] ?? []
+        XCTAssertEqual(Set(probes), [stops[0].coordinate!, stops[1].coordinate!], "Asked at the two photos, not at their average on the water")
+        XCTAssertFalse(probes.contains(bay?.center ?? GeoPoint(latitude: 0, longitude: 0)))
+    }
+
+    func testTheOldOpenSeaAnswerIsAskedAgainAtThePhotos() async throws {
+        let cacheURL = temporaryCacheURL()
+        defer { removeCache(at: cacheURL) }
+        let city = cluster(id: "harbour", stopIDs: ["photo"], latitude: 22.30, longitude: 114.17)
+        // An earlier version kept "open ocean" for good: no country, no city.
+        let old = #"{"22.3,114.2":{}}"#
+        try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(old.utf8).write(to: cacheURL)
+
+        let fake = ScriptedGeocoder()
+        let shore = GeoPoint(latitude: 22.28, longitude: 114.16)
+        fake.answers[shore] = FootprintsGeocodeResult(countryCode: "HK", countryName: "Hong Kong", cityName: "Hong Kong")
+        let batch = await resolver(fake, cacheURL: cacheURL).resolve(clusters: [city], probes: [city.id: [GeoPoint(latitude: 22.30, longitude: 114.17), shore]])
+
+        XCTAssertEqual(batch.results[city.id]?.countryCode, "HK", "The water probe knew nothing; the photo on the shore named it")
+        XCTAssertEqual(fake.asked.count, 2)
+        XCTAssertTrue(batch.nothingFound.isEmpty)
+    }
+
+    func testNothingFoundIsRememberedForThirtyDaysThenAskedAgain() async {
+        let cacheURL = temporaryCacheURL()
+        defer { removeCache(at: cacheURL) }
+        let city = cluster(id: "sea", stopIDs: ["photo"], latitude: 0.01, longitude: 0.02)
+        let fake = ScriptedGeocoder()
+        var today = origin
+
+        let first = await resolver(fake, cacheURL: cacheURL, now: { today }).resolve(clusters: [city])
+        XCTAssertEqual(first.nothingFound, [city.id])
+        XCTAssertTrue(first.results.isEmpty)
+        XCTAssertEqual(fake.asked.count, 1)
+
+        today = origin.addingTimeInterval(29 * 24 * 60 * 60)
+        let soon = await resolver(fake, cacheURL: cacheURL, now: { today }).resolve(clusters: [city])
+        XCTAssertEqual(soon.nothingFound, [city.id], "Still remembered on a later launch")
+        XCTAssertEqual(fake.asked.count, 1, "Not asked again within 30 days")
+
+        today = origin.addingTimeInterval(31 * 24 * 60 * 60)
+        fake.answers[city.center!] = FootprintsGeocodeResult(countryCode: "ST", countryName: "São Tomé and Príncipe", cityName: "São Tomé")
+        let later = await resolver(fake, cacheURL: cacheURL, now: { today }).resolve(clusters: [city])
+        XCTAssertEqual(fake.asked.count, 2, "Asked again after 30 days")
+        XCTAssertEqual(later.results[city.id]?.countryCode, "ST")
+        XCTAssertTrue(later.nothingFound.isEmpty)
+    }
+
+    func testOfflineStopsTheLookupsAndARefusalOnlineWaitsAndGoesOn() async {
+        let cacheURL = temporaryCacheURL()
+        defer { removeCache(at: cacheURL) }
+        let first = cluster(id: "first", stopIDs: ["a"], latitude: 1, longitude: 1)
+        let second = cluster(id: "second", stopIDs: ["b"], latitude: 2, longitude: 2)
+        let third = cluster(id: "third", stopIDs: ["c"], latitude: 3, longitude: 3)
+        var answers: [GeoPoint: FootprintsGeocodeResult] = [:]
+        for point in [first, second, third].compactMap(\.center) {
+            answers[point] = FootprintsGeocodeResult(countryCode: "XX", countryName: "Somewhere", cityName: "\(point.latitude)")
+        }
+
+        let offline = ScriptedGeocoder()
+        offline.answers = answers
+        offline.failures[second.center!] = 1
+        let offlineBatch = await resolver(offline, cacheURL: cacheURL, online: false).resolve(clusters: [first, second, third])
+        XCTAssertTrue(offlineBatch.didEncounterError)
+        XCTAssertEqual(Set(offlineBatch.results.keys), [first.id])
+        XCTAssertEqual(offline.asked.count, 2, "Nothing is asked after the Mac went offline")
+
+        let online = ScriptedGeocoder()
+        online.answers = answers
+        online.failures[second.center!] = 1
+        let onlineBatch = await resolver(online, cacheURL: cacheURL, online: true).resolve(clusters: [second, third])
+        XCTAssertFalse(onlineBatch.didEncounterError)
+        XCTAssertEqual(Set(onlineBatch.results.keys), [second.id, third.id], "The refusal was waited out and every place was named")
+        XCTAssertEqual(online.asked.count, 3)
+    }
+
+    private func temporaryCacheURL() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("footprints-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("footprints-geocoding.json")
+    }
+
+    private func removeCache(at url: URL) {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    private func resolver(
+        _ geocoder: any FootprintsGeocoder,
+        cacheURL: URL,
+        online: Bool = true,
+        now: @escaping () -> Date = { Date() }
+    ) -> FootprintsGeocodeResolver {
+        FootprintsGeocodeResolver(
+            geocoder: geocoder,
+            cache: FootprintsGeocodeCache(fileURL: cacheURL),
+            pace: {},
+            isOnline: { online },
+            retryDelay: .zero,
+            now: now
+        )
     }
 
     // MARK: - FootprintsFocus
@@ -235,12 +362,7 @@ final class FootprintsTests: XCTestCase {
         let fake = CountingGeocoder(
             result: FootprintsGeocodeResult(countryCode: "MA", countryName: "Morocco", cityName: "Marrakesh")
         )
-        let resolver = FootprintsGeocodeResolver(
-            geocoder: fake,
-            cache: FootprintsGeocodeCache(fileURL: cacheURL),
-            minimumRequestInterval: 0
-        )
-        let batch = await resolver.resolve(clusters: [city])
+        let batch = await resolver(fake, cacheURL: cacheURL).resolve(clusters: [city])
         XCTAssertEqual(fake.requestCount, 1)
         XCTAssertEqual(batch.results[city.id]?.cityName, "Marrakesh")
     }
@@ -264,8 +386,27 @@ private final class CountingGeocoder: FootprintsGeocoder {
         self.result = result
     }
 
-    func reverseGeocode(coordinate: GeoPoint) async throws -> FootprintsGeocodeResult {
+    func reverseGeocode(coordinate: GeoPoint) async throws -> FootprintsGeocodeResult? {
         requestCount += 1
         return result
+    }
+}
+
+/// Answers from a table; a point without an answer is open water. A point
+/// with failures left throws that many times first, as a refused request.
+private final class ScriptedGeocoder: FootprintsGeocoder {
+    private struct Refused: Error {}
+
+    var answers: [GeoPoint: FootprintsGeocodeResult] = [:]
+    var failures: [GeoPoint: Int] = [:]
+    private(set) var asked: [GeoPoint] = []
+
+    func reverseGeocode(coordinate: GeoPoint) async throws -> FootprintsGeocodeResult? {
+        asked.append(coordinate)
+        if let left = failures[coordinate], left > 0 {
+            failures[coordinate] = left - 1
+            throw Refused()
+        }
+        return answers[coordinate]
     }
 }

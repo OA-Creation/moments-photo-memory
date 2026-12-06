@@ -15,19 +15,28 @@ struct FootprintsGeocodeResult: Codable, Equatable, Hashable, Sendable {
         self.cityName = cityName
     }
 
-    static let ocean = FootprintsGeocodeResult(countryCode: nil, countryName: nil)
-
-    var isOcean: Bool {
-        countryCode == nil && countryName == nil
-    }
-
     var displayName: String {
-        countryName ?? String(localized: "Open ocean")
+        countryName ?? String(localized: "Unknown location")
     }
 
     var flagEmoji: String {
-        guard let countryCode else { return "🌊" }
+        guard let countryCode else { return "🌐" }
         return FootprintsCountrySummary.flagEmoji(for: countryCode)
+    }
+}
+
+/// How the visited lists write a place no lookup could name: by where it is,
+/// as "Unknown place · 30.12° N, 122.45° E", never as open sea.
+enum FootprintsPlaceText {
+    static func unknownPlace(at point: GeoPoint) -> String {
+        let latitude: String = abs(point.latitude).formatted(.number.precision(.fractionLength(2)))
+        let longitude: String = abs(point.longitude).formatted(.number.precision(.fractionLength(2)))
+        switch (point.latitude < 0, point.longitude < 0) {
+        case (false, false): return String(localized: "Unknown place · \(latitude)° N, \(longitude)° E")
+        case (false, true): return String(localized: "Unknown place · \(latitude)° N, \(longitude)° W")
+        case (true, false): return String(localized: "Unknown place · \(latitude)° S, \(longitude)° E")
+        case (true, true): return String(localized: "Unknown place · \(latitude)° S, \(longitude)° W")
+        }
     }
 }
 
@@ -98,12 +107,10 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
 
         var grouped: [String: Accumulator] = [:]
         for cluster in clusters {
-            let (id, name, flag): (String, String, String) = if let result = geocoding[cluster.id] {
-                (
-                    result.countryCode?.uppercased() ?? "ocean",
-                    result.displayName,
-                    result.flagEmoji
-                )
+            // Not looked up yet, or nothing found at any of its photos: no
+            // country to put it under.
+            let (id, name, flag): (String, String, String) = if let result = geocoding[cluster.id], let code = result.countryCode {
+                (code.uppercased(), result.displayName, result.flagEmoji)
             } else {
                 ("unknown", String(localized: "Unknown location"), "🌐")
             }
@@ -130,8 +137,8 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
             )
         }
         .sorted {
-            if $0.id == "ocean" { return false }
-            if $1.id == "ocean" { return true }
+            if $0.id == "unknown" { return false }
+            if $1.id == "unknown" { return true }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
@@ -160,7 +167,7 @@ struct FootprintsCitySummary: Identifiable, Equatable {
 
     /// One entry per big city: the city-level name from reverse geocoding, so
     /// Chongqing's districts (万州区, 开州区, …) count as one city, not many.
-    /// Clusters without a city name (old cache, unknown place, open ocean)
+    /// Clusters without a city name (old cache, a place no lookup named)
     /// are left out; the caller falls back to the cluster count while no
     /// cluster has a name at all.
     static func build(
@@ -209,6 +216,30 @@ struct FootprintsCitySummary: Identifiable, Equatable {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
+
+    /// The places no lookup could name, one row each, written by where they
+    /// are, after the cities and not counted among them. A place that was
+    /// named in the meantime is left out.
+    static func unknownPlaces(
+        clusters: [PlaceCluster],
+        nothingFound: Set<String>,
+        geocoding: [String: FootprintsGeocodeResult]
+    ) -> [FootprintsCitySummary] {
+        clusters
+            .filter { (cluster: PlaceCluster) in nothingFound.contains(cluster.id) && geocoding[cluster.id] == nil }
+            .compactMap { (cluster: PlaceCluster) -> FootprintsCitySummary? in
+                guard let center = cluster.center else { return nil }
+                return FootprintsCitySummary(
+                    id: "unknown-\(cluster.id)",
+                    name: FootprintsPlaceText.unknownPlace(at: center),
+                    flag: "🌐",
+                    photoCount: cluster.stopIDs.count,
+                    clusterIDs: [cluster.id],
+                    centers: [center]
+                )
+            }
+            .sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in lhs.id < rhs.id }
+    }
 }
 
 struct FootprintsInput: Equatable, Sendable {
@@ -226,6 +257,9 @@ struct FootprintsSnapshot: Equatable {
     let cityClusters: [PlaceCluster]
     let overviewSegments: [RouteSegment]
     let cameraTarget: FootprintsCameraTarget
+    /// Where to ask the geocoder about each city cluster: at its photos, the
+    /// one nearest the centre first (`PlaceProbes`).
+    var probes: [String: [GeoPoint]] = [:]
 
     static let empty = FootprintsSnapshot(
         cityClusters: [],
@@ -258,8 +292,24 @@ enum FootprintsCalculator {
         return FootprintsSnapshot(
             cityClusters: clusters,
             overviewSegments: routes,
-            cameraTarget: cameraTarget(for: clusters)
+            cameraTarget: cameraTarget(for: clusters),
+            probes: probes(for: clusters, stops: input.stops)
         )
+    }
+
+    /// The photos to ask the geocoder at, for each cluster.
+    static func probes(for clusters: [PlaceCluster], stops: [PhotoStop]) -> [String: [GeoPoint]] {
+        var coordinates: [String: GeoPoint] = [:]
+        coordinates.reserveCapacity(stops.count)
+        for stop in stops {
+            if let coordinate = stop.coordinate { coordinates[stop.id] = coordinate }
+        }
+        var probes: [String: [GeoPoint]] = [:]
+        for cluster in clusters {
+            let photos: [GeoPoint] = cluster.stopIDs.compactMap { (id: String) in coordinates[id] }
+            probes[cluster.id] = PlaceProbes.points(center: cluster.center, photos: photos)
+        }
+        return probes
     }
 
     static func cameraTarget(for clusters: [PlaceCluster]) -> FootprintsCameraTarget {

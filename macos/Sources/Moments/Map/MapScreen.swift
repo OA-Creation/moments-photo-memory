@@ -750,7 +750,8 @@ struct MapScreen: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 6)
                 }
-                ForEach(world.citySummaries) { city in
+                // The places no lookup could name come after the cities.
+                ForEach(world.citySummaries + world.unknownPlaces) { city in
                     HStack(spacing: 0) {
                         Button {
                             showingCities = false
@@ -1286,6 +1287,7 @@ struct MapScreen: View {
         world = MapWorldState(
             snapshot: snapshot,
             geocoding: world.geocoding,
+            nothingFound: world.nothingFound,
             isGeocoding: !snapshot.cityClusters.isEmpty,
             didEncounterGeocodingError: false
         )
@@ -1298,9 +1300,16 @@ struct MapScreen: View {
         }
         let resolver = geocodeResolver ?? FootprintsGeocodeResolver()
         geocodeResolver = resolver
-        let batch = await resolver.resolve(clusters: snapshot.cityClusters)
+        // Names arrive as they are found: at the shared pace of about 40
+        // lookups a minute, a large library takes minutes to name in full.
+        let batch = await resolver.resolve(clusters: snapshot.cityClusters, probes: snapshot.probes) { partial in
+            guard !Task.isCancelled else { return }
+            world.geocoding = partial.results
+            world.nothingFound = partial.nothingFound
+        }
         guard !Task.isCancelled else { return }
         world.geocoding = batch.results
+        world.nothingFound = batch.nothingFound
         world.isGeocoding = false
         world.didEncounterGeocodingError = batch.didEncounterError
     }
@@ -1333,6 +1342,8 @@ struct MapScreen: View {
 private struct MapWorldState {
     var snapshot = FootprintsSnapshot.empty
     var geocoding: [String: FootprintsGeocodeResult] = [:]
+    /// Clusters no lookup could name: listed by where they are.
+    var nothingFound: Set<String> = []
     var isGeocoding = false
     var didEncounterGeocodingError = false
 
@@ -1346,6 +1357,11 @@ private struct MapWorldState {
 
     var citySummaries: [FootprintsCitySummary] {
         FootprintsCitySummary.build(clusters: snapshot.cityClusters, geocoding: geocoding)
+    }
+
+    /// After the cities, not counted among them.
+    var unknownPlaces: [FootprintsCitySummary] {
+        FootprintsCitySummary.unknownPlaces(clusters: snapshot.cityClusters, nothingFound: nothingFound, geocoding: geocoding)
     }
 }
 

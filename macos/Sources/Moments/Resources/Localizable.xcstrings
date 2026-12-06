@@ -3789,28 +3789,6 @@
         }
       }
     },
-    "Open ocean" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offenes Meer"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open ocean"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "海上"
-          }
-        }
-      }
-    },
     "Organizing trips and places" : {
       "localizations" : {
         "de" : {
@@ -33551,6 +33529,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° N, %@° E" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° N, %2$@° O"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° N, %@° E"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 北纬 %1$@°，东经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° N, %@° W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° N, %2$@° W"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° N, %@° W"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 北纬 %1$@°，西经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° S, %@° E" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° S, %2$@° O"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° S, %@° E"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 南纬 %1$@°，东经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° S, %@° W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° S, %2$@° W"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° S, %@° W"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 南纬 %1$@°，西经 %2$@°"
           }
         }
       }
