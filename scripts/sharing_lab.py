@@ -375,8 +375,8 @@ class Scenario:
         `check` holds. `read_only` only reads: the app's own passes do the
         rest.
 
-        With `reopen` (a change from the other Mac, which only a push or a
-        launch brings), when `check` still fails after `push_wait` the app
+        With `reopen` (a change from the other Mac, which the sync engine
+        fetches only on a push), when `check` still fails after `push_wait` the app
         on `device` is reopened once, with its library as it is, and the
         wait starts again."""
         limit = self.wait_timeout if timeout is None else timeout
@@ -1040,7 +1040,8 @@ class Lab:
         """The pushes for Moments that reached each test user since `since`,
         as each user's usernoted logged them, into `folder` as `pushes.log`.
         The sync engine fetches the other Mac's changes when a push comes
-        (or at launch), so a step that waits for one needs a push. Returns
+        (and once when it first starts), so this says why one did not
+        fetch. Returns
         how many came per role, None where that could not be read."""
         roles_by_uid: dict[int, str] = {}
         for role in ROLES:
@@ -1316,9 +1317,10 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                     report.notes.append(f"{role}: the pushes could not be read (no usernoted found for that "
                                         "test user, or the system log could not be read; see pushes.log)")
                 elif counts[role] == 0 and report.steps and report.steps[0].status == "passed":
-                    report.notes.append(f"{role}: no push came, so that Mac only fetched the other Mac's "
-                                        "changes at launch (including when the lab reopened it). Pushes to "
-                                        "the test users took from 3 s to over 15 minutes (12-06).")
+                    report.notes.append(f"{role}: no push came, so that Mac's sync engine fetched the other "
+                                        "Mac's changes only when it first started (sending or accepting the "
+                                        "invitation). Pushes to the test users took from 3 s to over 15 "
+                                        "minutes (12-06).")
     # Kept by any run that reopened an app, with or without a launch, so
     # none stays in the shared folder or is taken for a later run's.
     for role in ROLES:
