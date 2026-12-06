@@ -217,7 +217,7 @@ class Rescue(unittest.TestCase):
 
     def test_a_job_running_far_too_long_does_not_keep_the_lane_busy(self):
         hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
-                      jobs={7: [mac_job(minutes=30, lane='window')],
+                      jobs={7: [mac_job(minutes=25, lane='window')],
                             8: [mac_job('in_progress', lane='window', ran=120, runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
@@ -230,12 +230,27 @@ class Rescue(unittest.TestCase):
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
 
-    def test_never_moves_a_run_with_a_job_running_on_the_mac(self):
+    def test_a_stuck_lane_never_moves_a_run_with_a_job_running_on_the_mac(self):
         # Part 1 waits, part 2 of the same run runs on the Mac far too long:
         # the lane counts as stuck, but that run stays.
         hub = FakeHub(runs=[run(8, status='in_progress')],
                       jobs={8: [mac_job(minutes=331, lane='window'),
                                 mac_job('in_progress', lane='window', ran=120, runner='OAMacBook-Pro-moments-photo-memory')]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, [])
+        self.assertEqual(out.getvalue(), '')  # nothing moved, so the lane is not paused
+
+    def test_leaves_a_run_whose_job_started_on_the_mac_since_the_scan(self):
+        class Racing(FakeHub):
+            def get(self, path):
+                if path == 'actions/runs/7/jobs?per_page=100' and self.scanned:
+                    return {'jobs': [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]}
+                if path == 'actions/runs/7/jobs?per_page=100':
+                    self.scanned = True
+                return super().get(path)
+        hub = Racing(runs=[run(7)], jobs={7: [mac_job(minutes=25, lane='window')]})
+        hub.scanned = False
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
 

@@ -22,8 +22,8 @@ this repository's own jobs counts as reachable either way.
       (env: FORK=true|false, MANUAL=<runner input>, SWITCH=<MAC_RUNNER or
       MAC_UI_RUNNER>, ALLOW_IMAGE=true|false)
   mac_pick.py rescue                     cancels runs waiting on a lane that
-      took none of our jobs for 20 minutes, or that one of our jobs has
-      waited 30 minutes for (unless the run has a job running on the Mac),
+      started none of ours while one waited 20 minutes, or that one of our
+      jobs has waited 30 minutes for (never a run with a job running on the Mac),
       and runs them again, so their pick job sends them to GitHub's Macs;
       also runs again a UI run that a
       silent screen stopped in the last hour
@@ -57,9 +57,10 @@ STRAGGLER_MINUTES = 240
 # every workflow start and end, reading every open run, used them all up).
 MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
 RESCUE_EVERY_MINUTES = 5
-# Longer than any of our jobs should run on that lane (window jobs are kept
-# under about 30 minutes; native takes 15 to 35).
-RUN_LIMIT_MINUTES = {'build': 60, 'window': 100}  # UI parts ran 54 and 67 minutes there on 12-06
+# Longer than any of our jobs should run on that lane: native takes 15 to
+# 35 minutes; a UI part is meant to stay under about 30 but ran 54 and 67 on
+# 12-06, and its timeout is 90.
+RUN_LIMIT_MINUTES = {'build': 60, 'window': 90}
 LANE_STEP = {'build': 'Parallel lane was stuck', 'window': 'Window lane was stuck'}
 HEARTBEAT_REF = 'main'
 REFRESH_SECONDS = 240
@@ -243,7 +244,7 @@ def pick(lane, env, hub, out, sleep=time.sleep):
         if up:
             pairs = open_jobs(hub)
             stuck, crowded = stuck_lanes(pairs).get(lane), crowded_lanes(pairs).get(lane)
-            problem = (f'its {lane} lane has taken none of our jobs for {stuck[0]:.0f} minutes' if stuck
+            problem = (f'its {lane} lane has started none of our jobs while one waited {stuck[0]:.0f} minutes' if stuck
                        else f'one of our jobs has waited {crowded[0]:.0f} minutes for its {lane} lane' if crowded
                        else lane_paused(hub, lane) or (screen_silent(hub) if lane == 'window' else None))
             if problem:
@@ -421,6 +422,9 @@ def rescue(hub, sleep=time.sleep, out=None):
     moving = []
     for lane, (waited, runs) in stuck.items():
         print(f"The owner's Mac has started none of our jobs on its {lane} lane while one waited {waited:.0f} minutes")
+        if not runs:
+            print(f"Every run waiting for it has a job running on the Mac, so none is moved")
+            continue
         if out:
             out.write(f'stuck_{lane}=true\n')
         moving += runs
@@ -433,6 +437,11 @@ def rescue(hub, sleep=time.sleep, out=None):
         if run['id'] in seen or run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3:
             continue
         seen.add(run['id'])
+        # Read its jobs again: one may have started on the Mac since the scan.
+        jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
+        if runs_on_mac([(run, job) for job in jobs]):
+            print(f"Leaving run {run['id']}: a job of it started on the Mac meanwhile")
+            continue
         print(f"Moving run {run['id']} ({run['name']}, {run.get('head_branch')}) to GitHub's Macs")
         hub.post(f"actions/runs/{run['id']}/cancel")
         cancelled.append(run)
