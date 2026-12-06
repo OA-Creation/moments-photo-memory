@@ -49,6 +49,11 @@ final class ChapterCountsTests: XCTestCase {
         XCTAssertEqual(chapter.days.compactMap(\.date).map { (day: Date) -> Int in days.number(of: day) }, [1, 3])
         let numbers: [String: Int] = TripText.dayNumbers(chapter, calendar: calendar)
         XCTAssertEqual(chapter.days.map { (day: TimelineDay) -> Int? in numbers[day.id] }, [1, 3], "the page numbers its days so")
+        // The title bar's line once the cover has scrolled away counts the
+        // same days (on the Mac's calendar, as the page does).
+        let titleDays: Int = try XCTUnwrap(TripText.days(chapter)).count
+        let titleLine: String? = TripWindowTitle.compactLine(chapter, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(titleLine?.hasSuffix(" · " + TripText.words(.days(titleDays))), true, titleLine ?? "no title line")
 
         let outing = LongStayOuting(trip: chapter)
         XCTAssertEqual(outing.media, MediaCounts(photos: 3, videos: 1))

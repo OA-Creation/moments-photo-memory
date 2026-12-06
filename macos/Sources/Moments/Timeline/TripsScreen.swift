@@ -3848,7 +3848,7 @@ private struct TripDatesEditor: View {
 
 /// The window title is the trip's name, editable in place like a document
 /// title; photos in no trip get a plain title.
-private struct TripWindowTitle: ViewModifier {
+struct TripWindowTitle: ViewModifier {
     let name: String
     /// Under the name once the cover has scrolled away: "Nov 27 – Dec 1 · 5 days".
     let compactLine: String?

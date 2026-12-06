@@ -181,6 +181,9 @@ final class LongStayChaptersTests: XCTestCase {
         // The page's line, as the card's.
         XCTAssertEqual(TripText.summary(place.trip, visits: place.visitDays).days, place.dayCount)
         XCTAssertTrue(TripText.summaryLine(place.trip, visits: place.visitDays).hasPrefix(TripText.words(.days(place.dayCount))))
+        // And the title bar's line once the cover has scrolled away.
+        let titleLine: String? = TripWindowTitle.compactLine(place.trip, visits: place.visitDays, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(titleLine?.hasSuffix(" · " + TripText.words(.days(place.dayCount))), true, titleLine ?? "no title line")
         // Its days numbered on through the visits, the last one being its count.
         let numbers: [String: Int] = TripText.dayNumbers(place.trip, visits: place.visitDays, calendar: calendar)
         let dated: [TimelineDay] = place.trip.days

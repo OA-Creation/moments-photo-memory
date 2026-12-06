@@ -46,7 +46,10 @@ final class MomentsLongStayUITests: XCTestCase {
         oftenName.click()
         let summary = element(app, "trips.summary")
         XCTAssertTrue(summary.waitForExistence(timeout: timeout), "The frequent place's page has no summary line")
-        XCTAssertEqual(shownText(summary).components(separatedBy: " · ").first, cardDays, "The page and the card count the place's days differently: \(shownText(summary))")
+        // On the cover the line follows the dates after a "· ".
+        let shown: String = shownText(summary)
+        let pageLine: String = shown.hasPrefix("· ") ? String(shown.dropFirst(2)) : shown
+        XCTAssertEqual(pageLine.components(separatedBy: " · ").first, cardDays, "The page and the card count the place's days differently: \(pageLine)")
         capture(app, "longstay-04-frequent-opened-evidence")
         element(app, "window.back").click()
         XCTAssertTrue(often.waitForExistence(timeout: timeout), "Back did not return to the chapters")

@@ -2049,8 +2049,8 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(takeOut.waitForExistence(timeout: launchTimeout), "The day menu cannot take the day out")
         takeOut.click()
         let twelve = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "12 photos", "12 photos")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(shownText(summary))")
-        let page: String = shownText(summary)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(summaryText(summary))")
+        let page: String = summaryText(summary)
         XCTAssertTrue(page.hasPrefix("7 days"), "The page counts days with photos, not calendar days: \(page)")
         let fourth = element(in: app, identifier: "trips.day.number.2000-01-04")
         XCTAssertTrue(fourth.waitForExistence(timeout: launchTimeout), "January 4 has no day number")
@@ -2118,7 +2118,7 @@ final class MomentsUITests: XCTestCase {
         let third = element(in: app, identifier: "trips.day.number.2000-02-03")
         let hasThird: Bool = third.waitForExistence(timeout: launchTimeout)
         capture(app, named: "chapter-counts-03-page-evidence")
-        let pageLine: String = shownText(summary)
+        let pageLine: String = summaryText(summary)
         XCTAssertTrue(pageLine.hasPrefix("7 天 · "), "The page counts other days than the card: \(pageLine)")
         XCTAssertTrue(pageLine.hasSuffix(media), "The page counts its photos and videos another way: \(pageLine)")
         let pageDates = element(in: app, identifier: "trips.dates")
@@ -2132,6 +2132,13 @@ final class MomentsUITests: XCTestCase {
     /// and sometimes as its label.
     private func shownText(_ element: XCUIElement) -> String {
         (element.value as? String).flatMap { (text: String) -> String? in text.isEmpty ? nil : text } ?? element.label
+    }
+
+    /// A chapter page's summary line ("7 days · 1 place · …"): on the cover
+    /// it follows the dates after a "· ".
+    private func summaryText(_ element: XCUIElement) -> String {
+        let text: String = shownText(element)
+        return text.hasPrefix("· ") ? String(text.dropFirst(2)) : text
     }
 
     func testTripPlaceShowsItsPhotosInLibrary() {
