@@ -11,6 +11,7 @@ on:
       # Everything the iPhone app can be built from lives under macos/;
       # the changes job below narrows it down to the files that matter.
       - 'macos/**'
+      - 'demo/sample-data.json'
       - 'scripts/ios_ci.py'
       - 'scripts/ios_shared_sources.py'
       - 'scripts/mac_pick.py'
