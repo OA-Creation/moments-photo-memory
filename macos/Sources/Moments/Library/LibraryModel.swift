@@ -121,7 +121,8 @@ struct LibrarySection: Identifiable, Equatable, Sendable {
     /// photos. (A burst is never a video.)
     var videoCount: Int = 0
     /// Photos and videos before bursts were folded, each photo of a burst
-    /// counted; `nil` when nothing was folded (`itemIDs` holds them all).
+    /// counted; `nil` for a section that was never folded (`itemIDs` holds
+    /// them all).
     var unfoldedCount: Int? = nil
 
     /// The cells: a folded burst is one.
