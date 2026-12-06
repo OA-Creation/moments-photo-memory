@@ -43,6 +43,11 @@ enum PageProbe {
     private static var systemObservers: [NSObjectProtocol] = []
     private static var memoryPressure: DispatchSourceMemoryPressure?
     private static var wokeAt: CFTimeInterval = 0
+    /// The main thread's and the Mac's counters when the run loop woke, so
+    /// each stretch knows what it cost besides wall time (`StretchCost`).
+    private static var wokeCost = StretchCost()
+    /// The main thread, for its CPU time; taken on it when the probe starts.
+    private static var mainThreadPort: mach_port_t = 0
     /// The same wake-up, for the last before-sleep observer (`commitObserver`).
     private static var commitWokeAt: CFTimeInterval = 0
     /// The stretch just appended still waits for its length with the commit.
@@ -105,6 +110,9 @@ enum PageProbe {
         /// Core Animation has committed the frame: the stretch as the screen
         /// sees it.
         var withCommit: CFTimeInterval
+        /// From waking up to `end`: the main thread's own CPU time and the
+        /// memory traffic meanwhile.
+        var cost: StretchCost? = nil
 
         var start: CFTimeInterval { end - length }
     }
@@ -168,6 +176,7 @@ enum PageProbe {
         skipped = withLibraryPhases(skipped)
         MainThreadSampler.prepareForStuckStacks()
         startHeartbeat(folder: url)
+        mainThreadPort = mach_thread_self()
         observeSystemEvents()
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
             let now = CACurrentMediaTime()
@@ -175,10 +184,12 @@ enum PageProbe {
                 if activity == .afterWaiting {
                     PageProbe.wokeAt = now
                     PageProbe.commitWokeAt = now
+                    PageProbe.wokeCost = StretchCost.now(thread: PageProbe.mainThreadPort)
                     MainThreadSampler.stretchBegan()
                 } else if PageProbe.wokeAt > 0 {
                     let length: CFTimeInterval = now - PageProbe.wokeAt
-                    PageProbe.stretches.append(Stretch(end: now, length: length, withCommit: length))
+                    let cost: StretchCost = StretchCost.now(thread: PageProbe.mainThreadPort).since(PageProbe.wokeCost)
+                    PageProbe.stretches.append(Stretch(end: now, length: length, withCommit: length, cost: cost))
                     PageProbe.stretchAwaitsCommit = true
                     PageProbe.wokeAt = 0
                 }
@@ -232,7 +243,8 @@ enum PageProbe {
             (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification, "screens asleep"),
             (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification, "screens awake"),
             (NSWorkspace.shared.notificationCenter, NSWorkspace.activeSpaceDidChangeNotification, "another space active"),
-            (DistributedNotificationCenter.default(), Notification.Name("AppleInterfaceThemeChangedNotification"), "appearance changed")
+            (DistributedNotificationCenter.default(), Notification.Name("AppleInterfaceThemeChangedNotification"), "appearance changed"),
+            (NotificationCenter.default, Notification.Name.NSProcessInfoPowerStateDidChange, "Low Power Mode switched")
         ]
         for mark in marks {
             let label: String = "system: " + mark.label
@@ -241,6 +253,13 @@ enum PageProbe {
             }
             systemObservers.append(token)
         }
+        // A hot Mac pauses the face scan and its grouping (`FaceClustering
+        // .isPowerPaused`), and a busy shared Mac can get hot.
+        let thermal: NSObjectProtocol = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { (_: Notification) in
+            let label: String = "system: thermal state " + PageProbe.thermalStateName(ProcessInfo.processInfo.thermalState)
+            MainActor.assumeIsolated { PageProbe.event(label) }
+        }
+        systemObservers.append(thermal)
         let source: DispatchSourceMemoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak source] in
             let level: DispatchSource.MemoryPressureEvent = source?.data ?? []
@@ -249,6 +268,16 @@ enum PageProbe {
         }
         source.resume()
         memoryPressure = source
+    }
+
+    nonisolated private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
     }
 
     /// Launch mode: one phase from the process's start (taken from the
@@ -1219,7 +1248,7 @@ enum PageProbe {
         // which counted it up to its own end, does not share it.
         var mine: [Stretch] = stretches.filter { $0.end >= phase.start }.map { (stretch: Stretch) -> Stretch in
             let length: CFTimeInterval = min(stretch.length, stretch.end - phase.start)
-            return Stretch(end: stretch.end, length: length, withCommit: stretch.withCommit - (stretch.length - length))
+            return Stretch(end: stretch.end, length: length, withCommit: stretch.withCommit - (stretch.length - length), cost: stretch.cost)
         }
         // A stretch still open (the run loop never slept: a phase that timed
         // out while it spun) counts up to now, and is named.
@@ -1280,6 +1309,9 @@ enum PageProbe {
                 // What was marked just before and during it (a save seen, a
                 // regroup starting): a stall with no named job is often the
                 // pages answering one of these.
+                if let cost = stretch.cost {
+                    report += "      " + cost.line(over: stretch.length) + "\n"
+                }
                 let marked: String = eventsAround(start: stretch.start, end: stretch.start + stretch.withCommit)
                 if !marked.isEmpty {
                     report += "      marked: " + marked + "\n"
@@ -1297,6 +1329,10 @@ enum PageProbe {
             (start: stretch.start, end: stretch.start + stretch.withCommit)
         }
         report += MainThreadSampler.stopAndReport(top: 25, ownTop: 30, selfTop: 12, stalls: windows)
+        let thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+        if thermal != .nominal {
+            report += "note (\(phase.name)): the Mac's thermal state was \(thermalStateName(thermal)) when the phase ended\n"
+        }
         status.finished(phase.name, timedOut: timedOut)
         activePhaseStart = nil
         activePhaseToken = nil
@@ -1831,6 +1867,90 @@ private actor ImportReadCount {
     func next() -> Int {
         count += 1
         return count
+    }
+}
+
+/// What one busy stretch of the main run loop cost besides wall time: the
+/// main thread's own time on a CPU (a stall the thread spent mostly off the
+/// CPU was the Mac's doing: other work ran, or memory was paged in), and
+/// the memory traffic meanwhile, of the app and of the whole Mac.
+fileprivate struct StretchCost {
+    /// Seconds the main thread ran in user code and in the kernel.
+    var user: Double = 0
+    var kernel: Double = 0
+    /// The app's page faults and pages read from disk (all its threads).
+    var faults: Int64 = 0
+    var pageins: Int64 = 0
+    /// The whole Mac's pages decompressed, swapped in and read from disk.
+    var decompressions: UInt64 = 0
+    var swapins: UInt64 = 0
+    var macPageins: UInt64 = 0
+
+    private static let host: host_t = mach_host_self()
+
+    /// The counters now. A counter that cannot be read stays 0.
+    static func now(thread: mach_port_t) -> StretchCost {
+        var cost = StretchCost()
+        if thread != 0 {
+            var info = thread_basic_info()
+            var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
+            let result: kern_return_t = withUnsafeMutablePointer(to: &info) { (pointer: UnsafeMutablePointer<thread_basic_info>) -> kern_return_t in
+                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
+                    thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), raw, &count)
+                }
+            }
+            if result == KERN_SUCCESS {
+                cost.user = Double(info.user_time.seconds) + Double(info.user_time.microseconds) / 1_000_000
+                cost.kernel = Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1_000_000
+            }
+        }
+        var events = task_events_info()
+        var eventsCount = mach_msg_type_number_t(MemoryLayout<task_events_info>.size / MemoryLayout<natural_t>.size)
+        let eventsResult: kern_return_t = withUnsafeMutablePointer(to: &events) { (pointer: UnsafeMutablePointer<task_events_info>) -> kern_return_t in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(eventsCount)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
+                task_info(mach_task_self_, task_flavor_t(TASK_EVENTS_INFO), raw, &eventsCount)
+            }
+        }
+        if eventsResult == KERN_SUCCESS {
+            cost.faults = Int64(events.faults)
+            cost.pageins = Int64(events.pageins)
+        }
+        var vm = vm_statistics64()
+        var vmCount = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let vmResult: kern_return_t = withUnsafeMutablePointer(to: &vm) { (pointer: UnsafeMutablePointer<vm_statistics64>) -> kern_return_t in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
+                host_statistics64(host, HOST_VM_INFO64, raw, &vmCount)
+            }
+        }
+        if vmResult == KERN_SUCCESS {
+            cost.decompressions = vm.decompressions
+            cost.swapins = vm.swapins
+            cost.macPageins = vm.pageins
+        }
+        return cost
+    }
+
+    /// The counters' growth since `start`.
+    func since(_ start: StretchCost) -> StretchCost {
+        var delta = StretchCost()
+        delta.user = max(0, user - start.user)
+        delta.kernel = max(0, kernel - start.kernel)
+        delta.faults = max(0, faults - start.faults)
+        delta.pageins = max(0, pageins - start.pageins)
+        delta.decompressions = decompressions >= start.decompressions ? decompressions - start.decompressions : 0
+        delta.swapins = swapins >= start.swapins ? swapins - start.swapins : 0
+        delta.macPageins = macPageins >= start.macPageins ? macPageins - start.macPageins : 0
+        return delta
+    }
+
+    /// One report line for a stretch `length` seconds long.
+    func line(over length: Double) -> String {
+        let onCPU: Double = user + kernel
+        let share: Double = length > 0 ? onCPU / length * 100 : 0
+        return String(
+            format: "main thread on a CPU %.0f ms of %.0f (%.0f%%; in the kernel %.0f ms); the app: %lld page faults, %lld pages read from disk; the Mac: %llu pages decompressed, %llu swapped in, %llu read from disk",
+            onCPU * 1000, length * 1000, share, kernel * 1000, faults, pageins, decompressions, swapins, macPageins
+        )
     }
 }
 #endif

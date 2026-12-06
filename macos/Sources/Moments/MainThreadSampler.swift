@@ -307,6 +307,53 @@ enum MainThreadSampler {
         var withoutMoments = 0
         var areasWithoutMoments: [String: Int] = [:]
         var topAreasWithoutMoments: [String: Int] = [:]
+        /// The innermost few named framework calls of each sample (SwiftUI
+        /// functions and AppKit methods, leaf first): where in the view
+        /// graph a stall without app code spent its time.
+        var frameworkChains: [String: Int] = [:]
+    }
+
+    /// A framework frame that says what the work was (a SwiftUI function, an
+    /// AppKit or Foundation method), not the generic machinery around every
+    /// update (attribute closures, thunks).
+    private static func namesFrameworkWork(_ symbol: String) -> Bool {
+        let isSwiftUI: Bool = symbol.contains("SwiftUI.")
+        let isObjC: Bool = symbol.hasPrefix("-[NS") || symbol.hasPrefix("+[NS") || symbol.hasPrefix("-[_NS") || symbol.hasPrefix("+[_NS")
+        guard isSwiftUI || isObjC else { return false }
+        let machinery: [String] = ["AGAttribute", "AGGraph", "reabstraction thunk", "implicit closure"]
+        return !machinery.contains { (part: String) -> Bool in symbol.contains(part) }
+    }
+
+    /// A demangled name without the specialization prefixes in front of the
+    /// function it names, cut to `limit` characters.
+    private static func shortName(_ symbol: String, limit: Int = 90) -> String {
+        var name: Substring = Substring(symbol)
+        let prefixes: [String] = ["merged ", "partial apply forwarder for ", "generic specialization ", "function signature specialization "]
+        var changed = true
+        while changed {
+            changed = false
+            for prefix in prefixes where name.hasPrefix(prefix) {
+                name = name.dropFirst(prefix.count)
+                changed = true
+                // A specialization's parameters: "<...> of ".
+                if name.hasPrefix("<") {
+                    var depth = 0
+                    var index: Substring.Index = name.startIndex
+                    while index < name.endIndex {
+                        let character: Character = name[index]
+                        if character == "<" { depth += 1 }
+                        if character == ">" {
+                            depth -= 1
+                            if depth == 0 { break }
+                        }
+                        index = name.index(after: index)
+                    }
+                    if index < name.endIndex { name = name[name.index(after: index)...] }
+                    if name.hasPrefix(" of ") { name = name.dropFirst(4) }
+                }
+            }
+        }
+        return name.count > limit ? String(name.prefix(limit)) + "…" : String(name)
     }
 
     /// Stops sampling and returns the report. Call on the main thread.
@@ -368,9 +415,14 @@ enum MainThreadSampler {
             var areasSeen = Set<String>()
             var hasMoments = false
             var callOut: String?
+            var chain: [String] = []
             for index in skip..<depth {
                 guard let address = frames[sample * maxDepth + index] else { continue }
                 let symbol = name(address)
+                if stallIndex != nil, chain.count < 4, namesFrameworkWork(symbol) {
+                    let short: String = shortName(symbol)
+                    if chain.last != short { chain.append(short) }
+                }
                 if index == skip { selfCounts[symbol, default: 0] += 1 }
                 if seen.insert(symbol).inserted {
                     inclusive[symbol, default: 0] += 1
@@ -393,6 +445,7 @@ enum MainThreadSampler {
             for symbol in seen { tally.inclusive[symbol, default: 0] += 1 }
             for found in areasSeen { tally.areas[found, default: 0] += 1 }
             if let callOut { tally.callsOut[callOut, default: 0] += 1 }
+            tally.frameworkChains[chain.isEmpty ? "(no named framework call)" : chain.joined(separator: "  <  "), default: 0] += 1
             if !hasMoments {
                 tally.withoutMoments += 1
                 tally.topAreasWithoutMoments[topArea, default: 0] += 1
@@ -475,9 +528,16 @@ enum MainThreadSampler {
                 // what kind of work it was (the view graph, layout, drawing,
                 // accessibility) and often for which view.
                 if tally.withoutMoments * 2 >= tally.count {
-                    text += "inside the worst stall, every frame (inclusive):\n"
-                    for (symbol, hits) in tally.inclusive.sorted(by: byHits).prefix(60) {
+                    // Down to frames on 3% of its samples, where the names of
+                    // the views and modifiers being updated show.
+                    text += "inside the worst stall, every frame on 3% of its samples or more (inclusive):\n"
+                    let common = tally.inclusive.filter { (entry: (key: String, value: Int)) -> Bool in entry.value * 100 >= tally.count * 3 }
+                    for (symbol, hits) in common.sorted(by: byHits).prefix(160) {
                         text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), String(symbol.prefix(220)))
+                    }
+                    text += "inside the worst stall, the innermost named framework calls (leaf first):\n"
+                    for (chain, hits) in tally.frameworkChains.sorted(by: byHits).prefix(20) {
+                        text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), chain)
                     }
                 }
             } else {
