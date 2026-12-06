@@ -338,7 +338,7 @@ class Scenario:
     syncing both sides while it waits, and records how long that took."""
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
-                 wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 120.0,
+                 wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 0.0,
                  reopen: Callable[[Device], None] | None = None,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
@@ -347,11 +347,13 @@ class Scenario:
         self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.wait_timeout = wait_timeout
         # A change from the other Mac arrives when a push makes the sync
-        # engine fetch, or when the app launches; asking it to fetch (Sync
-        # now) does not reach iCloud without a push. Pushes to the test
-        # users took from 3 s to over 15 minutes (12-06), so a step waits
-        # `push_wait` for one, then `reopen`s the app that should have it,
-        # as the person would open Moments later (see `wait_for`).
+        # engine fetch; the engine's own fetch (asked for by Sync now) does
+        # not reach iCloud without one, and pushes to the test users took
+        # from 3 s to over 15 minutes (12-06). With `push_wait` above 0 a
+        # step reopens the app that should have the change after that long
+        # (see `wait_for`). Off by default: in the third 12-06 run neither
+        # reopened app's engine fetched anything at launch (a test user's
+        # app never comes to the front).
         self.push_wait = push_wait
         self.reopen = reopen
         # What each reopening was for, for the step's detail and the notes.
@@ -378,7 +380,7 @@ class Scenario:
         on `device` is reopened once, with its library as it is, and the
         wait starts again."""
         limit = self.wait_timeout if timeout is None else timeout
-        can_reopen = reopen and self.reopen is not None and not read_only
+        can_reopen = reopen and self.reopen is not None and not read_only and self.push_wait > 0
         start = self.clock()
         deadline = start + (min(self.push_wait, limit) if can_reopen else limit)
         reopened_at: float | None = None
@@ -1428,9 +1430,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--repo", type=Path, default=REPO)
         p.add_argument("--team", default=None)
         p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other side")
-        p.add_argument("--push-wait", type=float, default=120.0,
-                       help="seconds a step waits for a push before it reopens the app that should have the change "
-                            "(it then waits --wait again)")
+        p.add_argument("--push-wait", type=float, default=0.0,
+                       help="seconds a step waits before it reopens the app that should have the change (it then "
+                            "waits --wait again); 0, the default, never reopens: a reopened test user's app did not "
+                            "fetch at launch (12-06)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.set_defaults(func=func)

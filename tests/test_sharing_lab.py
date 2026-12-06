@@ -392,6 +392,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertRegex(step.detail, r"^owner: still not showing the partner's memory after \d+ s, and reopening "
                                       r"Moments there failed: owner helper, reopen: error: Moments did not start$")
 
+    def test_a_push_wait_of_0_never_reopens(self):
+        owner, partner = self.start(owner_faults={'no-push'})
+        report = self.scenario(owner, partner, push_wait=0, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn("still not showing the partner's memory after 1 s", step.detail)
+        self.assertEqual((len(self.apps), report.reopens), (2, 0))
+        self.assertEqual(lab.Scenario(owner, partner, 'x').push_wait, 0)
+
     def test_joining_must_show_without_a_reopen(self):
         # An owner's Mac that would show her joining only after a real fetch
         # fails the step: a reopen is never tried there.
