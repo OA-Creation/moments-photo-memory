@@ -53,7 +53,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
 | Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
-| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
+| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh`, `scripts/release_ios.sh` |
 
 ## Where iPhone code goes
 
@@ -184,7 +184,7 @@ screens from here together with the shared app files listed in
 | Directory | What lives here |
 |---|---|
 | `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
-| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the design showcase (every shared piece in light, dark and any text size; `PhoneShowcase.isRequested` is the check start-up will make for `-MomentsPhoneShowcase`; not wired into `App/` yet) |
+| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the test app's self-check page (looks up the Mac's photos by iCloud Photos identifier and times a new photo, for `scripts/iphone_selfcheck.sh`) and the design showcase (every shared piece in light, dark and any text size; `PhoneShowcase.isRequested` is the check start-up will make for `-MomentsPhoneShowcase`; not wired into `App/` yet) |
 | `macos/Sources/MomentsPhone/Design` | The iPhone's own look on top of `Paper.swift`: its corners and distances, glass buttons, chips, panels and notices, the tab bar, cards, sheets, avatars, the writer dot, the sent paper plane, the two haptic taps (`docs/design/ui.md`, iPhone) |
 <!-- end directories -->
 

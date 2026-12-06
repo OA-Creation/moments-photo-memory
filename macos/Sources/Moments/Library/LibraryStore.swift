@@ -2441,6 +2441,8 @@ final class LibraryStore {
     /// and a patch that differs is counted (and the full sort shown).
     static var checksPhotoListPatches: Bool = UnitTestHostDelegate.isUnitTestHost
     @ObservationIgnored private(set) var photoListPatchCount = 0
+    /// The patches among those that edited the lists where they are.
+    @ObservationIgnored private(set) var photoListInPlaceCount = 0
     @ObservationIgnored private(set) var photoListPatchMismatches = 0
     #endif
 
@@ -2452,7 +2454,7 @@ final class LibraryStore {
         let lanes: PhotoLanes = builtPhotoLanes()
         // The first of two rows with one id wins, in list order.
         var byID: [String: MediaItem] = [:]
-        byID.reserveCapacity(lanes.live.ids.count)
+        byID.reserveCapacity(Self.withHeadroom(lanes.live.ids.count))
         for (index, id) in lanes.live.ids.enumerated() where byID[id] == nil {
             byID[id] = lanes.live.models[index]
         }
@@ -2477,12 +2479,14 @@ final class LibraryStore {
         liveKeys.reserveCapacity(itemByPID.count)
         liveModels.reserveCapacity(itemByPID.count)
         livePIDs.reserveCapacity(itemByPID.count)
+        var screenshotCount = 0
         for (id, item) in itemByPID {
             guard let keys = itemKeys[id] else { continue }
             if keys.deletedAt == nil {
                 liveKeys.append(keys)
                 liveModels.append(item)
                 livePIDs.append(id)
+                if keys.isScreenshot { screenshotCount += 1 }
             } else {
                 goneKeys.append(keys)
                 goneModels.append(item)
@@ -2497,10 +2501,13 @@ final class LibraryStore {
         let goneTimes: [Double] = goneKeys.map { (keys: PhotoKeys) -> Double in Self.listTime(of: keys) }
         let goneOrder: [Int] = Self.order(times: goneTimes, keys: goneKeys, newestFirst: true)
 
+        // Room for the photos the next batches add, so a list edited in
+        // place (`editPhotoListsInPlace`) is not moved to a larger buffer.
         var lanes = PhotoLanes()
-        lanes.live.reserve(liveOrder.count)
-        lanes.regular.reserve(liveOrder.count)
-        lanes.gone.reserve(goneOrder.count)
+        lanes.live.reserve(Self.withHeadroom(liveOrder.count))
+        lanes.regular.reserve(Self.withHeadroom(liveOrder.count - screenshotCount))
+        lanes.screenshots.reserve(Self.withHeadroom(screenshotCount))
+        lanes.gone.reserve(Self.withHeadroom(goneOrder.count))
         for index in liveOrder {
             let keys: PhotoKeys = liveKeys[index]
             let item: MediaItem = liveModels[index]
@@ -2528,19 +2535,19 @@ final class LibraryStore {
 
     /// Shows `lanes` in the public lists. `byID` is the new id map, or nil
     /// when it stays. `touched` names the lanes that can differ (a patch
-    /// knows; nil: any). Each of those is compared, model by model, before
-    /// it is set, so an unchanged list never notifies the views that read it.
+    /// knows; nil: any). Each of those is compared with the list shown (the
+    /// same models in the same order) before it is set, so an unchanged list
+    /// never notifies the views that read it.
     private func show(_ lanes: PhotoLanes, byID: [String: MediaItem]?, touched: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool)?) {
         if byID != nil || !removedSinceRebuild.isEmpty { liveItemsGeneration &+= 1 }
         removedSinceRebuild = []
         shownPhotoIDSetCache = nil
-        let identical: (MediaItem, MediaItem) -> Bool = { (left: MediaItem, right: MediaItem) -> Bool in left === right }
-        if touched?.live ?? true, !items.elementsEqual(lanes.live.models, by: identical) { items = lanes.live.models }
-        if touched?.regular ?? true, !regularItems.elementsEqual(lanes.regular.models, by: identical) { regularItems = lanes.regular.models }
-        if touched?.screenshots ?? true, !screenshotItems.elementsEqual(lanes.screenshots.models, by: identical) {
+        if touched?.live ?? true, !Self.sameModels(items, lanes.live.models) { items = lanes.live.models }
+        if touched?.regular ?? true, !Self.sameModels(regularItems, lanes.regular.models) { regularItems = lanes.regular.models }
+        if touched?.screenshots ?? true, !Self.sameModels(screenshotItems, lanes.screenshots.models) {
             screenshotItems = lanes.screenshots.models
         }
-        if touched?.gone ?? true, !deletedItems.elementsEqual(lanes.gone.models, by: identical) { deletedItems = lanes.gone.models }
+        if touched?.gone ?? true, !Self.sameModels(deletedItems, lanes.gone.models) { deletedItems = lanes.gone.models }
         itemIDs = lanes.live.ids
         itemPIDs = lanes.live.pids
         regularIDs = lanes.regular.ids
@@ -2549,6 +2556,31 @@ final class LibraryStore {
         if let byID { itemsByID = byID }
         photoLanes = lanes
     }
+
+    /// True when both lists hold the same models in the same order. The
+    /// references are compared as the bytes they are stored as: walking the
+    /// models retained and released each of them, which for 50,000 photos
+    /// (whose reference counts live in side tables) took tens of
+    /// milliseconds.
+    private static func sameModels(_ left: [MediaItem], _ right: [MediaItem]) -> Bool {
+        guard left.count == right.count else { return false }
+        return left.withUnsafeBytes { (leftBytes: UnsafeRawBufferPointer) -> Bool in
+            right.withUnsafeBytes { (rightBytes: UnsafeRawBufferPointer) -> Bool in
+                guard let leftBase = leftBytes.baseAddress, let rightBase = rightBytes.baseAddress else { return true }
+                return leftBase == rightBase || memcmp(leftBase, rightBase, leftBytes.count) == 0
+            }
+        }
+    }
+
+    /// `count` and room for a few batches more.
+    private static func withHeadroom(_ count: Int) -> Int {
+        count + max(1_024, count / 16)
+    }
+
+    /// A batch adding or removing at most this many rows in each list edits
+    /// the lists where they are; a larger one builds them again around its
+    /// rows.
+    static let photoListInPlaceLimit = 64
 
     /// Moves the photos a batch changed within the lists instead of sorting
     /// every photo again: each one is taken out where it was listed and
@@ -2610,21 +2642,49 @@ final class LibraryStore {
             }
         }
 
-        let current: PhotoLanes = photoLanes
-        guard let live = Self.patched(current.live, removing: leaving.live, adding: joining.live, newestFirst: false),
-              let regular = Self.patched(current.regular, removing: leaving.regular, adding: joining.regular, newestFirst: false),
-              let screenshots = Self.patched(current.screenshots, removing: leaving.screenshots, adding: joining.screenshots, newestFirst: false),
-              let gone = Self.patched(current.gone, removing: leaving.gone, adding: joining.gone, newestFirst: true)
+        guard let live = Self.edits(of: photoLanes.live, removing: leaving.live, adding: joining.live, newestFirst: false),
+              let regular = Self.edits(of: photoLanes.regular, removing: leaving.regular, adding: joining.regular, newestFirst: false),
+              let screenshots = Self.edits(of: photoLanes.screenshots, removing: leaving.screenshots, adding: joining.screenshots, newestFirst: false),
+              let gone = Self.edits(of: photoLanes.gone, removing: leaving.gone, adding: joining.gone, newestFirst: true)
         else { return false }
-        let lanes = PhotoLanes(live: live, regular: regular, screenshots: screenshots, gone: gone)
 
-        // The id map is copied only when a model under one of its ids
+        // The id map changes only when a model under one of its ids
         // changes: a date or screen-image edit keeps every one.
         var mapped: [String: MediaItem?] = [:]
         for id in leaving.live { mapped[id] = .some(nil) }
         for entry in joining.live { mapped[entry.id] = entry.model }
+        let mapChanges: Bool = mapped.contains(where: { (entry: (key: String, value: MediaItem?)) -> Bool in itemsByID[entry.key] !== entry.value })
+
+        // Only rows joining or only rows leaving a list: it changes, and is
+        // edited where it is. A row that leaves and joins one list again (a
+        // date edited) can end where it was, and that list must then not be
+        // set at all (`show` compares it first), so such a batch is copied.
+        let lanesEdited: [LaneEdits] = [live, regular, screenshots, gone]
+        let inPlace: Bool = lanesEdited.allSatisfy { (edits: LaneEdits) -> Bool in
+            edits.count <= Self.photoListInPlaceLimit && (edits.leavingAt.isEmpty || edits.joining.isEmpty)
+        }
+        if inPlace {
+            editPhotoListsInPlace(live: live, regular: regular, screenshots: screenshots, gone: gone, mapped: mapChanges ? mapped : nil)
+            #if DEBUG
+            photoListPatchCount += 1
+            photoListInPlaceCount += 1
+            PageProbe.tally("store: photo lists edited in place")
+            if Self.checksPhotoListPatches, !photoLanes.same(as: builtPhotoLanes()) {
+                photoListPatchMismatches += 1
+                return false
+            }
+            #endif
+            return true
+        }
+
+        let lanes = PhotoLanes(
+            live: Self.patched(photoLanes.live, edits: live),
+            regular: Self.patched(photoLanes.regular, edits: regular),
+            screenshots: Self.patched(photoLanes.screenshots, edits: screenshots),
+            gone: Self.patched(photoLanes.gone, edits: gone)
+        )
         var byID: [String: MediaItem]?
-        if mapped.contains(where: { (entry: (key: String, value: MediaItem?)) -> Bool in itemsByID[entry.key] !== entry.value }) {
+        if mapChanges {
             var next: [String: MediaItem] = itemsByID
             for (id, model) in mapped { next[id] = model }
             byID = next
@@ -2641,28 +2701,118 @@ final class LibraryStore {
         }
         #endif
         let touched: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool) = (
-            live: !leaving.live.isEmpty || !joining.live.isEmpty,
-            regular: !leaving.regular.isEmpty || !joining.regular.isEmpty,
-            screenshots: !leaving.screenshots.isEmpty || !joining.screenshots.isEmpty,
-            gone: !leaving.gone.isEmpty || !joining.gone.isEmpty
+            live: !live.isEmpty,
+            regular: !regular.isEmpty,
+            screenshots: !screenshots.isEmpty,
+            gone: !gone.isEmpty
         )
         show(lanes, byID: byID, touched: touched)
         return true
     }
 
-    /// `lane` with the rows whose id is in `removing` taken out and
-    /// `adding` merged in at their places; nil when that is not one row per
-    /// id (a row joining ties one already there, or an id taken out names no
-    /// row or two).
-    ///
-    /// The rows that stay are copied in runs between the places where
-    /// something leaves or joins, not one by one: on a 50,000-photo library
-    /// a few new photos were about 0.15 s of the main thread row by row. A
-    /// joining row's place is found by a binary search (the lane is in
-    /// `sortsBefore` order); rows leave by a pass over the ids only when
-    /// some do.
-    private static func patched(_ lane: PhotoLane, removing: Set<String>, adding: [LaneEntry], newestFirst: Bool) -> PhotoLane? {
-        if removing.isEmpty && adding.isEmpty { return lane }
+    /// Makes a small batch's edits in the public lists themselves. Each list
+    /// shares its storage with `photoLanes`, so the lane lets go of its copy
+    /// first; then the list is held once (unless a page still holds it) and
+    /// only the rows after each edit move, without a model being retained or
+    /// released but the ones leaving and joining. Copying every list around
+    /// the edits, and releasing the old ones, took about 0.1 s on the main
+    /// thread for 50,000 photos. `mapped` is what the id map changes, or nil.
+    private func editPhotoListsInPlace(live: LaneEdits, regular: LaneEdits, screenshots: LaneEdits, gone: LaneEdits, mapped: [String: MediaItem?]?) {
+        if mapped != nil || !removedSinceRebuild.isEmpty { liveItemsGeneration &+= 1 }
+        removedSinceRebuild = []
+        shownPhotoIDSetCache = nil
+        if !live.isEmpty {
+            photoLanes.live.models = []
+            photoLanes.live.ids = []
+            photoLanes.live.pids = []
+            Self.editInPlace(&items, live) { (entry: LaneEntry) -> MediaItem in entry.model }
+            Self.editInPlace(&itemIDs, live) { (entry: LaneEntry) -> String in entry.id }
+            Self.editInPlace(&itemPIDs, live) { (entry: LaneEntry) -> PersistentIdentifier in entry.pid }
+            Self.editInPlace(&photoLanes.live.times, live) { (entry: LaneEntry) -> Double in entry.time }
+            photoLanes.live.models = items
+            photoLanes.live.ids = itemIDs
+            photoLanes.live.pids = itemPIDs
+        }
+        if !regular.isEmpty {
+            photoLanes.regular.models = []
+            photoLanes.regular.ids = []
+            photoLanes.regular.pids = []
+            Self.editInPlace(&regularItems, regular) { (entry: LaneEntry) -> MediaItem in entry.model }
+            Self.editInPlace(&regularIDs, regular) { (entry: LaneEntry) -> String in entry.id }
+            Self.editInPlace(&regularPIDs, regular) { (entry: LaneEntry) -> PersistentIdentifier in entry.pid }
+            Self.editInPlace(&photoLanes.regular.times, regular) { (entry: LaneEntry) -> Double in entry.time }
+            photoLanes.regular.models = regularItems
+            photoLanes.regular.ids = regularIDs
+            photoLanes.regular.pids = regularPIDs
+        }
+        if !screenshots.isEmpty {
+            photoLanes.screenshots.models = []
+            photoLanes.screenshots.ids = []
+            Self.editInPlace(&screenshotItems, screenshots) { (entry: LaneEntry) -> MediaItem in entry.model }
+            Self.editInPlace(&screenshotIDs, screenshots) { (entry: LaneEntry) -> String in entry.id }
+            Self.editInPlace(&photoLanes.screenshots.pids, screenshots) { (entry: LaneEntry) -> PersistentIdentifier in entry.pid }
+            Self.editInPlace(&photoLanes.screenshots.times, screenshots) { (entry: LaneEntry) -> Double in entry.time }
+            photoLanes.screenshots.models = screenshotItems
+            photoLanes.screenshots.ids = screenshotIDs
+        }
+        if !gone.isEmpty {
+            photoLanes.gone.models = []
+            Self.editInPlace(&deletedItems, gone) { (entry: LaneEntry) -> MediaItem in entry.model }
+            Self.editInPlace(&photoLanes.gone.ids, gone) { (entry: LaneEntry) -> String in entry.id }
+            Self.editInPlace(&photoLanes.gone.pids, gone) { (entry: LaneEntry) -> PersistentIdentifier in entry.pid }
+            Self.editInPlace(&photoLanes.gone.times, gone) { (entry: LaneEntry) -> Double in entry.time }
+            photoLanes.gone.models = deletedItems
+        }
+        if let mapped { Self.write(mapped, into: &itemsByID) }
+    }
+
+    /// The id map with each id in `mapped` set to its model, or taken out
+    /// for nil; one change to the map (not one per id), made in place when
+    /// no snapshot of it is out (`liveItems()`).
+    private static func write(_ mapped: [String: MediaItem?], into map: inout [String: MediaItem]) {
+        for (id, model) in mapped { map[id] = model }
+    }
+
+    /// Where rows leave a lane and rows join it, as positions in the lane
+    /// before the batch (ascending; a row joins before the row at its
+    /// position, whether that one stays or leaves).
+    private struct LaneEdits {
+        var leavingAt: [Int] = []
+        var joining: [LaneEntry] = []
+        var joiningAt: [Int] = []
+        var isEmpty: Bool { leavingAt.isEmpty && joining.isEmpty }
+        var count: Int { leavingAt.count + joining.count }
+    }
+
+    /// `array`, one of a lane's parallel arrays, with `edits` made where it
+    /// is, from the last position back so the positions before stay right.
+    private static func editInPlace<Element>(_ array: inout [Element], _ edits: LaneEdits, _ value: (LaneEntry) -> Element) {
+        var leave: Int = edits.leavingAt.count - 1
+        var join: Int = edits.joining.count - 1
+        while leave >= 0 || join >= 0 {
+            let leaveAt: Int = leave >= 0 ? edits.leavingAt[leave] : -1
+            let joinAt: Int = join >= 0 ? edits.joiningAt[join] : -1
+            let at: Int = max(leaveAt, joinAt)
+            if leaveAt == at {
+                array.remove(at: at)
+                leave -= 1
+            }
+            if joinAt == at {
+                var first: Int = join
+                while first > 0, edits.joiningAt[first - 1] == at { first -= 1 }
+                array.insert(contentsOf: edits.joining[first...join].map(value), at: at)
+                join = first - 1
+            }
+        }
+    }
+
+    /// Where the rows whose id is in `removing` leave `lane` and `adding`
+    /// joins it; nil when that is not one row per id (a row joining ties one
+    /// already there, or an id taken out names no row or two). A joining
+    /// row's place is found by a binary search (the lane is in `sortsBefore`
+    /// order); rows leave by a pass over the ids only when some do.
+    private static func edits(of lane: PhotoLane, removing: Set<String>, adding: [LaneEntry], newestFirst: Bool) -> LaneEdits? {
+        if removing.isEmpty && adding.isEmpty { return LaneEdits() }
         let count: Int = lane.ids.count
         let joining: [LaneEntry] = adding.sorted { (left: LaneEntry, right: LaneEntry) -> Bool in
             sortsBefore(left.time, left.id, right.time, right.id, newestFirst: newestFirst)
@@ -2688,9 +2838,21 @@ final class LibraryStore {
             }
             joiningAt.append(place)
         }
+        return LaneEdits(leavingAt: leavingAt, joining: joining, joiningAt: joiningAt)
+    }
 
+    /// `lane` with `edits` made, in a new lane: the rows that stay are copied
+    /// in runs between the places where something leaves or joins, not one
+    /// by one (a few new photos were about 0.15 s of the main thread row by
+    /// row on a 50,000-photo library).
+    private static func patched(_ lane: PhotoLane, edits: LaneEdits) -> PhotoLane {
+        if edits.isEmpty { return lane }
+        let count: Int = lane.ids.count
+        let leavingAt: [Int] = edits.leavingAt
+        let joining: [LaneEntry] = edits.joining
+        let joiningAt: [Int] = edits.joiningAt
         var next = PhotoLane()
-        next.reserve(count - leavingAt.count + joining.count)
+        next.reserve(withHeadroom(count - leavingAt.count + joining.count))
         var copied = 0
         var nextLeaving = 0
         var nextJoining = 0

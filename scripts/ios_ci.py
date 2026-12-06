@@ -51,6 +51,8 @@ IPHONE_PATHS = (
     'scripts/ios_ci.py',
     'scripts/ios_shared_sources.py',
     'scripts/mac_pick.py',
+    # The Mac half of the test app's self-check, type-checked in ios.yml.
+    'scripts/iphone_selfcheck_mac.swift',
 )
 
 
