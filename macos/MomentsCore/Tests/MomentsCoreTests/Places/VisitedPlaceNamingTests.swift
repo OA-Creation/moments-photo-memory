@@ -182,6 +182,45 @@ final class VisitedPlaceNamingTests: XCTestCase {
         XCTAssertEqual(waits.count, 0, "Offline does not wait for the rate limit")
     }
 
+    func testFiveFailuresInARowOnlineEndTheRun() async {
+        // The geocoder is down, not just pacing this app: five refusals one
+        // after another, four waits between them, and the run stops.
+        let geocoder: FakeGeocoder = FakeGeocoder()
+        geocoder.script[point(2)] = Array(repeating: .failure, count: 10)
+        let waits: Counter = Counter()
+        let reports: Reports = Reports()
+        let places: [VisitedPlaceNaming<String>.Place] = (1...4).map { (index: Int) in place(index) }
+
+        let ending = await naming(geocoder, waits: waits).run(places) { (place, outcome) in
+            reports.take(place, outcome)
+        }
+
+        XCTAssertEqual(ending, .gaveUp)
+        XCTAssertEqual(reports.order, ["place-1"], "The second was never named and nothing after it was asked")
+        XCTAssertEqual(geocoder.asked.count, 6, "The first, then the second five times")
+        XCTAssertEqual(waits.count, 4)
+    }
+
+    func testAnAnswerStartsTheCountOfFailuresAgain() async {
+        // Four refusals at the first place, an answer, four at the second:
+        // never five in a row, so the run goes on to the end.
+        let geocoder: FakeGeocoder = FakeGeocoder()
+        geocoder.script[point(1)] = Array(repeating: .failure, count: 4) + [.name("First")]
+        geocoder.script[point(2)] = Array(repeating: .failure, count: 4) + [.nothing]
+        let waits: Counter = Counter()
+        let reports: Reports = Reports()
+
+        let ending = await naming(geocoder, waits: waits).run([place(1), place(2), place(3)]) { (place, outcome) in
+            reports.take(place, outcome)
+        }
+
+        XCTAssertEqual(ending, .finished)
+        XCTAssertEqual(reports.named["place-1"], "First")
+        XCTAssertEqual(reports.nothing, ["place-2"])
+        XCTAssertNotNil(reports.named["place-3"])
+        XCTAssertEqual(waits.count, 8)
+    }
+
     func testACancelledWaitEndsTheRun() async {
         let geocoder: FakeGeocoder = FakeGeocoder()
         geocoder.script[point(1)] = [.failure]
