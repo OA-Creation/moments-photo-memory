@@ -230,7 +230,7 @@ actor FootprintsGeocodeResolver {
         geocoder: any FootprintsGeocoder,
         cache: FootprintsGeocodeCache,
         pace: @escaping () async -> Void = { await ImportGeocodePacer.shared.wait() },
-        isOnline: @escaping () async -> Bool = { await NetworkStatus.shared.isOnline },
+        isOnline: @escaping () async -> Bool = { @MainActor in NetworkStatus.shared.isOnline },
         offlinePlaces: @escaping () -> OfflinePlaces? = { OfflinePlaces.shipped },
         retryDelay: Duration = .seconds(60),
         requestTimeout: TimeInterval = 10,
@@ -332,25 +332,25 @@ actor FootprintsGeocodeResolver {
                 }
             }
         )
-        let cache: FootprintsGeocodeCache = self.cache
-        let clock: () -> Date = now
         var answered: Set<String> = []
+        // The report uses `self`, so it runs on the actor wherever the
+        // naming run calls it from: a run the map cancelled may still be
+        // reporting while the next one reads the cache.
         let ending = await naming.run(toAsk) { (place, outcome) in
             guard let center = centres[place.id] else { return }
             answered.insert(place.id)
             switch outcome {
             case .named(let result, _):
-                cache.insert(result, for: center)
+                self.remember(result, at: center)
                 results[place.id] = result
             case .nothingFound:
                 // A place that already has its country keeps it when the
                 // second look for its city finds nothing.
                 guard results[place.id] == nil else { break }
-                cache.insertNothingFound(for: center, at: clock())
+                self.rememberNothingFound(at: center)
                 nothingFound.insert(place.id)
                 offline[place.id] = offlinePlace(at: place.probes)
             }
-            try? cache.save()
             if let progress {
                 let batch = FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, offline: offline, didEncounterError: false)
                 await progress(batch)
@@ -375,6 +375,17 @@ actor FootprintsGeocodeResolver {
             }
         }
         return FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, offline: offline, didEncounterError: ending == .offline)
+    }
+
+    /// Every change to the cache is made here, on the actor.
+    private func remember(_ result: FootprintsGeocodeResult, at center: GeoPoint) {
+        cache.insert(result, for: center)
+        try? cache.save()
+    }
+
+    private func rememberNothingFound(at center: GeoPoint) {
+        cache.insertNothingFound(for: center, at: now())
+        try? cache.save()
     }
 
     private static func reverseGeocode(
