@@ -22,8 +22,11 @@ The app's lab commands: `ping`, `seed` (synthetic trips with real JPEG files),
 of their Apple Account, as the sharing panel does), `accept` (opens the link
 in code: CloudKit supports this "in-process" acceptance), `shareTrip`,
 `unshareTrip`, `writeMemory`, `renameTrip`, `sync` (what the Sharing page's
-Sync now button does, nothing more; the partner's page has no such button,
-so there it is the same as `pass`), `pass` (the sync pass any edit or
+Sync now button does, nothing more: it reads the zone straight from CloudKit,
+at most every 15 seconds, then runs the engine's pass, because without a push
+the engine's own fetch asks the server nothing; the partner's page has no
+such button, and her app reads the zone the same way when it comes to the
+front, which `sync` stands for there), `pass` (the sync pass any edit or
 arrival starts, which does not try at once while a full iCloud holds
 sending back), `snapshot`, `leave`, `stopSharing`, `wipeCloud`, `saveLog`
 (the app's own log of the last minutes, into the mailbox's `logs/app.log`),
@@ -188,7 +191,7 @@ These stay on the owner's final check with the real accounts:
 - the release build (Developer ID) and CloudKit's production environment;
 - the system sharing panel and clicking the link in Messages or Mail (the lab
   adds the participant and accepts in code, the documented in-process path);
-- how quickly a change arrives on a Mac that someone uses: the test users' sessions run in the background, the lab reads the pushes' delay there (`pushes.log`) but not a signed-in user's, and its apps never come to the front;
+- how quickly a change arrives through push alone, or on a Mac that someone uses: the lab syncs as Sync now does (which reads the zone without waiting for a push), reads the pushes' delay in the test users' background sessions (`pushes.log`) but not a signed-in user's, and its apps never come to the front;
 - a really full iCloud: CloudKit's own refusal (whether `CKSyncEngine` keeps
   a refused change among its own pending changes: the lab has it forget the
   change, the stricter case), a send where only some saves fit (a preview

@@ -134,6 +134,7 @@ Sharing/SyncLibrarySnapshot.swift
 Sharing/SyncModelApplying.swift
 Sharing/SyncModelCoding.swift
 Sharing/SyncSaveFilter.swift
+Sharing/ZoneDirectRead.swift
 
 # Stacks
 Stacks/PhotoStackAnalysis.swift

@@ -53,7 +53,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
 | Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
-| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
+| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh`, `scripts/release_ios.sh` |
 
 ## Where iPhone code goes
 
@@ -168,7 +168,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
 | `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
-| `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database, record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
+| `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
 <!-- end directories -->
@@ -184,6 +184,7 @@ screens from here together with the shared app files listed in
 | Directory | What lives here |
 |---|---|
 | `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/Debug` | The test app's self-check page (Debug builds only): looks up the Mac's photos by iCloud Photos identifier and times a new photo, for `scripts/iphone_selfcheck.sh` |
 <!-- end directories -->
 
 ## Directories of the package
