@@ -21,6 +21,18 @@ public enum ShareExit {
         case refused
     }
 
+    /// What one small request to iCloud says, when sending first left
+    /// changes unsent.
+    public enum Reach: Equatable, Sendable {
+        /// iCloud answered: the changes not sent are what to tell.
+        case online
+        /// No connection.
+        case offline
+        /// iCloud refused the request (signed out, no permission): that is
+        /// what to tell.
+        case refused
+    }
+
     /// Why the person is still in the share.
     public enum Reason: Equatable, Sendable {
         case offline
@@ -41,8 +53,8 @@ public enum ShareExit {
         /// Sends what is queued and waits for it; returns how many changes
         /// are still unsent.
         public var sendQueued: () async -> Int
-        /// Whether iCloud can't be reached now.
-        public var isOffline: () async -> Bool
+        /// Whether iCloud can be reached now, and takes requests.
+        public var reach: () async -> Reach
         /// Stops syncing, keeping the queue and how far it got.
         public var stopSyncing: () async -> Void
         /// Asks iCloud to leave or end the share.
@@ -54,14 +66,14 @@ public enum ShareExit {
 
         public init(
             sendQueued: @escaping () async -> Int = { 0 },
-            isOffline: @escaping () async -> Bool = { false },
+            reach: @escaping () async -> Reach = { .online },
             stopSyncing: @escaping () async -> Void,
             askServer: @escaping () async -> Answer,
             resumeSyncing: @escaping () async -> Void,
             forget: @escaping () async -> Void
         ) {
             self.sendQueued = sendQueued
-            self.isOffline = isOffline
+            self.reach = reach
             self.stopSyncing = stopSyncing
             self.askServer = askServer
             self.resumeSyncing = resumeSyncing
@@ -80,7 +92,11 @@ public enum ShareExit {
         if sendingFirst {
             let unsent = await steps.sendQueued()
             if unsent > 0 {
-                return .stayed(await steps.isOffline() ? .offline : .unsent(unsent))
+                switch await steps.reach() {
+                case .online: return .stayed(.unsent(unsent))
+                case .offline: return .stayed(.offline)
+                case .refused: return .stayed(.refused)
+                }
             }
         }
         await steps.stopSyncing()

@@ -10,7 +10,7 @@ final class ShareExitTests: XCTestCase {
     private final class Device {
         var steps: [String] = []
         var unsentAfterSending = 0
-        var offline = false
+        var reach = ShareExit.Reach.online
         var answer = ShareExit.Answer.done
 
         func run(sendingFirst: Bool) async -> ShareExit.Outcome {
@@ -19,9 +19,9 @@ final class ShareExitTests: XCTestCase {
                     self.steps.append("send")
                     return self.unsentAfterSending
                 },
-                isOffline: { () async -> Bool in
+                reach: { () async -> ShareExit.Reach in
                     self.steps.append("check")
-                    return self.offline
+                    return self.reach
                 },
                 stopSyncing: { () async -> Void in self.steps.append("stop") },
                 askServer: { () async -> ShareExit.Answer in
@@ -72,7 +72,7 @@ final class ShareExitTests: XCTestCase {
     func testChangesThatCouldNotBeSentOfflineKeepThePersonInTheShare() async {
         let device = Device()
         device.unsentAfterSending = 3
-        device.offline = true
+        device.reach = .offline
         let outcome: ShareExit.Outcome = await device.run(sendingFirst: true)
         XCTAssertEqual(outcome, .stayed(.offline), "offline, the person is told they need a connection")
         XCTAssertEqual(device.steps, ["send", "check"], "syncing never stops and iCloud is never asked to leave")
@@ -84,6 +84,16 @@ final class ShareExitTests: XCTestCase {
         device.unsentAfterSending = 2
         let outcome: ShareExit.Outcome = await device.run(sendingFirst: true)
         XCTAssertEqual(outcome, .stayed(.unsent(2)), "iCloud full or busy: the changes are still waiting")
+        XCTAssertEqual(device.steps, ["send", "check"])
+    }
+
+    @MainActor
+    func testWhenICloudRefusesTheCheckThatIsWhatThePersonIsTold() async {
+        let device = Device()
+        device.unsentAfterSending = 1
+        device.reach = .refused
+        let outcome: ShareExit.Outcome = await device.run(sendingFirst: true)
+        XCTAssertEqual(outcome, .stayed(.refused), "signed out or no permission: not \"changes not sent\"")
         XCTAssertEqual(device.steps, ["send", "check"])
     }
 

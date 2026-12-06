@@ -1153,7 +1153,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         if find("settings.page", timeout: 20) != nil, let leave = find("sharing.leave", timeout: 6) {
             let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
-            leave.click()
+            press(leave)
             let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
             let question: XCUIElement = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", alertTypes)).firstMatch
             if question.waitForExistence(timeout: timeout) {

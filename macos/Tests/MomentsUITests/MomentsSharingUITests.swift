@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 /// The Sharing page when iCloud storage is full says so, and that the
@@ -45,6 +46,7 @@ final class MomentsSharingUITests: XCTestCase {
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Nothing says why she is still in the share")
         XCTAssertTrue(words("要联网才能退出共享", in: app).exists, "Offline, it does not say a connection is needed")
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sharing.leave").firstMatch.exists, "She left the share offline")
+        XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after \"Sync first\" offline")
         capture(app, named: "leave-share-offline-evidence")
 
         // "Leave anyway" does not leave offline either, and the changes still wait.
@@ -52,6 +54,7 @@ final class MomentsSharingUITests: XCTestCase {
         app.buttons["仍然退出（这 3 条不发了）"].firstMatch.click()
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Leaving anyway offline says nothing")
         XCTAssertTrue(words("要联网才能退出共享", in: app).exists, "Leaving anyway offline does not say a connection is needed")
+        XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after leaving anyway offline")
         _ = askToLeave(in: app)
         app.buttons["取消"].firstMatch.click()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sharing.leave").firstMatch.waitForExistence(timeout: launchTimeout),
@@ -75,8 +78,10 @@ final class MomentsSharingUITests: XCTestCase {
         return syncFirst
     }
 
+    /// Text on screen, also inside a longer label (a status line reads its
+    /// sign too).
     private func words(_ text: String, in app: XCUIApplication) -> XCUIElement {
-        let match = NSPredicate(format: "label == %@ OR value == %@", text, text)
+        let match = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
         return app.descendants(matching: .any).matching(match).firstMatch
     }
 
@@ -104,12 +109,39 @@ final class MomentsSharingUITests: XCTestCase {
         return line
     }
 
-    /// The Settings window, with any question open over it.
+    /// The Settings window with any question open over it, cut from the
+    /// screen: a question can stand outside the window's own frame.
     private func capture(_ app: XCUIApplication, named name: String) {
         let window = app.windows.containing(.any, identifier: "settings.page").firstMatch
-        let attachment = XCTAttachment(screenshot: window.exists ? window.screenshot() : app.windows.firstMatch.screenshot())
+        var area: CGRect = window.exists ? window.frame : app.windows.firstMatch.frame
+        let questions: [XCUIElementQuery] = [app.sheets, app.dialogs]
+        for query in questions {
+            for element in query.allElementsBoundByIndex where element.exists {
+                let frame: CGRect = element.frame
+                if frame.width > 4 && frame.height > 4 { area = area.union(frame) }
+            }
+        }
+        let screen: XCUIScreenshot = XCUIScreen.main.screenshot()
+        let attachment: XCTAttachment
+        if let data = crop(screen, to: area.insetBy(dx: -6, dy: -6)) {
+            attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        } else {
+            attachment = XCTAttachment(screenshot: screen)
+        }
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// Part of a screenshot, in screen points.
+    private func crop(_ screenshot: XCUIScreenshot, to area: CGRect) -> Data? {
+        let image: NSImage = screenshot.image
+        guard image.size.width > 0, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let scale: CGFloat = CGFloat(cgImage.width) / image.size.width
+        let wanted = CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale)
+        let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+        let pixels: CGRect = wanted.integral.intersection(bounds)
+        guard !pixels.isNull, pixels.width > 10, pixels.height > 10, let part = cgImage.cropping(to: pixels) else { return nil }
+        return NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:])
     }
 }

@@ -143,7 +143,8 @@ private struct SharingLibrarySections: View {
             } message: {
                 Text(String(localized: "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."))
             }
-            .confirmationDialog(leaveTitle, isPresented: $confirmLeave) {
+            // The title carries the count of changes not sent yet.
+            .confirmationDialog(leaveTitle, isPresented: $confirmLeave, titleVisibility: .visible) {
                 if unsentBeforeLeaving > 0 {
                     // What she wrote last reaches him only if it is sent
                     // first; leaving anyway says what it leaves out.

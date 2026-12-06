@@ -70,6 +70,10 @@ final class SharingController {
     /// leaving or ending the share that would ask iCloud fails as CloudKit
     /// fails offline.
     private(set) var pretendsOffline = false
+    /// Only the sharing lab sets this (debug builds): iCloud refuses the
+    /// next request of leaving or ending the share, as when it is busy,
+    /// while syncing goes on as usual.
+    @ObservationIgnored private var refusesNextExit = false
 
     enum Joining: Equatable {
         case inProgress
@@ -434,6 +438,10 @@ final class SharingController {
     /// iCloud, for the steps of leaving or ending the share.
     private func server() throws -> CKContainer {
         if pretendsOffline { throw CKError(.networkUnavailable) }
+        if refusesNextExit {
+            refusesNextExit = false
+            throw CKError(.serviceUnavailable)
+        }
         guard let cloud else { throw SharingError.notReady }
         return cloud
     }
@@ -448,10 +456,18 @@ final class SharingController {
     /// iCloud has taken this Mac out of the share: its sync state goes, and
     /// on the partner's Mac what it received.
     private func forgetSyncing(removingReceived: Bool) async {
-        await settleReconcile()
-        await engine?.forget()
+        // Let go of first: a reconcile that wakes from now on finds no
+        // engine (``scheduleSync(after:)``), so none writes the queue back
+        // into the emptied folder.
+        let old = engine
         engine = nil
         engineContextID = nil
+        await settleReconcile()
+        // Stopped before it forgets: a pass still finishing makes no zone
+        // again (``CloudSyncEngine/stop()``), also when the share ended
+        // elsewhere.
+        await old?.stop()
+        await old?.forget()
         sync = CloudSyncEngine.Status()
         do {
             if removingReceived { try removeReceivedRecords() }
@@ -467,10 +483,15 @@ final class SharingController {
     /// Before sync state is forgotten: a reconcile under way finishes, as it
     /// would write the queue back into the emptied folder after (a cancelled
     /// one starts no pass), and a waiting one never starts
-    /// (``scheduleSync(after:)`` checks the engine). A reconcile making many
-    /// previews is not waited for past 10 seconds.
+    /// (``scheduleSync(after:)`` checks the engine).
     private func settleReconcile() async {
         pendingReconcile?.cancel()
+        await reconcilesFinished()
+    }
+
+    /// Waits for the reconciles under way; one making many previews is not
+    /// waited for past 10 seconds.
+    private func reconcilesFinished() async {
         var waited = 0
         while reconcilesInFlight > 0, waited < 200 {
             try? await Task.sleep(for: .milliseconds(50))
@@ -505,7 +526,8 @@ final class SharingController {
 
     /// Says why the person is still in the share, if they are.
     private func noteExit(_ outcome: ShareExit.Outcome, refusal: (any Error)?, offline: String) {
-        guard case .stayed(let reason) = outcome else {
+        // Out of the share, or it ended elsewhere meanwhile: nothing to tell.
+        guard case .stayed(let reason) = outcome, phase != .notShared else {
             exitProblem = nil
             return
         }
@@ -669,14 +691,23 @@ final class SharingController {
                 await self.syncAndWait()
                 return await self.engine?.status.pendingCount ?? self.sync.pendingCount
             },
-            isOffline: { () async -> Bool in
-                // One small read says whether iCloud can be reached.
+            reach: { () async -> ShareExit.Reach in
+                // One small read says whether iCloud can be reached. A share
+                // gone already leaves the changes as what to tell.
                 do {
                     _ = try await self.server().sharedCloudDatabase.record(for: shareID)
-                    return false
+                    return .online
                 } catch {
-                    refusal = error
-                    return Self.exitAnswer(for: error) == .offline
+                    switch Self.exitAnswer(for: error) {
+                    case .done:
+                        return .online
+                    case .offline:
+                        refusal = error
+                        return .offline
+                    case .refused:
+                        refusal = error
+                        return .refused
+                    }
                 }
             },
             stopSyncing: { () async -> Void in await self.engine?.stop() },
@@ -697,11 +728,16 @@ final class SharingController {
 
     /// How many changes this Mac has not sent yet, with the edits of the
     /// last moments queued first: what leaving without sending leaves out.
+    /// A newer reconcile that overtakes this one queues them instead, so the
+    /// count waits for it too.
     func unsentChanges() async -> Int {
         guard let engine else { return sync.pendingCount }
         let changes = unsyncedChanges
         unsyncedChanges = SyncLocalChanges()
+        reconcilesInFlight += 1
         await engine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
+        reconcilesInFlight -= 1
+        await reconcilesFinished()
         return await engine.status.pendingCount
     }
 
@@ -1009,6 +1045,15 @@ extension SharingController {
         await engine.stop()
     }
 
+    /// The sharing lab's "iCloud refuses" switch (``refusesNextExit``): the
+    /// next try to leave or end the share is refused while syncing goes on,
+    /// so the lab sees syncing start again after a stop that did not end
+    /// the share.
+    func labRefuseNextExit() throws {
+        guard engine != nil else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        refusesNextExit = true
+    }
+
     /// The lab's "iCloud is full" switch on this Mac's sync engine
     /// (`CloudSyncEngine.labPretendStorageFull`).
     func labPretendStorageFull(_ full: Bool) async throws {
@@ -1027,7 +1072,8 @@ extension SharingController {
     /// shared zone, and any share it joined.
     func labWipeCloud() async throws {
         // A run that stopped halfway may have left this Mac pretending to
-        // be offline.
+        // be offline, or iCloud set to refuse.
+        refusesNextExit = false
         try? await labPretendOffline(false)
         switch phase {
         case .invited, .shared(isOwner: true):

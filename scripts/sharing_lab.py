@@ -493,10 +493,10 @@ class Scenario:
             ("full-partner", "Full while she writes: her memory waits, then goes by itself / 她写时空间满：回忆先留着，之后自动补传",
              self.step_full_partner),
             ("restore", "Owner restores a backup; sharing goes on / 你从备份恢复，共享照常", self.step_restore),
-            ("offline-leave", "Offline, she writes, then tries to leave: asked first, stays, nothing lost / 她断网写一条再退出：先提示、退不出、不丢",
+            ("offline-leave", "Offline, she writes, then tries to leave: asked first, stays, nothing lost; refused, syncing goes on / 她断网写一条再退出：先提示、退不出、不丢；被拒后照常同步",
              self.step_offline_leave),
             ("leave", "Partner syncs first, then leaves; owner keeps her words / 对方先同步再退出，她写的话留在你这边", self.step_leave),
-            ("stop", "Owner stops sharing: not while offline, then for real / 停止共享：断网时停不了，联网后停掉", self.step_stop),
+            ("stop", "Owner stops sharing: not while offline or refused, then for real / 停止共享：断网或被拒时停不了，之后停掉", self.step_stop),
         ]
         failed = False
         for name, title, action in steps:
@@ -814,10 +814,16 @@ class Scenario:
         Pressing Leave first names the change not sent yet. "Sync first,
         then leave" and "Leave anyway" both keep her in the share while
         offline, and say she needs a connection; the memory still waits on
-        her Mac, and reaches him once she is online again."""
+        her Mac. Then her app starts again, which ends the pretended
+        offline: she is still in the share, and the memory reaches him from
+        what her Mac kept on disk. Last, iCloud refuses "Leave anyway" once
+        while she is online: she stays, and her syncing goes on by itself,
+        so what she writes next reaches him with nobody pressing Sync now."""
+        if self.reopen is None:
+            raise LabError("partner: this run cannot start the app again, which this step needs")
         text = f"Lab memory from the partner while offline {self.run_id}"
         self.pretend_offline(self.partner, True)
-        finished = False
+        started_again = False
         try:
             self.partner.send("writeMemory", photo="lab-trip-1-p2", text=text)
             unsent = self.partner.send("leavePrompt").get("unsent") or 0
@@ -838,17 +844,40 @@ class Scenario:
                 self.owner.send("sync")
             if wrote(self.owner.send("snapshot"), "lab-trip-1-p2", text, mine=False):
                 raise LabError("owner: got the memory while she was offline; the lab's offline switch let it out")
-            finished = True
+            # The switch ends with the app: only what her Mac kept on disk
+            # can still send the memory.
+            started_again = True
+            self.reopen(self.partner)
         finally:
-            try:
-                self.pretend_offline(self.partner, False)
-            except (LabError, OSError) as error:
-                self.report.notes.append(f"partner: could not end the pretended offline: {error}")
-                if finished:
-                    raise LabError(f"partner: could not end the pretended offline: {error}") from error
-        self.wait_for(self.owner, "showing the memory she wrote offline",
+            if not started_again:
+                try:
+                    self.pretend_offline(self.partner, False)
+                except (LabError, OSError) as error:
+                    self.report.notes.append(f"partner: could not end the pretended offline: {error}")
+
+        def still_in(s: dict) -> bool:
+            if s.get("phase") == "notShared":
+                raise LabError("partner: out of the share after her app started again; "
+                               "a try to leave offline forgot it")
+            return s.get("phase") == "sharedPartner"
+        self.wait_for(self.partner, "in the share after her app started again", still_in, read_only=True,
+                      timeout=min(120.0, self.wait_timeout))
+        self.wait_for(self.owner, "showing the memory she wrote offline, once her app started again",
                       lambda s: wrote(s, "lab-trip-1-p2", text, mine=False), reopen=True)
-        return f"Leave asked about {unsent} change(s); stayed both ways; the memory arrived once online"
+
+        self.partner.send("refuseExit")
+        refused = self.partner.send("leave", sendFirst="false")
+        if refused.get("phase") != "sharedPartner" or refused.get("exitProblem") != "refused":
+            raise LabError(f"partner: \"Leave anyway\" that iCloud refused went to phase {refused.get('phase')} "
+                           f"(exitProblem {refused.get('exitProblem')}); she should stay in the share")
+        after = f"Lab memory from the partner after iCloud refused her leaving {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p2", text=after)
+        # The pass any edit starts; nobody presses Sync now on her Mac.
+        self.partner.send("pass")
+        self.wait_for(self.owner, "showing the memory she wrote after iCloud refused her leaving",
+                      lambda s: wrote(s, "lab-trip-1-p2", after, mine=False), sync_both=False, reopen=True)
+        return (f"Leave asked about {unsent} change(s); stayed both ways offline; the memory arrived after her app "
+                "started again; syncing went on after a refusal")
 
     def step_leave(self) -> str:
         """She writes once more and at once chooses "Sync first, then
@@ -872,7 +901,9 @@ class Scenario:
 
     def step_stop(self) -> str:
         """Offline, stopping changes nothing: still sharing, and it says he
-        needs a connection. Online it stops."""
+        needs a connection. Refused by iCloud it changes nothing either, and
+        his syncing goes on by itself: a memory he writes next is sent with
+        nobody pressing Sync now. Then he stops sharing."""
         before = self.owner.send("snapshot").get("phase")
         self.pretend_offline(self.owner, True)
         try:
@@ -882,11 +913,29 @@ class Scenario:
         if offline.get("phase") != before or offline.get("exitProblem") != "offline":
             raise LabError(f"owner: stopping offline went from phase {before} to {offline.get('phase')} "
                            f"(exitProblem {offline.get('exitProblem')}); nothing should change")
+        self.owner.send("refuseExit")
+        refused = self.owner.send("stopSharing")
+        if refused.get("phase") != before or refused.get("exitProblem") != "refused":
+            raise LabError(f"owner: stopping, refused by iCloud, went from phase {before} to {refused.get('phase')} "
+                           f"(exitProblem {refused.get('exitProblem')}); nothing should change")
+        text = f"Lab memory from the owner after iCloud refused the stop {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p0", text=text)
+        deadline = self.clock() + min(120.0, self.wait_timeout)
+        while True:
+            # The pass any edit starts, then the count Leave would ask about.
+            self.owner.send("pass")
+            unsent = self.owner.send("leavePrompt").get("unsent")
+            if unsent == 0:
+                break
+            if self.clock() >= deadline:
+                raise LabError(f"owner: {unsent} change(s) still not sent after iCloud refused the stop; "
+                               "syncing did not go on")
+            self.sleep(self.poll)
         result = self.owner.send("stopSharing")
         if result.get("phase") != "notShared":
             raise LabError(f"owner: phase {result.get('phase')} after stopping "
                            f"(exitProblem {result.get('exitProblem')}, error {result.get('lastError')})")
-        return f"offline: stayed {before}"
+        return f"offline and refused: stayed {before}, then sent his next memory"
 
 
 # MARK: The test users

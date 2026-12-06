@@ -265,6 +265,12 @@ final class SharingLabRemote {
             }
             try await sharing.labPretendOffline(offline == "true")
             return status()
+        case "refuseExit":
+            // iCloud refuses the next try to leave or end the share, as
+            // when it is busy, while syncing goes on as usual.
+            try requireDevelopment()
+            try sharing.labRefuseNextExit()
+            return status()
         case "wipeCloud":
             try requireDevelopment()
             try await sharing.labWipeCloud()
