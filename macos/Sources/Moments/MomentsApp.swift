@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 import SwiftData
 
@@ -9,7 +10,8 @@ struct MomentsApp: App {
     @NSApplicationDelegateAdaptor(MomentsAppDelegate.self) private var appDelegate
     #endif
     private let modelContainer: ModelContainer?
-    private let storeError: MomentsStoreError?
+    /// Why the library could not be opened; nil once it is open.
+    private let openProblem: StoreOpenProblem?
     @State private var selection = SelectionModel()
     @State private var libraryState = LibraryViewState()
     #if DEBUG
@@ -85,6 +87,22 @@ struct MomentsApp: App {
         guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
         return arguments[index + 1]
     }
+
+    /// `-MomentsUITestOpenProblem newer|other`: the test's library is not
+    /// opened, for that reason, so a UI test sees the page that says why.
+    private static var uiTestOpenProblem: StoreOpenProblem? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsUITestOpenProblem"), index + 1 < arguments.count else { return nil }
+        switch arguments[index + 1] {
+        case "newer": return .madeByNewerVersion
+        case "other": return .other
+        default: return nil
+        }
+    }
+
+    private struct UITestOpenFailure: Error {
+        let problem: StoreOpenProblem
+    }
     #endif
 
     init() {
@@ -109,6 +127,14 @@ struct MomentsApp: App {
             // memory like every key under UI testing.
             if let key = Self.launchValue(after: "-MomentsUITestAIKey") {
                 AIKeychain.setKey(key, for: .openAICompatible)
+            }
+            // The notice after an unreadable library was set aside shows only
+            // when a test asks for it, never left over from another test.
+            UserDefaults.standard.removeObject(forKey: StoreRecoveryNotice.defaultsKey)
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLibrarySetAside") {
+                let folder: URL = (Self.uiTestStoreDirectory ?? FileManager.default.temporaryDirectory)
+                    .appending(path: "Backups/synthetic-set-aside", directoryHint: .isDirectory)
+                StoreRecoveryNotice.record(StoreRecovery(backupFolder: folder))
             }
         }
         #endif
@@ -160,15 +186,16 @@ struct MomentsApp: App {
             if isUITesting { LibraryFilterKeys.clearAll() }
             let container: ModelContainer
             if isUITesting || testStoreURL != nil {
-                // With both flags (the page probe), the test behaviours of
-                // -MomentsUITesting on the on-disk store, so a second launch
-                // opens the library the first one imported.
-                container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
                 // A throwaway on-disk test store lists its own backups; an
                 // in-memory one has none. Neither runs the daily schedule.
                 if let testStoreURL, let testStoreDirectory {
                     backups.configure(location: LibraryLocation(storeURL: testStoreURL, correctionLogURL: testStoreDirectory.appending(path: "trip-corrections.jsonl")))
                 }
+                if let problem = Self.uiTestOpenProblem { throw UITestOpenFailure(problem: problem) }
+                // With both flags (the page probe), the test behaviours of
+                // -MomentsUITesting on the on-disk store, so a second launch
+                // opens the library the first one imported.
+                container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
             } else {
                 container = try Self.openUserStore(backups: backups)
             }
@@ -265,13 +292,29 @@ struct MomentsApp: App {
                 }
             }
             #endif
-            storeError = nil
+            openProblem = nil
         } catch let error as MomentsStoreError {
             modelContainer = nil
-            storeError = error
+            switch error {
+            case .protectedLegacyStore: openProblem = .protectedLegacyStore
+            }
         } catch {
             modelContainer = nil
-            storeError = nil
+            openProblem = Self.openingProblem(for: error, location: backups.location)
+        }
+    }
+
+    /// Why the library could not be opened, as far as the schema that last
+    /// opened it tells (a newer version's library is left as it is for that
+    /// version), or in a UI test, the reason the test asked for.
+    private static func openingProblem(for error: Error, location: LibraryLocation?) -> StoreOpenProblem {
+        #if DEBUG
+        if let simulated = error as? UITestOpenFailure { return simulated.problem }
+        #endif
+        guard let location else { return .other }
+        switch BackupPolicy.openProblem(lastOpenedSchema: LibraryBackup.lastOpenedSchema(location), currentSchema: LibraryBackup.currentSchemaVersion) {
+        case .madeByNewerVersion: return .madeByNewerVersion
+        case .other: return .other
         }
     }
 
@@ -388,7 +431,7 @@ struct MomentsApp: App {
                     .sheet(isPresented: $showingPhotosImport) {
                         PhotosImportSheet(controller: photosImportController)
                     }
-                    .modifier(StoreRecoveryAlert())
+                    .modifier(StoreRecoveryAlert(backups: backups))
                     // Last, so the views beside the content (the people
                     // driver in the background, the import sheet) read the
                     // store too: an environment value reaches only what it
@@ -407,7 +450,7 @@ struct MomentsApp: App {
                     }
                     #endif
             } else {
-                StoreUnavailableView(isProtectedLegacyStore: storeError != nil)
+                StoreUnavailableView(problem: openProblem ?? .other, backups: backups)
             }
         }
         .modifier(BackupRestoreAlert())
@@ -452,51 +495,5 @@ struct MomentsApp: App {
             .preferredColorScheme(.light)
         }
         .windowResizability(.contentSize)
-    }
-}
-
-private struct StoreUnavailableView: View {
-    let isProtectedLegacyStore: Bool
-
-    var body: some View {
-        ContentUnavailableView(
-            "Moments store unavailable",
-            systemImage: "externaldrive.badge.exclamationmark",
-            description: Text(
-                isProtectedLegacyStore
-                    ? String(localized: "A legacy store contains non-demo data. It was left untouched; back it up before migrating.")
-                    : String(localized: "Moments could not open its local store. Your existing data was left untouched.")
-            )
-        )
-        .frame(minWidth: 520, minHeight: 280)
-        .padding(32)
-    }
-}
-
-/// One-time notice after an unreadable store was moved to a backup folder.
-private struct StoreRecoveryAlert: ViewModifier {
-    @AppStorage(StoreRecoveryNotice.defaultsKey) private var backupPath = ""
-
-    func body(content: Content) -> some View {
-        content.alert(
-            String(localized: "Your library couldn't be opened"),
-            isPresented: Binding(get: { !backupPath.isEmpty }, set: { if !$0 { backupPath = "" } })
-        ) {
-            Button(String(localized: "Show in Finder")) {
-                NSWorkspace.shared.activateFileViewerSelecting(backupPaths.map { URL(fileURLWithPath: $0) })
-                backupPath = ""
-            }
-            Button(String(localized: "OK"), role: .cancel) { backupPath = "" }
-        } message: {
-            Text(String(format: String(localized: "Moments couldn't open its data, so it saved a copy to %@ and started a new, empty library. Your original photos are not affected."), displayedPaths))
-        }
-    }
-
-    private var backupPaths: [String] {
-        backupPath.split(separator: "\n").map(String.init)
-    }
-
-    private var displayedPaths: String {
-        backupPaths.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n")
     }
 }
