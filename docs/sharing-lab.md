@@ -164,8 +164,10 @@ A change from the other Mac arrives by push.
 `CKSyncEngine` fetches when a push comes, and at launch.
 In the 12-06 run, after the partner's memory reached iCloud, the owner's app asked the engine to fetch (`fetchChanges`, as the lab's `sync` and the Sync now button do) every few seconds for five minutes; each time the engine logged "no zone IDs needing to be fetched, not fetching changes" and asked iCloud nothing.
 The engine registers for pushes by itself (each test user's `usernoted` logs "registered push … cloudkit: true" when the app starts syncing).
-In the first run that got that far (12-06), the partner's memory reached iCloud at once, but the first pushes reached the test users about 20 minutes later, after the run had given up.
-So the first memory each way may wait up to 25 minutes (`--first-push-wait`, in seconds), syncing every 30 seconds once past `--wait`; the other steps keep `--wait`.
+In the 12-06 runs, pushes to the test users came from 3 seconds to over 15 minutes after the change reached iCloud, and one (the owner unsharing a trip) did not come within 5 minutes at all.
+So a step that waits for a change from the other Mac waits `--push-wait` seconds (2 minutes) for its push; if the change has not come, the lab reopens Moments on that Mac with its library as it is (as its user would open it later, which makes the engine fetch) and waits `--wait` again.
+The step's detail and the summary's notes say when that happened; a change that does not come even after the reopen fails the step.
+Showing the partner joined is never helped by a reopen: while the owner's Mac waits for the partner, it reads the share after every sync.
 When a step waiting for the other Mac fails, read `pushes.log` and the summary's notes first: no push means iCloud never told that Mac, not that the app lost the change.
 
 `setup` (and each run) copies in the repository's helper, and a running
@@ -183,7 +185,7 @@ These stay on the owner's final check with the real accounts:
 - the release build (Developer ID) and CloudKit's production environment;
 - the system sharing panel and clicking the link in Messages or Mail (the lab
   adds the participant and accepts in code, the documented in-process path);
-- how quickly a change arrives on a Mac that someone uses: the test users' sessions run in the background, and the lab reads the first pushes' delay there (`pushes.log`) but not a signed-in user's;
+- how quickly a change arrives on a Mac that someone uses: the test users' sessions run in the background, the lab reads the pushes' delay there (`pushes.log`) but not a signed-in user's, and it reopens an app whose push is late instead of bringing it to the front;
 - a really full iCloud: CloudKit's own refusal (whether `CKSyncEngine` keeps
   a refused change among its own pending changes: the lab has it forget the
   change, the stricter case), a send where only some saves fit (a preview

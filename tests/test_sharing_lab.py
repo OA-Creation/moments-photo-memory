@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,7 +40,6 @@ class FakeCloud:
         self.lock = threading.Lock()
         self.trips = {}       # id -> {"name", "photos"}
         self.memories = {}    # id -> {"photo", "text", "by"}
-        self.reached = {}     # id -> when the memory reached the zone
         self.invited = None
         self.accepted = False
         self.zone = False
@@ -49,7 +49,7 @@ class FakeApp(threading.Thread):
     """Answers lab commands like SharingLabRemote, with sync against FakeCloud.
     `faults` switches off one behaviour to see the script report it."""
 
-    def __init__(self, folder, role, cloud, account, faults=()):
+    def __init__(self, folder, role, cloud, account, faults=(), pid=None):
         super().__init__(daemon=True)
         self.mailbox = Path(folder)
         self.role = role
@@ -67,6 +67,27 @@ class FakeApp(threading.Thread):
         self.full_switch = False
         self.storage_full = False
         self.held = set()
+        self.pid = pid or (4242 if role == 'owner' else 4343)
+        # With the 'no-push' fault no push ever comes: like CKSyncEngine,
+        # the app brings in the other Mac's changes only at launch (its
+        # first fetch while shared), then never again.
+        self.launch_fetch = True
+
+    def carry_over(self, old):
+        """The library and settings of the app that quit, as a reopened
+        app finds them."""
+        self.trips = json.loads(json.dumps(old.trips))
+        self.memories = json.loads(json.dumps(old.memories))
+        self.shared = set(old.shared)
+        self.phase = old.phase
+        self.counter = old.counter
+        self.full_switch, self.storage_full, self.held = old.full_switch, old.storage_full, set(old.held)
+
+    def may_fetch(self):
+        if 'no-push' not in self.faults:
+            return True
+        fetch, self.launch_fetch = self.launch_fetch, False
+        return fetch
 
     def run(self):
         (self.mailbox / 'inbox').mkdir(parents=True, exist_ok=True)
@@ -90,7 +111,7 @@ class FakeApp(threading.Thread):
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
                          'lastError': 'quota' if self.storage_full else None},
-                'pid': 4242 if self.role == 'owner' else 4343,
+                'pid': self.pid,
                 'lastError': None}
 
     def snapshot(self):
@@ -203,9 +224,12 @@ class FakeApp(threading.Thread):
                 self.storage_full = False
         with c.lock:
             if self.role == 'owner':
+                fetch = c.zone and self.may_fetch()
                 if c.zone and c.accepted:
                     self.phase = 'sharedOwner'
-                elif c.zone:
+                elif c.zone and (self.phase != 'sharedOwner' or fetch):
+                    # Her joining shows at once (while invited the owner's
+                    # Mac reads the share); her leaving only with a fetch.
                     self.phase = 'invited'
                 if not c.zone:
                     return
@@ -215,22 +239,20 @@ class FakeApp(threading.Thread):
                 for mid, m in self.memories.items():
                     if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held:
                         c.memories[mid] = dict(m)
-                if 'drop-partner-memory' not in self.faults:
+                if 'drop-partner-memory' not in self.faults and fetch:
                     for mid, m in c.memories.items():
-                        # As a push that comes late: the owner fetches it
-                        # only a while after it reached the zone.
-                        late = 'late-push' in self.faults and time.monotonic() - c.reached.get(mid, 0) < 1.5
-                        if m['by'] == 'partner' and not late:
+                        if m['by'] == 'partner':
                             self.memories[mid] = dict(m)
             elif self.phase == 'sharedPartner' and c.accepted:
+                for mid, m in self.memories.items():
+                    if m['by'] == 'partner' and mid not in held:
+                        c.memories[mid] = dict(m)
+                if not self.may_fetch():
+                    return
                 for tid in [k for k, v in self.trips.items() if v['partner'] and k not in c.trips]:
                     del self.trips[tid]
                 for tid, t in c.trips.items():
                     self.trips[tid] = {'name': t['name'], 'photos': list(t['photos']), 'partner': True}
-                for mid, m in self.memories.items():
-                    if m['by'] == 'partner' and mid not in held:
-                        c.reached.setdefault(mid, time.monotonic())
-                        c.memories[mid] = dict(m)
                 for mid, m in c.memories.items():
                     if m['by'] == 'owner':
                         self.memories[mid] = dict(m)
@@ -263,8 +285,22 @@ class ScenarioTests(unittest.TestCase):
 
     def scenario(self, owner, partner, **kwargs):
         kwargs.setdefault('wait_timeout', 2)
-        kwargs.setdefault('first_push_wait', 2)
+        kwargs.setdefault('push_wait', 0.5)
+        kwargs.setdefault('reopen', self.reopen)
         return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01, **kwargs)
+
+    def reopen(self, device):
+        """As run_scenario does through the helper: the app quits and starts
+        again on the same mailbox with its library as it was."""
+        device.reset()
+        old = next(app for app in reversed(self.apps) if app.role == device.name)
+        old.stopped.set()
+        old.join(timeout=2)
+        app = FakeApp(old.mailbox, old.role, old.cloud, old.account, faults=old.faults, pid=old.pid + 1)
+        app.carry_over(old)
+        app.start()
+        self.apps.append(app)
+        device.wait_hello(timeout=5)
 
     def test_the_whole_flow_passes(self):
         owner, partner = self.start()
@@ -276,6 +312,9 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn('✅', report.to_markdown())
         # Each app's process ID is kept for its lines in the system log.
         self.assertEqual((owner.pids, partner.pids), ({4242}, {4343}))
+        # Every change came by "push": nothing was reopened.
+        self.assertEqual(report.notes, [])
+        self.assertEqual(len(self.apps), 2)
 
     def test_a_memory_that_never_arrives_fails_that_step_and_skips_the_rest(self):
         owner, partner = self.start(owner_faults={'drop-partner-memory'})
@@ -292,20 +331,53 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(owner.transcript[-1]['op'], 'wipeCloud')
         self.assertEqual(partner.transcript[-1]['op'], 'wipeCloud')
 
-    def test_the_first_memory_may_wait_for_a_late_push(self):
-        # The owner sees the partner's memory 1.5 s after it reached iCloud.
-        owner, partner = self.start(owner_faults={'late-push'})
-        report = self.scenario(owner, partner, wait_timeout=1, first_push_wait=6).run()
-        step = next(s for s in report.steps if s.name == 'partner-memory')
-        self.assertEqual(step.status, 'passed', [(s.name, s.detail) for s in report.steps])
-        self.assertGreater(step.seconds, 1)
+    def test_with_no_push_each_change_arrives_once_the_app_is_reopened(self):
+        # Neither app ever gets a push: like the real one, each brings in the
+        # other Mac's changes only at launch.
+        owner, partner = self.start(owner_faults={'no-push'}, partner_faults={'no-push'})
+        report = self.scenario(owner, partner).run()
+        failed = [(s.name, s.detail) for s in report.steps if s.status != 'passed']
+        self.assertEqual(failed, [])
+        steps = {s.name: s for s in report.steps}
+        for name, device in (('partner-memory', 'owner'), ('owner-memory', 'partner'), ('rename', 'partner'),
+                             ('share-more', 'partner'), ('unshare', 'partner'), ('full-owner', 'partner'),
+                             ('full-partner', 'owner'), ('leave', 'owner')):
+            with self.subTest(step=name):
+                self.assertRegex(steps[name].detail, rf'{device}: no push in \d+ s, so Moments was reopened there')
+                self.assertGreaterEqual(steps[name].seconds, 0.5)
+        # Joining is checked without a reopen: while invited, the owner's
+        # Mac reads the share itself.
+        self.assertNotIn('reopened', steps['joined'].detail)
+        self.assertTrue(any(note.startswith('Moments was reopened ') for note in report.notes), report.notes)
+        # Each reopened app's process ID is kept too.
+        self.assertGreater(len(owner.pids), 1)
+        self.assertGreater(len(partner.pids), 1)
 
-    def test_without_the_longer_wait_a_late_push_fails_the_step(self):
-        owner, partner = self.start(owner_faults={'late-push'})
-        report = self.scenario(owner, partner, wait_timeout=1, first_push_wait=1).run()
+    def test_without_a_way_to_reopen_a_missing_push_fails_the_step(self):
+        owner, partner = self.start(owner_faults={'no-push'})
+        report = self.scenario(owner, partner, reopen=None, wait_timeout=1).run()
         step = next(s for s in report.steps if s.name == 'partner-memory')
         self.assertEqual(step.status, 'failed', [(s.name, s.detail) for s in report.steps])
         self.assertIn("still not showing the partner's memory after 1 s", step.detail)
+
+    def test_a_change_that_reopening_does_not_bring_fails_and_says_so(self):
+        owner, partner = self.start(owner_faults={'drop-partner-memory'})
+        report = self.scenario(owner, partner, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed')
+        self.assertRegex(step.detail, r"owner: still not showing the partner's memory 1 s after Moments was "
+                                      r"reopened there \(no push in the \d+ s before\)")
+        self.assertEqual(len([app for app in self.apps if app.role == 'owner']), 2)
+
+    def test_a_reopen_that_fails_fails_the_step(self):
+        owner, partner = self.start(owner_faults={'no-push'})
+
+        def broken(device):
+            raise lab.LabError(f'{device.name} helper, reopen: error: Moments did not start')
+        report = self.scenario(owner, partner, reopen=broken).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed')
+        self.assertEqual(step.detail, 'owner helper, reopen: error: Moments did not start')
 
     def test_past_the_usual_wait_the_lab_syncs_every_30_seconds(self):
         now = [0.0]
@@ -326,7 +398,7 @@ class ScenarioTests(unittest.TestCase):
             now[0] += seconds
         owner, partner = Quiet(), Quiet()
         scenario = lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=60, poll=3,
-                                first_push_wait=600, clock=lambda: now[0], sleep=sleep)
+                                clock=lambda: now[0], sleep=sleep)
         with self.assertRaises(lab.LabError):
             scenario.wait_for(owner, 'showing it', lambda s: False, timeout=600)
         self.assertEqual(sleeps[:20], [3] * 20)
@@ -473,9 +545,18 @@ class FakeLab:
         self._step('launch', role)
         self.start_app(role)
 
-    def start_app(self, role):
+    def reopen(self, role):
+        self._step('reopen', role)
+        old = next(app for app in reversed(self.apps) if app.role == role)
+        old.stopped.set()
+        old.join(timeout=2)
+        self.start_app(role, carry_over=old)
+
+    def start_app(self, role, carry_over=None):
         app = FakeApp(self.mailbox(role), role, self.cloud, account=self.config['partner']['account'],
-                      faults=self.faults.get(role, ()))
+                      faults=self.faults.get(role, ()), pid=carry_over.pid + 1 if carry_over else None)
+        if carry_over:
+            app.carry_over(carry_over)
         app.start()
         self.apps.append(app)
         return app
@@ -531,7 +612,7 @@ class RunTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.args = SimpleNamespace(wait=2.0, first_push_wait=2.0, keep_running=False, window=False)
+        self.args = SimpleNamespace(wait=2.0, push_wait=0.5, keep_running=False, window=False)
         self.lab = None
 
     def tearDown(self):
@@ -550,14 +631,39 @@ class RunTests(unittest.TestCase):
         [folder] = (self.root / 'results').iterdir()
         return folder, json.loads((folder / 'report.json').read_text())
 
-    def test_the_first_push_wait_from_the_command_line_reaches_the_run(self):
+    def test_a_change_with_no_push_reopens_that_test_users_app(self):
+        self.lab = FakeLab(self.root, faults={'partner': {'no-push'}})
+        code, printed = self.run_lab()
+        self.assertEqual(code, 0, printed)
+        folder, report = self.report()
+        steps = {s['name']: s for s in report['steps']}
+        self.assertRegex(steps['unshare']['detail'], r'partner: no push in \d+ s, so Moments was reopened there')
+        self.assertIn(('reopen', 'partner'), self.lab.calls)
+        self.assertNotIn(('reopen', 'owner'), self.lab.calls)
+        self.assertTrue(any(note.startswith('Moments was reopened ') for note in report['notes']))
+        # The reopened app's lines are in its system log too.
+        partner_pids, _ = self.lab.system_log_pids['partner']
+        self.assertGreater(len(partner_pids), 1)
+
+    def test_the_push_wait_from_the_command_line_reaches_the_run(self):
         self.lab = FakeLab(self.root, faults={'owner': {'drop-partner-memory'}})
-        self.args.first_push_wait = 3.0
+        self.args.push_wait = 1.0
         code, printed = self.run_lab()
         self.assertEqual(code, 1, printed)
         _, report = self.report()
         step = next(s for s in report['steps'] if s['name'] == 'partner-memory')
-        self.assertIn("still not showing the partner's memory after 3 s", step['detail'])
+        self.assertIn("Moments was reopened there (no push in the 1 s before)", step['detail'])
+
+    def test_push_wait_is_a_command_line_option(self):
+        parser_args = []
+
+        def capture(args):
+            parser_args.append(args)
+            return 0
+        with unittest.mock.patch.object(lab, 'cmd_scenario', capture), \
+                unittest.mock.patch.object(lab, 'stay_awake', lambda argv: None):
+            lab.main(['scenario', '--push-wait', '45'])
+        self.assertEqual(parser_args[0].push_wait, 45.0)
 
     def test_a_run_passes_and_quits_both_apps(self):
         self.lab = FakeLab(self.root)
@@ -1495,6 +1601,27 @@ class HelperScriptTests(unittest.TestCase):
         self.assertFalse((self.stub / 'running').exists())
         self.assertIn('pkill -TERM', (self.stub / 'calls').read_text())
         self.assertTrue(self.ask('fly').startswith('error: unknown request'))
+
+    def test_serve_reopens_moments_with_its_library_as_it_is(self):
+        self.mark.parent.mkdir(parents=True)
+        self.mark.write_text('owner\n')
+        self.serve()
+        self.beat()
+        self.assertEqual(self.ask('reopen'), 'error: Moments was never launched in this user')
+        self.assertEqual(self.ask('launch'), 'ok')
+        library = self.home / 'Library/Application Support/Moments'
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('this run')
+        (self.shared / 'owner/logs/stuck.log').write_text('stuck 1')
+        self.assertEqual(self.ask('reopen'), 'ok')
+        self.assertEqual((library / 'Moments.store').read_text(), 'this run')
+        self.assertFalse((self.mark.parent / 'previous-library').exists())
+        # What the app wrote about a stall before it was reopened stays.
+        self.assertEqual((self.shared / 'owner/logs/stuck.log').read_text(), 'stuck 1')
+        calls = (self.stub / 'calls').read_text().splitlines()
+        self.assertEqual([c.split()[0] for c in calls if c.startswith(('open', 'pkill -TERM'))],
+                         ['pkill', 'open', 'pkill', 'open'])
+        self.assertTrue((self.stub / 'running').exists())
 
     def test_serve_copies_only_recent_moments_crash_reports(self):
         self.mark.parent.mkdir(parents=True)

@@ -103,12 +103,13 @@ class Device:
 
     def clear(self) -> None:
         """Empties the inbox and outbox; an app already listening goes on.
-        The folders stay, with the rights setup gave them."""
+        The folders stay, with the rights setup gave them. The app may
+        remove a command it has just answered meanwhile."""
         for sub in (self.inbox, self.outbox):
             sub.mkdir(parents=True, exist_ok=True)
             for path in sub.iterdir():
                 if not path.is_dir() or path.is_symlink():
-                    path.unlink()
+                    path.unlink(missing_ok=True)
         self.sequence = 0
 
     def reset(self) -> None:
@@ -333,21 +334,27 @@ class Scenario:
     syncing both sides while it waits, and records how long that took."""
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
-                 wait_timeout: float = 300.0, poll: float = 3.0, first_push_wait: float = 1500.0,
+                 wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 120.0,
+                 reopen: Callable[[Device], None] | None = None,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
         self.partner = partner
         self.partner_account = partner_account
         self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.wait_timeout = wait_timeout
-        # The first change of each side that only a push brings: the other
-        # Mac's sync engine fetches on a push (or at launch), and iCloud took
-        # about 20 minutes to send the first push to a test user that had
-        # just registered (12-06).
-        self.first_push_wait = first_push_wait
+        # A change from the other Mac arrives when a push makes the sync
+        # engine fetch, or when the app launches; asking it to fetch (Sync
+        # now) does not reach iCloud without a push. Pushes to the test
+        # users took from 3 s to over 15 minutes (12-06), so a step waits
+        # `push_wait` for one, then `reopen`s the app that should have it,
+        # as the person would open Moments later (see `wait_for`).
+        self.push_wait = push_wait
+        self.reopen = reopen
+        # What each reopening was for, for the step's detail and the notes.
+        self.reopened: list[str] = []
         self.poll = poll
-        # Past the usual wait only a push can help, and syncing every few
-        # seconds for 25 minutes would only spend CloudKit's request budget.
+        # Past the usual wait syncing every few seconds would only spend
+        # CloudKit's request budget.
         self.slow_poll = 30.0
         self.clock = clock
         self.sleep = sleep
@@ -357,13 +364,20 @@ class Scenario:
     # Waiting
 
     def wait_for(self, device: Device, what: str, check: Callable[[dict], bool], *, sync_both: bool = True,
-                 timeout: float | None = None, read_only: bool = False) -> dict:
+                 timeout: float | None = None, read_only: bool = False, reopen: bool = False) -> dict:
         """Syncs (both Macs, the other one first) and reads `device` until
         `check` holds. `read_only` only reads: the app's own passes do the
-        rest."""
+        rest.
+
+        With `reopen` (a change from the other Mac, which only a push or a
+        launch brings), when `check` still fails after `push_wait` the app
+        on `device` is reopened once, with its library as it is, and the
+        wait starts again."""
         limit = self.wait_timeout if timeout is None else timeout
+        can_reopen = reopen and self.reopen is not None and not read_only
         start = self.clock()
-        deadline = start + limit
+        deadline = start + (min(self.push_wait, limit) if can_reopen else limit)
+        reopened_at: float | None = None
         other = self.partner if device is self.owner else self.owner
         last: dict = {}
         while True:
@@ -374,11 +388,23 @@ class Scenario:
             last = device.send("snapshot")
             if check(last):
                 return last
+            state = (f"(phase {last.get('phase')}, sync {json.dumps(last.get('sync'))}, "
+                     f"error {last.get('lastError')})")
             if self.clock() >= deadline:
-                raise LabError(f"{device.name}: still not {what} after {limit:.0f} s "
-                               f"(phase {last.get('phase')}, sync {json.dumps(last.get('sync'))}, "
-                               f"error {last.get('lastError')})")
-            slow = self.clock() - start >= self.wait_timeout
+                if can_reopen and reopened_at is None:
+                    waited = self.clock() - start
+                    self.reopen(device)
+                    reopened_at = self.clock()
+                    self.reopened.append(f"{device.name}: no push in {waited:.0f} s, so Moments was reopened "
+                                         f"there, as its user would open it later")
+                    deadline = reopened_at + limit
+                    continue
+                if reopened_at is not None:
+                    raise LabError(f"{device.name}: still not {what} {self.clock() - reopened_at:.0f} s after "
+                                   f"Moments was reopened there (no push in the {reopened_at - start:.0f} s "
+                                   f"before) {state}")
+                raise LabError(f"{device.name}: still not {what} after {limit:.0f} s {state}")
+            slow = self.clock() - (start if reopened_at is None else reopened_at) >= self.wait_timeout
             self.sleep(min(max(self.poll, self.slow_poll) if slow else self.poll,
                            max(deadline - self.clock(), 0.0)))
 
@@ -418,14 +444,19 @@ class Scenario:
                 step.status = "skipped"
                 continue
             started = self.clock()
+            reopened = len(self.reopened)
             try:
-                step.detail = action() or ""
+                detail = action() or ""
+                step.detail = "; ".join(part for part in (detail, *self.reopened[reopened:]) if part)
                 step.status = "passed"
             except (LabError, OSError) as error:
                 step.status = "failed"
                 step.detail = str(error)
                 failed = True
             step.seconds = self.clock() - started
+        if self.reopened:
+            self.report.notes.append(f"Moments was reopened {len(self.reopened)} time(s) because a change had "
+                                     f"not come within {self.push_wait:.0f} s (no push); see the steps")
         self.cleanup()
         return self.report
 
@@ -487,8 +518,9 @@ class Scenario:
         return ""
 
     def step_joined(self) -> str:
-        # The lab syncs as the Sync now button does and never relaunches, so
-        # this passes only if the owner's Mac shows her joining by itself.
+        # The lab syncs as the Sync now button does and never reopens the app
+        # here, so this passes only if the owner's Mac shows her joining by
+        # itself (while invited it reads the share after every sync).
         try:
             self.wait_phase(self.owner, {"sharedOwner"}, sync_both=True)
         except LabError as error:
@@ -499,7 +531,7 @@ class Scenario:
         def ok(s: dict) -> bool:
             t = trip(s, "lab-trip-1")
             return bool(t) and len(t["photos"]) == 3 and t["fromPartner"] == 3 and t["partnerPreviews"] == 3
-        self.wait_for(self.partner, "showing Lab Trip 1 with 3 photos and previews", ok)
+        self.wait_for(self.partner, "showing Lab Trip 1 with 3 photos and previews", ok, reopen=True)
         return ""
 
     def step_partner_memory(self) -> str:
@@ -508,7 +540,7 @@ class Scenario:
         self.wait_for(self.owner, "showing the partner's memory",
                       lambda s: any(m.get("photo") == "lab-trip-1-p0" and m.get("mine") is False
                                     for m in memories(s, text=text)),
-                      timeout=max(self.wait_timeout, self.first_push_wait))
+                      reopen=True)
         return ""
 
     def step_owner_memory(self) -> str:
@@ -517,14 +549,14 @@ class Scenario:
         self.wait_for(self.partner, "showing the owner's memory",
                       lambda s: any(m.get("photo") == "lab-trip-1-p1" and m.get("mine") is False
                                     for m in memories(s, text=text)),
-                      timeout=max(self.wait_timeout, self.first_push_wait))
+                      reopen=True)
         return ""
 
     def step_rename(self) -> str:
         name = f"Lab Trip 1 {self.run_id}"
         self.owner.send("renameTrip", trip="lab-trip-1", name=name)
         self.wait_for(self.partner, "showing the new trip name",
-                      lambda s: (trip(s, "lab-trip-1") or {}).get("name") == name)
+                      lambda s: (trip(s, "lab-trip-1") or {}).get("name") == name, reopen=True)
         return ""
 
     def step_share_more(self) -> str:
@@ -532,14 +564,14 @@ class Scenario:
         if "lab-trip-2" not in result.get("sharedTrips", []):
             raise LabError(f"owner: Lab Trip 2 is not in the shared trips after sharing it (phase {result.get('phase')})")
         self.wait_for(self.partner, "showing Lab Trip 2",
-                      lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2)
+                      lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2, reopen=True)
         return ""
 
     def step_unshare(self) -> str:
         result = self.owner.send("unshareTrip", trip="lab-trip-2")
         if "lab-trip-2" in result.get("sharedTrips", []):
             raise LabError("owner: Lab Trip 2 is still in the shared trips after unsharing it")
-        self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None)
+        self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None, reopen=True)
         return ""
 
     def step_private(self) -> str:
@@ -592,7 +624,7 @@ class Scenario:
         writer.send("retryStorage")
         self.wait_for(reader, "showing the memory written while iCloud was full",
                       lambda s: any(m.get("photo") == photo and m.get("mine") is False
-                                    for m in memories(s, text=text)), sync_both=False)
+                                    for m in memories(s, text=text)), sync_both=False, reopen=True)
         after = self.wait_for(writer, "no longer showing iCloud as full", lambda s: not storage_full(s),
                               read_only=True, timeout=min(60.0, self.wait_timeout))
         return f"{pending} change(s) held, then sent; error after: {(after.get('sync') or {}).get('lastError')}"
@@ -614,7 +646,7 @@ class Scenario:
                       timeout=120)
         text = f"Lab memory from the partner {self.run_id}"
         owner = self.wait_for(self.owner, "back to waiting for a partner",
-                              lambda s: s.get("phase") in {"invited", "notShared"})
+                              lambda s: s.get("phase") in {"invited", "notShared"}, reopen=True)
         if not memories(owner, text=text):
             raise LabError("owner: the partner's memory is gone after she left")
         return f"owner phase {owner.get('phase')}"
@@ -881,6 +913,11 @@ class Lab:
     def launch(self, role: str) -> None:
         """Moments from the build, from an empty library, listening."""
         self.ask(role, "launch", timeout=180)
+
+    def reopen(self, role: str) -> None:
+        """Quits Moments in that test user and starts it again with its
+        library and sync state as they are."""
+        self.ask(role, "reopen", timeout=180)
 
     def collect_logs(self, role: str, folder: Path, minutes: int, device: Device | None = None) -> None:
         """The app's own log: the app saves it if it still listens (macOS
@@ -1237,8 +1274,8 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                                         "test user, or the system log could not be read; see pushes.log)")
                 elif counts[role] == 0 and report.steps and report.steps[0].status == "passed":
                     report.notes.append(f"{role}: no push came, so that Mac only fetched the other Mac's "
-                                        "changes at launch. A test user's first push came about 20 minutes "
-                                        "after its app registered (12-06).")
+                                        "changes at launch (including when the lab reopened it). Pushes to "
+                                        "the test users took from 3 s to over 15 minutes (12-06).")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1272,8 +1309,13 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
     for role, device in devices.items():
         device.gone = lambda role=role: lab.app_gone(role)
+    def reopen(device: Device) -> None:
+        device.reset()
+        lab.reopen(device.name)
+        device.wait_hello(timeout=180)
+
     scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
-                        first_push_wait=args.first_push_wait)
+                        push_wait=args.push_wait, reopen=reopen)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
@@ -1325,9 +1367,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--repo", type=Path, default=REPO)
         p.add_argument("--team", default=None)
         p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other side")
-        p.add_argument("--first-push-wait", type=float, default=1500.0,
-                       help="seconds the first memory of each side may take (it comes by push; a test user's first "
-                            "push can take ~20 minutes)")
+        p.add_argument("--push-wait", type=float, default=120.0,
+                       help="seconds a step waits for a push before it reopens the app that should have the change "
+                            "(it then waits --wait again)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.set_defaults(func=func)
