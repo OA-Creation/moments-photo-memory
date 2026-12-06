@@ -33,14 +33,17 @@ public struct OfflineAreaMap: Sendable {
 
     public init?(data: Data) {
         var reader = OfflineDataReader(data)
-        guard reader.take(magic: "MOA1"), let count = reader.uint32() else { return nil }
+        // Every count is checked against the bytes left (an area or ring takes
+        // at least one byte, a point two) and every step against the size of
+        // the globe, so damaged data is refused instead of trapping.
+        guard reader.take(magic: "MOA1"), let count = reader.uint32(), count <= reader.remaining else { return nil }
         var names: [String] = []
         var rings: [Ring] = []
         for area in 0..<count {
-            guard let name = reader.text(), let ringCount = reader.varint() else { return nil }
+            guard let name = reader.text(), let ringCount = reader.varint(), ringCount >= 0, ringCount <= reader.remaining else { return nil }
             names.append(name)
             for _ in 0..<ringCount {
-                guard let pointCount = reader.varint(), pointCount < 10_000_000 else { return nil }
+                guard let pointCount = reader.varint(), pointCount >= 0, pointCount <= reader.remaining / 2 else { return nil }
                 var points: [Int32] = []
                 points.reserveCapacity(pointCount * 2)
                 var latitude: Int = 0
@@ -48,11 +51,13 @@ public struct OfflineAreaMap: Sendable {
                 var minLatitude: Int32 = .max, maxLatitude: Int32 = .min
                 var minLongitude: Int32 = .max, maxLongitude: Int32 = .min
                 for _ in 0..<pointCount {
-                    guard let dLatitude = reader.zigzag(), let dLongitude = reader.zigzag() else { return nil }
+                    guard let dLatitude = reader.zigzag(), let dLongitude = reader.zigzag(),
+                          OfflineDataReader.isStep(dLatitude), OfflineDataReader.isStep(dLongitude) else { return nil }
                     latitude += dLatitude
                     longitude += dLongitude
-                    let lat: Int32 = Int32(clamping: latitude)
-                    let lon: Int32 = Int32(clamping: longitude)
+                    guard OfflineDataReader.isStep(latitude), OfflineDataReader.isStep(longitude) else { return nil }
+                    let lat: Int32 = Int32(latitude)
+                    let lon: Int32 = Int32(longitude)
                     points.append(lat)
                     points.append(lon)
                     minLatitude = min(minLatitude, lat)
@@ -148,11 +153,13 @@ public struct OfflineTowns: Sendable {
 
     public init?(data: Data) {
         var reader = OfflineDataReader(data)
-        guard reader.take(magic: "MOT1"), let count = reader.uint32() else { return nil }
+        // A town takes at least nine bytes.
+        guard reader.take(magic: "MOT1"), let count = reader.uint32(), count <= reader.remaining / 9 else { return nil }
         var towns: [Town] = []
-        towns.reserveCapacity(Int(count))
+        towns.reserveCapacity(count)
         for _ in 0..<count {
             guard let latitude = reader.zigzag(), let longitude = reader.zigzag(),
+                  OfflineDataReader.isStep(latitude, degrees: 90), OfflineDataReader.isStep(longitude, degrees: 180),
                   let code = reader.ascii(count: 2),
                   let english = reader.text(), let chinese = reader.text(), let german = reader.text() else { return nil }
             towns.append(Town(
@@ -245,7 +252,10 @@ public struct OfflinePlaces: Sendable {
     }
 
     /// The tz identifier of the zone around a point, on land or in a
-    /// country's waters; nil out at sea (see `NauticalTimeZone`).
+    /// country's waters; nil out at sea (see `NauticalTimeZone`). Zones
+    /// that have kept the same clock since 1970 share one identifier
+    /// (Réunion's is Asia/Dubai, Svalbard's Europe/Berlin): right for the
+    /// time of any photo, not a name to show.
     public func timeZoneIdentifier(at point: GeoPoint) -> String? {
         timeZones.area(at: point)
     }
@@ -280,6 +290,15 @@ struct OfflineDataReader {
 
     var isAtEnd: Bool { offset == bytes.count }
 
+    var remaining: Int { bytes.count - offset }
+
+    /// At most `degrees` either way, in steps; by default a full turn of
+    /// the globe, which no outline jumps further than.
+    static func isStep(_ value: Int, degrees: Int = 360) -> Bool {
+        let limit: Int = degrees * Int(stepsPerDegree)
+        return value >= -limit && value <= limit
+    }
+
     mutating func take(magic: String) -> Bool {
         let expected: [UInt8] = Array(magic.utf8)
         guard offset + expected.count <= bytes.count, Array(bytes[offset..<(offset + expected.count)]) == expected else { return false }
@@ -313,14 +332,14 @@ struct OfflineDataReader {
     }
 
     mutating func text() -> String? {
-        guard let length = varint(), length >= 0, offset + length <= bytes.count else { return nil }
+        guard let length = varint(), length >= 0, length <= remaining else { return nil }
         let value: String? = String(bytes: bytes[offset..<(offset + length)], encoding: .utf8)
         offset += length
         return value
     }
 
     mutating func ascii(count: Int) -> String? {
-        guard offset + count <= bytes.count else { return nil }
+        guard count <= remaining else { return nil }
         let value: String? = String(bytes: bytes[offset..<(offset + count)], encoding: .ascii)
         offset += count
         return value

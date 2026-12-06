@@ -71,12 +71,13 @@ PINNED={
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
  # Offline place names for the map when Apple's lookup has no answer:
  # Natural Earth 1:10m countries and towns (public domain) and
- # timezone-boundary-builder 2026f zones (ODbL). Rebuild with
+ # timezone-boundary-builder 2026f zones (ODbL); Chinese names simplified
+ # with OpenCC's table while building. Rebuild with
  # scripts/build_offline_places.py and update these hashes in the same commit.
- 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineCountries.bin':'46a2b13269791a7e677bdad270557c8c04f05f54b1a820857680fd794b237151',
- 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin':'61ab67f8fe450a2d69679767fca7294c17f71fb9a58e18d984e9c0cd4f0f2b4a',
- 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTimeZones.bin':'e7b0fb6c7d7d06c4f1ff96da2f574e9fb92ae429ada6d8b054751622b815846a',
- 'macos/Sources/Moments/Resources/OfflinePlaces/OfflinePlaces-LICENSE.txt':'42b77619744e09b68bea6743a6f8026fd855f94a91111489dfba353347697072',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineCountries.bin':'b99e0c07883e37b2fd5ee158505a155a2e76bc8a09414e8522623a920ce0e915',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin':'77358dd83f08c7f7e479b748bbe0ab7587dd49eb9fdcea449be9f71c67db9a75',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTimeZones.bin':'938d52cc26ebed1fbf221cf491131e8ebbe2391dfcca129eadd7d2d511f9efb9',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflinePlaces-LICENSE.txt':'4da7a4739a08d0092c02253989ecfb499270ba70189009a226b8e91fee5191c2',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.

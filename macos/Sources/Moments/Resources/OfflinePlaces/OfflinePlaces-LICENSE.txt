@@ -15,3 +15,9 @@ Time zone outlines
   https://opendatacommons.org/licenses/odbl/1-0/
   OfflineTimeZones.bin is a simplified derivative of that database and is
   made available under the same license.
+
+Chinese town names
+  Natural Earth's Chinese names, written in simplified characters with
+  OpenCC's TSCharacters table, version 1.1.9,
+  https://github.com/BYVoid/OpenCC, Apache License 2.0. The table is used
+  only while building and is not part of the app.
