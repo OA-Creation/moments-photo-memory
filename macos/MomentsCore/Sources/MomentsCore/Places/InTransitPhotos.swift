@@ -12,11 +12,15 @@ import Foundation
 /// the way when the person reached it and left it at `minimumLegSpeed` or
 /// more (but no faster than `maximumLegSpeed`, which no plane flies, so
 /// two people's photos from two cities at once never look like a flight),
-/// and its photos span less than `maximumStay`. A row of such moments is
-/// one journey, from the moment before it to the moment after, when those
-/// two are at least `minimumSpanMeters` apart and that distance over the
-/// time between them is at least `minimumSpanSpeed` (door to door, airport
-/// waits included). So the airports at both ends stay visits, as does any
+/// its photos span less than `maximumStay`, and one of the legs to it and
+/// from it leaves at most `maximumGroundTime` beyond flying the distance at
+/// `flightSpeed` (more on both sides: the person spent the day there, if
+/// with one photo). A row of such moments is one journey, from the moment
+/// before it to the moment after, when those two are at least
+/// `minimumSpanMeters` apart, that distance over the time between them is
+/// at least `minimumSpanSpeed` (door to door, airport waits included), and
+/// the row never comes back to where it started (two people taking turns
+/// in two cities). So the airports at both ends stay visits, as does any
 /// place with photos over an hour or more, however far the trip.
 public struct InTransitPhotos: Sendable {
     public struct Journey: Equatable, Sendable {
@@ -42,6 +46,11 @@ public struct InTransitPhotos: Sendable {
     public let minimumSpanMeters: Double
     /// Metres per second.
     public let minimumSpanSpeed: Double
+    /// Metres per second over the ground, about, for a plane.
+    public let flightSpeed: Double
+    /// Time on the ground a leg may leave beyond flying it, on one side of
+    /// a moment at least.
+    public let maximumGroundTime: TimeInterval
 
     public init(
         momentRadiusMeters: Double = 25_000,
@@ -49,7 +58,9 @@ public struct InTransitPhotos: Sendable {
         minimumLegSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 100),
         maximumLegSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 1_300),
         minimumSpanMeters: Double = 300_000,
-        minimumSpanSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 150)
+        minimumSpanSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 150),
+        flightSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 800),
+        maximumGroundTime: TimeInterval = 6 * 60 * 60
     ) {
         self.momentRadiusMeters = momentRadiusMeters
         self.maximumStay = maximumStay
@@ -57,6 +68,8 @@ public struct InTransitPhotos: Sendable {
         self.maximumLegSpeed = maximumLegSpeed
         self.minimumSpanMeters = minimumSpanMeters
         self.minimumSpanSpeed = minimumSpanSpeed
+        self.flightSpeed = flightSpeed
+        self.maximumGroundTime = maximumGroundTime
     }
 
     private struct Moment {
@@ -86,18 +99,25 @@ public struct InTransitPhotos: Sendable {
         }
         guard moments.count >= 3 else { return [] }
 
-        // fast[k]: from moment k to moment k + 1.
-        let fast: [Bool] = (0..<(moments.count - 1)).map { (index: Int) in
-            let leg: Double = Self.speed(
+        // Leg k: from moment k to moment k + 1. Fast enough to be a plane
+        // (or a fast train), and how long it leaves on the ground.
+        let legs: [(meters: Double, seconds: TimeInterval)] = (0..<(moments.count - 1)).map { (index: Int) in
+            (
                 moments[index].last.point.distance(to: moments[index + 1].first.point),
-                from: moments[index].last.date,
-                to: moments[index + 1].first.date
+                moments[index + 1].first.date.timeIntervalSince(moments[index].last.date)
             )
-            return leg >= minimumLegSpeed && leg <= maximumLegSpeed
+        }
+        let fast: [Bool] = legs.map { (leg: (meters: Double, seconds: TimeInterval)) in
+            let speed: Double = Self.speed(leg.meters, seconds: leg.seconds)
+            return speed >= minimumLegSpeed && speed <= maximumLegSpeed
+        }
+        let groundTime: [TimeInterval] = legs.map { (leg: (meters: Double, seconds: TimeInterval)) in
+            leg.seconds - leg.meters / flightSpeed
         }
         let passing: [Bool] = moments.indices.map { (index: Int) in
             guard index > 0, index < moments.count - 1, fast[index - 1], fast[index] else { return false }
-            return moments[index].last.date.timeIntervalSince(moments[index].first.date) < maximumStay
+            guard moments[index].last.date.timeIntervalSince(moments[index].first.date) < maximumStay else { return false }
+            return min(groundTime[index - 1], groundTime[index]) <= maximumGroundTime
         }
 
         var journeys: [Journey] = []
@@ -114,7 +134,12 @@ public struct InTransitPhotos: Sendable {
             let before: Moment = moments[index - 1]
             let after: Moment = moments[end + 1]
             let span: Double = before.last.point.distance(to: after.first.point)
-            if span >= minimumSpanMeters, Self.speed(span, from: before.last.date, to: after.first.date) >= minimumSpanSpeed {
+            let seconds: TimeInterval = after.first.date.timeIntervalSince(before.last.date)
+            let comesBack: Bool = moments[index...end].contains { (moment: Moment) in
+                moment.first.point.distance(to: before.last.point) < momentRadiusMeters
+                    || moment.last.point.distance(to: before.last.point) < momentRadiusMeters
+            }
+            if span >= minimumSpanMeters, !comesBack, Self.speed(span, seconds: seconds) >= minimumSpanSpeed {
                 journeys.append(Journey(
                     stopIDs: moments[index...end].flatMap(\.stopIDs),
                     fromStopID: before.last.id,
@@ -127,8 +152,7 @@ public struct InTransitPhotos: Sendable {
     }
 
     /// Metres per second; photos at the same second are as fast as can be.
-    private static func speed(_ meters: Double, from start: Date, to end: Date) -> Double {
-        let seconds: TimeInterval = end.timeIntervalSince(start)
+    private static func speed(_ meters: Double, seconds: TimeInterval) -> Double {
         guard seconds > 0 else { return meters > 0 ? .infinity : 0 }
         return meters / seconds
     }
