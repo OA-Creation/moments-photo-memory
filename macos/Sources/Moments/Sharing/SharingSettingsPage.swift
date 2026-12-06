@@ -106,6 +106,9 @@ private struct SharingLibrarySections: View {
     @State private var tripToUnshare: Trip?
     @State private var confirmStop = false
     @State private var confirmLeave = false
+    /// The changes not sent yet when Leave was pressed: the question asks
+    /// about them first.
+    @State private var unsentBeforeLeaving = 0
     @State private var anchor = SharingPickerAnchor.Holder()
 
     var body: some View {
@@ -140,10 +143,25 @@ private struct SharingLibrarySections: View {
             } message: {
                 Text(String(localized: "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."))
             }
-            .confirmationDialog(String(localized: "Leave the share?"), isPresented: $confirmLeave) {
-                Button(String(localized: "Leave"), role: .destructive) { Task { await sharing.leave() } }
+            .confirmationDialog(leaveTitle, isPresented: $confirmLeave) {
+                if unsentBeforeLeaving > 0 {
+                    // What she wrote last reaches him only if it is sent
+                    // first; leaving anyway says what it leaves out.
+                    Button(String(localized: "Sync first, then leave")) { Task { await sharing.leave(sendingFirst: true) } }
+                        .keyboardShortcut(.defaultAction)
+                    Button(String(localized: "Leave anyway (these \(unsentBeforeLeaving) won't be sent)"), role: .destructive) {
+                        Task { await sharing.leave() }
+                    }
+                } else {
+                    Button(String(localized: "Leave"), role: .destructive) { Task { await sharing.leave() } }
+                }
+                Button(String(localized: "Cancel"), role: .cancel) {}
             } message: {
-                Text(String(localized: "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."))
+                if unsentBeforeLeaving > 0 {
+                    Text(String(localized: "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave."))
+                } else {
+                    Text(String(localized: "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."))
+                }
             }
     }
 
@@ -198,6 +216,7 @@ private struct SharingLibrarySections: View {
                         inviteButton(title: String(localized: "Send the invitation again…"))
                         Button(String(localized: "Withdraw invitation"), role: .destructive) { confirmStop = true }
                             .buttonStyle(.link)
+                            .disabled(sharing.isExiting)
                     }
                 }
             }
@@ -225,6 +244,7 @@ private struct SharingLibrarySections: View {
                     Spacer()
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
                         .buttonStyle(.link)
+                        .disabled(sharing.isExiting)
                 }
             }
             errorSection
@@ -263,8 +283,10 @@ private struct SharingLibrarySections: View {
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                     Spacer()
-                    Button(String(localized: "Leave"), role: .destructive) { confirmLeave = true }
+                    Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
                         .buttonStyle(.link)
+                        .disabled(sharing.isExiting)
+                        .accessibilityIdentifier("sharing.leave")
                 }
             }
             errorSection
@@ -333,7 +355,16 @@ private struct SharingLibrarySections: View {
 
     @ViewBuilder
     private var errorSection: some View {
-        if let error = sharing.lastError {
+        if let error = sharing.lastError, let problem = sharing.exitProblem, problem != .refused {
+            // Still in the share: no connection, or changes that could not
+            // go first. Nothing to report; the person tries again.
+            Section {
+                PaperStatus(.problem, error)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sharing.exit-problem")
+            }
+        } else if let error = sharing.lastError {
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(error).font(.caption).foregroundStyle(Paper.accent)
@@ -425,6 +456,21 @@ private struct SharingLibrarySections: View {
             return String(localized: "Up to date · \(last.formatted(.relative(presentation: .named)))")
         }
         return String(localized: "Waiting for the first sync")
+    }
+
+    /// Leave asks first how many changes are not sent yet (counting the
+    /// edits of the last moments), so the question can name them.
+    private func askToLeave() {
+        Task {
+            unsentBeforeLeaving = await sharing.unsentChanges()
+            confirmLeave = true
+        }
+    }
+
+    private var leaveTitle: String {
+        unsentBeforeLeaving > 0
+            ? String(localized: "\(unsentBeforeLeaving) changes haven't been sent yet")
+            : String(localized: "Leave the share?")
     }
 
     private var unshareTitle: String {

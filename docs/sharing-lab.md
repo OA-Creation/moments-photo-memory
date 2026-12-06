@@ -28,8 +28,15 @@ the engine's own fetch asks the server nothing; the partner's page has no
 such button, and her app reads the zone the same way when it comes to the
 front, which `sync` stands for there), `pass` (the sync pass any edit or
 arrival starts, which does not try at once while a full iCloud holds
-sending back), `snapshot`, `leave`, `stopSharing`, `wipeCloud`, `saveLog`
+sending back), `snapshot`, `leave` (`sendFirst` true is "Sync first, then
+leave"; without it, Leave as when nothing waits, or "Leave anyway"),
+`leavePrompt` (how many changes pressing Leave would ask about: those not
+sent yet), `stopSharing`, `wipeCloud`, `saveLog`
 (the app's own log of the last minutes, into the mailbox's `logs/app.log`),
+`pretendOffline` (`offline` true or false: as if that Mac had no
+connection, since both lab users share one network; its sync stops with the
+queue kept, and each iCloud step of leaving or ending the share fails the
+way CloudKit fails offline),
 `pretendStorageFull` (`full` true or false: while on, nothing is saved to
 CloudKit and each save is refused the way CloudKit refuses it when iCloud
 storage is full, and the sync engine forgets it; everything after that is
@@ -41,8 +48,10 @@ restore as Restore… in Settings does, short of starting the app again: the
 restore runs when the helper's `reopen` starts it). Every answer carries
 the app's status, with `sync.catchingUp` (after a restore, until the whole
 shared zone has been fetched again and what the other person took out since
-the backup has left this Mac) and `restore` (the backup's date, or why the
-restore failed, once a launch carried one out).
+the backup has left this Mac), `restore` (the backup's date, or why the
+restore failed, once a launch carried one out), `exitProblem` (why the last
+try to leave or stop sharing left that Mac in the share: `offline`,
+`refused` or `unsent:<count>`) and `offline` (the switch).
 
 The scenario: both signed in on the development environment → leftovers
 removed → synthetic trips on both sides → invite → accept in code → the owner
@@ -58,8 +67,14 @@ second trip shared again for it): sharing goes on by itself; what reached
 her after the backup stays with her and comes back to him (a memory he
 wrote, the shared trip's new name); the second trip, unshared after the
 backup, stays unshared; a change only his Mac had (a private trip's new
-name) is undone; and each then writes once more and the other gets it → she leaves
-and her words stay with him → he stops sharing. Most steps sync both sides while they wait (the full-iCloud steps
+name) is undone; and each then writes once more and the other gets it → with
+no connection she writes, then tries to leave: Leave first names the change
+not sent yet, and neither "Sync first, then leave" nor "Leave anyway" leaves
+while offline (each says she needs a connection, and the memory still
+waits); once she is online it reaches him → she writes once more and at once
+chooses "Sync first, then leave": that memory reaches him, she is out, and
+her words stay with him → offline, stopping sharing changes nothing and says
+he needs a connection; online, he stops sharing. Most steps sync both sides while they wait (the full-iCloud steps
 sync only the other Mac, so that nothing but the app's own try sends the
 memory) and record how long the other side took.
 Only the restore step always starts an app again (his): a restore runs at the next launch, as after Restore… in Settings, so the step reopens his app with its library as it is.

@@ -450,6 +450,28 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    /// Stops syncing and keeps this database's sync state: the queue, the
+    /// server versions and how far the engine got stay as they are on disk,
+    /// so a later ``start()`` goes on from there, as after a relaunch.
+    ///
+    /// The engine it lets go of sends nothing more: it is asked for no
+    /// records (``nextRecordZoneChangeBatch(_:syncEngine:)``), its events are
+    /// ignored (``handleEvent(_:syncEngine:)``), and the zone save that
+    /// ``start()`` queued is taken out of that engine's own memory, so the
+    /// owner's zone deleted from now on is not made again by a pass still
+    /// finishing. Awaits nothing, so a delegate callback may call it.
+    func stop() {
+        if let engine {
+            let zoneSaves = engine.state.pendingDatabaseChanges.filter { (change: CKSyncEngine.PendingDatabaseChange) -> Bool in
+                if case .saveZone(let zone) = change { return zone.zoneID == zoneID }
+                return false
+            }
+            if !zoneSaves.isEmpty { engine.state.remove(pendingDatabaseChanges: zoneSaves) }
+        }
+        engine = nil
+        inFlight.removeAll()
+    }
+
     /// Stops syncing and forgets this database's sync state. Local photos
     /// and memories stay.
     func stopAndForget() throws {

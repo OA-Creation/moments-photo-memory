@@ -242,8 +242,28 @@ final class SharingLabRemote {
             await sharing.stopSharing()
             return status()
         case "leave":
+            // sendFirst true is "Sync first, then leave"; without it, Leave
+            // as when nothing is waiting, or "Leave anyway".
             try requireDevelopment()
-            await sharing.leave()
+            let sendFirst = (try? command.argument("sendFirst")) ?? "false"
+            guard sendFirst == "true" || sendFirst == "false" else {
+                throw SharingLabError.refused("sendFirst is true or false, not \(sendFirst)")
+            }
+            await sharing.leave(sendingFirst: sendFirst == "true")
+            return status()
+        case "leavePrompt":
+            // What pressing Leave asks about: the changes not sent yet.
+            try requireDevelopment()
+            var result = status()
+            result["unsent"] = .int(await sharing.unsentChanges())
+            return result
+        case "pretendOffline":
+            try requireDevelopment()
+            let offline = try command.argument("offline")
+            guard offline == "true" || offline == "false" else {
+                throw SharingLabError.refused("offline is true or false, not \(offline)")
+            }
+            try await sharing.labPretendOffline(offline == "true")
             return status()
         case "wipeCloud":
             try requireDevelopment()
@@ -351,6 +371,8 @@ final class SharingLabRemote {
             // The script reads this Mac's own lines from the system log by
             // it (one build in two test users shows under one path there).
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier)),
+            "exitProblem": .optional(sharing.exitProblem.map { (reason: ShareExit.Reason) -> String in Self.exitProblemName(reason) }),
+            "offline": .bool(sharing.pretendsOffline),
             "sync": .object([
                 "pending": .int(sync.pendingCount),
                 "syncing": .bool(sync.isSyncing),
@@ -421,6 +443,15 @@ final class SharingLabRemote {
         case .notShared: "notShared"
         case .invited: "invited"
         case .shared(let isOwner): isOwner ? "sharedOwner" : "sharedPartner"
+        }
+    }
+
+    /// Why leaving or ending the share left this Mac in it.
+    static func exitProblemName(_ reason: ShareExit.Reason) -> String {
+        switch reason {
+        case .offline: "offline"
+        case .refused: "refused"
+        case .unsent(let count): "unsent:\(count)"
         }
     }
 

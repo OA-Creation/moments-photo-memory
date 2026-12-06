@@ -493,8 +493,10 @@ class Scenario:
             ("full-partner", "Full while she writes: her memory waits, then goes by itself / 她写时空间满：回忆先留着，之后自动补传",
              self.step_full_partner),
             ("restore", "Owner restores a backup; sharing goes on / 你从备份恢复，共享照常", self.step_restore),
-            ("leave", "Partner leaves; owner keeps her words / 对方退出，她写的话留在你这边", self.step_leave),
-            ("stop", "Owner stops sharing / 停止共享", self.step_stop),
+            ("offline-leave", "Offline, she writes, then tries to leave: asked first, stays, nothing lost / 她断网写一条再退出：先提示、退不出、不丢",
+             self.step_offline_leave),
+            ("leave", "Partner syncs first, then leaves; owner keeps her words / 对方先同步再退出，她写的话留在你这边", self.step_leave),
+            ("stop", "Owner stops sharing: not while offline, then for real / 停止共享：断网时停不了，联网后停掉", self.step_stop),
         ]
         failed = False
         for name, title, action in steps:
@@ -800,23 +802,91 @@ class Scenario:
                       lambda s: wrote(s, "lab-trip-1-p0", his, mine=False), reopen=True)
         return f"catching up shown: {'yes' if seen else 'no (done before the first look)'}"
 
+    def pretend_offline(self, device: Device, offline: bool) -> None:
+        """The lab's "no connection" switch on one Mac (both lab users share
+        one network, so it is pretended: that Mac's sync stops with its
+        queue kept, and each iCloud step of leaving or ending the share fails
+        as CloudKit fails offline)."""
+        device.send("pretendOffline", offline="true" if offline else "false")
+
+    def step_offline_leave(self) -> str:
+        """She writes with no connection, then tries to leave both ways.
+        Pressing Leave first names the change not sent yet. "Sync first,
+        then leave" and "Leave anyway" both keep her in the share while
+        offline, and say she needs a connection; the memory still waits on
+        her Mac, and reaches him once she is online again."""
+        text = f"Lab memory from the partner while offline {self.run_id}"
+        self.pretend_offline(self.partner, True)
+        finished = False
+        try:
+            self.partner.send("writeMemory", photo="lab-trip-1-p2", text=text)
+            unsent = self.partner.send("leavePrompt").get("unsent") or 0
+            if unsent < 1:
+                raise LabError(f"partner: Leave would not ask about the memory written offline ({unsent} unsent)")
+            for send_first in ("true", "false"):
+                way = "Sync first, then leave" if send_first == "true" else "Leave anyway"
+                result = self.partner.send("leave", sendFirst=send_first)
+                if result.get("phase") != "sharedPartner":
+                    raise LabError(f"partner: \"{way}\" left the share while offline (phase {result.get('phase')})")
+                if result.get("exitProblem") != "offline":
+                    raise LabError(f"partner: \"{way}\" offline did not say she needs a connection "
+                                   f"(exitProblem {result.get('exitProblem')}, error {result.get('lastError')})")
+                pending = (result.get("sync") or {}).get("pending") or 0
+                if pending < 1:
+                    raise LabError(f"partner: after \"{way}\" offline the memory is no longer waiting to be sent")
+            for _ in range(2):
+                self.owner.send("sync")
+            if wrote(self.owner.send("snapshot"), "lab-trip-1-p2", text, mine=False):
+                raise LabError("owner: got the memory while she was offline; the lab's offline switch let it out")
+            finished = True
+        finally:
+            try:
+                self.pretend_offline(self.partner, False)
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"partner: could not end the pretended offline: {error}")
+                if finished:
+                    raise LabError(f"partner: could not end the pretended offline: {error}") from error
+        self.wait_for(self.owner, "showing the memory she wrote offline",
+                      lambda s: wrote(s, "lab-trip-1-p2", text, mine=False), reopen=True)
+        return f"Leave asked about {unsent} change(s); stayed both ways; the memory arrived once online"
+
     def step_leave(self) -> str:
-        self.partner.send("leave")
+        """She writes once more and at once chooses "Sync first, then
+        leave": the memory goes out before she leaves, and stays with him."""
+        last = f"Lab memory from the partner just before leaving {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p1", text=last)
+        result = self.partner.send("leave", sendFirst="true")
+        if result.get("exitProblem"):
+            raise LabError(f"partner: \"Sync first, then leave\" did not leave "
+                           f"(exitProblem {result.get('exitProblem')}, error {result.get('lastError')})")
         self.wait_for(self.partner, "without the shared trip after leaving",
                       lambda s: s.get("phase") == "notShared" and trip(s, "lab-trip-1") is None, sync_both=False,
                       timeout=120)
         text = f"Lab memory from the partner {self.run_id}"
-        owner = self.wait_for(self.owner, "back to waiting for a partner",
-                              lambda s: s.get("phase") in {"invited", "notShared"}, reopen=True)
+        owner = self.wait_for(self.owner, "back to waiting for a partner, with what she wrote last",
+                              lambda s: s.get("phase") in {"invited", "notShared"}
+                              and wrote(s, "lab-trip-1-p1", last, mine=False), reopen=True)
         if not memories(owner, text=text):
             raise LabError("owner: the partner's memory is gone after she left")
         return f"owner phase {owner.get('phase')}"
 
     def step_stop(self) -> str:
+        """Offline, stopping changes nothing: still sharing, and it says he
+        needs a connection. Online it stops."""
+        before = self.owner.send("snapshot").get("phase")
+        self.pretend_offline(self.owner, True)
+        try:
+            offline = self.owner.send("stopSharing")
+        finally:
+            self.pretend_offline(self.owner, False)
+        if offline.get("phase") != before or offline.get("exitProblem") != "offline":
+            raise LabError(f"owner: stopping offline went from phase {before} to {offline.get('phase')} "
+                           f"(exitProblem {offline.get('exitProblem')}); nothing should change")
         result = self.owner.send("stopSharing")
         if result.get("phase") != "notShared":
-            raise LabError(f"owner: phase {result.get('phase')} after stopping")
-        return ""
+            raise LabError(f"owner: phase {result.get('phase')} after stopping "
+                           f"(exitProblem {result.get('exitProblem')}, error {result.get('lastError')})")
+        return f"offline: stayed {before}"
 
 
 # MARK: The test users
