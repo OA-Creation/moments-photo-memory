@@ -403,6 +403,16 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 3)
         self.assertEqual(next(s for s in report.steps if s.name == 'accept').status, 'skipped')
 
+    def test_a_wipe_at_the_end_that_keeps_failing_is_noted_in_order(self):
+        owner, partner = self.start()
+        self.apps[1].fail_next['wipeCloud'] = [None] + [self.LOST] * 3
+        report = self.scenario(owner, partner, sleep=lambda seconds: time.sleep(min(seconds, 0.01))).run()
+        cleanup = [note for note in report.notes if note.startswith('cleanup')]
+        self.assertEqual(len(cleanup), 3)
+        self.assertTrue(cleanup[0].startswith('cleanup: partner wipeCloud: CloudKit said'), cleanup)
+        self.assertTrue(cleanup[2].startswith('cleanup on partner: partner wipeCloud: <CKError'), cleanup)
+        self.assertTrue(cleanup[2].endswith('(CloudKit refused it 3 times in a row)'), cleanup)
+
     def test_only_cloudkits_passing_refusals_count(self):
         passing = lab.PASSING_CKERROR
         for code in (3, 4, 6, 7, 23):
