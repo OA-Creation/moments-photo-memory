@@ -93,10 +93,14 @@ struct FrequentPlaceChapter: Identifiable, Sendable {
     let visits: [LongStayOuting]
     /// How far the place is from home, in whole kilometres.
     let distanceKilometres: Int?
-    /// The days of all visits together.
-    let dayCount: Int
+    /// Each visit's days: the place's page counts and numbers its days
+    /// through these, as the card does.
+    let visitDays: VisitDays
     /// The newest visit's start: where the chapter sits on the shelf.
     let latestDate: Date?
+
+    /// The days of all visits together.
+    var dayCount: Int { visitDays.count }
 
     static let idPrefix = "often."
 
@@ -375,9 +379,7 @@ enum LongStayFinder {
                 (left.startDate ?? .distantPast) > (right.startDate ?? .distantPast)
             }
             // Each visit's days as its own line under the card counts them.
-            let days: Int = rows.reduce(0) { (sum: Int, visit: LongStayOuting) -> Int in
-                sum + (visit.days(calendar: calendar)?.count ?? 0)
-            }
+            let days = VisitDays(rows.compactMap { (visit: LongStayOuting) -> ChapterDays? in visit.days(calendar: calendar) })
             chapters.append(FrequentPlaceChapter(
                 id: id,
                 trip: built,
@@ -385,7 +387,7 @@ enum LongStayFinder {
                 placeName: place,
                 visits: rows,
                 distanceKilometres: home.map { (point: GeoPoint) -> Int in Int((point.distance(to: centre) / 1_000).rounded()) },
-                dayCount: days,
+                visitDays: days,
                 latestDate: starts.max()
             ))
         }

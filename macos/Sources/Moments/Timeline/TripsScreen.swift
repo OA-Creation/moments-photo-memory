@@ -435,6 +435,7 @@ struct TripsScreen: View {
                     stay: longStay(trip.id),
                     kindLabel: kindLabel(of: trip.id),
                     cover: coverItem(of: trip),
+                    frequent: frequentPlace(trip.id),
                     onOpenOuting: openChapter
                 )
                 .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
@@ -2931,6 +2932,9 @@ private struct TripDetailView: View {
     var kindLabel: (title: String, symbol: String)? = nil
     /// The photo at the top of the page, with the name and dates on it.
     var cover: MediaItem? = nil
+    /// Set when the chapter is a place visited again and again: its days are
+    /// its visits' days.
+    var frequent: FrequentPlaceChapter? = nil
     var onOpenOuting: (String) -> Void = { (_: String) in }
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
@@ -2988,16 +2992,9 @@ private struct TripDetailView: View {
         return counts
     }
 
-    /// Day numbers count calendar days from the chapter's first day, as its
-    /// day count does: with photos on the 1st and the 3rd, the 3rd is day 3.
+    /// "Day 3", counted as the chapter's days are (see `TripText.dayNumbers`).
     private var dayNumbers: [String: Int] {
-        guard let chapter = TripText.days(trip) else { return [:] }
-        var numbers: [String: Int] = [:]
-        for day in trip.days {
-            guard let date = day.date else { continue }
-            numbers[day.id] = chapter.number(of: date)
-        }
-        return numbers
+        TripText.dayNumbers(trip, visits: frequent?.visitDays)
     }
 
     private var firstDatedDayID: String? { trip.days.first { $0.date != nil }?.id }
@@ -3093,7 +3090,7 @@ private struct TripDetailView: View {
                     tripID: trip.id,
                     item: cover,
                     name: TripText.name(trip),
-                    detail: TripText.summaryLine(trip),
+                    detail: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     shared: isTogether,
                     entering: flight?.isEntering(trip.id) ?? false
                 ) {
@@ -3126,7 +3123,7 @@ private struct TripDetailView: View {
                     HStack(spacing: 8) {
                         // On the cover when there is one.
                         if cover == nil {
-                            Text(TripText.summaryLine(trip))
+                            Text(TripText.summaryLine(trip, visits: frequent?.visitDays))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(Paper.muted)
                                 .accessibilityIdentifier("trips.summary")
@@ -3262,7 +3259,7 @@ private struct TripDetailView: View {
         // While the cover is under it, the name is on the cover instead.
         .modifier(TripWindowTitle(
             name: TripText.name(trip),
-            compactLine: TripWindowTitle.compactLine(trip, locale: locale),
+            compactLine: TripWindowTitle.compactLine(trip, visits: frequent?.visitDays, locale: locale),
             onCover: cover != nil && flight?.coverUnderTitleBar == trip.id,
             target: target,
             rename: actions.rename
@@ -3333,7 +3330,13 @@ private struct TripDetailView: View {
             }
         }
         .sheet(isPresented: $exportingBook) {
-            MemoryBookSheet(trip: trip, title: TripText.name(trip), startDate: target?.startDate, endDate: target?.endDate)
+            MemoryBookSheet(
+                trip: trip,
+                title: TripText.name(trip),
+                startDate: target?.startDate,
+                endDate: target?.endDate,
+                visits: frequent?.visitDays.visits ?? []
+            )
                 .modelContext(modelContext)
         }
         .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel))
@@ -3881,9 +3884,12 @@ private struct TripWindowTitle: ViewModifier {
         return compactLine ?? Self.subtitle(for: target)
     }
 
-    static func compactLine(_ trip: TimelineTrip, locale: Locale) -> String? {
+    /// The dates and the days, counted as the page counts them: a place
+    /// visited again and again counts its visits' days.
+    static func compactLine(_ trip: TimelineTrip, visits: VisitDays? = nil, locale: Locale) -> String? {
         guard let span = TripText.dateSpan(trip, locale: locale) else { return nil }
-        return TripText.dateLine(span: span, trip: trip)
+        guard let visits else { return TripText.dateLine(span: span, trip: trip) }
+        return visits.count > 0 ? "\(span) · \(TripText.words(.days(visits.count)))" : span
     }
 
     /// A chapter the other person made is theirs to rename (issue #28).
@@ -3939,13 +3945,33 @@ enum TripText {
     }
 
     /// The chapter's days, places, photos and videos (see `ChapterSummary`).
-    static func summary(_ trip: TimelineTrip) -> ChapterSummary {
-        ChapterSummary(days: days(trip)?.count ?? 0, places: trip.placeCount, media: trip.media)
+    /// A place visited again and again counts only its visits' days, as its
+    /// card does.
+    static func summary(_ trip: TimelineTrip, visits: VisitDays? = nil) -> ChapterSummary {
+        ChapterSummary(days: visits?.count ?? days(trip)?.count ?? 0, places: trip.placeCount, media: trip.media)
     }
 
     /// "7 days · 1 place · 13 photos · 2 videos", for the chapter page.
-    static func summaryLine(_ trip: TimelineTrip) -> String {
-        line(summary(trip).parts)
+    static func summaryLine(_ trip: TimelineTrip, visits: VisitDays? = nil) -> String {
+        line(summary(trip, visits: visits).parts)
+    }
+
+    /// Each day's number on the chapter page, by the day's id: calendar days
+    /// from the chapter's first day, as its day count counts them (with
+    /// photos on the 1st and the 3rd, the 3rd is day 3); for a place visited
+    /// again and again, on through its visits' days only.
+    static func dayNumbers(_ trip: TimelineTrip, visits: VisitDays? = nil, calendar: Calendar = .current) -> [String: Int] {
+        let chapter: ChapterDays? = visits == nil ? days(trip, calendar: calendar) : nil
+        var numbers: [String: Int] = [:]
+        for day in trip.days {
+            guard let date = day.date else { continue }
+            if let visits {
+                numbers[day.id] = visits.number(of: date)
+            } else if let chapter {
+                numbers[day.id] = chapter.number(of: date)
+            }
+        }
+        return numbers
     }
 
     /// "13 photos · 2 videos"; videos only when there are any, photos only

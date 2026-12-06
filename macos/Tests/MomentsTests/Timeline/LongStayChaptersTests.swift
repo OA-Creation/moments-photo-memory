@@ -148,6 +148,60 @@ final class LongStayChaptersTests: XCTestCase {
         XCTAssertTrue(fewer.isEmpty)
     }
 
+    /// A frequent place's page and its memory book count and number its
+    /// visits' days only, as its card counts them: never the months between
+    /// the visits.
+    func testAFrequentPlacesPageCountsItsVisitsDaysAsItsCardDoes() throws {
+        let town = GeoPoint(latitude: 49.0, longitude: 8.4)
+        var items: [TimelineItemSnapshot] = []
+        var trips: [TimelineSourceTrip] = []
+        var group: [String] = []
+        // Visits of two, three and one days, months apart.
+        for (index, days) in [[10, 11], [150, 151, 152], [220]].enumerated() {
+            let ids: [String] = days.map { (day: Int) -> String in "visit-\(index)-\(day)" }
+            for (id, day) in zip(ids, days) {
+                items.append(snapshot(id, day: day, at: town, tripID: "visit-\(index)"))
+            }
+            trips.append(TimelineSourceTrip(id: "visit-\(index)", name: "Visit \(index)", itemIDs: ids))
+            group += ids
+        }
+        let document: TimelineDocument = TimelineBuilder(calendar: calendar).build(items: items, trips: trips)
+        let places: [FrequentPlaceChapter] = LongStayFinder.frequentChapters(
+            groups: [group],
+            names: ["Town"],
+            home: homePlace,
+            document: document,
+            leftOut: [],
+            calendar: calendar
+        )
+        let place: FrequentPlaceChapter = try XCTUnwrap(places.first)
+
+        XCTAssertEqual(place.dayCount, 2 + 3 + 1)
+        XCTAssertEqual(TripText.days(place.trip, calendar: calendar)?.count, 211, "first visit to last on the calendar")
+        // The page's line, as the card's.
+        XCTAssertEqual(TripText.summary(place.trip, visits: place.visitDays).days, place.dayCount)
+        XCTAssertTrue(TripText.summaryLine(place.trip, visits: place.visitDays).hasPrefix(TripText.words(.days(place.dayCount))))
+        // Its days numbered on through the visits, the last one being its count.
+        let numbers: [String: Int] = TripText.dayNumbers(place.trip, visits: place.visitDays, calendar: calendar)
+        let dated: [TimelineDay] = place.trip.days
+            .filter { (day: TimelineDay) -> Bool in day.date != nil }
+            .sorted { (left: TimelineDay, right: TimelineDay) -> Bool in (left.date ?? .distantPast) < (right.date ?? .distantPast) }
+        XCTAssertEqual(dated.map { (day: TimelineDay) -> Int? in numbers[day.id] }, [1, 2, 3, 4, 5, 6])
+
+        // Its memory book numbers them the same way.
+        let book = MemoryBookDocument(
+            title: "Town",
+            startDate: place.trip.startDate,
+            endDate: place.trip.endDate,
+            days: dated.map { (day: TimelineDay) -> MemoryBookDay in
+                MemoryBookDay(id: day.id, date: day.date, photos: [MemoryBookPhoto(id: "photo-\(day.id)")])
+            },
+            visits: place.visitDays.visits
+        )
+        let prepared: MemoryBookDocument = MemoryBookPlan.prepared(book, options: MemoryBookOptions(photos: .all), calendar: calendar)
+        XCTAssertEqual(prepared.days.compactMap(\.number), [1, 2, 3, 4, 5, 6])
+    }
+
     /// A filter or search that finds a photo of a trip listed on a long
     /// stay's card finds the stay.
     func testAFilterFindsAStayByTheTripsOnItsCard() throws {

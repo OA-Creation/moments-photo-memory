@@ -91,6 +91,34 @@ final class MemoryBookTests: XCTestCase {
         XCTAssertEqual(book.days.map(\.number), [1, 2, 3])
     }
 
+    /// A place visited again and again numbers its days on through its
+    /// visits, as its page does, never counting the months between them.
+    func testAPlaceVisitedAgainNumbersItsDaysThroughItsVisits() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let first: Date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 1)))
+        let second: Date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 2)))
+        let later: Date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 5)))
+        let spring: ChapterDays = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [first, second], calendar: calendar))
+        let autumn: ChapterDays = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [later], calendar: calendar))
+        var document = MemoryBookDocument(
+            title: "Often",
+            days: [
+                MemoryBookDay(id: "a", dayKey: "2026-03-01", photos: [MemoryBookPhoto(id: "p1")]),
+                MemoryBookDay(id: "b", dayKey: "2026-03-02", photos: [MemoryBookPhoto(id: "p2")]),
+                MemoryBookDay(id: "c", dayKey: "2026-10-05", photos: [MemoryBookPhoto(id: "p3")])
+            ],
+            visits: [autumn, spring]
+        )
+        let book: MemoryBookDocument = MemoryBookPlan.prepared(document, options: MemoryBookOptions(photos: .all), calendar: calendar)
+        XCTAssertEqual(book.days.map(\.number), [1, 2, 3])
+
+        // Any other chapter numbers the same days on the calendar.
+        document.visits = []
+        let plain: MemoryBookDocument = MemoryBookPlan.prepared(document, options: MemoryBookOptions(photos: .all), calendar: calendar)
+        XCTAssertEqual(plain.days.map(\.number), [1, 2, 219])
+    }
+
     func testOnlyPhotosWithMemoriesByDefaultAndEmptyDaysDrop() {
         let book = MemoryBookPlan.prepared(sampleChapter(), options: MemoryBookOptions())
         XCTAssertEqual(book.photos.map(\.id), ["p1", "p3", "p4", "p5"])

@@ -92,7 +92,8 @@ public struct MemoryBookDay: Equatable, Sendable, Identifiable {
     public var dayKey: String?
     public var date: Date?
     /// The day's number in the chapter on the calendar, the first day being
-    /// 1, as the chapter's page numbers it. Set by
+    /// 1, as the chapter's page numbers it (for a place visited again and
+    /// again, on through its visits' days). Set by
     /// ``MemoryBookPlan/prepared(_:options:calendar:)``.
     public var number: Int?
     public var memories: [MemoryBookNote]
@@ -132,6 +133,10 @@ public struct MemoryBookDocument: Equatable, Sendable {
     /// Memories about the whole chapter ("Before we begin").
     public var chapterMemories: [MemoryBookNote]
     public var days: [MemoryBookDay]
+    /// For a place visited again and again, each visit's days: its days are
+    /// numbered on through these, as its page numbers them. Empty for any
+    /// other chapter.
+    public var visits: [ChapterDays]
 
     public init(
         title: String,
@@ -139,7 +144,8 @@ public struct MemoryBookDocument: Equatable, Sendable {
         endDate: Date? = nil,
         placeNames: [String] = [],
         chapterMemories: [MemoryBookNote] = [],
-        days: [MemoryBookDay] = []
+        days: [MemoryBookDay] = [],
+        visits: [ChapterDays] = []
     ) {
         self.title = title
         self.startDate = startDate
@@ -147,6 +153,7 @@ public struct MemoryBookDocument: Equatable, Sendable {
         self.placeNames = placeNames
         self.chapterMemories = chapterMemories
         self.days = days
+        self.visits = visits
     }
 
     public var photos: [MemoryBookPhoto] { days.flatMap(\.photos) }
@@ -202,9 +209,12 @@ public enum MemoryBookPlan {
             result.startDate = chapter.first
             result.endDate = chapter.last
         }
+        let visits: VisitDays? = document.visits.isEmpty ? nil : VisitDays(document.visits)
         result.days = document.days.compactMap { (original: MemoryBookDay) -> MemoryBookDay? in
             var day = original
-            if let chapter, let start = dayStarts[day.id] {
+            if let start = dayStarts[day.id], let visits {
+                day.number = visits.number(of: start)
+            } else if let start = dayStarts[day.id], let chapter {
                 day.number = chapter.number(of: start)
             } else {
                 day.number = nil

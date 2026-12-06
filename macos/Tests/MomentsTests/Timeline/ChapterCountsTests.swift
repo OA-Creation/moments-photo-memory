@@ -46,6 +46,8 @@ final class ChapterCountsTests: XCTestCase {
         let days: ChapterDays = try XCTUnwrap(TripText.days(chapter, calendar: calendar))
         XCTAssertEqual(days.count, 3, "the day without photos is one of the chapter's days")
         XCTAssertEqual(chapter.days.compactMap(\.date).map { (day: Date) -> Int in days.number(of: day) }, [1, 3])
+        let numbers: [String: Int] = TripText.dayNumbers(chapter, calendar: calendar)
+        XCTAssertEqual(chapter.days.map { (day: TimelineDay) -> Int? in numbers[day.id] }, [1, 3], "the page numbers its days so")
 
         let outing = LongStayOuting(trip: chapter)
         XCTAssertEqual(outing.media, MediaCounts(photos: 3, videos: 1))

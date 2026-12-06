@@ -163,6 +163,27 @@ final class ChapterSummaryTests: XCTestCase {
         XCTAssertEqual(ChapterDays.count(from: first, to: last, calendar: Self.calendar), 153)
     }
 
+    /// A place visited again and again: its days are the visits' days added
+    /// up, never the months between them, and each day's number counts on
+    /// through the visits, so its last day's number is its day count.
+    func testAPlaceVisitedAgainCountsItsVisitsDaysOnly() throws {
+        let spring = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [Self.day(2025, 3, 1), Self.day(2025, 3, 3)], calendar: Self.calendar))
+        let autumn = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [Self.day(2025, 10, 25), Self.day(2025, 10, 27)], calendar: Self.calendar))
+        let winter = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [Self.day(2026, 1, 9)], calendar: Self.calendar))
+        // Given in any order; numbered oldest first.
+        let visits = VisitDays([winter, spring, autumn])
+        XCTAssertEqual(visits.count, 3 + 3 + 1)
+        XCTAssertEqual(visits.number(of: Self.day(2025, 3, 1)), 1)
+        XCTAssertEqual(visits.number(of: Self.day(2025, 3, 3, hour: 23)), 3)
+        // Autumn's visit spans the night the clocks go back (October 26).
+        XCTAssertEqual(visits.number(of: Self.day(2025, 10, 25, hour: 0)), 4)
+        XCTAssertEqual(visits.number(of: Self.day(2025, 10, 27)), 6)
+        XCTAssertEqual(visits.number(of: Self.day(2026, 1, 9, hour: 7)), visits.count)
+        XCTAssertNil(visits.number(of: Self.day(2025, 6, 1)), "a day between visits has no number")
+        XCTAssertTrue(spring.contains(Self.dayEnd(2025, 3, 3)))
+        XCTAssertFalse(spring.contains(Self.dayStart(2025, 3, 4)))
+    }
+
     // MARK: - Counts
 
     func testPhotosAndVideosAreCountedApart() {

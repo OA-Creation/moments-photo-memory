@@ -73,6 +73,41 @@ public struct ChapterDays: Equatable, Sendable {
         let end: Date = calendar.startOfDay(for: max(first, last))
         return (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
     }
+
+    /// Whether `day` falls on one of these days.
+    public func contains(_ day: Date) -> Bool {
+        let start: Date = calendar.startOfDay(for: day)
+        return !(start < first) && !(last < start)
+    }
+}
+
+/// The days of a chapter made of separate visits, such as a place visited
+/// again and again: each visit's days, oldest first. Its day count adds the
+/// visits' days up, as the place's card counts them, and a day's number
+/// counts on through the visits: with a first visit of three days, the
+/// second visit's first day is day 4. The time between visits is not counted.
+/// Two visits that share a day each count it, as each visit's own line does.
+public struct VisitDays: Equatable, Sendable {
+    public let visits: [ChapterDays]
+
+    public init(_ visits: [ChapterDays]) {
+        self.visits = visits.sorted { (left: ChapterDays, right: ChapterDays) -> Bool in left.first < right.first }
+    }
+
+    public var count: Int {
+        visits.reduce(0) { (sum: Int, visit: ChapterDays) -> Int in sum + visit.count }
+    }
+
+    /// The number of the day `day` falls on, in the first visit that covers
+    /// it, after every earlier visit's days; nil when no visit covers it.
+    public func number(of day: Date) -> Int? {
+        var before: Int = 0
+        for visit in visits {
+            if visit.contains(day) { return before + visit.number(of: day) }
+            before += visit.count
+        }
+        return nil
+    }
 }
 
 /// Photos and videos, counted apart: a video is never one of the photos.
