@@ -46,6 +46,8 @@ IPHONE_PATHS = (
     'macos/Sources/Moments/Resources/',
     'macos/Sources/Moments/Assets.xcassets/',
     'macos/Sources/Moments/AppIcon.icon/',
+    # The synthetic seed Debug builds carry for the demo states and tests.
+    'demo/sample-data.json',
     '.github/workflows/ios.yml',
     '.github/actions/',
     'scripts/ios_ci.py',

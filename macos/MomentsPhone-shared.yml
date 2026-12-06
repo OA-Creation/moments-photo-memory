@@ -4,6 +4,8 @@ targets:
   MomentsPhone:
     sources:
       - path: Sources/Moments/AppIdentityMigration.swift
+      - path: Sources/Moments/DemoChapters.swift
+      - path: Sources/Moments/DemoSeeder.swift
       - path: Sources/Moments/MainThreadTurns.swift
       - path: Sources/Moments/Models.swift
       - path: Sources/Moments/ProbeStandIns.swift
@@ -102,6 +104,7 @@ targets:
       - path: Sources/Moments/Timeline/ChapterCoverLooks.swift
       - path: Sources/Moments/Timeline/ChapterCoverPicking.swift
       - path: Sources/Moments/Timeline/ChapterJudging.swift
+      - path: Sources/Moments/Timeline/ChapterShelf.swift
       - path: Sources/Moments/Timeline/Chapters.swift
       - path: Sources/Moments/Timeline/ChaptersPhotoSource.swift
       - path: Sources/Moments/Timeline/EventSuggestions.swift
