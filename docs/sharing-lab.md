@@ -51,6 +51,8 @@ sync only the other Mac, so that nothing but the app's own try sends the
 memory) and record how long the other side took.
 With `--push-wait` above 0, a change from the other Mac that has not come within that long makes the lab reopen the app that should show it, once (see below); its detail, the notes and the result line then say so.
 It is off by default, and the owner seeing the partner join never reopens.
+When CloudKit refuses inviting, accepting or wiping for a reason that passes by itself (the network or the service: CKError 3, 4, 6, 7 or 23), the lab sends it again after the wait the error asks for, at least 5 s, up to three times in all, as a person would press again; the step's detail and the notes say so.
+Twice on 12-06 the owner's invitation failed this way ("Network Failure", NSURLErrorDomain -1005, "Retry after 3.0 seconds") while looking up the partner's account, as the owner's sync engine started its first fetch.
 
 ## Safety
 

@@ -72,6 +72,8 @@ class FakeApp(threading.Thread):
         # the app brings in the other Mac's changes only at launch (its
         # first fetch while shared), then never again.
         self.launch_fetch = True
+        # Errors to answer a command with before doing it: op -> texts.
+        self.fail_next = {}
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
@@ -126,6 +128,8 @@ class FakeApp(threading.Thread):
         return result
 
     def perform(self, op, args):
+        if self.fail_next.get(op):
+            raise RuntimeError(self.fail_next[op].pop(0))
         c = self.cloud
         if op == 'ping':
             return self.status()
@@ -320,6 +324,74 @@ class ScenarioTests(unittest.TestCase):
         # Every change came by "push": nothing was reopened.
         self.assertEqual(report.notes, [])
         self.assertEqual(len(self.apps), 2)
+
+    # CloudKit's words, as the app answers them (20261206-203604 and -211615).
+    LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '
+            'was lost."; task = LocalDataTask <...>.<9>; Retry after 3.0 seconds>')
+
+    def recording_sleep(self):
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            time.sleep(min(seconds, 0.01))
+        return waits, sleep
+
+    def test_a_passing_cloudkit_refusal_is_sent_again(self):
+        owner, partner = self.start()
+        owner_app, partner_app = self.apps
+        owner_app.fail_next['invite'] = [self.LOST]
+        owner_app.fail_next['wipeCloud'] = ['<CKError 0x1: "Service Unavailable" (6/2022); "busy">']
+        partner_app.fail_next['accept'] = ['<CKError 0x2: "Request Rate Limited" (7/2009); "slow down"; '
+                                           'Retry after 30.0 seconds>']
+        waits, sleep = self.recording_sleep()
+        report = self.scenario(owner, partner, sleep=sleep).run()
+        self.assertTrue(report.passed, [(s.name, s.detail) for s in report.steps if s.status != 'passed'])
+        # The wait CloudKit asks for, at least 5 s.
+        self.assertEqual([w for w in waits if w >= 1], [5.0, 5.0, 30.0])
+        detail = {s.name: s.detail for s in report.steps}
+        self.assertEqual(detail['clean'], 'owner wipeCloud: CloudKit said "Service Unavailable" (6/2022), so it '
+                                          'was sent again after 5 s')
+        self.assertEqual(detail['invite'], 'link made; owner invite: CloudKit said "Network Failure" '
+                                           '(4/NSURLErrorDomain:-1005), so it was sent again after 5 s')
+        self.assertIn('partner accept: CloudKit said "Request Rate Limited" (7/2009), so it was sent again '
+                      'after 30 s', detail['accept'])
+        self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 2)
+        self.assertEqual(report.retries, 3)
+        self.assertEqual(report.to_json()['retries'], 3)
+        self.assertIn('CloudKit refused a command 3 time(s) for a passing reason', ' '.join(report.notes))
+
+    def test_a_refusal_that_will_not_pass_is_not_sent_again(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['invite'] = ['<CKError 0x3: "Permission Failure" (10/2007); "no">']
+        report = self.scenario(owner, partner).run()
+        invite = next(s for s in report.steps if s.name == 'invite')
+        self.assertEqual(invite.status, 'failed')
+        self.assertEqual(invite.detail, 'owner invite: <CKError 0x3: "Permission Failure" (10/2007); "no">')
+        self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 1)
+        self.assertEqual(report.retries, 0)
+
+    def test_three_passing_refusals_in_a_row_fail_the_step(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['invite'] = [self.LOST] * 3
+        waits, sleep = self.recording_sleep()
+        report = self.scenario(owner, partner, sleep=sleep).run()
+        invite = next(s for s in report.steps if s.name == 'invite')
+        self.assertEqual(invite.status, 'failed')
+        self.assertEqual(invite.detail.count('so it was sent again after 5 s'), 2)
+        self.assertTrue(invite.detail.endswith('Retry after 3.0 seconds> (CloudKit refused it 3 times in a row)'),
+                        invite.detail)
+        self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 3)
+        self.assertEqual(next(s for s in report.steps if s.name == 'accept').status, 'skipped')
+
+    def test_only_cloudkits_passing_refusals_count(self):
+        passing = lab.PASSING_CKERROR
+        for code in (3, 4, 6, 7, 23):
+            self.assertIsNotNone(passing.search(f'x: <CKError 0x9: "Some Words" ({code}/1); "y">'), code)
+        for text in ('<CKError 0x9: "Partial Failure" (2/1011); "y">', '<CKError 0x9: "Quota" (25/2035); "y">',
+                     '<CKError 0x9: "Zone Not Found" (26/2036); "y">', 'owner invite: no answer within 60 s',
+                     'Network Failure (4/1) without the CKError mark'):
+            self.assertIsNone(passing.search(text), text)
 
     def test_a_memory_that_never_arrives_fails_that_step_and_skips_the_rest(self):
         owner, partner = self.start(owner_faults={'drop-partner-memory'})
