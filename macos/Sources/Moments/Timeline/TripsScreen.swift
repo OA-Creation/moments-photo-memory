@@ -496,11 +496,11 @@ struct TripsScreen: View {
         .overlay(alignment: .bottom) {
             if isWorking {
                 TripWorkingBar()
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 20)
                     .transition(.opacity)
             } else if let notice {
                 TripNoticeBar(notice: notice, onUndo: { undo(notice) }, onAdopt: { adopt(notice) }, onClose: { self.notice = nil })
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -2113,19 +2113,8 @@ struct TripNearbyDay: Identifiable {
 /// Shown while an edit runs off the main thread and takes a while.
 private struct TripWorkingBar: View {
     var body: some View {
-        HStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.small)
-            Text(String(localized: "Working…"))
-                .foregroundStyle(Paper.ink)
-                .accessibilityIdentifier("trips.working")
-        }
-        .font(.callout)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .shadow(color: Paper.shadow.opacity(0.06), radius: 1, y: 1)
-        .shadow(color: Paper.shadow.opacity(0.12), radius: 14, y: 5)
+        WaitingIndicator(explanation: String(localized: "Working…"))
+            .accessibilityIdentifier("trips.working")
     }
 }
 
@@ -2170,9 +2159,9 @@ private struct TripNoticeBar: View {
         }
         .font(.callout)
         .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .padding(.vertical, 12)
         .frame(maxWidth: 560)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
         .shadow(color: Paper.shadow.opacity(0.06), radius: 1, y: 1)
         .shadow(color: Paper.shadow.opacity(0.12), radius: 14, y: 5)
         .padding(.horizontal, 16)
@@ -2264,16 +2253,16 @@ private struct TripShelfView: View {
         let shownTrips: [TimelineTrip] = self.shownTrips
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .center, spacing: 18) {
+                LazyVStack(alignment: .center, spacing: 20) {
                     // Where the chapters happened, as one small map over
                     // the cards: a stamp opens its chapter, the map itself
                     // the large map of every photo.
                     ChapterFootprints(trips: shownTrips, onOpen: onOpen)
                     if shownTrips.isEmpty && selection.filteredItemIDs != nil {
-                        ContentUnavailableView(
-                            String(localized: "No matching chapters"),
-                            systemImage: "line.3.horizontal.decrease.circle",
-                            description: Text(String(localized: "Try changing your filters."))
+                        PaperEmptyState(
+                            symbol: "line.3.horizontal.decrease.circle",
+                            title: String(localized: "No matching chapters"),
+                            message: String(localized: "Try changing your filters.")
                         )
                         .padding(.top, 40)
                         .accessibilityIdentifier("trips.noMatches")
@@ -2509,7 +2498,7 @@ private struct TripCoverCard: View {
     @State private var isHovering = false
     @State private var isPickingCover = false
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous) }
     private var stops: [TripRouteStop] { trip.routeStops }
     private var type: ChapterType { target?.type ?? .trip }
 
@@ -2530,7 +2519,7 @@ private struct TripCoverCard: View {
             content(printScale: 0.8, showsMap: false)
             content(printScale: 0.62, showsMap: false)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
         .padding(.vertical, 16)
         .frame(maxWidth: 880, alignment: .leading)
         .background(trip.isUnsorted ? Paper.well.opacity(0.6) : Paper.raised, in: shape)
@@ -2563,7 +2552,7 @@ private struct TripCoverCard: View {
                     dates(span: span)
                 }
                 Text(TripText.name(trip))
-                    .font(.system(size: 22, weight: .medium, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -2576,19 +2565,19 @@ private struct TripCoverCard: View {
                     .accessibilityIdentifier("trips.card.name.\(trip.id)")
                 if !trip.cityNames.isEmpty {
                     Text(trip.cityNames.joined(separator: " → "))
-                        .font(.subheadline)
+                        .font(.callout)
                         .foregroundStyle(Paper.ink)
                         .lineLimit(2)
                 }
                 Text(TripText.counts(trip))
-                    .font(.footnote.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                 CompanionFaces(entries: companions)
                     .padding(.top, 1)
                 if let memory {
                     Text(memory)
-                        .font(.system(.footnote, design: .serif).italic())
+                        .font(PaperType.comment.italic())
                         .foregroundStyle(Paper.muted)
                         .lineLimit(2)
                         .padding(.top, 2)
@@ -2668,7 +2657,7 @@ private struct TripCoverCard: View {
             }
             Text(TripText.dateLine(span: span, trip: trip))
         }
-        .font(.footnote)
+        .font(.caption)
         .foregroundStyle(Paper.muted)
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -2703,10 +2692,10 @@ private struct TripCoverPicker: View {
                         Button { onPick(item) } label: {
                             ThumbnailView(item: item, width: 76, height: 76)
                                 .frame(width: 76, height: 76)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                                 .overlay {
                                     if item.id == current {
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
                                             .stroke(Paper.accent, lineWidth: 2.5)
                                     }
                                 }
@@ -2752,7 +2741,6 @@ struct TripPrints: View {
 
     /// The white border round each print.
     static let border: CGFloat = 6
-    static let paper = Color(red: 0.998, green: 0.996, blue: 0.992)
     /// The size the prints' photos are read at; the cover starts from it too.
     static let thumbnailSize = (width: 400, height: 320)
 
@@ -2784,7 +2772,7 @@ struct TripPrints: View {
         let isFlying: Bool = flightID != nil && flight?.hiddenPrints == flightID
         ZStack(alignment: .topLeading) {
             if places.isEmpty {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous)
                     .fill(Paper.well)
                     .overlay {
                         Image(systemName: "book.pages")
@@ -2839,7 +2827,7 @@ struct TripPrints: View {
         ThumbnailView(item: item, width: thumbnailSize.width, height: thumbnailSize.height)
             .clipShape(Rectangle())
             .padding(border)
-            .background(paper)
+            .background(Paper.printPaper)
             .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
             .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
     }
@@ -2893,7 +2881,7 @@ enum ChapterMotion {
     /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves. It keeps
     /// its own animation because the chapter clicks then change without one.
     static var fade: AnyTransition {
-        AnyTransition.opacity.animation(.easeOut(duration: 0.2))
+        AnyTransition.opacity.animation(Motion.fadeIn)
     }
 
     /// Leaving, the shelf fades and shrinks a little; coming back it only
@@ -3098,7 +3086,7 @@ private struct TripDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if let kindLabel {
                         Label(kindLabel.title, systemImage: kindLabel.symbol)
-                            .font(.footnote)
+                            .font(.caption)
                             .foregroundStyle(Paper.accent)
                     }
                     // The trip's name is in the title bar and on the cover;
@@ -3165,7 +3153,7 @@ private struct TripDetailView: View {
                     .accessibilityIdentifier("trips.map")
                 }
                 }
-                .padding(.bottom, 30)
+                .padding(.bottom, 32)
 
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
@@ -3223,6 +3211,7 @@ private struct TripDetailView: View {
             }
             .padding(.horizontal, PaperMetrics.screenInset)
             .padding(.top, cover == nil ? PaperMetrics.screenTopInset : 22)
+            // design-allow: spacing-scale room under the last day for the notice bar at the bottom
             .padding(.bottom, 80)
             #if DEBUG
             .onAppear { PageProbe.contentReady(token: PageProbe.phaseToken) }
@@ -3378,7 +3367,7 @@ private struct TripAroundSection: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(isTrip ? LocalizedStringKey("Around this trip") : LocalizedStringKey("Around this chapter"))
-                    .font(.system(size: 17, weight: .medium, design: .serif))
+                    .font(PaperType.heading)
                     .foregroundStyle(Paper.ink)
                 Text(isTrip ? LocalizedStringKey("Photos from the days just before and after that are in no trip.") : LocalizedStringKey("Photos from the days just before and after."))
                     .font(.caption)
@@ -3400,7 +3389,7 @@ private struct TripAroundSection: View {
                             if let item = itemByID[id] {
                                 ThumbnailView(item: item, width: 44, height: 44)
                                     .frame(width: 44, height: 44)
-                                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
                             }
                         }
                         if day.itemIDs.count > 6 {
@@ -3420,7 +3409,7 @@ private struct TripAroundSection: View {
                     .accessibilityIdentifier("trips.around.add.\(TripAroundSection.key(day.date))")
                 }
                 .padding(10)
-                .background(Paper.well.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Paper.well.opacity(0.6), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
             }
         }
         .frame(maxWidth: 720, alignment: .leading)
@@ -3451,7 +3440,7 @@ struct TripDaySection: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if let number {
                     Text(String(localized: "Day \(number)"))
-                        .font(.system(size: 21, weight: .medium, design: .serif))
+                        .font(PaperType.title)
                         .foregroundStyle(Paper.ink)
                     if let date = day.date {
                         Text(date, format: .dateTime.weekday(.wide).month(.wide).day().year().locale(locale))
@@ -3460,14 +3449,14 @@ struct TripDaySection: View {
                     }
                 } else if let date = day.date {
                     Text(date, format: .dateTime.weekday(.wide).month(.wide).day().locale(locale))
-                        .font(.system(size: 21, weight: .medium, design: .serif))
+                        .font(PaperType.title)
                         .foregroundStyle(Paper.ink)
                     Text(date, format: .dateTime.year().locale(locale))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Paper.muted)
                 } else {
                     Text("Date to add")
-                        .font(.system(size: 21, weight: .medium, design: .serif))
+                        .font(PaperType.title)
                         .foregroundStyle(Paper.muted)
                 }
                 Spacer()
@@ -3618,7 +3607,7 @@ struct TripPlaceBlock: View {
     }
 
     private func thumbnail(for item: TimelineItemSnapshot, stackCount: Int) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
         let selected = selection.isSelected(item.id)
         return Group {
             if let media = itemByID[item.id] {
@@ -3630,14 +3619,14 @@ struct TripPlaceBlock: View {
         .aspectRatio(4.0 / 3.0, contentMode: .fit)
         .clipShape(shape)
         // Rows here are close together: thin edges, like the dense Library grid.
-        .stackedPaper(stackCount, isCompact: true, cornerRadius: 10)
+        .stackedPaper(stackCount, isCompact: true, cornerRadius: PaperRadius.photo)
         .overlay(shape.strokeBorder(Paper.accent.opacity(selected ? 0.85 : 0), lineWidth: 2))
         .overlay(alignment: .bottomLeading) {
             if item.kindRaw == MediaKind.video.rawValue {
                 Image(systemName: "video.fill")
                     .font(.caption2)
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.35), radius: 2)
+                    .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
                     .padding(6)
             }
         }
@@ -3664,7 +3653,7 @@ struct TripTravelRow: View {
         }
         .font(.caption)
         .foregroundStyle(Paper.muted)
-        .paperWell(cornerRadius: 9, padding: 9)
+        .paperWell()
         .accessibilityElement(children: .combine)
     }
 
