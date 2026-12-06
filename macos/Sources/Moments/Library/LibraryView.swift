@@ -1964,7 +1964,7 @@ private struct LibrarySectionView: View {
                     LibrarySectionFaces(sectionID: section.id, itemIDs: section.itemIDs, state: state)
                 }
                 Spacer()
-                Text(String(localized: "\(section.count) photos"))
+                Text(TripText.counts(section.media))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(LibraryPalette.muted)
             }
@@ -1997,14 +1997,10 @@ private struct LibrarySectionView: View {
     /// Space between one section's grid and the next heading.
     static let sectionSpacing: CGFloat = 34
 
+    /// The section's days, written as a chapter's are (see `ChapterDateRange`).
     private var dateSpan: String {
         guard let start = section.startDate else { return String(localized: "Undated") }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        guard let end = section.endDate, !Calendar.current.isDate(start, inSameDayAs: end) else {
-            return formatter.string(from: start)
-        }
-        return "\(formatter.string(from: start)) – \(formatter.string(from: end))"
+        return ChapterDateRange.text(from: start, to: section.endDate ?? start, locale: .autoupdatingCurrent, calendar: .current)
     }
 }
 

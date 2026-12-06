@@ -91,8 +91,9 @@ public struct MemoryBookDay: Equatable, Sendable, Identifiable {
     /// `yyyy-MM-dd`, the key day memories are stored under.
     public var dayKey: String?
     public var date: Date?
-    /// The day's number in the chapter, counting dated days from 1. Set by
-    /// ``MemoryBookPlan/prepared(_:options:)``.
+    /// The day's number in the chapter on the calendar, the first day being
+    /// 1, as the chapter's page numbers it. Set by
+    /// ``MemoryBookPlan/prepared(_:options:calendar:)``.
     public var number: Int?
     public var memories: [MemoryBookNote]
     public var placeNotes: [MemoryBookPlaceNote]
@@ -185,15 +186,20 @@ public enum MemoryBookPlan {
 
     /// The book as it will be exported: days numbered, blank text dropped,
     /// and only what the options keep. Days left with nothing are dropped.
-    public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions) -> MemoryBookDocument {
+    /// Days are numbered on the calendar from the chapter's first day (see
+    /// `ChapterDays`), as its page numbers them, so a day after one without
+    /// photos keeps its place and a dropped day leaves its number unused.
+    public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions, calendar: Calendar = .current) -> MemoryBookDocument {
         var result = document
         result.chapterMemories = options.includesChapterAndDayMemories ? cleaned(document.chapterMemories) : []
-        var next = 1
+        let dayStarts: [String: Date] = document.days.reduce(into: [:]) { (starts: inout [String: Date], day: MemoryBookDay) in
+            if let start = dayStart(day, calendar: calendar) { starts[day.id] = start }
+        }
+        let chapter = ChapterDays(start: document.startDate, end: document.endDate, photoDays: Array(dayStarts.values), calendar: calendar)
         result.days = document.days.compactMap { (original: MemoryBookDay) -> MemoryBookDay? in
             var day = original
-            if day.date != nil || day.dayKey != nil {
-                day.number = next
-                next += 1
+            if let chapter, let start = dayStarts[day.id] {
+                day.number = chapter.number(of: start)
             } else {
                 day.number = nil
             }
@@ -272,6 +278,18 @@ public enum MemoryBookPlan {
 
     private static func cleaned(_ notes: [MemoryBookNote]) -> [MemoryBookNote] {
         notes.filter { !$0.text.isBlank }
+    }
+
+    /// The start of a day: its key (`yyyy-MM-dd`, the photos' own day) read
+    /// in `calendar`, as the chapter's page reads it, else its date's day.
+    static func dayStart(_ day: MemoryBookDay, calendar: Calendar) -> Date? {
+        if let key = day.dayKey {
+            let parts: [Int] = key.split(separator: "-").compactMap { (part: Substring) -> Int? in Int(part) }
+            if parts.count == 3, let start = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) {
+                return start
+            }
+        }
+        return day.date.map { (date: Date) -> Date in calendar.startOfDay(for: date) }
     }
 }
 

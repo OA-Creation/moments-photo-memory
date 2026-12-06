@@ -375,7 +375,7 @@ enum LibraryRegroupEngine {
     /// .newestFirst)`: each chapter a section, the other photos by month.
     static func storySections(_ visible: [LibraryPhotoFacts], tripNames: [String: String]) -> [LibrarySection] {
         var bucketIndexByKey: [String: Int] = [:]
-        var buckets: [(key: String, first: LibraryPhotoFacts, entries: [(id: String, date: Date?)])] = []
+        var buckets: [(key: String, first: LibraryPhotoFacts, entries: [(id: String, date: Date?)], videos: Int)] = []
         bucketIndexByKey.reserveCapacity(min(visible.count, 64))
         for facts in visible {
             let key: String
@@ -386,11 +386,13 @@ enum LibraryRegroupEngine {
             } else {
                 key = "month:unknown"
             }
+            let video: Int = facts.kindRaw == MediaKind.video.rawValue ? 1 : 0
             if let index = bucketIndexByKey[key] {
                 buckets[index].entries.append((id: facts.id, date: facts.captureDate))
+                buckets[index].videos += video
             } else {
                 bucketIndexByKey[key] = buckets.count
-                buckets.append((key: key, first: facts, entries: [(id: facts.id, date: facts.captureDate)]))
+                buckets.append((key: key, first: facts, entries: [(id: facts.id, date: facts.captureDate)], videos: video))
             }
         }
         let sections: [LibrarySection] = buckets.map { bucket -> LibrarySection in
@@ -418,7 +420,8 @@ enum LibraryRegroupEngine {
                 title: storyTitle(for: bucket.first, tripNames: tripNames),
                 itemIDs: ordered.map(\.id),
                 startDate: startDate,
-                endDate: endDate
+                endDate: endDate,
+                videoCount: bucket.videos
             )
         }
         return sections.sorted { lhs, rhs in

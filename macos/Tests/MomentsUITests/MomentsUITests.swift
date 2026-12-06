@@ -2026,6 +2026,47 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(afterIDs.isSubset(of: cardIDs), "Undo left the split-off trip behind: \(afterIDs.subtracting(cardIDs))")
     }
 
+    /// A chapter's card and its page count the same days and photos, on
+    /// the calendar: with a day taken out of the middle, the demo chapter
+    /// still covers January 1 to 7, and the 4th is still day 4.
+    func testChapterCardAndPageCountTheSameDaysAndPhotos() {
+        let app = launch(language: "en")
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let summary = element(in: app, identifier: "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: launchTimeout), "The chapter page has no summary line")
+
+        // Take January 3 out: its two photos leave, its day stays a day of
+        // the chapter.
+        let third = element(in: app, identifier: "trips.day.menu.2000-01-03")
+        XCTAssertTrue(third.waitForExistence(timeout: launchTimeout), "January 3 has no day menu")
+        third.click()
+        let takeOut = app.menuItems["Take this day out of the trip"]
+        XCTAssertTrue(takeOut.waitForExistence(timeout: launchTimeout), "The day menu cannot take the day out")
+        takeOut.click()
+        let twelve = NSPredicate(format: "label CONTAINS %@", "12 photos")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(summary.label)")
+        let page: String = summary.label
+        XCTAssertTrue(page.hasPrefix("7 days"), "The page counts days with photos, not calendar days: \(page)")
+        let fourth = element(in: app, identifier: "trips.day.number.2000-01-04")
+        XCTAssertTrue(fourth.waitForExistence(timeout: launchTimeout), "January 4 has no day number")
+        XCTAssertEqual(fourth.label, "Day 4", "Day numbers skip the day without photos")
+        capture(app, named: "trips-counts-01-page-evidence")
+
+        // The card says the same.
+        element(in: app, identifier: "window.back").click()
+        let dates = element(in: app, identifier: "trips.card.dates.journeyA")
+        XCTAssertTrue(dates.waitForExistence(timeout: launchTimeout), "Back did not return to the chapters")
+        let counts = element(in: app, identifier: "trips.card.counts.journeyA")
+        XCTAssertTrue(counts.waitForExistence(timeout: launchTimeout), "The card has no count line")
+        XCTAssertTrue(dates.label.hasSuffix("· 7 days"), "The card's days differ from the page's: \(dates.label) / \(page)")
+        XCTAssertTrue(dates.label.contains("January"), "The card writes its dates another way: \(dates.label)")
+        XCTAssertEqual(counts.label, "12 photos", "The card's photos differ from the page's: \(counts.label) / \(page)")
+        capture(app, named: "trips-counts-02-card-evidence")
+    }
+
     func testTripPlaceShowsItsPhotosInLibrary() {
         let app = launch(language: "en")
         tripPlaceShowsItsPhotosInLibrary(app)

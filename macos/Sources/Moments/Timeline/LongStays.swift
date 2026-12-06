@@ -8,7 +8,36 @@ struct LongStayOuting: Identifiable, Sendable {
     let name: String
     let startDate: Date?
     let endDate: Date?
+    /// Photos and videos together.
     let photoCount: Int
+    /// The videos among them.
+    var videoCount: Int = 0
+    /// The days it has photos on.
+    var photoDays: [Date] = []
+}
+
+extension LongStayOuting {
+    /// The outing's own chapter: its dates, its photos and videos, and the
+    /// days they are on.
+    init(trip: TimelineTrip) {
+        self.init(
+            id: trip.id,
+            name: trip.name,
+            startDate: trip.startDate ?? trip.orderedItems.compactMap(\.date).min(),
+            endDate: trip.endDate,
+            photoCount: trip.itemCount,
+            videoCount: trip.videoCount,
+            photoDays: trip.days.compactMap(\.date)
+        )
+    }
+
+    /// Its days on the calendar, counted as its own card counts them.
+    var days: ChapterDays? {
+        ChapterDays(start: startDate, end: endDate, photoDays: photoDays, calendar: .current)
+    }
+
+    /// Its photos and videos, counted apart.
+    var media: MediaCounts { MediaCounts(all: photoCount, videos: videoCount) }
 }
 
 /// A long stay away from home (`TripSegmenter.Stay`) as a chapter of its
@@ -256,13 +285,7 @@ enum LongStayFinder {
             let byID: [String: TimelineTrip] = Dictionary(ownTrips.map { (trip: TimelineTrip) -> (String, TimelineTrip) in (trip.id, trip) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
             let outings: [LongStayOuting] = outingIDs.compactMap { (outingID: String) -> LongStayOuting? in
                 guard let trip = byID[outingID] else { return nil }
-                return LongStayOuting(
-                    id: trip.id,
-                    name: trip.name,
-                    startDate: trip.startDate ?? trip.orderedItems.compactMap(\.date).min(),
-                    endDate: trip.endDate,
-                    photoCount: trip.itemCount
-                )
+                return LongStayOuting(trip: trip)
             }
             .sorted { (left: LongStayOuting, right: LongStayOuting) -> Bool in
                 (left.startDate ?? .distantPast) > (right.startDate ?? .distantPast)
@@ -344,13 +367,7 @@ enum LongStayFinder {
             )
             guard let built = builder.build(items: members, trips: [source]).trips.first(where: { (trip: TimelineTrip) -> Bool in trip.id == id }) else { continue }
             let rows: [LongStayOuting] = visits.map { (trip: TimelineTrip) -> LongStayOuting in
-                LongStayOuting(
-                    id: trip.id,
-                    name: trip.name,
-                    startDate: trip.startDate ?? trip.orderedItems.compactMap(\.date).min(),
-                    endDate: trip.endDate,
-                    photoCount: trip.itemCount
-                )
+                LongStayOuting(trip: trip)
             }
             .sorted { (left: LongStayOuting, right: LongStayOuting) -> Bool in
                 (left.startDate ?? .distantPast) > (right.startDate ?? .distantPast)

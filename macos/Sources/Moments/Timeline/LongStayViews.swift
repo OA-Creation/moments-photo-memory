@@ -539,20 +539,15 @@ private struct TrailingIconLabelStyle: LabelStyle {
 }
 
 enum LongStayText {
-    /// "Oct 10 – 11, 2026 · 2 days · 48 photos"
-    static func outingLine(_ outing: LongStayOuting, locale: Locale, calendar: Calendar = .current) -> String {
+    /// "October 10 – 11, 2026 · 2 days · 48 photos", the outing's own
+    /// chapter's dates and counts, written as its card writes them.
+    static func outingLine(_ outing: LongStayOuting, locale: Locale) -> String {
         var parts: [String] = []
-        if let start = outing.startDate {
-            let end: Date = max(start, outing.endDate ?? start)
-            let formatter = DateIntervalFormatter()
-            formatter.locale = locale
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            parts.append(formatter.string(from: start, to: end))
-            let days: Int = LongStayLayout.dayCount(from: start, to: end, calendar: calendar)
-            parts.append(String(localized: "\(days) days"))
+        if let days = outing.days {
+            parts.append(ChapterDateRange.text(days, locale: locale))
+            parts.append(TripText.words(.days(days.count)))
         }
-        parts.append(String(localized: "\(outing.photoCount) photos"))
+        parts.append(TripText.counts(outing.media))
         return parts.joined(separator: " · ")
     }
 
@@ -568,8 +563,8 @@ enum LongStayText {
         return parts.joined(separator: " · ")
     }
 
-    /// "14 days with photos · 88 photos", for a month of a long stay.
-    static func monthLine(days: Int, photos: Int) -> String {
-        "\(String(localized: "\(days) days with photos")) · \(String(localized: "\(photos) photos"))"
+    /// "14 days with photos · 80 photos · 8 videos", for a month of a long stay.
+    static func monthLine(days: Int, media: MediaCounts) -> String {
+        "\(String(localized: "\(days) days with photos")) · \(TripText.counts(media))"
     }
 }

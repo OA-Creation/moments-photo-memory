@@ -58,11 +58,29 @@ final class MemoryBookTests: XCTestCase {
 
     // MARK: - Plan
 
+    /// Photos on the 5th and the 7th of May: the 7th is day 3, as on the
+    /// chapter's page, not day 2.
+    func testDayNumbersFollowTheCalendarAcrossADayWithoutPhotos() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        var chapter = sampleChapter()
+        chapter.days.remove(at: 1)
+        let book = MemoryBookPlan.prepared(chapter, options: MemoryBookOptions(photos: .all), calendar: calendar)
+        XCTAssertEqual(book.days.map(\.id), ["d0", "d2"])
+        XCTAssertEqual(book.days.map(\.number), [1, 3])
+        // A day without a key is read from its date.
+        var undatedKey = sampleChapter()
+        undatedKey.days[2].dayKey = nil
+        undatedKey.days[2].date = calendar.date(from: DateComponents(year: 2026, month: 5, day: 9, hour: 15))
+        XCTAssertEqual(MemoryBookPlan.prepared(undatedKey, options: MemoryBookOptions(photos: .all), calendar: calendar).days.map(\.number), [1, 2, 5])
+    }
+
     func testOnlyPhotosWithMemoriesByDefaultAndEmptyDaysDrop() {
         let book = MemoryBookPlan.prepared(sampleChapter(), options: MemoryBookOptions())
         XCTAssertEqual(book.photos.map(\.id), ["p1", "p3", "p4", "p5"])
         XCTAssertEqual(book.days.map(\.id), ["d0", "d1"])
-        // Day numbers count dated days in the whole chapter, so they match the app.
+        // Day numbers count calendar days from the chapter's first day, as
+        // the chapter's page does.
         XCTAssertEqual(book.days.map(\.number), [1, 2])
         XCTAssertEqual(book.chapterMemories.count, 1, "blank memories are dropped")
 

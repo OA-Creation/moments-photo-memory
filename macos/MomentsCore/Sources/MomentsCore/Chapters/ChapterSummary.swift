@@ -1,0 +1,164 @@
+import Foundation
+
+// How every page writes a chapter's dates and counts: the chapter card, the
+// chapter page, the Moments page's headings, a long stay's outings and the
+// memory book. Each page used to count and write them its own way, so one
+// chapter could read "7 days · 13 photos · 2 videos" on its card and
+// "5 days · 15 photos" on its own page. Only what is shown is decided here;
+// which photos make up a chapter is not.
+
+/// The days a chapter covers, counted on the calendar: from its first day to
+/// its last, both included, whether or not every day has photos. The day
+/// count and each day's number ("Day 3") both come from here, so they agree
+/// with the dates written above them.
+public struct ChapterDays: Equatable, Sendable {
+    /// The start of the first day.
+    public let first: Date
+    /// The start of the last day.
+    public let last: Date
+    public let calendar: Calendar
+
+    /// The days from `start` to `end`, widened to take in every day in
+    /// `photoDays`: a day can fall outside the chapter's own dates when they
+    /// were set by hand, or when a photo's own day is not the Mac's day for
+    /// the same moment (a trip in another time zone). Without `start` or
+    /// `end`, the photos' days are the chapter's. `nil` when there is no date
+    /// at all.
+    public init?(start: Date?, end: Date?, photoDays: [Date] = [], calendar: Calendar) {
+        var bounds: [Date] = photoDays
+        if let start { bounds.append(start) }
+        if let end { bounds.append(end) }
+        guard let low = bounds.min(), let high = bounds.max() else { return nil }
+        first = calendar.startOfDay(for: low)
+        last = calendar.startOfDay(for: high)
+        self.calendar = calendar
+    }
+
+    /// How many days: 1 for a chapter within one day, 7 for the 1st to the 7th.
+    public var count: Int { Self.count(from: first, to: last, calendar: calendar) }
+
+    /// The number of the day `day` falls on, counting the first day as 1 and
+    /// every day after it, photos or not: with photos on the 1st and the 3rd,
+    /// the 3rd is day 3.
+    public func number(of day: Date) -> Int {
+        let start: Date = calendar.startOfDay(for: day)
+        return (calendar.dateComponents([.day], from: first, to: start).day ?? 0) + 1
+    }
+
+    /// Calendar days from one day to another, both counted, in either order.
+    public static func count(from first: Date, to last: Date, calendar: Calendar) -> Int {
+        let start: Date = calendar.startOfDay(for: min(first, last))
+        let end: Date = calendar.startOfDay(for: max(first, last))
+        return (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
+    }
+}
+
+/// Photos and videos, counted apart: a video is never one of the photos.
+public struct MediaCounts: Equatable, Sendable {
+    public var photos: Int
+    public var videos: Int
+
+    public init(photos: Int, videos: Int) {
+        self.photos = max(0, photos)
+        self.videos = max(0, videos)
+    }
+
+    /// From everything counted together and the videos among it.
+    public init(all: Int, videos: Int) {
+        self.init(photos: all - videos, videos: videos)
+    }
+
+    public static let zero = MediaCounts(photos: 0, videos: 0)
+
+    public static func + (left: MediaCounts, right: MediaCounts) -> MediaCounts {
+        MediaCounts(photos: left.photos + right.photos, videos: left.videos + right.videos)
+    }
+}
+
+/// What a page says about a chapter, in the order it says it. The app turns
+/// each part into words ("7 days", "13 photos") and joins them with " · ".
+public struct ChapterSummary: Equatable, Sendable {
+    public enum Part: Equatable, Sendable {
+        case days(Int)
+        case places(Int)
+        case photos(Int)
+        case videos(Int)
+    }
+
+    /// Calendar days (`ChapterDays.count`); 0 when nothing has a date.
+    public var days: Int
+    /// Distinct named places.
+    public var places: Int
+    public var media: MediaCounts
+
+    public init(days: Int = 0, places: Int = 0, media: MediaCounts) {
+        self.days = max(0, days)
+        self.places = max(0, places)
+        self.media = media
+    }
+
+    /// The chapter page's line: "7 days · 1 place · 13 photos · 2 videos".
+    /// A part that is zero is left out, except the photos of a chapter with
+    /// nothing else to count ("0 photos").
+    public var parts: [Part] {
+        var parts: [Part] = []
+        if days > 0 { parts.append(.days(days)) }
+        if places > 0 { parts.append(.places(places)) }
+        return parts + Self.mediaParts(media)
+    }
+
+    /// Only the photos and videos: "13 photos · 2 videos", "2 videos",
+    /// "13 photos". The card's count line, a day's, a heading's.
+    public var mediaParts: [Part] { Self.mediaParts(media) }
+
+    public static func mediaParts(_ media: MediaCounts) -> [Part] {
+        var parts: [Part] = []
+        if media.photos > 0 || media.videos == 0 { parts.append(.photos(media.photos)) }
+        if media.videos > 0 { parts.append(.videos(media.videos)) }
+        return parts
+    }
+}
+
+/// The one way every page writes a run of days, the system's long date
+/// interval in the reader's language: "February 1 – 7, 2000",
+/// "2000年2月1日至7日", "1.–7. Februar 2000". A single day is written as
+/// that day.
+public enum ChapterDateRange {
+    public static func text(from first: Date, to last: Date, locale: Locale, calendar: Calendar) -> String {
+        Formatters.shared.text(from: min(first, last), to: max(first, last), locale: locale, calendar: calendar)
+    }
+
+    /// The days of `days`, first to last.
+    public static func text(_ days: ChapterDays, locale: Locale) -> String {
+        text(from: days.first, to: days.last, locale: locale, calendar: days.calendar)
+    }
+
+    /// One formatter per language, calendar and time zone, kept: a chapter
+    /// card lays its line out up to three times to fit its width, and making
+    /// a formatter each time cost more than the formatting. The lock keeps
+    /// the table whole and lets one formatter serve one caller at a time.
+    private final class Formatters: @unchecked Sendable {
+        static let shared = Formatters()
+        private let lock = NSLock()
+        private var byKey: [String: DateIntervalFormatter] = [:]
+
+        func text(from first: Date, to last: Date, locale: Locale, calendar: Calendar) -> String {
+            let key: String = "\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+            lock.lock()
+            defer { lock.unlock() }
+            let formatter: DateIntervalFormatter
+            if let kept = byKey[key] {
+                formatter = kept
+            } else {
+                formatter = DateIntervalFormatter()
+                formatter.locale = locale
+                formatter.calendar = calendar
+                formatter.timeZone = calendar.timeZone
+                formatter.dateStyle = .long
+                formatter.timeStyle = .none
+                byKey[key] = formatter
+            }
+            return formatter.string(from: first, to: last)
+        }
+    }
+}

@@ -70,7 +70,7 @@ public enum MemoryBookMarkdown {
         public var pictures: [Picture]
     }
 
-    /// The text of a prepared book (see ``MemoryBookPlan/prepared(_:options:)``)
+    /// The text of a prepared book (see ``MemoryBookPlan/prepared(_:options:calendar:)``)
     /// and the picture each image line points at, in order.
     public static func book(_ document: MemoryBookDocument, strings: MemoryBookStrings) -> Output {
         var lines: [String] = []
