@@ -3,35 +3,75 @@ import MomentsCore
 import SwiftData
 import SwiftUI
 
-/// The seven styles as tiles, one picked; used where a film starts and
-/// where it is drawn again in another style.
+/// The seven styles as tiles, then the styles kept from earlier samples,
+/// one picked; where a film starts, also "In your own words". Used where a
+/// film starts and where it is drawn again in another style.
 struct FilmStyleGrid: View {
     @Binding var styleID: String
     /// Shown on the tile of the style the film has now.
     var current: String?
+    /// Ends with the "In your own words" tile.
+    var offersOwn = false
+    private let director = FilmDirector.shared
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), alignment: .leading, spacing: 14) {
             ForEach(FilmStyle.all) { style in
-                tile(style)
+                tile(id: style.id, name: style.name, line: style.line) {
+                    Image(style.imageName)
+                        .resizable()
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                }
+            }
+            ForEach(director.folder.customStyles()) { style in
+                tile(id: style.id, name: style.name, line: style.asked) {
+                    kept(style)
+                }
+            }
+            if offersOwn {
+                tile(id: FilmCustomStyle.relayID, name: String(localized: "In Your Own Words"), line: String(localized: "Say what you'd like it to look like")) {
+                    ZStack {
+                        Paper.well
+                        VStack(spacing: 6) {
+                            Image(systemName: "pencil.line")
+                                .font(.title2)
+                                .foregroundStyle(Paper.accent)
+                            Text(String(localized: "Write a few words, your own style"))
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                        }
+                    }
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                }
             }
         }
     }
 
-    private func tile(_ style: FilmStyle) -> some View {
-        let selected: Bool = style.id == styleID
-        let line: String = style.id == current ? String(localized: "This film now") : style.line
+    @ViewBuilder
+    private func kept(_ style: FilmCustomStyle) -> some View {
+        if let url = director.folder.customStylePoster(style.id), let image = ImageDecoding.image(at: url) {
+            Color.clear
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay(Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill))
+                .clipped()
+        } else {
+            Paper.well.aspectRatio(16.0 / 9.0, contentMode: .fit)
+        }
+    }
+
+    private func tile<Picture: View>(id: String, name: String, line: String, @ViewBuilder picture: () -> Picture) -> some View {
+        let selected: Bool = id == styleID
+        let shown: String = id == current ? String(localized: "This film now") : line
         return Button {
-            styleID = style.id
+            styleID = id
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Image(style.imageName)
-                    .resizable()
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                picture()
                     .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                Text(style.name)
+                Text(name)
                     .foregroundStyle(Paper.ink)
-                Text(line)
+                    .lineLimit(1)
+                Text(shown)
                     .font(.caption)
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
@@ -41,7 +81,7 @@ struct FilmStyleGrid: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("film.style.\(style.id)")
+        .accessibilityIdentifier("film.style.\(id)")
     }
 }
 

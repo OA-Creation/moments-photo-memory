@@ -49,6 +49,7 @@ final class FilmDirector {
         self.studio = studio
         self.folder = folder
         self.pollInterval = pollInterval
+        FilmStyle.folder = folder
         self.characters = folder.characters
         for record in folder.records() { records[record.chapterID] = record }
     }
@@ -61,8 +62,12 @@ final class FilmDirector {
         guard let record = records[chapterID] else { return nil }
         let drawsFilm: Bool = record.jobKind == .draw || record.jobKind == .revise
         if let job = jobs[chapterID], job.id == record.jobID { return FilmStage.of(job, isOwner: isOwner) }
-        if record.jobID != nil || packing.contains(chapterID) { return drawsFilm ? .drawing(nil) : .preparing }
+        if record.jobID != nil || packing.contains(chapterID) {
+            if record.jobKind == .sample { return .sampling }
+            return drawsFilm ? .drawing(nil) : .preparing
+        }
         if let failed = record.failed { return .failed(retry: failed) }
+        if record.sampleReady { return .sampleReady }
         if record.scriptReady { return .review }
         return nil
     }
@@ -146,6 +151,36 @@ final class FilmDirector {
         await run(.draw, record: record, trip: trip, extra: extra, container: container)
     }
 
+    /// "Draw a sample first": a self-described style, from the people's
+    /// words. A second try starts from the style the first one wrote.
+    func sample(_ trip: TimelineTrip, title: String, words: String, note: String?, container: ModelContainer) async {
+        var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: title, style: FilmCustomStyle.relayID)
+        record.title = title
+        record.style = FilmCustomStyle.relayID
+        record.note = note
+        record.sampleWords = words
+        var extra = characterFiles()
+        if let earlier = folder.sampleScript(trip.id) { extra["style.js"] = earlier }
+        await run(.sample, record: record, trip: trip, extra: extra, note: words, container: container)
+    }
+
+    /// "That's it, make the whole film": the sample's style becomes a card
+    /// and the script is written in it.
+    func takeSample(_ trip: TimelineTrip, container: ModelContainer) async {
+        guard var record = records[trip.id] else { return }
+        do {
+            let style = try folder.keepSampleAsStyle(trip.id)
+            record.style = style
+            record.sampleReady = false
+            keep(record)
+            UserDefaults.standard.set(style, forKey: FilmStartSheet.lastStyleKey)
+            await start(trip, title: record.title, style: style, note: record.note, container: container)
+        } catch {
+            MomentsLog.error(.trips, "film.keep-style", error: error)
+            problems[trip.id] = String(localized: "Moments couldn't keep this style. Try the sample again.")
+        }
+    }
+
     /// "Change it": redraws what the sentence asks (only the picked shots,
     /// when some are picked) from the sources of the film playing now. The
     /// film before stays, so they can change back.
@@ -186,7 +221,9 @@ final class FilmDirector {
     /// "Try again" after a failed run: the same step again.
     func retry(_ trip: TimelineTrip, container: ModelContainer) async {
         guard let record = records[trip.id], let kind = record.failed else { return }
-        if kind == .revise, record.note != nil, record.shownVersion != nil {
+        if kind == .sample, let words = record.sampleWords {
+            await sample(trip, title: record.title, words: words, note: record.note, container: container)
+        } else if kind == .revise, record.note != nil, record.shownVersion != nil {
             await reviseAgain(record, trip: trip, container: container)
         } else if kind == .draw || kind == .revise, folder.script(trip.id) != nil {
             await draw(trip, container: container)
@@ -201,6 +238,7 @@ final class FilmDirector {
         guard var record = records[chapterID] else { return }
         record.failed = nil
         record.scriptReady = false
+        record.sampleReady = false
         problems[chapterID] = nil
         jobs[chapterID] = nil
         keep(record)
@@ -210,15 +248,28 @@ final class FilmDirector {
         folder.approvedCharacter.map { ["character.json": $0] } ?? [:]
     }
 
-    private func run(_ kind: FilmJob.Kind, record: FilmChapterRecord, trip: TimelineTrip, extra: [String: Data], container: ModelContainer) async {
+    /// Starts a chapter's run. `note` is what the run is told (the record's
+    /// note when nil); a film in a self-described style carries its card.
+    private func run(_ kind: FilmJob.Kind, record: FilmChapterRecord, trip: TimelineTrip, extra: [String: Data],
+                     note: String? = nil, container: ModelContainer) async {
         var record = record
+        var extra = extra
+        if kind != .sample, record.style.hasPrefix(FilmCustomStyle.prefix) {
+            guard let style = folder.customStyleScript(record.style) else {
+                problems[record.chapterID] = String(localized: "This film's own style is no longer on this Mac. Pick a style again.")
+                return
+            }
+            extra["style.js"] = style
+        }
         record.jobKind = kind
         record.jobID = nil
         record.failed = nil
         record.scriptReady = false
+        record.sampleReady = false
         keep(record)
-        guard let started = await startRun(kind: kind, key: record.chapterID, trip: trip, title: record.title, style: record.style,
-                                           note: record.note, extra: extra, container: container) else {
+        guard let started = await startRun(kind: kind, key: record.chapterID, trip: trip, title: record.title,
+                                           style: FilmCustomStyle.relayStyle(record.style),
+                                           note: note ?? record.note, extra: extra, container: container) else {
             // Nothing started: back to where it was.
             record.jobKind = nil
             record.scriptReady = kind == .draw && folder.script(record.chapterID) != nil
@@ -390,7 +441,20 @@ final class FilmDirector {
     private func collect(_ job: FilmJob, chapterID: String, client: FilmRelayClient) async {
         guard var record = records[chapterID] else { return }
         do {
-            if job.kind == .script {
+            if job.kind == .sample {
+                var files: [String: Data] = [:]
+                for name in FilmFolder.sampleFiles where job.outputs.contains(name) {
+                    files[name] = try await client.output(job: job.id, name: name)
+                }
+                try folder.keepSample(files, for: chapterID)
+                record.sampleReady = true
+                record.jobID = nil
+                keep(record)
+                FilmNotifier.post(
+                    title: String(format: String(localized: "The sample for “%@” is ready"), record.title),
+                    body: String(localized: "See whether it looks the way you wanted.")
+                )
+            } else if job.kind == .script {
                 let script = try FilmScript(data: try await client.output(job: job.id, name: "script.json"))
                 try folder.saveScript(script, for: chapterID)
                 record.scriptReady = true

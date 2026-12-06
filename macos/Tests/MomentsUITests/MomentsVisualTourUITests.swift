@@ -900,6 +900,53 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A style in the people's own words: the words, then the sample with
+    /// how Claude understood them, against the in-memory relay.
+    func test09eFilmOwnStyle() {
+        begin("09e", "做动画：自己描述的画风", arguments: ["-MomentsUITestFilm", "owner", "-MomentsUITestFilmCharacters"])
+        guard let trips = find("sidebar.trips") else { return finish() }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "做动画：自己描述", "篇章页没有卡片")
+            missing("02", "做动画：小样好了", "篇章页没有卡片")
+            return finish()
+        }
+        card.click()
+        guard let film = find("film.button", timeout: 10) else {
+            missing("01", "做动画：自己描述", "篇章没有「动画」按钮")
+            missing("02", "做动画：小样好了", "篇章没有「动画」按钮")
+            return finish()
+        }
+        film.click()
+        guard let own = find("film.style.custom") else {
+            missing("01", "做动画：自己描述", "挑画风里没有「自己描述」")
+            missing("02", "做动画：小样好了", "挑画风里没有「自己描述」")
+            escapeAll()
+            return finish()
+        }
+        own.click()
+        if let words = find("film.start.words") {
+            words.click()
+            words.typeText("Coloured pencils in a squared exercise book, colour over the lines")
+        }
+        settle(0.6)
+        shot("01", "做动画：自己描述")
+        find("film.start.go")?.click()
+        if let look = find("film.banner.sample", timeout: 60) {
+            look.click()
+            if find("film.sample.take") != nil {
+                settle(0.8)
+                shot("02", "做动画：小样好了")
+            } else {
+                missing("02", "做动画：小样好了", "点「看看」没有小样")
+            }
+        } else {
+            missing("02", "做动画：小样好了", "小样一直没画好")
+        }
+        escapeAll()
+        finish()
+    }
+
     /// Making a chapter into a film, against the in-memory relay: the
     /// characters first, their card, the styles, the script to read, the
     /// progress line and the poster. Nothing reaches a network or Claude.
@@ -1022,7 +1069,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             return escapeAll()
         }
         wish.click()
-        wish.typeText("猫再胖一点。")
+        wish.typeText("Make the cat a little rounder")
         find("film.revise.shot.s02")?.click()
         settle(0.6)
         shot("11", "做动画：改一改")

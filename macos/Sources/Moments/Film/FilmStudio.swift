@@ -307,6 +307,8 @@ final class FilmStandInStore: FilmLinkStore, @unchecked Sendable {
             .script: ["script.json": Data(FilmStandInSamples.script.utf8)],
             .draw: ["film.mp4": Data(), "poster.jpg": poster, "source.zip": Data()],
             .revise: ["film.mp4": Data(), "poster.jpg": poster, "source.zip": Data()],
+            .sample: ["sample.mp4": Data(), "poster.jpg": poster, "style.js": Data("addStyle({ id: 'custom', custom: true })".utf8),
+                      "style.json": Data(FilmStandInSamples.style.utf8)],
         ]
         let store = FilmStandInStore(relay: relay)
         let arguments = ProcessInfo.processInfo.arguments
@@ -337,6 +339,9 @@ final class FilmStandInStore: FilmLinkStore, @unchecked Sendable {
 /// What the stand-in relay hands back in UI tests: a short fictional script
 /// and a plain card (no photo, nobody real).
 enum FilmStandInSamples {
+    /// A fictional self-described style, as a sample run hands it back.
+    static let style = #"{"format": "moments-film-style/1", "name": "作业本彩铅", "asked": "像小朋友用彩色铅笔画在作业本上", "understood": ["纸：白色作业本，淡蓝格子", "线：灰色铅笔线，每张都有点抖", "上色：斜着排线，涂出边一点", "动：每秒 12 张"]}"#
+
     static let script = #"""
     {"format": "moments-film-script/1", "title": "Sample", "style": "flat", "bpm": 120, "seconds": 6,
      "people": {"A": "我", "B": "恋人"},

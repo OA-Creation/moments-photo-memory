@@ -35,6 +35,11 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
     public var byPartner: Bool
     /// A script came back (`script.json` beside the record) and waits to be read.
     public var scriptReady: Bool
+    /// A self-described style's sample came back (beside the record, in
+    /// `sample/`) and waits to be looked at.
+    public var sampleReady: Bool
+    /// The people's words for the self-described style being sampled.
+    public var sampleWords: String?
     /// The last run failed; the kind to start again.
     public var failed: FilmJob.Kind?
     /// The package's photo names (`p001`) and the photos they are, so the
@@ -51,7 +56,7 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
 
     public init(chapterID: String, title: String, style: String, note: String? = nil, jobID: String? = nil,
                 jobKind: FilmJob.Kind? = nil, byPartner: Bool = false, scriptReady: Bool = false,
-                failed: FilmJob.Kind? = nil, photos: [String: String] = [:], versions: [Version] = [], shown: String? = nil) {
+                sampleReady: Bool = false, sampleWords: String? = nil, failed: FilmJob.Kind? = nil, photos: [String: String] = [:], versions: [Version] = [], shown: String? = nil) {
         self.chapterID = chapterID
         self.title = title
         self.style = style
@@ -60,6 +65,8 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
         self.jobKind = jobKind
         self.byPartner = byPartner
         self.scriptReady = scriptReady
+        self.sampleReady = sampleReady
+        self.sampleWords = sampleWords
         self.failed = failed
         self.photos = photos
         self.versions = versions
@@ -77,6 +84,8 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
             jobKind: try? values.decodeIfPresent(FilmJob.Kind.self, forKey: .jobKind),
             byPartner: try values.decodeIfPresent(Bool.self, forKey: .byPartner) ?? false,
             scriptReady: try values.decodeIfPresent(Bool.self, forKey: .scriptReady) ?? false,
+            sampleReady: try values.decodeIfPresent(Bool.self, forKey: .sampleReady) ?? false,
+            sampleWords: try values.decodeIfPresent(String.self, forKey: .sampleWords),
             failed: try? values.decodeIfPresent(FilmJob.Kind.self, forKey: .failed),
             photos: try values.decodeIfPresent([String: String].self, forKey: .photos) ?? [:],
             versions: try values.decodeIfPresent([Version].self, forKey: .versions) ?? [],
@@ -207,6 +216,88 @@ public struct FilmFolder: Sendable {
         record.versions = Array(record.versions.prefix(Self.keptVersions))
         try save(record)
         return record
+    }
+
+    // MARK: Self-described styles
+
+    /// What a sample run hands back.
+    public static let sampleFiles = ["poster.jpg", "sample.mp4", "style.js", "style.json"]
+
+    public func sampleFolder(_ chapterID: String) -> URL {
+        chapterFolder(chapterID).appendingPathComponent("sample", isDirectory: true)
+    }
+
+    /// Keeps a sample that came back, in place of the one before.
+    public func keepSample(_ files: [String: Data], for chapterID: String) throws {
+        let folder = sampleFolder(chapterID)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, data) in files where Self.sampleFiles.contains(name) {
+            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        }
+    }
+
+    /// The sample being looked at, as a style (its id is `sample`).
+    public func sample(_ chapterID: String) -> FilmCustomStyle? {
+        (try? Data(contentsOf: sampleFolder(chapterID).appendingPathComponent("style.json")))
+            .flatMap { FilmCustomStyle(id: "sample", json: $0) }
+    }
+
+    /// The sample's `style.js`, which a second try starts from.
+    public func sampleScript(_ chapterID: String) -> Data? {
+        try? Data(contentsOf: sampleFolder(chapterID).appendingPathComponent("style.js"))
+    }
+
+    public var stylesFolder: URL { root.appendingPathComponent("styles", isDirectory: true) }
+
+    private func styleFolder(_ id: String) -> URL? {
+        guard id.hasPrefix(FilmCustomStyle.prefix) else { return nil }
+        let card = String(id.dropFirst(FilmCustomStyle.prefix.count))
+        guard !card.isEmpty else { return nil }
+        return stylesFolder.appendingPathComponent(Self.safeName(card), isDirectory: true)
+    }
+
+    /// "That's it": the sample's style becomes a card; answers its id.
+    public func keepSampleAsStyle(_ chapterID: String) throws -> String {
+        let id = FilmCustomStyle.prefix + UUID().uuidString.prefix(8).lowercased()
+        guard let folder = styleFolder(id) else { throw CocoaError(.fileWriteUnknown) }
+        let sample = sampleFolder(chapterID)
+        guard FileManager.default.fileExists(atPath: sample.appendingPathComponent("style.js").path) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["style.js", "style.json", "poster.jpg"] {
+            let from = sample.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: from.path) else { continue }
+            try FileManager.default.copyItem(at: from, to: folder.appendingPathComponent(name))
+        }
+        return id
+    }
+
+    /// The kept cards, newest first.
+    public func customStyles() -> [FilmCustomStyle] {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: stylesFolder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        let dated: [(Date, FilmCustomStyle)] = folders.compactMap { folder in
+            let id = FilmCustomStyle.prefix + folder.lastPathComponent
+            guard let style = customStyle(id) else { return nil }
+            let made = (try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return (made, style)
+        }
+        return dated.sorted { $0.0 > $1.0 }.map(\.1)
+    }
+
+    public func customStyle(_ id: String) -> FilmCustomStyle? {
+        guard let folder = styleFolder(id), let data = try? Data(contentsOf: folder.appendingPathComponent("style.json")) else { return nil }
+        return FilmCustomStyle(id: id, json: data)
+    }
+
+    /// The card's `style.js`, which every run of a film in it carries.
+    public func customStyleScript(_ id: String) -> Data? {
+        styleFolder(id).flatMap { try? Data(contentsOf: $0.appendingPathComponent("style.js")) }
+    }
+
+    public func customStylePoster(_ id: String) -> URL? {
+        styleFolder(id)?.appendingPathComponent("poster.jpg")
     }
 
     // MARK: Characters
