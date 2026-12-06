@@ -520,13 +520,16 @@ class Scenario:
         return self.report
 
     def cleanup(self) -> None:
-        retried = len(self.retried)
         for device in (self.owner, self.partner):
+            retried = len(self.retried)
+            failure: str | None = None
             try:
                 self.send_retrying(device, "wipeCloud")
             except (LabError, OSError) as error:
-                self.report.notes.append(f"cleanup on {device.name}: {error}")
-        self.report.notes.extend(f"cleanup: {note}" for note in self.retried[retried:])
+                failure = f"cleanup on {device.name}: {error}"
+            self.report.notes.extend(f"cleanup: {note}" for note in self.retried[retried:])
+            if failure:
+                self.report.notes.append(failure)
 
     # Steps
 
