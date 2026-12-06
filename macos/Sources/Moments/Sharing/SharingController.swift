@@ -74,6 +74,12 @@ final class SharingController {
     private var unsyncedChanges = SyncLocalChanges()
     /// The sync under way, if any.
     private var runningSync: Task<Void, Never>?
+    /// Sync passes handed to the engine so far, and how many have ended.
+    /// They run one after another, so pass number n has ended once
+    /// `syncPassesEnded >= n`: what the iPhone's background refresh waits
+    /// on (`PhoneSession.syncOnce`).
+    @ObservationIgnored private(set) var syncPassesStarted = 0
+    @ObservationIgnored private(set) var syncPassesEnded = 0
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -588,8 +594,10 @@ final class SharingController {
         }
     }
 
-    func scheduleSync(after seconds: Double = 0) {
-        guard let engine else { return }
+    /// Returns false when there is no engine to sync with.
+    @discardableResult
+    func scheduleSync(after seconds: Double = 0) -> Bool {
+        guard let engine else { return false }
         let scope: SharingScope? = settings.role == .owner ? settings.scope : nil
         pendingReconcile?.cancel()
         pendingReconcile = Task {
@@ -607,13 +615,16 @@ final class SharingController {
             await engine.reconcile(sharingScope: scope, localChanges: changes)
             guard !Task.isCancelled else { return }
             let previous = runningSync
+            syncPassesStarted += 1
             let pass = Task {
                 await previous?.value
                 await engine.syncNow()
+                self.syncPassesEnded += 1
             }
             runningSync = pass
             await pass.value
         }
+        return true
     }
 }
 

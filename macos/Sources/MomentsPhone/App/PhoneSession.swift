@@ -238,44 +238,38 @@ final class PhoneSession {
         case .shared, .invited: break
         case .unavailable, .checking, .signedOut, .notShared: return false
         }
-        return await Self.waitForPass(within: deadline - clock.now, start: { sharing.scheduleSync() }, status: { sharing.sync })
+        return await Self.waitForPass(
+            within: deadline - clock.now,
+            start: { sharing.scheduleSync() },
+            passes: { (started: sharing.syncPassesStarted, ended: sharing.syncPassesEnded) }
+        )
     }
 
-    /// Starts a pass and waits until the status says it ended. A pass ends
-    /// when it stops running; one already running when this starts ends
-    /// first, and the one asked for runs after it. While idle on two looks,
-    /// a new sync time or error means a whole pass ran in between (or the
-    /// engine fetched on its own). Mid-pass, the sync time moves once the
-    /// fetch is in and the send is still to come: that is not an end. False
-    /// when `limit` passed or the task was cancelled.
+    /// Asks for a pass and waits until it has ended. Passes run one after
+    /// another and are numbered as they start, so the one asked for (or a
+    /// later one it was folded into) is past every pass started before the
+    /// ask: it has ended once that many and one more have. False when
+    /// there is nothing to sync with, `limit` passed or the task was
+    /// cancelled.
     static func waitForPass(
         within limit: Duration,
         poll: Duration = .milliseconds(100),
-        start: () -> Void,
-        status: () -> CloudSyncEngine.Status
+        start: () -> Bool,
+        passes: () -> (started: Int, ended: Int)
     ) async -> Bool {
-        var seen: CloudSyncEngine.Status = status()
-        let endsNeeded: Int = seen.isSyncing ? 2 : 1
-        var ends: Int = 0
-        start()
+        let target: Int = passes().started + 1
+        guard start() else { return false }
         let clock = ContinuousClock()
         let deadline: ContinuousClock.Instant = clock.now + limit
-        while clock.now < deadline {
+        while passes().ended < target {
+            guard clock.now < deadline else { return false }
             do {
                 try await Task.sleep(for: poll)
             } catch {
                 return false
             }
-            let now: CloudSyncEngine.Status = status()
-            if seen.isSyncing && !now.isSyncing {
-                ends += 1
-            } else if !seen.isSyncing && !now.isSyncing && (now.lastSync != seen.lastSync || now.lastErrorCode != seen.lastErrorCode) {
-                ends += 1
-            }
-            seen = now
-            if ends >= endsNeeded { return true }
         }
-        return false
+        return true
     }
 
     /// Asks once to send notifications, when the first shared chapter is
