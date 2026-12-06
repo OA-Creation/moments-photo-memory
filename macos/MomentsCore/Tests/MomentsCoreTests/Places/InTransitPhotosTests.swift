@@ -244,6 +244,32 @@ final class InTransitPhotosTests: XCTestCase {
         XCTAssertTrue(InTransitPhotos().journeys(in: stops).isEmpty)
     }
 
+    func testALonePhotoOutOfTheWindowOfALongFlightIsOnTheWay() {
+        // The last photo at home the evening before, one over Kazakhstan in
+        // the night, the next in Paris the morning after: long waits at both
+        // ends, but the photo lies on the way.
+        let stops: [PhotoStop] = [
+            photo("home", hours: 0, 31.2304, 121.4737),
+            photo("over-kazakhstan", hours: 19, 45.0, 75.0),
+            photo("paris", hours: 38, 48.8566, 2.3522),
+        ]
+        XCTAssertEqual(InTransitPhotos().journeys(in: stops).map(\.stopIDs), [["over-kazakhstan"]])
+    }
+
+    func testTurnsBetweenTwoCitiesAfterAFlightAreNoJourney() {
+        // From Guangzhou, then Shanghai and Beijing by turns: the row comes
+        // back to Shanghai, so these are two people, not one trip.
+        let stops: [PhotoStop] = [
+            photo("guangzhou", hours: 0, 23.1291, 113.2644),
+            photo("shanghai-0", hours: 3, 31.2304, 121.4737),
+            photo("beijing-0", hours: 4.5, 39.9042, 116.4074),
+            photo("shanghai-1", hours: 6, 31.2304, 121.4737),
+            photo("beijing-1", hours: 7.5, 39.9042, 116.4074),
+            photo("beijing-2", hours: 9, 39.9042, 116.4074),
+        ]
+        XCTAssertTrue(InTransitPhotos().journeys(in: stops).isEmpty)
+    }
+
     func testPhotosWithoutAPlaceOrADateAreSkipped() {
         let stops: [PhotoStop] = [
             photo("pudong", hours: 8, 31.1443, 121.8083),

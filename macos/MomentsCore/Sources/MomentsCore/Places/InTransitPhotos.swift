@@ -11,17 +11,21 @@ import Foundation
 /// (a burst out of the window, an afternoon in one city). A moment is on
 /// the way when the person reached it and left it at `minimumLegSpeed` or
 /// more (but no faster than `maximumLegSpeed`, which no plane flies, so
-/// two people's photos from two cities at once never look like a flight),
-/// its photos span less than `maximumStay`, and one of the legs to it and
-/// from it leaves at most `maximumGroundTime` beyond flying the distance at
-/// `flightSpeed` (more on both sides: the person spent the day there, if
-/// with one photo). A row of such moments is one journey, from the moment
-/// before it to the moment after, when those two are at least
-/// `minimumSpanMeters` apart, that distance over the time between them is
-/// at least `minimumSpanSpeed` (door to door, airport waits included), and
-/// the row never comes back to where it started (two people taking turns
-/// in two cities). So the airports at both ends stay visits, as does any
-/// place with photos over an hour or more, however far the trip.
+/// two people's photos from two cities at once never look like a flight)
+/// and its photos span less than `maximumStay`. Unless it is a day on the
+/// ground: legs that leave more than `maximumGroundTime` on both sides
+/// beyond flying them at `flightSpeed`, to a place more than
+/// `maximumDetour` out of the way between the moments either side (a lone
+/// photo in Tokyo between Shanghai and Sydney). A lone photo out of the
+/// window lies on that line, however long the waits at both ends.
+///
+/// A row of such moments is one journey, from the moment before it to the
+/// moment after, when those two are at least `minimumSpanMeters` apart,
+/// that distance over the time between them is at least `minimumSpanSpeed`
+/// (door to door, airport waits included), and the row with its two ends
+/// never comes back to a place it was at (two people taking turns in two
+/// cities). So the airports at both ends stay visits, as does any place
+/// with photos over an hour or more, however far the trip.
 public struct InTransitPhotos: Sendable {
     public struct Journey: Equatable, Sendable {
         /// The photos on the way, in time order.
@@ -49,8 +53,12 @@ public struct InTransitPhotos: Sendable {
     /// Metres per second over the ground, about, for a plane.
     public let flightSpeed: Double
     /// Time on the ground a leg may leave beyond flying it, on one side of
-    /// a moment at least.
+    /// a moment at least, unless the moment is on the way.
     public let maximumGroundTime: TimeInterval
+    /// How much longer the legs to a moment and from it may be than the
+    /// straight line between the moments either side, for a moment on the
+    /// way.
+    public let maximumDetour: Double
 
     public init(
         momentRadiusMeters: Double = 25_000,
@@ -60,7 +68,8 @@ public struct InTransitPhotos: Sendable {
         minimumSpanMeters: Double = 300_000,
         minimumSpanSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 150),
         flightSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 800),
-        maximumGroundTime: TimeInterval = 6 * 60 * 60
+        maximumGroundTime: TimeInterval = 6 * 60 * 60,
+        maximumDetour: Double = 1.1
     ) {
         self.momentRadiusMeters = momentRadiusMeters
         self.maximumStay = maximumStay
@@ -70,6 +79,7 @@ public struct InTransitPhotos: Sendable {
         self.minimumSpanSpeed = minimumSpanSpeed
         self.flightSpeed = flightSpeed
         self.maximumGroundTime = maximumGroundTime
+        self.maximumDetour = maximumDetour
     }
 
     private struct Moment {
@@ -117,7 +127,9 @@ public struct InTransitPhotos: Sendable {
         let passing: [Bool] = moments.indices.map { (index: Int) in
             guard index > 0, index < moments.count - 1, fast[index - 1], fast[index] else { return false }
             guard moments[index].last.date.timeIntervalSince(moments[index].first.date) < maximumStay else { return false }
-            return min(groundTime[index - 1], groundTime[index]) <= maximumGroundTime
+            guard min(groundTime[index - 1], groundTime[index]) > maximumGroundTime else { return true }
+            let straight: Double = moments[index - 1].last.point.distance(to: moments[index + 1].first.point)
+            return legs[index - 1].meters + legs[index].meters <= straight * maximumDetour
         }
 
         var journeys: [Journey] = []
@@ -135,9 +147,11 @@ public struct InTransitPhotos: Sendable {
             let after: Moment = moments[end + 1]
             let span: Double = before.last.point.distance(to: after.first.point)
             let seconds: TimeInterval = after.first.date.timeIntervalSince(before.last.date)
-            let comesBack: Bool = moments[index...end].contains { (moment: Moment) in
-                moment.first.point.distance(to: before.last.point) < momentRadiusMeters
-                    || moment.last.point.distance(to: before.last.point) < momentRadiusMeters
+            // Each moment starts at least a moment's radius from the one
+            // before it, so only a return comes this close.
+            let places: [GeoPoint] = moments[(index - 1)...(end + 1)].map { (moment: Moment) in moment.first.point }
+            let comesBack: Bool = places.indices.contains { (later: Int) in
+                places[..<later].contains { (earlier: GeoPoint) in earlier.distance(to: places[later]) < momentRadiusMeters }
             }
             if span >= minimumSpanMeters, !comesBack, Self.speed(span, seconds: seconds) >= minimumSpanSpeed {
                 journeys.append(Journey(
