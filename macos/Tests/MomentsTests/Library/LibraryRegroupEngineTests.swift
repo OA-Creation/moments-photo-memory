@@ -764,6 +764,49 @@ final class LibraryRegroupEngineTests: XCTestCase {
         assertPlacesAsAWholeRead(cache, store, "after a parent was deleted")
     }
 
+    /// A place-wide rename moved to another place, edited and removed, and a
+    /// place moved under another parent, all saved from another context:
+    /// the table stays the one a whole read gives.
+    func testPlaceChangesFromAnotherContextKeepTheTableAsAWholeRead() async throws {
+        let context = try makeContext()
+        _ = try makeFixture(context: context)
+        let store = startStore(context)
+        let cache = LibraryPhotoFactsCache()
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "as first read")
+        let other = ModelContext(try XCTUnwrap(container))
+        let otherOverrides: [Moments.PlaceOverride] = try other.fetch(FetchDescriptor<Moments.PlaceOverride>())
+        let rename: Moments.PlaceOverride = try XCTUnwrap(otherOverrides.first { (row: Moments.PlaceOverride) -> Bool in row.mediaID == nil })
+        let otherPlaces: [Place] = try other.fetch(FetchDescriptor<Place>())
+        let city: Place = try XCTUnwrap(otherPlaces.first { (place: Place) -> Bool in place.id == "city-1" })
+        let beach: Place = try XCTUnwrap(otherPlaces.first { (place: Place) -> Bool in place.id == "spot-2" })
+        let spot: Place = try XCTUnwrap(otherPlaces.first { (place: Place) -> Bool in place.id == "spot-1" })
+
+        // The beach's rename moved to the town.
+        rename.place = city
+        rename.placeID = city.id
+        rename.updatedAt = Date()
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a rename moved to another place")
+
+        rename.nameOverride = "Synthetic Renamed Town"
+        rename.updatedAt = Date()
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a rename was edited")
+
+        other.delete(rename)
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a rename was removed")
+
+        spot.parent = beach
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a place moved under another parent")
+    }
+
     private func assertPlacesAsAWholeRead(_ cache: LibraryPhotoFactsCache, _ store: LibraryStore, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
         var whole: [String: LibraryPlaceFacts] = [:]
         for place in store.places { whole[place.id] = LibraryPlaceFacts(place: place) }
