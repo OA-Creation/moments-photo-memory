@@ -103,6 +103,116 @@ final class InTransitPhotosTests: XCTestCase {
         XCTAssertTrue(InTransitPhotos().journeys(in: stops).isEmpty, "The photos either side are in one place")
     }
 
+    func testAWindowPhotoEveryFiveMinutesIsOneJourney() {
+        // Pudong to Narita, a photo out of the window every five minutes
+        // from a tenth of the way to nine tenths: each is its own moment.
+        let pudong: GeoPoint = GeoPoint(latitude: 31.1443, longitude: 121.8083)
+        let narita: GeoPoint = GeoPoint(latitude: 35.7720, longitude: 140.3929)
+        let window: [PhotoStop] = (0...24).map { (step: Int) -> PhotoStop in
+            let share: Double = 0.1 + 0.8 * Double(step) / 24
+            let latitude: Double = pudong.latitude + (narita.latitude - pudong.latitude) * share
+            let longitude: Double = pudong.longitude + (narita.longitude - pudong.longitude) * share
+            return photo("window-\(step)", hours: 8.75 + Double(step) * 5 / 60, latitude, longitude)
+        }
+        let stops: [PhotoStop] = [photo("pudong", hours: 8, pudong.latitude, pudong.longitude)]
+            + window
+            + [
+                photo("narita", hours: 11.5, narita.latitude, narita.longitude),
+                photo("hotel", hours: 13, 35.6812, 139.7671),
+            ]
+        let journeys = InTransitPhotos().journeys(in: stops.shuffled())
+        XCTAssertEqual(journeys, [
+            InTransitPhotos.Journey(stopIDs: window.map(\.id), fromStopID: "pudong", toStopID: "narita"),
+        ])
+    }
+
+    func testADayInACityBetweenTwoFlightsIsAVisit() {
+        // Overnight from Shanghai, a day in Tokyo from seven to eight, then
+        // on to Sydney.
+        let stops: [PhotoStop] = [
+            photo("shanghai", hours: -3, 31.2304, 121.4737),
+            photo("over-the-sea", hours: 2, 32.50, 127.50),
+            photo("tokyo-morning", hours: 7, 35.6812, 139.7671),
+            photo("tokyo-noon", hours: 12, 35.6586, 139.7454),
+            photo("tokyo-evening", hours: 20, 35.6895, 139.6917),
+            photo("over-the-pacific", hours: 26, 10.0, 145.0),
+            photo("sydney", hours: 31, -33.8688, 151.2093),
+        ]
+        let journeys = InTransitPhotos().journeys(in: stops)
+        XCTAssertEqual(journeys, [
+            InTransitPhotos.Journey(stopIDs: ["over-the-sea"], fromStopID: "shanghai", toStopID: "tokyo-morning"),
+            InTransitPhotos.Journey(stopIDs: ["over-the-pacific"], fromStopID: "tokyo-evening", toStopID: "sydney"),
+        ], "A whole day in Tokyo is a visit, though the flights in and out are fast")
+    }
+
+    func testALongStopoverIsAVisit() {
+        // Twenty-one hours in Dubai between Shanghai and Paris: off the
+        // plane, the city, back at the gate.
+        let stops: [PhotoStop] = [
+            photo("shanghai", hours: 0, 31.2304, 121.4737),
+            photo("over-china", hours: 4, 38.0, 95.0),
+            photo("dubai-airport", hours: 9, 25.2532, 55.3657),
+            photo("burj-khalifa", hours: 15, 25.1972, 55.2744),
+            photo("dubai-gate", hours: 30, 25.2532, 55.3657),
+            photo("over-turkey", hours: 35, 40.0, 30.0),
+            photo("charles-de-gaulle", hours: 39.5, 49.0097, 2.5479),
+        ]
+        let journeys = InTransitPhotos().journeys(in: stops)
+        XCTAssertEqual(journeys, [
+            InTransitPhotos.Journey(stopIDs: ["over-china"], fromStopID: "shanghai", toStopID: "dubai-airport"),
+            InTransitPhotos.Journey(stopIDs: ["over-turkey"], fromStopID: "dubai-gate", toStopID: "charles-de-gaulle"),
+        ])
+    }
+
+    func testFiveHoursAtAnAirportIsAVisit() {
+        // Shanghai to Tokyo by way of Beijing, five hours at Beijing's
+        // airport: arrival, lunch, gate.
+        let stops: [PhotoStop] = [
+            photo("shanghai", hours: 8, 31.2304, 121.4737),
+            photo("over-shandong", hours: 9.5, 35.5, 118.5),
+            photo("beijing-arrival", hours: 11, 40.0799, 116.6031),
+            photo("beijing-lunch", hours: 13, 40.0720, 116.5970),
+            photo("beijing-gate", hours: 15.5, 40.0799, 116.6031),
+            photo("over-the-sea", hours: 17, 37.5, 125.0),
+            photo("tokyo", hours: 20, 35.6812, 139.7671),
+        ]
+        let journeys = InTransitPhotos().journeys(in: stops)
+        XCTAssertEqual(journeys.map(\.stopIDs), [["over-shandong"], ["over-the-sea"]])
+        XCTAssertEqual(journeys.map(\.toStopID), ["beijing-arrival", "tokyo"])
+        XCTAssertEqual(journeys.map(\.fromStopID), ["shanghai", "beijing-gate"])
+    }
+
+    func testLunchOnTheWayIsAVisit() {
+        // Shanghai to Beijing by fast train, off for lunch in Nanjing (an
+        // hour and 48 minutes between its first and last photo).
+        let stops: [PhotoStop] = [
+            photo("hongqiao", hours: 9, 31.1979, 121.3270),
+            photo("nanjing-south", hours: 10.2, 31.9686, 118.7978),
+            photo("nanjing-lunch", hours: 11, 32.0603, 118.7969),
+            photo("nanjing-south-again", hours: 12, 31.9686, 118.7978),
+            photo("train", hours: 13, 34.5, 117.5),
+            photo("beijing-south", hours: 16, 39.8652, 116.3786),
+        ]
+        let journeys = InTransitPhotos().journeys(in: stops)
+        XCTAssertEqual(journeys, [
+            InTransitPhotos.Journey(stopIDs: ["train"], fromStopID: "nanjing-south-again", toStopID: "beijing-south"),
+        ], "Nanjing is a visit; only the photo from the train after it is on the way")
+    }
+
+    func testTwoPeopleInTwoCitiesAtOnceAreNoFlight() {
+        // One in Shanghai, the other in Tokyo, their photos in one library
+        // ten minutes apart: from one to the next would be faster than any
+        // plane.
+        let stops: [PhotoStop] = [
+            photo("shanghai-1", hours: 10, 31.2304, 121.4737),
+            photo("tokyo-1", hours: 10 + 10.0 / 60, 35.6812, 139.7671),
+            photo("shanghai-2", hours: 10 + 20.0 / 60, 31.2304, 121.4737),
+            photo("tokyo-2", hours: 10 + 30.0 / 60, 35.6812, 139.7671),
+            photo("shanghai-3", hours: 10 + 40.0 / 60, 31.2304, 121.4737),
+        ]
+        XCTAssertTrue(InTransitPhotos().journeys(in: stops).isEmpty)
+    }
+
     func testPhotosWithoutAPlaceOrADateAreSkipped() {
         let stops: [PhotoStop] = [
             photo("pudong", hours: 8, 31.1443, 121.8083),

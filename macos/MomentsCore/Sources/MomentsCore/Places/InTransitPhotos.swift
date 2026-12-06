@@ -9,15 +9,15 @@ import Foundation
 /// The photos are read in time order as moments: a photo within
 /// `momentRadiusMeters` of the current moment's first photo belongs to it
 /// (a burst out of the window, an afternoon in one city). A moment is on
-/// the way when
-/// - the moments either side of it are at least `minimumSpanMeters` apart
-///   and that distance over the time between them is at least
-///   `minimumSpanSpeed` (door to door, airport waits included), and
-/// - the person moved at least `minimumLegSpeed` to get to it and to leave
-///   it, so a photo at the departure or arrival airport, followed by one
-///   in town an hour later, stays a visit.
-/// Consecutive moments on the way are one journey, from the moment before
-/// them to the moment after.
+/// the way when the person reached it and left it at `minimumLegSpeed` or
+/// more (but no faster than `maximumLegSpeed`, which no plane flies, so
+/// two people's photos from two cities at once never look like a flight),
+/// and its photos span less than `maximumStay`. A row of such moments is
+/// one journey, from the moment before it to the moment after, when those
+/// two are at least `minimumSpanMeters` apart and that distance over the
+/// time between them is at least `minimumSpanSpeed` (door to door, airport
+/// waits included). So the airports at both ends stay visits, as does any
+/// place with photos over an hour or more, however far the trip.
 public struct InTransitPhotos: Sendable {
     public struct Journey: Equatable, Sendable {
         /// The photos on the way, in time order.
@@ -34,22 +34,29 @@ public struct InTransitPhotos: Sendable {
     }
 
     public let momentRadiusMeters: Double
+    public let maximumStay: TimeInterval
+    /// Metres per second.
+    public let minimumLegSpeed: Double
+    /// Metres per second.
+    public let maximumLegSpeed: Double
     public let minimumSpanMeters: Double
     /// Metres per second.
     public let minimumSpanSpeed: Double
-    /// Metres per second.
-    public let minimumLegSpeed: Double
 
     public init(
         momentRadiusMeters: Double = 25_000,
+        maximumStay: TimeInterval = 60 * 60,
+        minimumLegSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 100),
+        maximumLegSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 1_300),
         minimumSpanMeters: Double = 300_000,
-        minimumSpanSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 150),
-        minimumLegSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 80)
+        minimumSpanSpeed: Double = InTransitPhotos.speed(kilometresPerHour: 150)
     ) {
         self.momentRadiusMeters = momentRadiusMeters
+        self.maximumStay = maximumStay
+        self.minimumLegSpeed = minimumLegSpeed
+        self.maximumLegSpeed = maximumLegSpeed
         self.minimumSpanMeters = minimumSpanMeters
         self.minimumSpanSpeed = minimumSpanSpeed
-        self.minimumLegSpeed = minimumLegSpeed
     }
 
     private struct Moment {
@@ -79,39 +86,44 @@ public struct InTransitPhotos: Sendable {
         }
         guard moments.count >= 3 else { return [] }
 
-        var onTheWay: [Bool] = Array(repeating: false, count: moments.count)
-        for index in 1..<(moments.count - 1) {
-            onTheWay[index] = isOnTheWay(moments[index], after: moments[index - 1], before: moments[index + 1])
+        // fast[k]: from moment k to moment k + 1.
+        let fast: [Bool] = (0..<(moments.count - 1)).map { (index: Int) in
+            let leg: Double = Self.speed(
+                moments[index].last.point.distance(to: moments[index + 1].first.point),
+                from: moments[index].last.date,
+                to: moments[index + 1].first.date
+            )
+            return leg >= minimumLegSpeed && leg <= maximumLegSpeed
+        }
+        let passing: [Bool] = moments.indices.map { (index: Int) in
+            guard index > 0, index < moments.count - 1, fast[index - 1], fast[index] else { return false }
+            return moments[index].last.date.timeIntervalSince(moments[index].first.date) < maximumStay
         }
 
         var journeys: [Journey] = []
         var index: Int = 1
         while index < moments.count - 1 {
-            guard onTheWay[index] else {
+            guard passing[index] else {
                 index += 1
                 continue
             }
             var end: Int = index
-            while end + 1 < moments.count - 1, onTheWay[end + 1] {
+            while passing[end + 1] {
                 end += 1
             }
-            journeys.append(Journey(
-                stopIDs: moments[index...end].flatMap(\.stopIDs),
-                fromStopID: moments[index - 1].last.id,
-                toStopID: moments[end + 1].first.id
-            ))
+            let before: Moment = moments[index - 1]
+            let after: Moment = moments[end + 1]
+            let span: Double = before.last.point.distance(to: after.first.point)
+            if span >= minimumSpanMeters, Self.speed(span, from: before.last.date, to: after.first.date) >= minimumSpanSpeed {
+                journeys.append(Journey(
+                    stopIDs: moments[index...end].flatMap(\.stopIDs),
+                    fromStopID: before.last.id,
+                    toStopID: after.first.id
+                ))
+            }
             index = end + 1
         }
         return journeys
-    }
-
-    private func isOnTheWay(_ moment: Moment, after previous: Moment, before next: Moment) -> Bool {
-        let span: Double = previous.last.point.distance(to: next.first.point)
-        guard span >= minimumSpanMeters,
-              Self.speed(span, from: previous.last.date, to: next.first.date) >= minimumSpanSpeed else { return false }
-        let arriving: Double = Self.speed(previous.last.point.distance(to: moment.first.point), from: previous.last.date, to: moment.first.date)
-        let leaving: Double = Self.speed(moment.last.point.distance(to: next.first.point), from: moment.last.date, to: next.first.date)
-        return arriving >= minimumLegSpeed && leaving >= minimumLegSpeed
     }
 
     /// Metres per second; photos at the same second are as fast as can be.
