@@ -1947,6 +1947,7 @@ private struct LibrarySectionView: View {
                 Text(dateSpan)
                     .font(.caption)
                     .foregroundStyle(LibraryPalette.muted)
+                    .accessibilityIdentifier("library.heading.dates.\(section.id)")
                 // A chapter's photos lead to the chapter: its days, places,
                 // people and map.
                 if let tripID = sectionTripID, section.id != "trip:unassigned" {
@@ -1970,6 +1971,7 @@ private struct LibrarySectionView: View {
                 Text(TripText.counts(section.media))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(LibraryPalette.muted)
+                    .accessibilityIdentifier("library.heading.counts.\(section.id)")
             }
 
             CollectionMemoryLines(memories: memories)

@@ -2072,6 +2072,62 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "trips-counts-02-card-evidence")
     }
 
+    /// The review's after-image for item 19 (`docs/design/approved/chapter-counts.md`),
+    /// in Chinese: the Moments heading, the card and the chapter's page write
+    /// journeyB's days the same way, count calendar days, and count its 13
+    /// photos and the synthetic video apart.
+    func testChapterDatesAndCountsReadAsTheAfterImageInChinese() {
+        // In UTC, as the test above: the demo's dates are UTC.
+        let app = launch(language: "zh-Hans", timeZone: "UTC", extraArguments: ["-MomentsUITestVideo"])
+        let days = "2000 年 2 月 1 日至 7 日"
+        let media = "13 张照片 · 1 段视频"
+        let reads = { (element: XCUIElement, words: String) -> Bool in
+            let shows = NSPredicate(format: "label == %@ OR value == %@", words, words)
+            let waited: XCTWaiter.Result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: shows, object: element)], timeout: self.launchTimeout)
+            return waited == .completed
+        }
+        // A button's words are its label, or a text inside it.
+        let words = { (element: XCUIElement) -> String in
+            let own: String = self.shownText(element)
+            return own.isEmpty ? self.shownText(element.staticTexts.firstMatch) : own
+        }
+
+        // Moments: the chapter's heading.
+        let headingDays = element(in: app, identifier: "library.heading.dates.trip:journeyB")
+        XCTAssertTrue(headingDays.waitForExistence(timeout: launchTimeout), "journeyB has no heading on Moments")
+        let headingMedia = element(in: app, identifier: "library.heading.counts.trip:journeyB")
+        let headingReads: Bool = reads(headingDays, days) && reads(headingMedia, media)
+        capture(app, named: "chapter-counts-01-moments-heading-evidence")
+        XCTAssertTrue(headingReads, "The Moments heading reads \(shownText(headingDays)) / \(shownText(headingMedia))")
+
+        // Chapters: the card.
+        element(in: app, identifier: "sidebar.trips").click()
+        let cardDates = element(in: app, identifier: "trips.card.dates.journeyB")
+        XCTAssertTrue(cardDates.waitForExistence(timeout: launchTimeout), "journeyB has no card")
+        let cardMedia = element(in: app, identifier: "trips.card.counts.journeyB")
+        let cardCounts: Bool = reads(cardMedia, media)
+        capture(app, named: "chapter-counts-02-card-evidence")
+        let cardLine: String = words(cardDates)
+        XCTAssertTrue(cardLine.contains("\(days) · 7 天"), "The card writes its days another way: \(cardLine)")
+        XCTAssertTrue(cardCounts, "The card counts \(shownText(cardMedia))")
+
+        // The chapter's page: its dates, its line, and the day numbers.
+        element(in: app, identifier: "trips.card.journeyB").click()
+        let summary = element(in: app, identifier: "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: launchTimeout), "The chapter page has no summary line")
+        let third = element(in: app, identifier: "trips.day.number.2000-02-03")
+        let hasThird: Bool = third.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "chapter-counts-03-page-evidence")
+        let pageLine: String = shownText(summary)
+        XCTAssertTrue(pageLine.hasPrefix("7 天 · "), "The page counts other days than the card: \(pageLine)")
+        XCTAssertTrue(pageLine.hasSuffix(media), "The page counts its photos and videos another way: \(pageLine)")
+        let pageDates = element(in: app, identifier: "trips.dates")
+        XCTAssertTrue(pageDates.waitForExistence(timeout: launchTimeout), "The chapter page has no dates")
+        XCTAssertTrue(words(pageDates).contains(days), "The page writes its days another way: \(words(pageDates))")
+        XCTAssertTrue(hasThird, "February 3 has no day number")
+        XCTAssertEqual(shownText(third), "第 3 天", "Day numbers do not count the calendar")
+    }
+
     /// What a text shows: macOS gives a SwiftUI text's words as its value,
     /// and sometimes as its label.
     private func shownText(_ element: XCUIElement) -> String {
