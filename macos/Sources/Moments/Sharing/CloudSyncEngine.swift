@@ -75,6 +75,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let directReadToken: ZoneChangeTokenFile
     private var directReadGate = ZoneDirectReadGate()
     private var directReading = false
+    /// The engine started from saved state: this Mac fetched the zone in
+    /// an earlier run, so the direct read may start without waiting for
+    /// the engine's next complete fetch.
+    private var startedFromSavedState = false
     /// Between the engine's `willFetchChanges` and `didFetchChanges`.
     private var engineFetching = false
     /// Counts sent batches: a direct read that a send overtook may bring a
@@ -156,6 +160,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
         announcesArrivals = saved != nil
+        startedFromSavedState = saved != nil
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -593,9 +598,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// waited for the server: the engine's copy may be newer, and the token
     /// is not moved, so the next read brings it again.
     func readZoneDirectly() async {
-        guard engine != nil, fetchedSinceStart, !engineFetching, !directReading else { return }
-        // Without a token the engine's next complete fetch takes one.
-        guard let start = directReadToken.load() else { return }
+        guard engine != nil, !engineFetching, !directReading else { return }
+        // The sharing lab saw the engine fetch nothing at a start either:
+        // a token kept from an earlier run is read from without waiting.
+        guard let start = directReadToken.load() else {
+            // No token yet: take one now, unless this Mac has never had
+            // the whole zone (the engine's first download is still to come).
+            guard fetchedSinceStart || startedFromSavedState, directReadGate.take(now: .now) else { return }
+            directReading = true
+            await takeDirectReadToken()
+            return
+        }
         guard directReadGate.take(now: .now) else { return }
         directReading = true
         defer { directReading = false }
@@ -666,13 +679,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    /// Takes the direct read's first token, a moment after the engine has
-    /// fetched the whole zone. The zone is listed with system fields only,
-    /// so no preview is downloaded twice; a record whose change tag differs
-    /// from the copy here (saved between the engine's fetch and this list)
-    /// is then read in full and applied. A deletion in that moment is left
-    /// to the engine's next fetch (a push, a start, the app coming to the
-    /// front).
+    /// Takes the direct read's first token: a moment after the engine has
+    /// fetched the whole zone, or at the first Sync now when this Mac had
+    /// fetched it in an earlier run. The zone is listed with system fields
+    /// only, so no preview is downloaded twice; a record whose change tag
+    /// differs from the copy here (saved since this Mac last fetched) is
+    /// then read in full, and a record this Mac holds a server copy of that
+    /// is no longer listed was deleted (``deletionsMissing(from:)``).
     private func startTakingDirectReadToken() {
         guard !directReading else { return }
         directReading = true
@@ -696,6 +709,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
             let changed = listed.filter { !isKnownAsIs($0) }.map(\.recordID)
+            let deletions = deletionsMissing(from: listed)
             var fetched: [CKRecord] = []
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
@@ -703,9 +717,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 fetched += results.values.compactMap { try? $0.get() }
             }
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
-            if !fetched.isEmpty {
-                MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count)
-                applyFetched(modifications: fetched, deletions: [])
+            if !fetched.isEmpty || !deletions.isEmpty {
+                MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
+                applyFetched(modifications: fetched, deletions: deletions)
                 fetchFinished()
             }
         } catch {
@@ -718,6 +732,26 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } catch {
             MomentsLog.error(.sharing, "direct-read-token-not-saved", error: error, count: 0)
         }
+    }
+
+    /// Records this Mac holds a server copy of that a complete list of the
+    /// zone no longer has: deleted since this Mac last fetched. None when
+    /// that would be most of them (more than half of over 20): a list that
+    /// says so is more likely wrong than true, and the engine's next fetch
+    /// brings real deletions anyway.
+    private func deletionsMissing(from listed: [CKRecord]) -> [(id: CKRecord.ID, type: CKRecord.RecordType)] {
+        let names = Set(listed.map(\.recordID.recordName))
+        var missing: [(id: CKRecord.ID, type: CKRecord.RecordType)] = []
+        let keys = state.allBaseKeys()
+        for key in keys {
+            guard let entry = state.baseEntry(for: key), !names.contains(entry.recordName) else { continue }
+            missing.append((id: CKRecord.ID(recordName: entry.recordName, zoneID: zoneID), type: key.type.rawValue))
+        }
+        if keys.count > 20, missing.count * 2 > keys.count {
+            MomentsLog.notice(.sharing, "direct-read-deletions-held-back", count: missing.count)
+            return []
+        }
+        return missing
     }
 
     /// Whether this Mac already holds `record` (listed with system fields
