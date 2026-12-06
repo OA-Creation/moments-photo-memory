@@ -12,7 +12,7 @@ IGNORED={'.git','dist','private-data','local-data','exports','backups','research
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
 EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
        'scripts/apple_photos_bridge.swift','scripts/apple_photos_host.swift',
-       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
+       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
        'vendor/leaflet/leaflet.js','vendor/leaflet/leaflet.css','vendor/leaflet/LICENSE',
        'vendor/leaflet/manifest.json','docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
        # The prototype-era UI principles, superseded by docs/design/ui.md.
@@ -26,6 +26,11 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'macos/Config/CloudKitSchema.ckdb',
        # What the container's Production environment holds (type and field names only).
        'macos/Config/CloudKitSchema.deployed.ckdb',
+       # The iPhone app: identity and signing, Info.plist keys, entitlements,
+       # its privacy manifest, and the generator of its shared sources.
+       'macos/Config/MomentsPhone.xcconfig','macos/Config/MomentsPhone-Info.plist',
+       'macos/Config/MomentsPhone.entitlements',
+       'macos/Sources/MomentsPhone/App/PrivacyInfo.xcprivacy',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
        # The iOS type-check of the sources the Mac and iPhone apps share.
@@ -50,7 +55,7 @@ PINNED={
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.
-LOCAL_ONLY={'macos/Config/Local.xcconfig'}
+LOCAL_ONLY={'macos/Config/Local.xcconfig','macos/Config/LocalPhone.xcconfig'}
 PATTERNS={
  # /Users/Shared is macOS's folder for all users, not anyone's home.
  'absolute-user-path':r'/(?:Users|home)/(?!Shared/)[^/\s]+/',

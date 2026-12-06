@@ -55,7 +55,7 @@ struct LongStayCard: View {
 
     private func content(printScale: CGFloat, showsWeeks: Bool) -> some View {
         HStack(alignment: .top, spacing: 22 * printScale) {
-            TripPrints(covers: covers, lifted: isHovering, scale: printScale)
+            TripPrints(covers: covers, lifted: isHovering, scale: printScale, flightID: stay.id)
                 .frame(width: 262 * printScale, height: 186 * printScale)
 
             VStack(alignment: .leading, spacing: 7) {
@@ -346,7 +346,7 @@ struct FrequentPlaceCard: View {
 
     private func content(printScale: CGFloat, showsStrip: Bool) -> some View {
         HStack(alignment: .top, spacing: 22 * printScale) {
-            TripPrints(covers: covers, lifted: isHovering, scale: printScale)
+            TripPrints(covers: covers, lifted: isHovering, scale: printScale, flightID: place.id)
                 .frame(width: 262 * printScale, height: 186 * printScale)
 
             VStack(alignment: .leading, spacing: 7) {

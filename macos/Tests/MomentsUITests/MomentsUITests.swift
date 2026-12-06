@@ -324,6 +324,116 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
     }
 
+    /// A chapter opens from its card: the print in front grows into the
+    /// cover at the top of the chapter's page (motion design 5.4), from the
+    /// window's top edge with the title bar see-through over it, and with
+    /// both people on it for a chapter recorded together. Scrolled down,
+    /// the title bar is paper again; back at the top it is see-through. Back
+    /// shrinks the cover onto the card again (docs/design/approved/chapter-open.md).
+    /// With MOMENTS_MOTION_FRAMES=1 (a run of a few named tests), the
+    /// window's frames are kept and attached as frames.
+    func testChapterCoverGrowsOutOfItsCardAndBack() throws {
+        var arguments: [String] = ["-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA"]
+        var framesFolder: URL?
+        let environment: [String: String] = ProcessInfo.processInfo.environment
+        if environment["MOMENTS_MOTION_FRAMES"] == "1", let folder = environment["MOMENTS_FLASH_DIR"], folder.hasPrefix("/") {
+            let frames = URL(fileURLWithPath: folder).appending(path: "chapter-frames")
+            try? FileManager.default.removeItem(at: frames)
+            framesFolder = frames
+            arguments += ["-MomentsUITestFlashDir", frames.path, "-MomentsUITestFlashKeepFrames"]
+        }
+        let app = launch(language: "en", extraArguments: arguments)
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        Thread.sleep(forTimeInterval: 1.0)
+
+        card.click()
+        let cover = element(in: app, identifier: "trips.chapterCover")
+        XCTAssertTrue(cover.waitForExistence(timeout: launchTimeout), "The chapter's page has no cover")
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "open:landed"), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertFalse(trace.label.contains("open:faded"), "The print faded instead of growing: \(trace.label)")
+        let opened: [CGRect] = flightRects(trace.label, after: "open:flew ")
+        XCTAssertEqual(opened.count, 2, "No flight path in \(trace.label)")
+        Thread.sleep(forTimeInterval: 1.6)
+        // The cover as laid out ("cover:y,w,h", y from the window's top
+        // edge); its accessibility frame takes in the whole
+        // photo, overflow included, so it is not compared.
+        let laidOut: [Double] = lastCover(trace.label)
+        XCTAssertEqual(laidOut.count, 3, "The cover reported no frame: \(trace.label)")
+        if opened.count == 2, laidOut.count == 3 {
+            XCTAssertGreaterThan(opened[1].width, opened[0].width * 1.5, "The print did not grow")
+            XCTAssertEqual(opened[1].width, laidOut[1], accuracy: 2, "The print did not land on the cover: \(trace.label)")
+            XCTAssertEqual(opened[1].height, laidOut[2], accuracy: 2, "The print did not land on the cover: \(trace.label)")
+            XCTAssertEqual(laidOut[0], 0, accuracy: 1, "The cover does not start at the window's top edge: \(trace.label)")
+        }
+        let window: XCUIElement = app.windows.firstMatch
+        XCTAssertEqual(lastBarState(trace.label), "bar:cover", "The title bar is not see-through over the cover: \(trace.label)")
+        XCTAssertTrue(element(in: app, identifier: "trips.chapterCover.shared").exists, "A chapter recorded together has no Shared on its cover")
+        capture(app, named: "chapter-cover-01-open-evidence")
+
+        // Down to the days, scrolling over the page under the cover: the
+        // cover scrolls away and the title bar is paper.
+        let page: XCUIElement = app.scrollViews.containing(.any, identifier: "trips.chapterCover").firstMatch
+        let scrolled: XCUIElement = page.exists ? page : element(in: app, identifier: "trips.memory.trip")
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:paper" {
+            scrolled.scroll(byDeltaX: 0, deltaY: -400)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        capture(app, named: "chapter-cover-02-scrolled-evidence")
+        XCTAssertEqual(lastBarState(trace.label), "bar:paper", "Scrolled down, the title bar is not paper: \(trace.label)")
+        // Back to the top: the cover again, under a see-through bar.
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:cover" {
+            (page.exists ? page : window).scroll(byDeltaX: 0, deltaY: 1000)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertEqual(lastBarState(trace.label), "bar:cover", "Back at the top, the title bar is not see-through: \(trace.label)")
+        Thread.sleep(forTimeInterval: 0.8)
+
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Back did not return to the shelf")
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "close:landed"), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+        let closed: [CGRect] = flightRects(trace.label, after: "close:flew ")
+        XCTAssertEqual(closed.count, 2, "The cover did not fly back: \(trace.label)")
+        if closed.count == 2 {
+            XCTAssertLessThan(closed[1].width, closed[0].width / 1.5, "The cover did not shrink onto the card")
+        }
+        Thread.sleep(forTimeInterval: 1.6)
+        capture(app, named: "chapter-cover-03-closed-evidence")
+
+        // Both motions, frame by frame, named *-evidence.
+        if let framesFolder {
+            app.typeKey(.escape, modifierFlags: [])
+            Thread.sleep(forTimeInterval: 1.6)
+            let frames: [URL] = ((try? FileManager.default.contentsOfDirectory(at: framesFolder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix("frame-") }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for frame in frames {
+                guard let image = NSImage(contentsOf: frame) else { continue }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "chapter-frame-\(frame.deletingPathExtension().lastPathComponent)-evidence"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
+    /// The cover's latest laid-out frame in the chapter trace: [y, width, height].
+    private func lastCover(_ trace: String) -> [Double] {
+        guard let note = trace.split(separator: ";").last(where: { $0.hasPrefix("cover:") }) else { return [] }
+        return note.dropFirst("cover:".count).split(separator: ",").compactMap { Double($0) }
+    }
+
+    /// The title bar's latest state in the chapter trace: "bar:cover" or "bar:paper".
+    private func lastBarState(_ trace: String) -> String? {
+        trace.split(separator: ";").last { $0.hasPrefix("bar:") }.map(String.init)
+    }
+
     /// "open:flew 1,2,3,4>5,6,7,8" → the two rectangles of the latest flight.
     private func flightRects(_ trace: String, after marker: String) -> [CGRect] {
         guard let range = trace.range(of: marker, options: .backwards) else { return [] }
@@ -1700,10 +1810,17 @@ final class MomentsUITests: XCTestCase {
     func testEmptyChaptersOfferImportsAndDailyLifeOffersANewChapter() {
         let empty: URL = throwawayStore("empty-chapters")
         defer { try? FileManager.default.removeItem(at: empty) }
-        let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path])
-        element(in: app, identifier: "sidebar.trips").click()
+        // The first launch is over, as after any earlier test: Moments shows
+        // its empty page, not the first-launch screen, whatever ran before.
+        let app = launch(language: "en", extraArguments: [
+            "-MomentsUITestStoreDirectory", empty.path, "-moments.library.firstLaunchCompleted", "YES",
+        ])
+        let sidebarTrips = element(in: app, identifier: "sidebar.trips")
+        XCTAssertTrue(sidebarTrips.isHittable, "Moments' empty page pushed the sidebar out of reach")
+        sidebarTrips.click()
         let page = element(in: app, identifier: "trips.empty")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Chapters without photos shows no empty page")
+        XCTAssertTrue(element(in: app, identifier: "sidebar.library").isHittable, "The empty Chapters page pushed the sidebar out of reach")
         XCTAssertTrue(hasText(page, "Chapters appear here on their own once you import photos."), "The empty page does not say what happens")
         XCTAssertFalse(hasText(page, "+"), "The empty page points at a + it does not have")
         let photos = element(in: app, identifier: "trips.empty.importPhotos")

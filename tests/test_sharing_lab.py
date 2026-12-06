@@ -443,6 +443,18 @@ class FakeLab:
         (folder / name).write_text(f'"exception": "EXC_BREAKPOINT", "user": "{account}"\n')
         return [name]
 
+    def collect_stuck(self, role, folder):
+        self._step('collect_stuck', role)
+        if 'stuck' not in self.faults.get(role, ()):
+            return None
+        account = self.config['partner']['account']
+        (folder / f'{role}-stuck.log').write_text(f'stuck 1: the main thread has not answered for 4.0 s ({account})\n')
+        return f'{role}-stuck.log'
+
+    def collect_system_log(self, role, folder, since):
+        self._step('collect_system_log', role)
+        (folder / f'{role}-system.log').write_text('Moments[4242] restoring windows\n')
+
     def app_gone(self, role):
         return 'crash' in self.faults.get(role, ())
 
@@ -485,7 +497,9 @@ class RunTests(unittest.TestCase):
         self.assertTrue(report['passed'])
         self.assertEqual(report['steps'][0]['name'], 'setup')
         self.assertEqual({f.name for f in folder.iterdir()},
-                         {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log'})
+                         {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log',
+                          'owner-system.log', 'partner-system.log'})
+        self.assertEqual(report['notes'], [])
         self.assertIn(('stop', 'owner'), self.lab.calls)
         self.assertIn(('stop', 'partner'), self.lab.calls)
 
@@ -500,6 +514,21 @@ class RunTests(unittest.TestCase):
         self.assertNotIn('partner@example.invalid',
                          (folder / 'partner-crash-Moments-2026-12-05-020553.ips').read_text())
         self.assertIn(('collect_crashes', 'owner'), self.lab.calls)
+
+    def test_a_main_thread_stall_is_named_in_the_summary(self):
+        self.lab = FakeLab(self.root, faults={'owner': {'stuck'}})
+        self.run_lab()
+        folder, report = self.report()
+        self.assertIn("owner: the app's main thread stopped answering for over 3 s; where it was is in "
+                      'owner-stuck.log', report['notes'])
+        self.assertNotIn('partner@example.invalid', (folder / 'owner-stuck.log').read_text())
+
+    def test_a_failed_crash_collection_still_collects_the_stall_log(self):
+        self.lab = FakeLab(self.root, faults={'owner': {'stuck'}}, fail={'collect_crashes': 'owner'})
+        self.run_lab()
+        _, report = self.report()
+        self.assertTrue(any(note.startswith('owner: crash reports could not be collected') for note in report['notes']))
+        self.assertTrue(any('owner-stuck.log' in note for note in report['notes']))
 
     def test_scenario_mode_uses_the_apps_already_listening(self):
         self.lab = FakeLab(self.root)
@@ -556,14 +585,16 @@ class RunTests(unittest.TestCase):
 
     def test_the_partners_account_is_in_no_file_and_not_printed(self):
         copy = self.root / 'copy'
-        self.lab = FakeLab(self.root / 'lab', faults={'partner': {'refuse-accept-quoting-the-account'}},
+        self.lab = FakeLab(self.root / 'lab', faults={'partner': {'refuse-accept-quoting-the-account', 'stuck'}},
                            results_copy=str(copy))
         self.root = self.root / 'lab'
         code, printed = self.run_lab()
         self.assertEqual(code, 1)
         account = 'partner@example.invalid'
         files = [p for p in list((self.root / 'results').rglob('*')) + list(copy.rglob('*')) if p.is_file()]
-        self.assertEqual(len(files), 10)
+        # Report, summary, transcript, two app logs, two system logs and
+        # the partner's stall log, here and in the copy.
+        self.assertEqual(len(files), 16)
         for path in files:
             self.assertNotIn(account, path.read_text().lower(), path)
         self.assertNotIn(account, printed.lower())
@@ -656,8 +687,57 @@ class DeviceTests(unittest.TestCase):
             ticks = iter(range(1000))
             device = lab.Device('partner', Path(temp), poll=0, clock=lambda: next(ticks), sleep=lambda _: None)
             device.reset()
-            with self.assertRaises(lab.LabError):
+            with self.assertRaises(lab.LabError) as caught:
                 device.wait_hello(timeout=3)
+            self.assertIn('did not start listening within 3 s', str(caught.exception))
+            self.assertIn('partner-system.log', str(caught.exception))
+
+    def test_waiting_for_hello_stops_once_the_app_is_gone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+
+            def sleep(seconds):
+                now[0] += seconds
+            device = lab.Device('owner', Path(temp), poll=1, clock=lambda: now[0], sleep=sleep)
+            device.gone = lambda: True
+            device.reset()
+            with self.assertRaises(lab.LabError) as caught:
+                device.wait_hello(timeout=180)
+            self.assertIn('quit before it started listening', str(caught.exception))
+            # Two looks, 10 s apart, not three minutes.
+            self.assertGreaterEqual(now[0], 20)
+            self.assertLessEqual(now[0], 21)
+
+    def test_an_app_seen_gone_once_gets_more_time(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+            looks = iter([True, False, True, True])
+
+            def sleep(seconds):
+                now[0] += seconds
+            device = lab.Device('owner', Path(temp), poll=1, clock=lambda: now[0], sleep=sleep)
+            device.gone = lambda: next(looks)
+            device.reset()
+            with self.assertRaises(lab.LabError) as caught:
+                device.wait_hello(timeout=180)
+            self.assertIn('quit before it started listening', str(caught.exception))
+            # Gone, back, gone, gone: it stops at the fourth look.
+            self.assertGreaterEqual(now[0], 40)
+            self.assertLessEqual(now[0], 41)
+
+    def test_a_running_app_gets_the_whole_wait(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+
+            def sleep(seconds):
+                now[0] += seconds
+            device = lab.Device('owner', Path(temp), poll=1, clock=lambda: now[0], sleep=sleep)
+            device.gone = lambda: False
+            device.reset()
+            with self.assertRaises(lab.LabError) as caught:
+                device.wait_hello(timeout=60)
+            self.assertIn('did not start listening within 60 s', str(caught.exception))
+            self.assertGreaterEqual(now[0], 60)
 
 
 class AwakeTests(unittest.TestCase):
@@ -865,6 +945,54 @@ class HelperTests(unittest.TestCase):
         self.assertEqual((folder / names[0]).read_text(), '{"bug_type":"309"}')
         self.assertEqual(list(logs.glob('crash-*')), [])
         self.assertEqual(self.asked, [('partner', 'crashes', '30')])
+
+    def test_a_failed_system_log_read_still_redacts_and_copies_the_results(self):
+        report = lab.Report(run_id='20261206-010739', started='2026-12-06T01:07:39')
+        fake = FakeLab(self.lab.root / 'fake')
+
+        def broken(role, folder, since):
+            raise OSError('disk full')
+        fake.collect_system_log = broken
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        out = lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        self.assertIn('disk full', (out / 'owner-system.log').read_text())
+        self.assertNotIn('partner@example.invalid', (out / 'partner-app.log').read_text().lower())
+
+    def test_the_stall_log_leaves_the_shared_folder_for_the_results(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        self.assertIsNone(self.lab.collect_stuck('owner', folder))
+        raw = self.lab.mailbox('owner') / 'logs' / 'stuck.log'
+        raw.write_text('stuck 1: the main thread has not answered for 3.2 s\n')
+        self.assertEqual(self.lab.collect_stuck('owner', folder), 'owner-stuck.log')
+        self.assertIn('3.2 s', (folder / 'owner-stuck.log').read_text())
+        self.assertFalse(raw.exists())
+
+    def test_the_system_log_is_read_by_this_user_for_the_test_users_app_only(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            self.assertEqual(kwargs.get('errors'), 'replace')
+            return subprocess.CompletedProcess(cmd, 0, stdout='Moments[4242] restoring windows\n', stderr='')
+        saved = lab.run
+        lab.run = fake_run
+        try:
+            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39')
+            self.lab.config['partner']['user'] = 'lab"partner'
+            self.lab.collect_system_log('partner', folder, '2026-12-06 01:06:39')
+        finally:
+            lab.run = saved
+        [command] = commands
+        self.assertEqual(command[:5], ['/usr/bin/log', 'show', '--start', '2026-12-06 01:06:39', '--info'])
+        # Only that test user's copy of Moments (its home comes from the
+        # user database, here the usual place for a user it does not know).
+        self.assertTrue(command[-1].startswith('processImagePath BEGINSWITH "/'), command[-1])
+        self.assertTrue(command[-1].endswith('/labowner/Applications/Moments.app/"'), command[-1])
+        self.assertEqual((folder / 'owner-system.log').read_text(), 'Moments[4242] restoring windows\n')
+        self.assertIn('not read', (folder / 'partner-system.log').read_text())
 
     def test_a_fresh_beat_without_a_process_means_the_app_is_gone(self):
         path = self.lab.mailbox('owner') / 'helper.json'
@@ -1134,8 +1262,8 @@ class HelperScriptTests(unittest.TestCase):
         self.assertEqual((self.mark.parent / 'previous-library/Moments.store').read_text(), 'old run')
         self.assertTrue((self.home / 'Applications/Moments.app/Contents/Info.plist').exists())
         calls = (self.stub / 'calls').read_text()
-        self.assertIn(f"open -n -g {self.home}/Applications/Moments.app --args -MomentsSharingLab {self.shared}/owner",
-                      calls)
+        self.assertIn(f"open -n -g {self.home}/Applications/Moments.app --args -MomentsSharingLab {self.shared}/owner "
+                      f"-MomentsUITestStuckLog {self.shared}/owner/logs/stuck.log", calls)
         self.assertEqual(self.beat()['role'], 'owner')
         self.assertEqual(self.ask('logs', '12'), 'ok')
         self.assertIn('processIdentifier == 4242', (self.shared / 'owner/logs/app.log').read_text())
