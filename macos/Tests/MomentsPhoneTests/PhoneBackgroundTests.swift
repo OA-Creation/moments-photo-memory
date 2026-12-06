@@ -94,6 +94,34 @@ final class PhoneBackgroundTests: XCTestCase {
         XCTAssertEqual(reads, 5, "it waited for the pass it asked for, not the one already running")
     }
 
+    func testTheSyncTimeMovingMidPassIsNotAnEnd() async {
+        var reads: Int = 0
+        var current: CloudSyncEngine.Status = CloudSyncEngine.Status()
+        let ended: Bool = await PhoneSession.waitForPass(
+            within: .seconds(5),
+            poll: .milliseconds(10),
+            start: {},
+            status: { () -> CloudSyncEngine.Status in
+                reads += 1
+                switch reads {
+                case 2:
+                    current.isSyncing = true
+                case 3:
+                    // The fetch is in; the send is still to come.
+                    current.lastSync = Date(timeIntervalSinceReferenceDate: 1)
+                case 5:
+                    current.isSyncing = false
+                    current.lastSync = Date(timeIntervalSinceReferenceDate: 2)
+                default:
+                    break
+                }
+                return current
+            }
+        )
+        XCTAssertTrue(ended)
+        XCTAssertEqual(reads, 5, "it waited for the send as well")
+    }
+
     func testACancelledWaitStopsAtOnce() async {
         let waiting: Task<Bool, Never> = Task { @MainActor () -> Bool in
             await PhoneSession.waitForPass(

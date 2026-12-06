@@ -57,14 +57,16 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     /// every launch does this; the time goes back as soon as the pass is
     /// done or the system wants it.
     private func openHoldingOn(_ application: UIApplication) {
-        launchHold = application.beginBackgroundTask(withName: "Moments opening") { [weak self] in
-            MainActor.assumeIsolated { self?.endLaunchHold(application, cancelling: true) }
+        // The delegate lives as long as the app, so it is held strongly:
+        // the time asked for is always given back.
+        launchHold = application.beginBackgroundTask(withName: "Moments opening") {
+            MainActor.assumeIsolated { self.endLaunchHold(application, cancelling: true) }
         }
         let app: PhoneApp = app
-        launchWork = Task { [weak self] in
+        launchWork = Task {
             await app.start()
             await app.session?.syncOnce(within: PhoneBackground.refreshBudget)
-            self?.endLaunchHold(application, cancelling: false)
+            self.endLaunchHold(application, cancelling: false)
         }
     }
 
