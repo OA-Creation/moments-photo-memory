@@ -774,7 +774,8 @@ struct LibraryView: View {
                             state: state,
                             stackCounts: cachedStackCounts,
                             memories: cachedSectionMemories[section.id] ?? [],
-                            placeNotes: placeNotes
+                            placeNotes: placeNotes,
+                            dayKeys: cachedSectionDayKeys[section.id] ?? []
                         )
                     }
                 }
@@ -1885,6 +1886,8 @@ private struct LibrarySectionView: View {
     /// queried once by the page instead of by every section.
     var memories: [CollectionMemory] = []
     var placeNotes: [PlaceNote] = []
+    /// The days its photos are on, each the photo's own day (`PhotoNoteDay`).
+    var dayKeys: Set<String> = []
 
     /// Set by the scroll content (reportsLibraryGridColumns) from the chosen
     /// photos per row; the window's size changes it only when it is too
@@ -1997,10 +2000,19 @@ private struct LibrarySectionView: View {
     /// Space between one section's grid and the next heading.
     static let sectionSpacing: CGFloat = 34
 
-    /// The section's days, written as a chapter's are (see `ChapterDateRange`).
+    /// The days the section's photos are on, from the first to the last, each
+    /// the photo's own day as a chapter's card counts it (see `ChapterDays`),
+    /// written as every page writes a run of days (`ChapterDateRange`).
     private var dateSpan: String {
+        let calendar: Calendar = .current
+        let photoDays: [Date] = [dayKeys.min(), dayKeys.max()].compactMap { (key: String?) -> Date? in
+            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: calendar) }
+        }
+        if let days = ChapterDays(start: nil, end: nil, photoDays: photoDays, calendar: calendar) {
+            return ChapterDateRange.text(days, locale: .autoupdatingCurrent)
+        }
         guard let start = section.startDate else { return String(localized: "Undated") }
-        return ChapterDateRange.text(from: start, to: section.endDate ?? start, locale: .autoupdatingCurrent, calendar: .current)
+        return ChapterDateRange.text(from: start, to: section.endDate ?? start, locale: .autoupdatingCurrent, calendar: calendar)
     }
 }
 

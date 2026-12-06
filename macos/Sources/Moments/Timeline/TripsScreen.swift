@@ -1468,19 +1468,24 @@ struct TripsScreen: View {
             place: ChapterEvidenceBuilder.placeName(of: items),
             photos: photos,
             photoIDs: items.map(\.id),
-            facts: ChapterJudgeText.facts(days: questionDays(trip), verdict: verdict),
+            facts: ChapterJudgeText.facts(days: shownDays(of: trip), verdict: verdict),
             verdict: verdict,
             options: options
         )
     }
 
-    /// The chapter's days as its card shows them; from its own dates when
-    /// the page has not laid it out.
-    private func questionDays(_ trip: Trip) -> ChapterDays? {
+    /// The chapter's days as its card counts them (see `ChapterDays`): from
+    /// the chapter as the page laid it out, else from its photos' own days
+    /// and its dates.
+    private func shownDays(of trip: Trip) -> ChapterDays? {
         if let shown = document.trips.first(where: { (chapter: TimelineTrip) -> Bool in chapter.id == trip.id }) {
             return TripText.days(shown)
         }
-        return ChapterDays(start: trip.startDate, end: trip.endDate, calendar: .current)
+        let keys: [String] = trip.items.compactMap { (item: MediaItem) -> String? in PhotoNoteDay.key(for: item) }
+        let photoDays: [Date] = [keys.min(), keys.max()].compactMap { (key: String?) -> Date? in
+            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: .current) }
+        }
+        return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: .current)
     }
 
     /// "Later" on the banner: the questions wait a week.
@@ -1855,8 +1860,8 @@ struct TripsScreen: View {
     /// writes its dates and counts.
     private func notTripSummary(_ trip: Trip) -> String {
         var parts: [String] = []
-        if let start = trip.startDate {
-            parts.append(ChapterDateRange.text(from: start, to: trip.endDate ?? start, locale: .autoupdatingCurrent, calendar: .current))
+        if let days = shownDays(of: trip) {
+            parts.append(ChapterDateRange.text(days, locale: .autoupdatingCurrent))
         }
         parts.append(TripText.counts(trip.shownMedia))
         return parts.joined(separator: " · ")

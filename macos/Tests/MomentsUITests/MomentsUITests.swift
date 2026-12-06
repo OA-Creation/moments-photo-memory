@@ -2048,13 +2048,13 @@ final class MomentsUITests: XCTestCase {
         let takeOut = app.menuItems["Take this day out of the trip"]
         XCTAssertTrue(takeOut.waitForExistence(timeout: launchTimeout), "The day menu cannot take the day out")
         takeOut.click()
-        let twelve = NSPredicate(format: "label CONTAINS %@", "12 photos")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(summary.label)")
-        let page: String = summary.label
+        let twelve = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "12 photos", "12 photos")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(shownText(summary))")
+        let page: String = shownText(summary)
         XCTAssertTrue(page.hasPrefix("7 days"), "The page counts days with photos, not calendar days: \(page)")
         let fourth = element(in: app, identifier: "trips.day.number.2000-01-04")
         XCTAssertTrue(fourth.waitForExistence(timeout: launchTimeout), "January 4 has no day number")
-        XCTAssertEqual(fourth.label, "Day 4", "Day numbers skip the day without photos")
+        XCTAssertEqual(shownText(fourth), "Day 4", "Day numbers skip the day without photos")
         capture(app, named: "trips-counts-01-page-evidence")
 
         // The card says the same.
@@ -2063,10 +2063,17 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(dates.waitForExistence(timeout: launchTimeout), "Back did not return to the chapters")
         let counts = element(in: app, identifier: "trips.card.counts.journeyA")
         XCTAssertTrue(counts.waitForExistence(timeout: launchTimeout), "The card has no count line")
-        XCTAssertTrue(dates.label.hasSuffix("· 7 days"), "The card's days differ from the page's: \(dates.label) / \(page)")
-        XCTAssertTrue(dates.label.contains("January"), "The card writes its dates another way: \(dates.label)")
-        XCTAssertEqual(counts.label, "12 photos", "The card's photos differ from the page's: \(counts.label) / \(page)")
+        let cardDates: String = shownText(dates)
+        XCTAssertTrue(cardDates.hasSuffix("· 7 days"), "The card's days differ from the page's: \(cardDates) / \(page)")
+        XCTAssertTrue(cardDates.contains("January"), "The card writes its dates another way: \(cardDates)")
+        XCTAssertEqual(shownText(counts), "12 photos", "The card's photos differ from the page's: \(shownText(counts)) / \(page)")
         capture(app, named: "trips-counts-02-card-evidence")
+    }
+
+    /// What a text shows: macOS gives a SwiftUI text's words as its value,
+    /// and sometimes as its label.
+    private func shownText(_ element: XCUIElement) -> String {
+        (element.value as? String).flatMap { (text: String) -> String? in text.isEmpty ? nil : text } ?? element.label
     }
 
     func testTripPlaceShowsItsPhotosInLibrary() {

@@ -50,7 +50,7 @@ public struct ChapterDays: Equatable, Sendable {
 
     /// Whether `date` is the first moment of a day or the last second of one
     /// on `calendar`, as a chapter's dates set by hand are kept.
-    static func isDayBoundary(_ date: Date, calendar: Calendar) -> Bool {
+    public static func isDayBoundary(_ date: Date, calendar: Calendar) -> Bool {
         if calendar.startOfDay(for: date) == date { return true }
         let next: Date = date.addingTimeInterval(1)
         return calendar.startOfDay(for: next) == next

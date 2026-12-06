@@ -72,6 +72,18 @@ final class ChapterCountsTests: XCTestCase {
         XCTAssertEqual(chapter.days.compactMap(\.date).map { (day: Date) -> Int in days.number(of: day) }, [1, 2])
     }
 
+    /// The question about a chapter's kind writes the days its card writes,
+    /// and names the weekdays only for more than one day.
+    func testTheKindQuestionWritesTheCardsDays() throws {
+        let verdict = ChapterVerdict(kind: .trip, confidence: .low, source: .rules)
+        let days: ChapterDays = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [date(day: 0, hour: 12), date(day: 3, hour: 12)], calendar: .current))
+        let facts: String = ChapterJudgeText.facts(days: days, verdict: verdict)
+        XCTAssertTrue(facts.hasPrefix(ChapterDateRange.text(days, locale: .autoupdatingCurrent) + " · "), facts)
+        let one: ChapterDays = try XCTUnwrap(ChapterDays(start: nil, end: nil, photoDays: [date(day: 0, hour: 12)], calendar: .current))
+        XCTAssertEqual(ChapterJudgeText.facts(days: one, verdict: verdict), ChapterDateRange.text(one, locale: .autoupdatingCurrent))
+        XCTAssertEqual(ChapterJudgeText.facts(days: nil, verdict: verdict), "")
+    }
+
     /// Dates set by hand widen the photos' days: given the 1st to the 5th,
     /// a chapter with photos on the 2nd and the 3rd has five days.
     func testDatesSetByHandWidenThePhotosDays() throws {
