@@ -118,9 +118,15 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         photos[10].captureDate = base.addingTimeInterval(-500)
         photos[11].captureDate = base.addingTimeInterval(99_000)
         photos[12].captureDate = base.addingTimeInterval(TimeInterval(2 * 60))
+        #if DEBUG
+        let inPlace: Int = store.photoListInPlaceCount
+        #endif
         applied = try await saveAndWait(setup.context, store)
         XCTAssertTrue(applied)
         assertListsAsAFullSort(store, setup.context, "after moving dates")
+        #if DEBUG
+        XCTAssertEqual(store.photoListInPlaceCount, inPlace, "rows that leave and join one list are copied around, not edited in place")
+        #endif
 
         // A screen image turned regular, and one turned into a screen image.
         photos[17].isScreenshot = false
@@ -318,6 +324,71 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         XCTAssertEqual(store.regularItems.count, regularBefore + 1)
         XCTAssertFalse(liveLists.value, "every live photo is where it was, so the live list and the id map were not set")
         assertListsAsAFullSort(store, setup.context, "after a screen image turned regular")
+    }
+
+    /// A few new photos are put into the lists where they are (as an
+    /// automatic import adds them), not into copies: a list a page still
+    /// holds keeps what it had, only the lists that gained a row are set,
+    /// and the lists come out as a full sort has them.
+    func testAFewNewPhotosEditTheListsInPlace() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let context: ModelContext = setup.context
+        let heldItems: [MediaItem] = store.items
+        let heldIDs: [String] = store.itemIDs
+        let heldPhotos: LibraryLiveItems = store.liveItems()
+        let otherLists: Fired = Fired()
+        withObservationTracking {
+            _ = store.screenshotItems
+            _ = store.deletedItems
+        } onChange: {
+            otherLists.value = true
+        }
+        let liveList: Fired = Fired()
+        withObservationTracking {
+            _ = store.items
+        } onChange: {
+            liveList.value = true
+        }
+
+        #if DEBUG
+        var patches: Int = store.photoListPatchCount
+        var inPlace: Int = store.photoListInPlaceCount
+        #endif
+        let latest: Date = base.addingTimeInterval(50_000)
+        for index in 0..<3 {
+            context.insert(MediaItem(id: "photo-auto-\(index)", captureDate: latest.addingTimeInterval(TimeInterval(index))))
+        }
+        context.insert(MediaItem(id: "photo-auto-early", captureDate: base.addingTimeInterval(-60)))
+        let applied: Bool = try await saveAndWait(context, store)
+        XCTAssertTrue(applied)
+        assertListsAsAFullSort(store, context, "after a few new photos")
+        XCTAssertTrue(liveList.value, "the live list gained rows, so it was set")
+        XCTAssertFalse(otherLists.value, "no screen image or trashed photo changed, so those lists were not set")
+        XCTAssertEqual(heldItems.count, store.items.count - 4, "a list a page held keeps what it had")
+        XCTAssertEqual(heldIDs.count, store.itemIDs.count - 4)
+        XCTAssertNil(heldPhotos.item(id: "photo-auto-0"), "a snapshot of the id map keeps what it had")
+        XCTAssertNotEqual(heldPhotos.generation, store.liveItemsGeneration, "the id map moved")
+        XCTAssertNotNil(store.liveItem(id: "photo-auto-0"))
+        #if DEBUG
+        XCTAssertEqual(store.photoListPatchCount, patches + 1, "patched once, not sorted again")
+        XCTAssertEqual(store.photoListInPlaceCount, inPlace + 1, "edited where they are")
+        patches = store.photoListPatchCount
+        inPlace = store.photoListInPlaceCount
+        #endif
+
+        // Then two of them removed: rows only leave.
+        let added: [MediaItem] = store.items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("photo-auto-") }
+        let removing: [MediaItem] = Array(added.prefix(2))
+        XCTAssertEqual(removing.count, 2)
+        for photo in removing { context.delete(photo) }
+        let removed: Bool = try await saveAndWait(context, store)
+        XCTAssertTrue(removed)
+        assertListsAsAFullSort(store, context, "after removing two of them")
+        #if DEBUG
+        XCTAssertEqual(store.photoListPatchCount, patches + 1, "patched once, not sorted again")
+        XCTAssertEqual(store.photoListInPlaceCount, inPlace + 1, "edited where they are")
+        #endif
     }
 }
 

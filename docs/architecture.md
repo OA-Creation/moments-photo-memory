@@ -53,7 +53,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
 | Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
-| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
+| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh`, `scripts/release_ios.sh` |
 
 ## Where iPhone code goes
 
@@ -78,6 +78,24 @@ code goes:
   A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`AGENTS.md`, Threads and work split).
 
 (Paths without backticks above are folders that are not built yet; the thread that creates one puts its backticks back so `scripts/check_docs.py` checks it.)
+
+### How a page gets its data
+
+- At launch `PhoneSession` (`macos/Sources/MomentsPhone/App/PhoneSession.swift`) opens one set for every page, wired as on the Mac: the store (`MomentsPersistence`), the decisions kept in it, the memory service, `LibraryStore` with its photo replica, sharing with its sync, and the chapters built from the replica.
+- A page reads products from the environment, never the store: `ChapterShelf` (`macos/Sources/Moments/Timeline/ChapterShelf.swift`, shared) for the chapters, their cards and their photos, `PhoneStatus` for how iCloud stands, and `PhoneRouter` for where to go.
+  What they mean is worked out in the package (`macos/MomentsCore/Sources/MomentsCore/Pages`): `PhoneStatusRule` reads `SyncStatusFacts` into the first screen, the Chapters page's state and the notices; `PageLink` reads a notification or a launch argument into a page to open; `LibraryOwnership` decides whose library is on the phone.
+- The Chapters page is the example: `macos/Sources/MomentsPhone/Chapters/ChaptersPage.swift` lays out the shelf's cards and holds no store code.
+  A new page follows it, and when the products lack something, the shared layer grows for both apps.
+- Every page is pushed from the root (`PhoneRoute`), so a tapped notification about a memory opens its photo inside its chapter (`PhoneNotifications.swift`); a link the chapters do not hold yet waits for their next build.
+- The photo replica is on by default on the iPhone: the app registers its setting at launch, while the Mac's Release builds keep it off until the replica's own rollout.
+- The library lives in the app's own folder and stays out of the phone's backups, since iCloud can always fill it again.
+  It is marked with the iCloud account it belongs to (a hash of the account, never a name).
+  When iCloud says another account is signed in, the library is moved aside before it opens, never deleted, into a timestamped folder under Backups beside it, together with what belongs to it (its sync state, the shared photos' previews, the replica's snapshot), and a new library starts; a damaged store that `openWithRecovery` moves aside takes the same along, so the new one fetches everything again.
+  A library is never moved aside on a guess: without an answer it opens as it is (the first screen waits longer when the last account seen is not the library's).
+  Sharing connects only once iCloud confirms that the library is the signed-in account's: if iCloud answers late and names another account, the library shows without syncing until a launch that hears the answer in time moves it aside, and signed out, the welcome shows until someone signs in (asked again when the account changes, the network returns or the app comes back to the front).
+- Debug builds start in a synthetic state with `-MomentsPhoneScenario <name>` (`DemoScenario`: empty, threeChapters, signedOut, notShared, joining, offline, syncing, updateNeeded; `-MomentsUITesting` alone means threeChapters).
+  The library is in memory, seeded from `demo/sample-data.json` by `macos/Sources/Moments/DemoChapters.swift` with pictures drawn at run time, and never reaches iCloud or the phone's own library.
+  `-MomentsPhoneOpen <kind>/<id>` (chapter, photo or memory) opens a page the way a notification tap would.
 
 ## Where to change what
 
@@ -134,7 +152,8 @@ gets a row here (checked).
 
 Debug builds carry measuring and seeding code that only runs when a UI test
 passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
-`DemoSeeder.swift` and `StressLibrary.swift` make synthetic libraries;
+`DemoSeeder.swift` and `StressLibrary.swift` make synthetic libraries
+(`DemoChapters.swift` the iPhone's shared chapters, for its demo states);
 `PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
 and `MainThreadSampler.swift` measure (Mac only: on the iPhone,
 `ProbeStandIns.swift` takes the probe calls of shared files and does
@@ -183,7 +202,16 @@ screens from here together with the shared app files listed in
 <!-- directories: macos/Sources/MomentsPhone -->
 | Directory | What lives here |
 |---|---|
-| `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/App` | Start-up and the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/ChapterRead` | Reading one chapter (U2; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Chapters` | The Chapters tab, the shared chapters newest first (U1; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Comments` | Replies under a photo's memories (U4; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Debug` | The test app's self-check page (Debug builds only): looks up the Mac's photos by iCloud Photos identifier and times a new photo, for `scripts/iphone_selfcheck.sh` |
+| `macos/Sources/MomentsPhone/Recent` | The Recent tab (U5; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Settings` | Settings, opened from the avatar (U7; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Status` | The notices over every page: offline, syncing, update needed (U7; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Welcome` | Signed out of iCloud, nothing shared yet, joining a share (U6; placeholders until then) |
+| `macos/Sources/MomentsPhone/Writing` | One photo with its memories, where this person writes (U3; a placeholder until then) |
 <!-- end directories -->
 
 ## Directories of the package
@@ -201,6 +229,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
+| `macos/MomentsCore/Sources/MomentsCore/Pages` | What the iPhone's pages show worked out without the store: how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
 | `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules |
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |

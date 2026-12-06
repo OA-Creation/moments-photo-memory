@@ -501,7 +501,7 @@ private struct ChapterFlightPhoto: View {
         ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
             .clipShape(Rectangle())
             .padding(border)
-            .background(TripPrints.paper.opacity(Double(border / TripPrints.border)))
+            .background(Paper.printPaper.opacity(Double(border / TripPrints.border)))
             .shadow(color: Paper.shadow.opacity(0.12 * Double(border / TripPrints.border)), radius: 6, y: 3)
     }
 }
