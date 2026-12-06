@@ -5,7 +5,7 @@ import XCTest
 final class PhoneShellUITests: PhoneUITestCase {
     func testTabsAndSettingsOpen() {
         launch()
-        for tab in ["tab.recent", "tab.chapters", "tab.moments"] {
+        for tab in Self.tabs {
             XCTAssertTrue(openTab(tab), "the tab bar has no \(tab)")
         }
         XCTAssertTrue(openTab("tab.recent"))

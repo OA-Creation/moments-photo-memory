@@ -572,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref", help="the branch GitHub runs on (default: the branch you are on; it must point at this commit)")
     parser.add_argument("--local-only", action="store_true", help="only the checks this machine runs")
     parser.add_argument("--no-mac-checks", action="store_true", help="leave out macos.yml and the whole UI suite")
-    parser.add_argument("--no-tour", action="store_true", help="leave out the tour and its overview image")
+    parser.add_argument("--no-tour", action="store_true", help="leave out both tours (Mac and iPhone) and their overview images")
     parser.add_argument("--fresh-tour", action="store_true", help="start a new tour even if one already ran on this commit")
     parser.add_argument("--no-wait", action="store_true", help="start what runs on GitHub and stop")
     parser.add_argument("--timeout", type=float, default=150, help="minutes to wait for GitHub (default 150)")

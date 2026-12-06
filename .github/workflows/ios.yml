@@ -423,6 +423,10 @@ jobs:
           [ -d "${folders[0]}" ] || { echo "the tour left no shots"; exit 1; }
           python scripts/contact_sheet.py --out "$RUNNER_TEMP/tour-overview" \
             --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
+          # Two languages, light and dark: a variant that left nothing fails the tour.
+          made=$(ls "$RUNNER_TEMP"/tour-overview/overview-iphone-*.jpg 2>/dev/null | wc -l | tr -d ' ')
+          echo "overview images: $made of 4"
+          [ "$made" = 4 ]
       - name: Upload the overviews and shots
         if: always()
         uses: actions/upload-artifact@v4
@@ -431,6 +435,7 @@ jobs:
           path: |
             ${{ runner.temp }}/tour-overview
             ${{ runner.temp }}/tour-shots
+            ${{ runner.temp }}/tour-iphone-*.log
           if-no-files-found: ignore
           retention-days: 30
       - name: Remove this job's simulator

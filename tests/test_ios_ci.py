@@ -107,10 +107,6 @@ class SharedSourcesTests(unittest.TestCase):
         self.assertEqual(gen.main(['--check']), 0)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TourTestsTests(unittest.TestCase):
     """ios.yml's tour job runs the classes `tour-tests` lists."""
 
@@ -161,3 +157,14 @@ class TourJobTests(unittest.TestCase):
     def test_a_tour_run_skips_the_regular_check(self):
         for name in ('changes', 'result'):
             self.assertIn("inputs.suite != 'tour'", self.job(name), name)
+
+    def test_only_the_tour_job_takes_tour_shots(self):
+        self.assertNotIn('MOMENTS_TOUR', self.job('iphone'))
+        self.assertEqual(self.WORKFLOW.count('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE'), 1)
+
+    def test_the_tour_fails_without_all_four_overviews(self):
+        self.assertIn('[ "$made" = 4 ]', self.job('tour'))
+
+
+if __name__ == '__main__':
+    unittest.main()

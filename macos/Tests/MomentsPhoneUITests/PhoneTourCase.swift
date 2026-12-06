@@ -81,7 +81,7 @@ class PhoneTourCase: PhoneUITestCase {
     /// Opens the app again, in another state or on another page, within the
     /// same group.
     func relaunch(scenario: String? = nil, open link: String? = nil) {
-        app.terminate()
+        if app.state != .notRunning { app.terminate() }
         launch(scenario: scenario, open: link, language: language)
     }
 

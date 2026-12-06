@@ -19,7 +19,7 @@ class PhoneUITestCase: XCTestCase {
     }
 
     override func tearDown() {
-        app.terminate()
+        if app.state != .notRunning { app.terminate() }
         super.tearDown()
     }
 
@@ -60,16 +60,28 @@ class PhoneUITestCase: XCTestCase {
         return element
     }
 
+    /// The tabs in the order of `PhoneTab`.
+    static let tabs: [String] = ["tab.recent", "tab.chapters", "tab.moments"]
+
     /// A tab of the tab bar (`PhoneTab.identifier`: tab.recent,
-    /// tab.chapters, tab.moments).
+    /// tab.chapters, tab.moments). When the system does not pass the
+    /// identifier on to the tab bar button, the button in the same place.
     func openTab(_ identifier: String) -> Bool {
         let byIdentifier: XCUIElement = app.tabBars.buttons.matching(identifier: identifier).firstMatch
         if byIdentifier.waitForExistence(timeout: timeout) {
             byIdentifier.tap()
             return true
         }
-        guard let element = find(identifier) else { return false }
-        element.tap()
+        let anywhere: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        if anywhere.exists {
+            anywhere.tap()
+            return true
+        }
+        guard let index = Self.tabs.firstIndex(of: identifier) else { return false }
+        let buttons: XCUIElementQuery = app.tabBars.buttons
+        guard buttons.count == Self.tabs.count else { return false }
+        print("TAB \(identifier): no identifier on the tab bar, tapping button \(index)")
+        buttons.element(boundBy: index).tap()
         return true
     }
 
