@@ -105,9 +105,25 @@ struct ZoneDirectReadGate {
 /// a restored backup) forgets it with the rest.
 struct ZoneChangeTokenFile {
     let url: URL
+    /// Set when CloudKit refused the token as too old: the zone may have
+    /// been deleted and made again, so the next list of it must not read a
+    /// record it lacks as deleted. Gone once a new token is saved.
+    let expiredURL: URL
 
     init(stateFolder: URL, scope: String) {
         url = stateFolder.appending(path: "direct-read-\(scope).token")
+        expiredURL = stateFolder.appending(path: "direct-read-\(scope).expired")
+    }
+
+    var expired: Bool {
+        FileManager.default.fileExists(atPath: expiredURL.path)
+    }
+
+    /// Forgets the token and marks it expired.
+    func noteExpired() {
+        try? FileManager.default.createDirectory(at: expiredURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data().write(to: expiredURL, options: .atomic)
+        remove()
     }
 
     /// Nil when there is none or it cannot be read: the next read takes a
@@ -121,6 +137,7 @@ struct ZoneChangeTokenFile {
         let data = try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+        try? FileManager.default.removeItem(at: expiredURL)
     }
 
     func remove() {
