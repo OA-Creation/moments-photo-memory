@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -322,6 +323,16 @@ class PreflightTests(unittest.TestCase):
         self.assertIn('没截到 01-02 时刻 · 筛选：没有按钮', text)
         self.assertIn('[看运行](https://example.invalid/9)', text)
 
+    def test_result_json_names_the_commit_its_parts_and_the_verdict(self):
+        # What scripts/release_mac.sh goes by (tests/test_release_config.py).
+        report = preflight.Report('d' * 40, 'main', echo=False)
+        report.results.append(preflight.Result('本机检查', '隐私（check_privacy）', preflight.PASS))
+        with tempfile.TemporaryDirectory() as folder:
+            preflight.write_report(Path(folder), report, complete=False)
+            result = json.loads((Path(folder) / 'result.json').read_text())
+            self.assertEqual(result, {'commit': 'd' * 40, 'ref': 'main', 'complete': False, 'state': 'pass'})
+            self.assertTrue((Path(folder) / 'report.md').read_text().startswith('# 发版前巡检：全部通过'))
+
 
 class TourWorkflowTests(unittest.TestCase):
     def tour_job(self):
@@ -340,6 +351,15 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertNotIn('MomentsVisualTourUITests', (ROOT / 'scripts/ui_core_tests.txt').read_text())
         self.assertEqual(UI.count("inputs.suite == 'smoke' || inputs.suite == 'both'"), 2)
         self.assertIn("inputs.suite == 'probe' || inputs.suite == 'both'", UI, 'the page probe must not start with the tour')
+
+    def test_the_empty_stop_is_a_new_persons_first_launch(self):
+        # The test Mac keeps the app's "first launch completed" flag from
+        # earlier runs; the empty stop says it is not, with the app's key.
+        library = (ROOT / 'macos/Sources/Moments/Library/LibraryModel.swift').read_text()
+        key = re.search(r'static let appStorageKey = "([^"]+)"', library).group(1)
+        empty = TOUR[TOUR.index('func test12Empty()'):]
+        begin = empty[:empty.index('\n', empty.index('begin("12"'))]
+        self.assertIn(f'"-{key}", "NO"', begin)
 
     def test_a_new_tour_stop_keeps_the_core_list(self):
         # check_tour asks every PR with a new sheet for a tour stop; the suite

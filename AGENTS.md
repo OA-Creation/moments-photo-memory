@@ -423,6 +423,9 @@ The app build command used by CI is `xcodegen generate --spec macos/project.yml`
   It runs every Linux check here, reads or starts the Mac build, unit tests and whole UI suite for that exact commit, and starts both release tours (the Mac's: `ui-tests.yml`, suite `tour`; the iPhone's: `ios.yml`, suite `tour`; always on a GitHub Mac with synthetic data), whose overview images it reads back from the job logs.
   It writes `report.md`, `overview-zh-Hans.jpg` / `overview-en.jpg` for the Mac and `overview-iphone-<zh-Hans|en>-<light|dark>.jpg` for the iPhone (default folder `qa/preflight/<date>-<commit>`, gitignored; a thread passes `--out` into the project's shared files so the owner can open them).
   Send the owner all six images with the report; release only when the report is green and the owner has looked them over.
+  `scripts/release_mac.sh` goes by the run's `result.json`: it stops unless the newest run under `qa/preflight/` (or the folder `--preflight` names, such as a copy of a cloud thread's run) checked this very commit, ran every part and passed.
+  `--force` releases anyway with a warning, which `BUILD-INFO.txt` records.
+  Uncommitted changes always stop it.
   A shot the tour could not reach shows as a red card and fails the tour: fix the tour or the app, never drop the stop.
 - The release check also lays each approved mock-up (`docs/design/approved/`) beside the tour's shot of it (`mockups.md` and `mockups/` in the same folder).
   The thread running it compares them one by one and lists every difference for the owner with the two images.
