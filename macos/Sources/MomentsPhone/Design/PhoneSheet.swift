@@ -5,8 +5,11 @@ import SwiftUI
 /// header, round glass buttons at its ends (cancel or back on the left, the
 /// answer on the right; use `PhoneGlassButton(…, iconOnly: true)`), then the
 /// content, which scrolls. The sheet's own glass, grabber and detents are
-/// the system's: present it with `.sheet` and pick its detents there. Like
-/// `Text`, a literal title is a key of the String Catalog.
+/// the system's: present it with `.sheet` and pick its detents there. The
+/// system glass is warmed with the raised paper (the mock-up's sheets are
+/// warm frosted glass, not grey), and switches inside are the mock-up's
+/// green (`.phoneSwitch`). Like `Text`, a literal title is a key of the
+/// String Catalog.
 struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
     let title: Text
     @ViewBuilder var content: Content
@@ -69,6 +72,10 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
         }
         .foregroundStyle(Paper.ink)
         .tint(Paper.accent)
+        .toggleStyle(.phoneSwitch)
+        // Over the system's glass, not in place of it (`presentationBackground`
+        // would take the glass away): the mock-up's 0.72–0.80 of paper.
+        .background { Paper.raised.opacity(0.75).ignoresSafeArea() }
         .presentationDragIndicator(.visible)
     }
 }
@@ -85,11 +92,46 @@ extension PhoneSheet where Leading == EmptyView {
 }
 
 extension View {
-    /// A group of rows inside a sheet (the mock-up's settings and choices):
-    /// the well tone, rounded 24.
-    func phoneGroup() -> some View {
-        self
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous))
+    /// A group of rows inside a sheet (the mock-up's settings and choices),
+    /// rounded 24. In a sheet that floats over the page (a partial height)
+    /// the group is a lighter, see-through layer with a hairline, as in the
+    /// mock-up's glass sheets; `solid: true` is the well tone, for a sheet
+    /// that fills the screen (the mock-up's settings).
+    func phoneGroup(solid: Bool = false) -> some View {
+        modifier(PhoneGroup(solid: solid))
     }
+}
+
+private struct PhoneGroup: ViewModifier {
+    let solid: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
+        let night: Bool = colorScheme == .dark
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill(night: night), in: shape)
+            .overlay(shape.strokeBorder(Paper.ink.opacity(solid ? 0 : (night ? 0.07 : 0.08)), lineWidth: 0.5))
+    }
+
+    private func fill(night: Bool) -> Color {
+        if solid { return Paper.well }
+        // The mock-up: white at 0.55 by day, the night's ink at 0.05.
+        return night ? Paper.ink.opacity(0.05) : Paper.printPaper.opacity(0.55)
+    }
+}
+
+/// The mock-up's switch: green when on (the palette's `positive`), not the
+/// accent that tints the rest of a sheet.
+struct PhoneSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .tint(Paper.positive)
+    }
+}
+
+extension ToggleStyle where Self == PhoneSwitchStyle {
+    static var phoneSwitch: PhoneSwitchStyle { PhoneSwitchStyle() }
 }

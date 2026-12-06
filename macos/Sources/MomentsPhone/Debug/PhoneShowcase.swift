@@ -429,6 +429,8 @@ private struct SyntheticPhoto: View {
             let width: CGFloat = proxy.size.width
             let height: CGFloat = proxy.size.height
             ZStack {
+                // Opaque underneath, so a photo looks the same on a day and a night page.
+                Paper.canvas
                 LinearGradient(
                     colors: [Paper.canvas, Paper.accent.opacity(0.45), Paper.partner.opacity(0.6)],
                     startPoint: .top,
