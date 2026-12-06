@@ -670,7 +670,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
             if scope == .sharedDatabase, engine != nil { shareEnded() }
         case .tokenExpired:
-            directReadToken.remove()
+            directReadToken.noteExpired()
             MomentsLog.notice(.sharing, "direct-read-token-expired")
         case .wait(let seconds):
             directReadGate.wait(seconds, now: .now)
@@ -714,7 +714,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
             let changed = listed.filter { !isKnownAsIs($0) }.map(\.recordID)
-            let deletions = deletionsMissing(present: present)
+            // After an expired token the zone may be a new one: what it
+            // lacks is left to the engine, which reports a deleted zone as
+            // such (and the share as ended) rather than record by record.
+            let deletions = directReadToken.expired ? [] : deletionsMissing(present: present)
             var fetched: [CKRecord] = []
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])

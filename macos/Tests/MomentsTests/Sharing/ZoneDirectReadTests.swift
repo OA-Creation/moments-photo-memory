@@ -60,6 +60,21 @@ final class ZoneDirectReadTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
     }
 
+    /// An expired token may mean the zone was deleted and made again: the
+    /// next list must not read what the new zone lacks as deleted.
+    func testAnExpiredTokenIsRemembered() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "zone-direct-read-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = ZoneChangeTokenFile(stateFolder: folder, scope: SyncDatabaseScope.sharedDatabase.rawValue)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("token".utf8).write(to: file.url)
+        XCTAssertFalse(file.expired)
+        file.noteExpired()
+        XCTAssertTrue(file.expired)
+        XCTAssertNil(file.load())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
+    }
+
     /// Signing out, a share that ended and a restored backup forget the
     /// engine's state folder; the direct read's token has to go with it, or
     /// the next share would read from the old one's place.
