@@ -233,7 +233,7 @@ final class PhoneSession {
                 return false
             }
         }
-        guard status.connection == .connected else { return false }
+        guard status.connection == .connected, clock.now < deadline else { return false }
         switch sharing.phase {
         case .shared, .invited: break
         case .unavailable, .checking, .signedOut, .notShared: return false
