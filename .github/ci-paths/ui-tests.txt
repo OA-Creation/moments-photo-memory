@@ -16,6 +16,7 @@ macos/Config/**
 demo/sample-data.json
 scripts/make_synthetic_import_fixtures.swift
 scripts/make_synthetic_photo_folder.swift
+scripts/make_synthetic_trip_folders.swift
 scripts/release_mac.sh
 scripts/ui_core_tests.txt
 scripts/check_ui_core_tests.py

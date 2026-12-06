@@ -36,6 +36,9 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
         public let itemIDs: [String]
         /// Screenshots it left out: Moments doesn't import them.
         public let screenshots: Int
+        /// Its photos that went into a chapter already in Moments, of the
+        /// same trip (`SameTripJoin`); empty once undone.
+        public internal(set) var joined: [SameTripJoin.Joined]
     }
 
     /// An import that ran to its end with nothing to bring in: its files
@@ -108,6 +111,9 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
     /// Files imports that brought photos in could not read.
     public var unreadableFiles: [URL] { unreadable.flatMap(\.files) }
 
+    /// Photos those imports put into chapters already in Moments.
+    public var joined: [SameTripJoin.Joined] { imported.flatMap(\.joined) }
+
     /// Adds imports at the end of the line and returns the one to start now:
     /// `nil` while one is running (the new ones wait) or when nothing was
     /// added. An import already running or waiting is not added twice; one
@@ -127,16 +133,24 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
         return startNext()
     }
 
-    /// The running import ran to its end: its photos are in, and
-    /// `screenshots` and the `unreadable` files were left out. One that
-    /// found nothing but those has a line of its own instead of a place in
-    /// the summary. Returns the next one to start.
-    public mutating func finish(count: Int, alreadyThere: Int, itemIDs: [String], screenshots: Int = 0, unreadable files: [URL] = []) -> Entry? {
+    /// The running import ran to its end: its photos are in, some maybe in
+    /// chapters already there (`joined`), and `screenshots` and the
+    /// `unreadable` files were left out. One that found nothing but those
+    /// has a line of its own instead of a place in the summary. Returns the
+    /// next one to start.
+    public mutating func finish(
+        count: Int,
+        alreadyThere: Int,
+        itemIDs: [String],
+        screenshots: Int = 0,
+        unreadable files: [URL] = [],
+        joined: [SameTripJoin.Joined] = []
+    ) -> Entry? {
         guard let entry = running else { return nil }
         if count == 0, alreadyThere == 0, screenshots > 0 || !files.isEmpty {
             leftOut.append(LeftOut(entry: entry, screenshots: screenshots, unreadable: files))
         } else {
-            imported.append(Imported(entry: entry, count: count, alreadyThere: alreadyThere, itemIDs: itemIDs, screenshots: screenshots))
+            imported.append(Imported(entry: entry, count: count, alreadyThere: alreadyThere, itemIDs: itemIDs, screenshots: screenshots, joined: joined))
             if !files.isEmpty { unreadable.append(Unreadable(entry: entry, files: files)) }
         }
         running = nil
@@ -209,6 +223,12 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
     /// Forgets the summary of the last imports, once it has been shown.
     public mutating func dismissSummary() {
         imported = []
+    }
+
+    /// The photos those imports put into chapters already there are back in
+    /// chapters of their own: the summary no longer says they joined.
+    public mutating func forgetJoins() {
+        for index in imported.indices { imported[index].joined = [] }
     }
 
     private mutating func startNext() -> Entry? {

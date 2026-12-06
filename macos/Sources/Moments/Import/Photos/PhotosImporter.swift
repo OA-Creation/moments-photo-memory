@@ -62,6 +62,12 @@ public struct PhotosImporter {
     public let geocoder: any ImportGeocoder
     public let geocodeCache: ImportGeocodeCache
     public let mapper: PhotosMetadataMapper
+    /// Review item 16: chapters of the same trip already in Moments take the
+    /// photos of an import the person starts (`SameTripImport`). Nil, as
+    /// before, leaves every chapter of such an import its own; the import
+    /// controller sets it while the switch is on. Photos Moments adds by
+    /// itself keep their own rule (`canReuseExistingTrip`).
+    var sameTrip: SameTripImport.Setting?
 
     public init(
         source: any PhotosAssetSource,
@@ -217,11 +223,28 @@ public struct PhotosImporter {
             context: context,
             progress: progress
         )
+        // Review item 16: now that the photos are saved in chapters of their
+        // own, the chapters of the same trip already in Moments take the new
+        // ones, judged as the chapters are now (`SameTripImport`).
+        var joined: [SameTripJoin.Joined] = []
+        if !isIncrementalRefresh, let sameTrip {
+            // Stopped once its photos are saved: they stay in chapters of
+            // their own, as the import made them.
+            try Task.checkCancellation()
+            let made: [SameTripJoin.NewChapter] = SameTripImport.newChapters(
+                plan,
+                made: { (id: String) -> Bool in saveResult.insertedTripIDs.contains(id) },
+                isNew: { (id: String) -> Bool in newMetadataIDs.contains(id) }
+            )
+            joined = await SameTripImport.joinNewChapters(made, container: container, setting: sameTrip, configuration: configuration)
+        }
         progress(ImportProgress(phase: .finished, completed: fresh.count, total: fresh.count, message: String(localized: "Apple Photos import complete")))
 
-        let summaries = plan.trips.filter { saveResult.insertedTripIDs.contains($0.id) }.map { trip in
-            ImportTripSummary(id: trip.id, name: trip.name, itemCount: trip.itemIDs.count, startDate: trip.startDate, endDate: trip.endDate, isSuggestion: true)
-        }
+        let summaries: [ImportTripSummary] = SameTripImport.summaries(
+            of: plan.trips.filter { saveResult.insertedTripIDs.contains($0.id) },
+            plan: plan,
+            joined: joined
+        )
         return ImportSummary(
             importedCount: fresh.count + recoveredCount,
             skippedCount: skippedCount,
@@ -231,7 +254,8 @@ public struct PhotosImporter {
             routeCount: plan.routeCount,
             trips: summaries,
             flags: mergedFlags,
-            conflicts: plan.conflicts
+            conflicts: plan.conflicts,
+            joined: joined
         )
     }
 

@@ -61,17 +61,32 @@ struct FolderImportStatusRows: View {
     /// “Weekend”  View", as every line that says a thing is done. With
     /// files these imports could not read, "Imported 30 photos  10 files
     /// couldn't be read and weren't imported  View ×", View showing those
-    /// files and × closing the line.
+    /// files and × closing the line. Photos that went into a chapter of the
+    /// same trip already in Moments are said with Undo: "Imported 186
+    /// photos, 120 of them joined “Kyoto”  Undo  View".
     private func summaryRow(unreadableBeside: Bool) -> some View {
         let imported: [ImportController.Line.Imported] = controller.line.imported
         let count: Int = controller.line.importedCount
-        let summary: String = Self.summary(imported, count: count, alreadyThere: controller.line.alreadyThereCount, screenshots: controller.line.screenshotCount)
+        let joined: [SameTripJoin.Joined] = controller.line.joined
+        let summary: String = Self.summary(
+            imported,
+            count: count,
+            alreadyThere: controller.line.alreadyThereCount,
+            screenshots: controller.line.screenshotCount,
+            joined: joined
+        )
         return HStack(spacing: 10) {
             PaperStatus(.done, summary)
                 .monospacedDigit()
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(summary)
+            if !joined.isEmpty {
+                Button("Undo") { controller.undoJoins() }
+                    .buttonStyle(.borderless)
+                    .help(String(localized: "Put these photos back in chapters of their own"))
+                    .accessibilityIdentifier("import.summary.undoJoins")
+            }
             if unreadableBeside {
                 unreadablePart(controller.line.unreadableFiles, closesSummary: true)
             } else if count > 0 {
@@ -102,12 +117,42 @@ struct FolderImportStatusRows: View {
 
     /// One folder: "Imported 500 photos". Several with photos: each one's
     /// count after the total. None new: how many were there already.
-    /// Screenshots left out follow: "Imported 30 photos · 7 screenshots
-    /// skipped".
-    static func summary(_ imported: [ImportController.Line.Imported], count: Int, alreadyThere: Int, screenshots: Int = 0) -> String {
-        let text: String = photosSummary(imported, count: count, alreadyThere: alreadyThere)
+    /// Photos that joined chapters already in Moments follow: "Imported 186
+    /// photos, 120 of them joined “Kyoto”", or after several folders, so it
+    /// does not read as the last one's, "… 500 from “Weekend” · 120 joined
+    /// “Kyoto”". Screenshots left out after that: "Imported 30 photos · 7
+    /// screenshots skipped".
+    static func summary(
+        _ imported: [ImportController.Line.Imported],
+        count: Int,
+        alreadyThere: Int,
+        screenshots: Int = 0,
+        joined: [SameTripJoin.Joined] = []
+    ) -> String {
+        var text: String = photosSummary(imported, count: count, alreadyThere: alreadyThere)
+        let severalFolders: Bool = imported.filter { (folder: ImportController.Line.Imported) -> Bool in folder.count > 0 }.count > 1
+        if severalFolders, let part = joinedPart(joined, ofThem: false) {
+            text += " · " + part
+        } else if let part = joinedPart(joined) {
+            text = String(localized: "\(text), \(part)")
+        }
         guard screenshots > 0 else { return text }
         return text + " · " + String(localized: "\(screenshots) screenshots skipped")
+    }
+
+    /// "120 of them joined “Kyoto”", or "… joined 2 chapters"; without
+    /// `ofThem`, "120 joined “Kyoto”". Nothing when no photo joined a chapter
+    /// already in Moments.
+    static func joinedPart(_ joined: [SameTripJoin.Joined], ofThem: Bool = true) -> String? {
+        let count: Int = Set(joined.flatMap(\.photoIDs)).count
+        guard count > 0 else { return nil }
+        let chapters: Set<String> = Set(joined.map(\.chapterID))
+        if chapters.count == 1, let name = joined.first?.chapterName {
+            return ofThem ? String(localized: "\(count) of them joined “\(name)”") : String(localized: "\(count) joined “\(name)”")
+        }
+        return ofThem
+            ? String(localized: "\(count) of them joined \(chapters.count) chapters")
+            : String(localized: "\(count) joined \(chapters.count) chapters")
     }
 
     private static func photosSummary(_ imported: [ImportController.Line.Imported], count: Int, alreadyThere: Int) -> String {

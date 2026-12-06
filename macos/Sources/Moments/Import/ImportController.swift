@@ -293,7 +293,13 @@ final class ImportController {
     /// stopped one's late updates never reach the next.
     private func importOne(_ entry: Line.Entry) async -> Outcome {
         guard let modelContainer else { return .failed(FolderImportError.noSupportedMedia.localizedDescription) }
-        let importer = makeImporter()
+        var made = makeImporter()
+        // Review item 16, behind its switch: chapters of the same trip
+        // already in Moments take the photos. Tests set their own.
+        if made.sameTrip == nil, SameTripImport.isOn {
+            made.sameTrip = SameTripImport.setting(context: modelContainer.mainContext)
+        }
+        let importer: FolderImporter = made
         let id = entry.id
         runningEntryID = id
         state = .importing
@@ -346,7 +352,8 @@ final class ImportController {
                 alreadyThere: summary.skippedCount,
                 itemIDs: summary.importedItemIDs,
                 screenshots: summary.screenshotCount,
-                unreadable: summary.unreadableFiles
+                unreadable: summary.unreadableFiles,
+                joined: summary.joined
             )
             lastOutcome = .finished
             endedOnItsOwn = true
@@ -408,6 +415,18 @@ final class ImportController {
             }
             self?.dismissSummary()
         }
+    }
+
+    /// Undo on "Imported 186 photos, 120 of them joined “Kyoto”": the photos
+    /// these imports put into chapters already there go back to chapters of
+    /// their own (`SameTripImport.undo`), queued after the chapter edits
+    /// before it. The summary stays, without the join.
+    func undoJoins() {
+        guard let modelContainer else { return }
+        let joined = line.joined
+        guard !joined.isEmpty else { return }
+        line.forgetJoins()
+        SameTripImport.undoLater(joined, container: modelContainer)
     }
 
     /// Closes "Imported N photos".
