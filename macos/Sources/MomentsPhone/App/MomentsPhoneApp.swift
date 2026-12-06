@@ -11,6 +11,14 @@ import UserNotifications
 struct MomentsPhoneApp: App {
     @State private var app: PhoneApp
     private let notifications: PhoneNotificationDelegate?
+    #if DEBUG
+    /// The test app opens on its self-check when the Mac has asked for one
+    /// (`Debug/SelfCheck.swift`).
+    private let selfCheck: Bool = {
+        SelfCheck.prepareFolder()
+        return SelfCheck.isRequested
+    }()
+    #endif
 
     init() {
         // The photo replica answers the pages on the iPhone from its first
@@ -32,8 +40,21 @@ struct MomentsPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PhoneRootView(app: app)
-                .task { await app.start() }
+            #if DEBUG
+            if selfCheck {
+                SelfCheckView()
+            } else {
+                root
+            }
+            #else
+            root
+            #endif
         }
+    }
+
+    /// The app's pages, once the session has opened.
+    private var root: some View {
+        PhoneRootView(app: app)
+            .task { await app.start() }
     }
 }
