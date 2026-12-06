@@ -73,7 +73,7 @@ enum PartnerNotifier {
                 note.title = content.title
                 note.body = content.body
                 note.sound = .default
-                if let memoryID = content.memoryID { note.userInfo = ["memoryID": memoryID] }
+                if let memoryID = content.memoryID { note.userInfo = [PageLink.notificationMemoryKey: memoryID] }
                 note.threadIdentifier = "moments.partner"
                 try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: note, trigger: nil))
             }
