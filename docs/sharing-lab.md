@@ -67,6 +67,7 @@ The scenario:
 8. With no connection she writes, then tries to leave.
    Leave first names the change not sent yet, and neither "Sync first, then leave" nor "Leave anyway" leaves while offline: each says she needs a connection, and the memory still waits.
    Her app starts again, which ends the pretended offline: she is still in the share, and the memory reaches him from what her Mac kept on disk.
+   She writes into her memory on a photo already in the zone (from step 7), so an app that lost its sync state would fetch the zone's copy over that line instead.
    Then iCloud refuses "Leave anyway" once: she stays, and her syncing goes on by itself, so the memory she writes next reaches him with nobody pressing Sync now.
 9. She writes once more and at once chooses "Sync first, then leave": that memory reaches him, she is out, and her words stay with him.
 10. Offline, stopping sharing changes nothing and says he needs a connection.
@@ -74,7 +75,7 @@ The scenario:
     Then he stops sharing.
 
 Most steps sync both sides while they wait and record how long the other side took.
-The full-iCloud steps sync only the other Mac, so that nothing but the app's own try sends the memory.
+The full-iCloud steps, and the tries iCloud refuses in steps 8 and 10, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.
 Two steps always start an app again, with its library as it is: the restore (his), because a restore runs at the next launch, as after Restore… in Settings, and the offline step (hers), so that only what her Mac kept on disk can send what she wrote offline.
 With `--push-wait` above 0, a change from the other Mac that has not come within that long makes the lab reopen the app that should show it, once (see below); its detail, the notes and the result line then say so.
 It is off by default, and the owner seeing the partner join never reopens.

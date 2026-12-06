@@ -95,8 +95,6 @@ class FakeApp(threading.Thread):
         # Syncing never started again after a stop that kept the share
         # (only with the 'no-resume' fault); a reopen starts it.
         self.stalled = False
-        # Memories whose change the queue on disk lost: never sent.
-        self.lost = set()
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
@@ -114,11 +112,14 @@ class FakeApp(threading.Thread):
         self.backups = old.backups
         # What CloudKit is set to answer goes on with the role's next app.
         self.fail_next = old.fail_next
-        if not old.pending_restore:
-            if 'stop-wipes-queue' in self.faults:
-                self.held, self.lost = set(), set(old.held)
-            else:
-                self.lost = set(old.lost)
+        if not old.pending_restore and 'stop-loses-sync-state' in self.faults:
+            # With no sync state the app fetches the zone again, and the
+            # zone's copy of a memory replaces what waited to be sent.
+            self.held = set()
+            with self.cloud.lock:
+                for mid in old.held:
+                    if mid in self.cloud.memories:
+                        self.memories[mid] = dict(self.cloud.memories[mid])
         if 'offline-stop-forgets' in self.faults and old.exit_problem == 'offline':
             # The old way: a try to leave offline forgot the share on disk.
             self.shared, self.phase = set(), 'notShared'
@@ -211,7 +212,6 @@ class FakeApp(threading.Thread):
                 self.counter += 1
                 mid = f'{self.role}-m{self.counter}'
                 self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
-            self.lost.discard(mid)
             if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
                 self.held.add(mid)
             if self.offline or self.stalled:
@@ -394,7 +394,7 @@ class FakeApp(threading.Thread):
                     for mid in [k for k, m in c.memories.items() if m['by'] == 'owner' and k not in self.memories]:
                         del c.memories[mid]
                 for mid, m in self.memories.items():
-                    if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held and mid not in self.lost:
+                    if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held:
                         c.memories[mid] = dict(m)
                 if 'drop-partner-memory' not in self.faults and fetch:
                     for mid, m in c.memories.items():
@@ -408,7 +408,7 @@ class FakeApp(threading.Thread):
                     self.catching_up = False
             elif self.phase == 'sharedPartner' and c.accepted:
                 for mid, m in self.memories.items():
-                    if m['by'] == 'partner' and mid not in held and mid not in self.lost:
+                    if m['by'] == 'partner' and mid not in held:
                         c.memories[mid] = dict(m)
                 if not self.may_fetch():
                     return
@@ -900,9 +900,9 @@ class ScenarioTests(unittest.TestCase):
         self.exit_step_fails('stop', 'stopping offline went from phase invited to notShared',
                              owner_faults={'stop-half-done-offline'})
 
-    def test_a_queue_lost_from_disk_while_offline_fails_that_step(self):
+    def test_sync_state_lost_while_offline_fails_that_step(self):
         self.exit_step_fails('offline-leave', 'still not showing the memory she wrote offline, once her app started again',
-                             partner_faults={'stop-wipes-queue'})
+                             partner_faults={'stop-loses-sync-state'})
 
     def test_a_try_to_leave_offline_that_forgot_the_share_on_disk_fails_that_step(self):
         self.exit_step_fails('offline-leave', 'out of the share after her app started again',
@@ -932,6 +932,14 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaisesRegex(lab.LabError, 'cannot start the app again'):
             scenario.step_offline_leave()
         # Nothing was asked of her app before that.
+        self.assertEqual(partner.transcript, [])
+
+    def test_the_offline_step_writes_only_into_a_memory_already_in_the_zone(self):
+        # A new memory would reach him even from an app that lost its sync
+        # state, so the step would prove nothing about that state.
+        owner, partner = self.start()
+        with self.assertRaisesRegex(lab.LabError, 'no memory of hers on Lab Trip 1'):
+            self.scenario(owner, partner).step_offline_leave()
         self.assertEqual(partner.transcript, [])
 
     def test_a_refused_accept_carries_the_apps_words(self):

@@ -456,17 +456,19 @@ final class SharingController {
     /// iCloud has taken this Mac out of the share: its sync state goes, and
     /// on the partner's Mac what it received.
     private func forgetSyncing(removingReceived: Bool) async {
-        // Let go of first: a reconcile that wakes from now on finds no
-        // engine (``scheduleSync(after:)``), so none writes the queue back
-        // into the emptied folder.
+        // Why an earlier try left the person in the share no longer holds.
+        if exitProblem != nil { clearExitProblem() }
+        // Let go of the engine and stop it at once: a reconcile that wakes
+        // from now on finds no engine (``scheduleSync(after:)``), so none
+        // writes the queue back into the emptied folder, and a pass still
+        // finishing asks for nothing more while the reconciles under way
+        // settle (``CloudSyncEngine/stop()``). When the engine itself
+        // noticed the end, it let go of its own already.
         let old = engine
         engine = nil
         engineContextID = nil
-        await settleReconcile()
-        // Stopped before it forgets: a pass still finishing makes no zone
-        // again (``CloudSyncEngine/stop()``), also when the share ended
-        // elsewhere.
         await old?.stop()
+        await settleReconcile()
         await old?.forget()
         sync = CloudSyncEngine.Status()
         do {

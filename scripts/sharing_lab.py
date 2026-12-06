@@ -374,6 +374,8 @@ class Scenario:
         # reopened app's engine fetched anything at launch (a test user's
         # app never comes to the front).
         self.push_wait = push_wait
+        # Starts one side's app again with its library as it is: for
+        # `push_wait`, and always in the restore and offline steps.
         self.reopen = reopen
         # What each reopening was for, for the step's detail and the notes.
         self.reopened: list[str] = []
@@ -818,9 +820,17 @@ class Scenario:
         offline: she is still in the share, and the memory reaches him from
         what her Mac kept on disk. Last, iCloud refuses "Leave anyway" once
         while she is online: she stays, and her syncing goes on by itself,
-        so what she writes next reaches him with nobody pressing Sync now."""
+        so what she writes next reaches him with nobody pressing Sync now.
+
+        She writes the line into her memory on a photo that is already in
+        the zone (the restore step put it there): an app that lost its sync
+        state would fetch the zone's copy over it after starting again, so
+        the line reaches him only if that state was kept."""
         if self.reopen is None:
             raise LabError("partner: this run cannot start the app again, which this step needs")
+        if not any(m.get("photo") == "lab-trip-1-p2" and m.get("mine") is False
+                   for m in memories(self.owner.send("snapshot"))):
+            raise LabError("owner: has no memory of hers on Lab Trip 1's third photo yet, which this step writes into")
         text = f"Lab memory from the partner while offline {self.run_id}"
         self.pretend_offline(self.partner, True)
         started_again = False

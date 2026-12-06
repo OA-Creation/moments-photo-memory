@@ -109,6 +109,8 @@ private struct SharingLibrarySections: View {
     /// The changes not sent yet when Leave was pressed: the question asks
     /// about them first.
     @State private var unsentBeforeLeaving = 0
+    /// Leave was pressed and the changes not sent yet are being counted.
+    @State private var countingUnsent = false
     @State private var anchor = SharingPickerAnchor.Holder()
 
     var body: some View {
@@ -286,7 +288,7 @@ private struct SharingLibrarySections: View {
                     Spacer()
                     Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
                         .buttonStyle(.link)
-                        .disabled(sharing.isExiting)
+                        .disabled(sharing.isExiting || countingUnsent)
                         .accessibilityIdentifier("sharing.leave")
                 }
             }
@@ -462,8 +464,11 @@ private struct SharingLibrarySections: View {
     /// Leave asks first how many changes are not sent yet (counting the
     /// edits of the last moments), so the question can name them.
     private func askToLeave() {
+        guard !countingUnsent else { return }
+        countingUnsent = true
         Task {
             unsentBeforeLeaving = await sharing.unsentChanges()
+            countingUnsent = false
             confirmLeave = true
         }
     }
