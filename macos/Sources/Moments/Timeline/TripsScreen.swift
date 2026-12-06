@@ -1482,11 +1482,7 @@ struct TripsScreen: View {
         if let shown = document.trips.first(where: { (chapter: TimelineTrip) -> Bool in chapter.id == trip.id }) {
             return TripText.days(shown)
         }
-        let keys: [String] = trip.items.compactMap { (item: MediaItem) -> String? in PhotoNoteDay.key(for: item) }
-        let photoDays: [Date] = [keys.min(), keys.max()].compactMap { (key: String?) -> Date? in
-            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: .current) }
-        }
-        return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: .current)
+        return TripText.days(trip)
     }
 
     /// "Later" on the banner: the questions wait a week.
@@ -3928,6 +3924,19 @@ enum TripText {
     /// its days and every "Day 3" comes from here (see `ChapterDays`).
     static func days(_ trip: TimelineTrip, calendar: Calendar = .current) -> ChapterDays? {
         let photoDays: [Date] = trip.days.compactMap(\.date)
+        return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: calendar)
+    }
+
+    /// A stored chapter's days, for a page without the chapter as the
+    /// Chapters page laid it out: the first and last of its shown photos'
+    /// own days, widened by its dates (see `ChapterDays`).
+    static func days(_ trip: Trip, calendar: Calendar = .current) -> ChapterDays? {
+        let keys: [String] = trip.items.compactMap { (item: MediaItem) -> String? in
+            Trip.isShown(item) ? PhotoNoteDay.key(for: item) : nil
+        }
+        let photoDays: [Date] = [keys.min(), keys.max()].compactMap { (key: String?) -> Date? in
+            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: calendar) }
+        }
         return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: calendar)
     }
 

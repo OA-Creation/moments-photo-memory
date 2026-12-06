@@ -118,14 +118,18 @@ struct LibrarySection: Identifiable, Equatable, Sendable {
     let startDate: Date?
     let endDate: Date?
     /// The videos among `itemIDs`: the heading counts them apart from the
-    /// photos. (A burst folds into one cell and counts as one photo; it is
-    /// never a video.)
+    /// photos. (A burst is never a video.)
     var videoCount: Int = 0
+    /// Photos and videos before bursts were folded, each photo of a burst
+    /// counted; `nil` when nothing was folded (`itemIDs` holds them all).
+    var unfoldedCount: Int? = nil
 
+    /// The cells: a folded burst is one.
     var count: Int { itemIDs.count }
 
-    /// The heading's photos and videos.
-    var media: MediaCounts { MediaCounts(all: count, videos: videoCount) }
+    /// The heading's photos and videos, each photo of a burst counted, as
+    /// the chapter's card counts them.
+    var media: MediaCounts { MediaCounts(all: unfoldedCount ?? count, videos: videoCount) }
 }
 
 struct LibraryMemorySnapshot: Equatable, Sendable {
@@ -267,7 +271,8 @@ enum LibraryFilterEngine {
                 itemIDs: entries.map(\.id),
                 startDate: section.startDate,
                 endDate: section.endDate,
-                videoCount: section.videoCount
+                videoCount: section.videoCount,
+                unfoldedCount: section.itemIDs.count
             )
         }
         return (folded, counts)

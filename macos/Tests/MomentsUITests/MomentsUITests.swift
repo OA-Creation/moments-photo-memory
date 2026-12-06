@@ -2063,7 +2063,9 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(dates.waitForExistence(timeout: launchTimeout), "Back did not return to the chapters")
         let counts = element(in: app, identifier: "trips.card.counts.journeyA")
         XCTAssertTrue(counts.waitForExistence(timeout: launchTimeout), "The card has no count line")
-        let cardDates: String = shownText(dates)
+        // The dates are a button that opens the date editor: its words are
+        // its label, or a text inside it.
+        let cardDates: String = shownText(dates).isEmpty ? shownText(dates.staticTexts.firstMatch) : shownText(dates)
         XCTAssertTrue(cardDates.hasSuffix("· 7 days"), "The card's days differ from the page's: \(cardDates) / \(page)")
         XCTAssertTrue(cardDates.contains("January"), "The card writes its dates another way: \(cardDates)")
         XCTAssertEqual(shownText(counts), "12 photos", "The card's photos differ from the page's: \(shownText(counts)) / \(page)")

@@ -1,5 +1,6 @@
 import AppKit
 import CloudKit
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -78,6 +79,7 @@ private struct SharingMessageRow: View {
 /// The sections that list trips: invite, owner and partner.
 private struct SharingLibrarySections: View {
     @Environment(SharingController.self) private var sharing
+    @Environment(\.locale) private var locale
     @Query(sort: \Trip.startDate, order: .reverse) private var trips: [Trip]
     @State private var chosen: Set<String> = []
     @State private var isInviting = false
@@ -231,7 +233,7 @@ private struct SharingLibrarySections: View {
                 ForEach(receivedTrips) { trip in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trip.effectiveName)
-                        Text(String(localized: "\(trip.shownItemCount) photos · previews")).font(.caption).foregroundStyle(Paper.muted)
+                        Text(TripText.counts(trip.shownMedia) + " · " + String(localized: "previews")).font(.caption).foregroundStyle(Paper.muted)
                     }
                 }
             } header: {
@@ -405,19 +407,19 @@ private struct SharingLibrarySections: View {
         String(localized: "Stop sharing “\(tripToUnshare?.effectiveName ?? "")” with your partner?")
     }
 
+    /// "October 10 – 12, 2026 · 80 photos · 6 videos", as the chapter's card
+    /// writes its dates and counts.
     private func tripDateLine(_ trip: Trip) -> String {
-        let photos = String(localized: "\(trip.shownItemCount) photos")
-        guard let start = trip.startDate else { return photos }
-        let range = trip.endDate.map { (start..<max(start, $0)).formatted(.interval.month(.abbreviated).day()) }
-            ?? start.formatted(.dateTime.month(.abbreviated).day())
-        return range + " · " + photos
+        let counts: String = TripText.counts(trip.shownMedia)
+        guard let days = TripText.days(trip) else { return counts }
+        return ChapterDateRange.text(days, locale: locale) + " · " + counts
     }
 
     private func tripDetail(_ trip: Trip) -> String {
         let memories = trip.items.flatMap(\.memories)
         let mine = memories.filter { $0.author == .me }.count
         let theirs = memories.count - mine
-        return String(localized: "\(trip.shownItemCount) photos · you \(mine) memories, your partner \(theirs)")
+        return TripText.counts(trip.shownMedia) + " · " + String(localized: "you \(mine) memories, your partner \(theirs)")
     }
 }
 

@@ -135,7 +135,8 @@ enum LibrarySectionPatch {
                 itemIDs: entries.map(\.id),
                 startDate: section.startDate,
                 endDate: section.endDate,
-                videoCount: section.videoCount
+                videoCount: section.videoCount,
+                unfoldedCount: section.itemIDs.count
             ))
         }
         return (sections, counts)

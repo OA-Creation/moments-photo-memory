@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -342,5 +343,16 @@ final class LibrarySectionsTests: XCTestCase {
         XCTAssertEqual(places.count, 1)
         XCTAssertEqual(places.first?.title, "Synthetic title place")
         XCTAssertEqual(places.first?.itemIDs, ["photo-place-a", "photo-place-b"])
+    }
+
+    /// A burst folds into one cell, and the heading still counts each of its
+    /// photos, as the chapter's card does; the videos stay apart.
+    func testAHeadingCountsEachPhotoOfAFoldedBurst() {
+        let section = LibrarySection(id: "trip:t", title: "Trip", itemIDs: ["a", "b", "c", "d", "v"], startDate: nil, endDate: nil, videoCount: 1)
+        let index = PhotoStackIndex([PhotoStack(id: "s", memberIDs: ["a", "b", "c"], coverID: "a", isCoverChosen: false)])
+        let folded: [LibrarySection] = LibraryFilterEngine.folding([section], with: index).sections
+        XCTAssertEqual(folded.first?.count, 3, "the burst is one cell")
+        XCTAssertEqual(folded.first?.media, MediaCounts(photos: 4, videos: 1))
+        XCTAssertEqual(section.media, MediaCounts(photos: 4, videos: 1), "the same before folding")
     }
 }

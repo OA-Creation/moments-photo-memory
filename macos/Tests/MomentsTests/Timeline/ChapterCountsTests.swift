@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import Moments
 
@@ -52,6 +53,38 @@ final class ChapterCountsTests: XCTestCase {
         let outing = LongStayOuting(trip: chapter)
         XCTAssertEqual(outing.media, MediaCounts(photos: 3, videos: 1))
         XCTAssertEqual(outing.days(calendar: calendar)?.count, 3)
+    }
+
+    /// A page without the chapter as the Chapters page laid it out
+    /// (Settings › Sharing, the kind question) counts a stored chapter as
+    /// its card does: screenshots and photos in Recently Deleted left out,
+    /// videos apart, and its days the photos' own days widened by the dates
+    /// set by hand.
+    @MainActor
+    func testAStoredChapterCountsAsItsCardDoes() throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let context: ModelContext = container.mainContext
+        // Set by hand to March 2 to 8.
+        let trip = Trip(id: "synthetic-trip", name: "Synthetic trip", startDate: base, endDate: date(day: 7, hour: 0).addingTimeInterval(-1))
+        context.insert(trip)
+        let items: [MediaItem] = [
+            MediaItem(id: "photo", captureDate: date(day: 1, hour: 9), kind: .photo, tripID: trip.id, trip: trip, localDayKey: "2026-03-03"),
+            MediaItem(id: "video", captureDate: date(day: 2, hour: 9), kind: .video, tripID: trip.id, trip: trip, localDayKey: "2026-03-04"),
+            MediaItem(id: "live", captureDate: date(day: 3, hour: 9), kind: .live, tripID: trip.id, trip: trip, localDayKey: "2026-03-05"),
+            MediaItem(id: "old-shot", captureDate: date(day: 7, hour: 9), isScreenshot: true, tripID: trip.id, trip: trip, localDayKey: "2026-03-09"),
+            MediaItem(id: "deleted", captureDate: date(day: 8, hour: 9), kind: .photo, tripID: trip.id, trip: trip, localDayKey: "2026-03-10")
+        ]
+        for item in items { context.insert(item) }
+        items[4].deletedAt = date(day: 9, hour: 0)
+        try context.save()
+
+        XCTAssertEqual(trip.items.count, 5)
+        XCTAssertEqual(trip.shownMedia, MediaCounts(photos: 2, videos: 1))
+        XCTAssertEqual(trip.shownItemCount, 3)
+        let days: ChapterDays = try XCTUnwrap(TripText.days(trip, calendar: calendar))
+        XCTAssertEqual(days.first, base)
+        XCTAssertEqual(days.last, date(day: 6, hour: 0), "neither the screenshot's day nor the deleted photo's widens it")
+        XCTAssertEqual(days.count, 7)
     }
 
     /// A chapter found on import keeps its first and last photo's moments.
