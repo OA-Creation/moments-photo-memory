@@ -3,6 +3,7 @@ import Foundation
 import MomentsCore
 import Observation
 import SwiftData
+import UserNotifications
 
 /// Everything the iPhone's pages read, opened once per launch and wired the
 /// same way as on the Mac: the store and its models (`MomentsPersistence`),
@@ -209,6 +210,70 @@ final class PhoneSession {
         }
     }
 
+    // MARK: In the background, and notifications
+
+    /// Fetches and sends once and waits for that pass, up to `limit`: what a
+    /// background refresh has time for. A launch made for the refresh may
+    /// still be asking iCloud or reading its share, so it waits for that
+    /// first. False when nothing is shared here or the pass did not end in
+    /// time.
+    @discardableResult
+    func syncOnce(within limit: Duration) async -> Bool {
+        guard let sharing else { return false }
+        let clock = ContinuousClock()
+        let deadline: ContinuousClock.Instant = clock.now + limit
+        while clock.now < deadline, isAsking || (status.connection == .connected && sharing.phase == .checking) {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        guard status.connection == .connected else { return false }
+        switch sharing.phase {
+        case .shared, .invited: break
+        case .unavailable, .checking, .signedOut, .notShared: return false
+        }
+        return await Self.waitForPass(within: deadline - clock.now, start: { sharing.syncNow() }, status: { sharing.sync })
+    }
+
+    /// Starts a pass and waits until the status says it ended: it ran, or
+    /// it stopped on an error. False when `limit` passed first.
+    static func waitForPass(
+        within limit: Duration,
+        poll: Duration = .milliseconds(200),
+        start: () -> Void,
+        status: () -> CloudSyncEngine.Status
+    ) async -> Bool {
+        let before: CloudSyncEngine.Status = status()
+        start()
+        let clock = ContinuousClock()
+        let deadline: ContinuousClock.Instant = clock.now + limit
+        var began: Bool = false
+        while clock.now < deadline {
+            try? await Task.sleep(for: poll)
+            let now: CloudSyncEngine.Status = status()
+            if now.isSyncing {
+                began = true
+            } else if began || now.lastSync != before.lastSync || now.lastErrorCode != before.lastErrorCode {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Asks once to send notifications, when the first shared chapter is
+    /// here (`PhoneStatusRule.asksForNotifications`); the system shows its
+    /// question only while the answer is undecided. Only the person's own
+    /// library asks: the demo states and tests never put the question up.
+    func askForNotificationsIfUndecided() async {
+        guard sharing != nil else { return }
+        let center: UNUserNotificationCenter = .current()
+        guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+        do {
+            let granted: Bool = try await center.requestAuthorization(options: [.alert, .sound])
+            MomentsLog.notice(.sharing, granted ? "phone-notifications-allowed" : "phone-notifications-declined")
+        } catch {
+            MomentsLog.error(.sharing, "phone-notifications-not-asked", error: error)
+        }
+    }
+
     /// How the account shows while sharing has not read it: a phone iCloud
     /// could not answer for shows its library.
     static func hint(_ check: PhoneAccount.Check) -> SyncStatusFacts.Account {
@@ -256,7 +321,8 @@ final class PhoneApp {
     private(set) var state: State = .opening
     let router = PhoneRouter()
     @ObservationIgnored let launch: PhoneLaunch
-    @ObservationIgnored private var started = false
+    /// The one opening of this launch, which later callers wait for.
+    @ObservationIgnored private var opening: Task<Void, Never>?
 
     init(launch: PhoneLaunch) {
         self.launch = launch
@@ -270,15 +336,34 @@ final class PhoneApp {
 
     /// Opens the session once. The unit-test host opens one too, empty and
     /// in memory, so nothing in it waits on a library.
+    /// Started by the app delegate as the launch begins; the first page
+    /// and a background refresh wait for the same opening.
     func start() async {
-        guard !started else { return }
-        started = true
-        do {
-            state = .open(try await PhoneSession.open(launch))
-        } catch {
-            MomentsLog.error(.app, "phone-store-unavailable", error: error)
-            state = .failed
+        if let opening {
+            await opening.value
+            return
         }
+        let launch: PhoneLaunch = launch
+        let task: Task<Void, Never> = Task { @MainActor [weak self] in
+            do {
+                let session: PhoneSession = try await PhoneSession.open(launch)
+                self?.state = .open(session)
+            } catch {
+                MomentsLog.error(.app, "phone-store-unavailable", error: error)
+                self?.state = .failed
+            }
+        }
+        opening = task
+        await task.value
+    }
+
+    /// A background refresh the system grants now and then: books the
+    /// next, opens the session if this launch has not yet, then fetches and
+    /// sends once (`PhoneBackground`).
+    func refreshInBackground() async {
+        PhoneBackground.bookRefresh()
+        await start()
+        await session?.syncOnce(within: PhoneBackground.refreshBudget)
     }
 
     /// Opens a link from a notification: now if the chapters hold it, else

@@ -384,6 +384,9 @@ final class PhotoReplica {
     /// checkpoint in the plan; `-MomentsPhotoReplica NO` or `YES` switches
     /// it, so one build can measure both ways. Unit tests turn it on where
     /// they test it.
+    /// The setting `isEnabled` reads (and the iPhone app registers as on).
+    nonisolated static let defaultsKey = "MomentsPhotoReplica"
+
     static var isEnabled: Bool = {
         #if DEBUG
         if UnitTestHostDelegate.isUnitTestHost { return false }
@@ -393,7 +396,7 @@ final class PhotoReplica {
         #endif
         // A launch argument arrives as the string "NO"; `bool(forKey:)` reads it.
         let defaults: UserDefaults = UserDefaults.standard
-        return defaults.object(forKey: "MomentsPhotoReplica") == nil ? byDefault : defaults.bool(forKey: "MomentsPhotoReplica")
+        return defaults.object(forKey: defaultsKey) == nil ? byDefault : defaults.bool(forKey: defaultsKey)
     }()
 
     /// More rows than this to read again at once: everything is read again

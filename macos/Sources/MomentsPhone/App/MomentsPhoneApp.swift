@@ -1,47 +1,22 @@
 import MomentsCore
 import SwiftUI
-import UserNotifications
 
 /// The iPhone app. It shares everything below the pages with the Mac app
 /// (`MomentsCore` and the files listed in `macos/ios-shared-sources.txt`);
 /// only the pages in `macos/Sources/MomentsPhone` are its own. At launch it
 /// opens one session (`PhoneSession`): the person's library, or in Debug
-/// builds a synthetic state (`PhoneLaunch`).
+/// builds a synthetic state (`PhoneLaunch`). The system's calls arrive in
+/// `PhoneAppDelegate`.
 @main
 struct MomentsPhoneApp: App {
-    @State private var app: PhoneApp
-    private let notifications: PhoneNotificationDelegate?
-    #if DEBUG
-    /// The test app opens on its self-check when the Mac has asked for one
-    /// (`Debug/SelfCheck.swift`).
-    private let selfCheck: Bool = {
-        SelfCheck.prepareFolder()
-        return SelfCheck.isRequested
-    }()
-    #endif
-
-    init() {
-        // The photo replica answers the pages on the iPhone from its first
-        // release, where the Mac's Release builds keep it off until its own
-        // rollout is done (`PhotoReplica.isEnabled` reads this key; a
-        // launch argument still overrides it).
-        UserDefaults.standard.register(defaults: [PhoneLaunch.replicaKey: true])
-        let launch: PhoneLaunch = .current
-        let app = PhoneApp(launch: launch)
-        _app = State(initialValue: app)
-        if launch.isUnitTestHost {
-            notifications = nil
-        } else {
-            let delegate = PhoneNotificationDelegate { (link: PageLink) in app.open(link) }
-            UNUserNotificationCenter.current().delegate = delegate
-            notifications = delegate
-        }
-    }
+    @UIApplicationDelegateAdaptor private var delegate: PhoneAppDelegate
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
+        let app: PhoneApp = delegate.app
         WindowGroup {
             #if DEBUG
-            if selfCheck {
+            if delegate.opensSelfCheck {
                 SelfCheckView()
             } else {
                 root
@@ -50,11 +25,19 @@ struct MomentsPhoneApp: App {
             root
             #endif
         }
+        // Leaving for the background books the next refresh.
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase == .background { PhoneBackground.bookRefresh() }
+        }
+        .backgroundTask(.appRefresh(PhoneBackground.refreshIdentifier)) {
+            await app.refreshInBackground()
+        }
     }
 
-    /// The app's pages, once the session has opened.
+    /// The app's pages, once the session has opened (the delegate starts
+    /// it; this waits for the same opening).
     private var root: some View {
-        PhoneRootView(app: app)
-            .task { await app.start() }
+        PhoneRootView(app: delegate.app)
+            .task { await delegate.app.start() }
     }
 }

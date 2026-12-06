@@ -46,7 +46,7 @@ final class PhonePageDataTests: XCTestCase {
 
     func testThePhotoReplicaIsOnByDefault() {
         // The app registers it at launch; the unit-test host launched the app.
-        XCTAssertEqual(UserDefaults.standard.object(forKey: PhoneLaunch.replicaKey) as? Bool, true)
+        XCTAssertEqual(UserDefaults.standard.object(forKey: PhotoReplica.defaultsKey) as? Bool, true)
     }
 
     // MARK: Demo states

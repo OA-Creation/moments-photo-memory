@@ -23,9 +23,6 @@ struct PhoneLaunch: Equatable {
     /// builds the library it needs.
     var isUnitTestHost: Bool
 
-    /// The setting `PhotoReplica.isEnabled` reads.
-    static let replicaKey = "MomentsPhotoReplica"
-
     static var current: PhoneLaunch {
         reading(arguments: ProcessInfo.processInfo.arguments, environment: ProcessInfo.processInfo.environment)
     }
