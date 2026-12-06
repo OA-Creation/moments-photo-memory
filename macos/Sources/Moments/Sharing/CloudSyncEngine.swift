@@ -624,8 +624,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     // Everything up to now is here: also after an earlier
                     // read stopped partway.
                     coordinator.zoneIsComplete = true
-                    if applied {
-                        MomentsLog.notice(.sharing, "direct-read-applied", count: pages)
+                    if applied || coordinator.waitedForWholeZone {
+                        // Also a tidy a reconcile put off until the zone
+                        // was complete.
+                        if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
                         fetchFinished()
                         status.lastSync = .now
                         publish()
@@ -634,7 +636,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
         } catch {
-            directReadFailed(error)
+            // Only for the engine the read started with: a share stopped
+            // and made again meanwhile is not this read's.
+            if engine === engineAtStart { directReadFailed(error) }
         }
         // Stopped partway: what came is applied, the rest comes next time,
         // and the zone counts as complete again once a read or fetch ends.
