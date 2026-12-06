@@ -712,9 +712,9 @@ final class LibraryRegroupEngineTests: XCTestCase {
         XCTAssertEqual(cache.places, places)
     }
 
-    /// New places (as an import adds them), a place renamed for every photo
-    /// and a place deleted: each time only the places that changed are
-    /// read, and the table is the one a whole read gives.
+    /// New places (as an import adds them), a place renamed for every photo,
+    /// a place deleted and a parent deleted: each time only the places that
+    /// changed are read, and the table is the one a whole read gives.
     func testOnlyNewOrChangedPlacesAreReadAgain() async throws {
         let context = try makeContext()
         _ = try makeFixture(context: context)
@@ -750,6 +750,18 @@ final class LibraryRegroupEngineTests: XCTestCase {
         XCTAssertNil(cache.places["spot-new"])
         XCTAssertEqual(cache.placeReadCount, placeReads, "a deleted place is dropped, not read")
         assertPlacesAsAWholeRead(cache, store, "after a place was deleted")
+        placeReads = cache.placeReadCount
+
+        // A parent deleted: its child stays, without a parent.
+        let area: Place = try XCTUnwrap(store.places.first { (place: Place) -> Bool in place.id == "area-1" })
+        context.delete(area)
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertNil(cache.places["area-1"])
+        XCTAssertNotNil(cache.places["spot-1"])
+        XCTAssertNil(cache.places["spot-1"]?.parentID, "the child lost its parent")
+        XCTAssertEqual(cache.placeReadCount - placeReads, 1, "only the child is read")
+        assertPlacesAsAWholeRead(cache, store, "after a parent was deleted")
     }
 
     private func assertPlacesAsAWholeRead(_ cache: LibraryPhotoFactsCache, _ store: LibraryStore, _ message: String, file: StaticString = #filePath, line: UInt = #line) {

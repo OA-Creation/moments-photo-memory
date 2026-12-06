@@ -65,9 +65,10 @@ final class LibraryPhotoFactsCache {
     private var placeRevision: Int?
     private var timeZoneID: String?
     private(set) var places: [String: LibraryPlaceFacts] = [:]
-    /// What `places` was read from: each place's hash in the store
-    /// (`LibraryStore.placeHashes`) and its string id, by persistent id.
-    /// Empty when the table has to be read whole again.
+    /// What `places` was read from, by persistent id: the hash of each
+    /// place's read (`LibraryStore.PlaceRead`, which the store's
+    /// `placeHashes` are too) and its string id. Empty when the table has to
+    /// be read whole again.
     private var placeHashes: [PersistentIdentifier: Int] = [:]
     private var placeIDs: [PersistentIdentifier: String] = [:]
     /// Made again on a reset, so a new time zone is the one it writes in.
@@ -243,10 +244,14 @@ final class LibraryPhotoFactsCache {
         table.reserveCapacity(listed.count)
         var ids: [PersistentIdentifier: String] = [:]
         ids.reserveCapacity(listed.count)
+        var hashes: [PersistentIdentifier: Int] = [:]
+        hashes.reserveCapacity(listed.count)
         for place in listed {
-            let id: String = place.id
-            table[id] = LibraryPlaceFacts(place: place)
-            ids[place.persistentModelID] = id
+            let read = LibraryStore.PlaceRead(place)
+            let pid: PersistentIdentifier = place.persistentModelID
+            table[read.id] = read.facts
+            ids[pid] = read.id
+            hashes[pid] = read.hash
         }
         places = table
         placeReadCount += listed.count
@@ -255,8 +260,7 @@ final class LibraryPhotoFactsCache {
         #endif
         // Two places with one id: which one the table keeps depends on the
         // list's order, so every change reads them all again.
-        let hashes: [PersistentIdentifier: Int] = store.placeHashes
-        if table.count == ids.count, hashes.count == ids.count {
+        if table.count == ids.count {
             placeIDs = ids
             placeHashes = hashes
         } else {
@@ -265,32 +269,27 @@ final class LibraryPhotoFactsCache {
         }
     }
 
-    /// Reads again only the places whose hash in the store moved since
-    /// `places` was read (a new place too), and drops the ones the store no
-    /// longer lists: a batch that adds a few places reads those, not all of
-    /// them (2,000 places were about 45 ms of the main thread). False when
-    /// that would not give what a whole read gives (nothing read yet, a place
-    /// whose id changed, two places with one id): the caller reads them all.
+    /// Reads again only the places whose hash in the store
+    /// (`LibraryStore.placeHashes`) differs from the hash of what was read
+    /// for them (a new place too, and a place whose parent was deleted), and
+    /// drops the ones the store no longer lists: a batch that adds a few
+    /// places reads those, not all of them (2,000 places were about 45 ms of
+    /// the main thread). Like the photos' facts, a place follows the saves the
+    /// store has applied: one that a fetch brought in ahead of its save is
+    /// read once that save is applied, and one read ahead of the store is
+    /// read again until the two agree. False when this would not give what a
+    /// whole read gives (nothing read yet, an edit not saved, a place listed
+    /// but not hashed yet, a place whose id changed, two places with one id):
+    /// the caller reads them all.
     private func readChangedPlaces(store: LibraryStore) -> Bool {
-        guard !placeHashes.isEmpty else { return false }
+        guard !placeHashes.isEmpty, !store.hasUnsavedEdits else { return false }
         let hashes: [PersistentIdentifier: Int] = store.placeHashes
-        // A place fetched but not hashed yet (a save applied in slices
-        // while another one added it) has no hash to compare.
         guard hashes.count == store.places.count else { return false }
-        var changed: [(pid: PersistentIdentifier, place: Place, id: String)] = []
+        var stale: [PersistentIdentifier] = []
         var added = 0
-        var newIDs: Set<String> = []
         for (pid, hash) in hashes where placeHashes[pid] != hash {
-            guard let place = store.place(for: pid) else { return false }
-            let id: String = place.id
-            if let known = placeIDs[pid] {
-                guard known == id else { return false }
-            } else {
-                // A new place whose id another place already has.
-                guard places[id] == nil, newIDs.insert(id).inserted else { return false }
-                added += 1
-            }
-            changed.append((pid: pid, place: place, id: id))
+            if placeIDs[pid] == nil { added += 1 }
+            stale.append(pid)
         }
         // Every listed place is known once the new ones are in; any more
         // known ones are places the store no longer lists.
@@ -298,16 +297,44 @@ final class LibraryPhotoFactsCache {
         if placeHashes.count + added != hashes.count {
             for pid in placeHashes.keys where hashes[pid] == nil { gone.append(pid) }
         }
+        // A place whose parent left has lost it, named by a save or not.
+        if !gone.isEmpty {
+            var goneIDs: Set<String> = []
+            for pid in gone {
+                if let id = placeIDs[pid] { goneIDs.insert(id) }
+            }
+            var named: Set<PersistentIdentifier> = Set(stale)
+            for (pid, id) in placeIDs where hashes[pid] != nil && !named.contains(pid) {
+                guard let parentID = places[id]?.parentID, goneIDs.contains(parentID) else { continue }
+                stale.append(pid)
+                named.insert(pid)
+            }
+        }
+        // Read before anything changes, so a false leaves the table as it was.
+        var reads: [(pid: PersistentIdentifier, read: LibraryStore.PlaceRead)] = []
+        reads.reserveCapacity(stale.count)
+        var newIDs: Set<String> = []
+        for pid in stale {
+            guard let place = store.place(for: pid) else { return false }
+            let read = LibraryStore.PlaceRead(place)
+            if let known = placeIDs[pid] {
+                guard known == read.id else { return false }
+            } else {
+                // A new place whose id another place already has.
+                guard places[read.id] == nil, newIDs.insert(read.id).inserted else { return false }
+            }
+            reads.append((pid: pid, read: read))
+        }
         for pid in gone {
             placeHashes[pid] = nil
             if let id = placeIDs.removeValue(forKey: pid) { places[id] = nil }
         }
-        for entry in changed {
-            places[entry.id] = LibraryPlaceFacts(place: entry.place)
-            placeIDs[entry.pid] = entry.id
-            placeHashes[entry.pid] = hashes[entry.pid]
+        for entry in reads {
+            places[entry.read.id] = entry.read.facts
+            placeIDs[entry.pid] = entry.read.id
+            placeHashes[entry.pid] = entry.read.hash
         }
-        placeReadCount += changed.count
+        placeReadCount += reads.count
         #if DEBUG
         PageProbe.tally("photo facts: changed places read")
         if Self.checksPlaceUpdates {
