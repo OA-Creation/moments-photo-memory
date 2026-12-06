@@ -37,6 +37,8 @@ class FakeHub:
             return {'workflow_runs': self.ui_runs}
         if path.startswith('actions/workflows/mac-rescue.yml/runs'):
             return {'workflow_runs': getattr(self, 'rescues', [])}
+        if path.startswith('actions/runs?per_page='):
+            return {'workflow_runs': self.runs}
         if path.startswith('actions/runs?status='):
             status = path.split('status=')[1].split('&')[0]
             return {'workflow_runs': [r for r in self.runs if r['status'] == status]}
@@ -407,7 +409,8 @@ class MovedRun(unittest.TestCase):
 
 def setup_failed(id_, minutes=5, runner='OAMacBook-Pro-moments-photo-memory-build', attempt=1):
     """A failed run whose job failed in "Set up job" on the given runner."""
-    r = dict(run(id_, status='failure', attempt=attempt), updated_at=ago(minutes))
+    r = dict(run(id_, status='completed', attempt=attempt), conclusion='failure', event='pull_request',
+             updated_at=ago(minutes))
     job = dict(status='completed', conclusion='failure', name='native', runner_name=runner, completed_at=ago(minutes),
                steps=[dict(name='Set up job', conclusion='failure')])
     return r, job
@@ -448,9 +451,41 @@ class SetupFailure(unittest.TestCase):
     def test_the_rescue_runs_it_again_once_or_twice(self):
         r, job = setup_failed(5)
         twice, job2 = setup_failed(6, attempt=3)
+        twice['head_branch'] = 'c'
         hub = FakeHub(runs=[r, twice], jobs={5: [job], 6: [job2]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, ['actions/runs/5/rerun'])
+
+
+    def test_counts_the_jobs_failure_time_not_the_runs_end(self):
+        # A long UI run's Mac job failed 50 minutes ago; the run ended now.
+        r, job = setup_failed(5, minutes=50)
+        r['updated_at'] = ago(1)
+        hub = FakeHub([beat(1)], runs=[r], jobs={5: [job]})
+        self.assertIn('mac-build', self.pick(hub))
+
+    def test_ordinary_failures_do_not_hide_a_setup_failure(self):
+        plain = []
+        for i in range(10, 16):
+            r, job = setup_failed(i)
+            job['steps'] = [dict(name='Set up job', conclusion='success'), dict(name='Run tests', conclusion='failure')]
+            plain.append((r, job))
+        r, job = setup_failed(5)
+        hub = FakeHub([beat(1)], runs=[p[0] for p in plain] + [r], jobs=dict([(p[0]['id'], [p[1]]) for p in plain] + [(5, [job])]))
+        self.assertIn('macos-latest', self.pick(hub))
+
+    def test_the_rescue_leaves_older_runs_merge_queue_runs_and_heartbeats(self):
+        newer = dict(run(4, status='in_progress'), event='pull_request', updated_at=ago(1))
+        older, job = setup_failed(5)
+        queue, qjob = setup_failed(6)
+        queue['event'], queue['head_branch'] = 'merge_group', 'gh-readonly-queue/main/pr-1'
+        beat_run, bjob = setup_failed(8)
+        beat_run['path'] = '.github/workflows/mac-heartbeat.yml'
+        hub = FakeHub(runs=[newer, older, queue, beat_run], jobs={5: [job], 6: [qjob], 8: [bjob]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+        # The pick still counts them.
+        self.assertIn('macos-latest', self.pick(FakeHub([beat(1)], runs=[older], jobs={5: [job]})))
 
 
 if __name__ == '__main__':

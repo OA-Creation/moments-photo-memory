@@ -74,7 +74,7 @@ SCREEN_PAUSE_MINUTES = 120
 # failed jobs again.
 SETUP_STEP = 'Set up job'
 SETUP_PAUSE_MINUTES = 30
-SETUP_RUNS_READ = 4
+SETUP_RUNS_READ = 8
 
 
 def labels(lane):
@@ -208,21 +208,37 @@ def screen_silent(hub, now=None):
     return None
 
 
-def setup_failures(hub, within, now=None):
-    """(run, job, minutes ago) for the newest failed Mac-workflow runs, in
-    the last `within` minutes, with a job that failed in "Set up job" on the
-    owner's Mac. Reads at most SETUP_RUNS_READ runs' jobs."""
+def setup_failures(hub, within, now=None, newest_only=False):
+    """(run, job, minutes ago) for finished, failed Mac-workflow runs with a
+    job that failed in "Set up job" on the owner's Mac in the last `within`
+    minutes. Only finished runs are seen, so a set-up failure in a run whose
+    other jobs still run counts once that run ends. newest_only keeps the
+    newest run per workflow, event and branch, and leaves out merge-queue
+    runs and heartbeats: the runs worth running again (an older run, re-run,
+    would cancel the newer one through the workflow's concurrency group).
+    Reads the jobs of at most SETUP_RUNS_READ runs."""
     now = now or datetime.now(timezone.utc)
-    found, read = [], 0
-    for run in hub.get('actions/runs?status=failure&per_page=20').get('workflow_runs', []):
-        if not mac_workflow(run) or minutes_since(run['updated_at'], now) > within:
+    found, seen, read = [], set(), 0
+    for run in hub.get('actions/runs?per_page=30').get('workflow_runs', []):
+        if not mac_workflow(run):
+            continue
+        key = (run.get('path'), run.get('event'), run.get('head_branch'))
+        newer = key in seen
+        seen.add(key)
+        if newest_only and (newer or run.get('event') == 'merge_group' or run.get('path', '').endswith(HEARTBEAT)
+                            or run.get('run_attempt', 1) >= 3):
+            continue
+        if (run.get('status') != 'completed' or run.get('conclusion') != 'failure'
+                or minutes_since(run['updated_at'], now) > within):
             continue
         if read >= SETUP_RUNS_READ:
             break
         read += 1
         job = setup_failed_job(hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []))
         if job:
-            found.append((run, job, minutes_since(job.get('completed_at') or run['updated_at'], now)))
+            age = minutes_since(job.get('completed_at') or run['updated_at'], now)
+            if age <= within:
+                found.append((run, job, age))
     return found
 
 
@@ -465,9 +481,7 @@ def rescue(hub, sleep=time.sleep, out=None):
     for run in silent_screen_runs(hub):
         print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
         hub.post(f"actions/runs/{run['id']}/rerun")
-    for run, job, _ in setup_failures(hub, LANE_PAUSE_MINUTES):
-        if run.get('run_attempt', 1) >= 3:
-            continue
+    for run, job, _ in setup_failures(hub, LANE_PAUSE_MINUTES, newest_only=True):
         print(f"Running run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: "
               f"{job.get('name')} could not download its actions on the Mac")
         try:  # all jobs, so the pick runs again
