@@ -18,6 +18,7 @@ DemoChapters.swift
 DemoSeeder.swift
 MainThreadTurns.swift
 Models.swift
+NetworkStatus.swift
 ProbeStandIns.swift
 SchemaV10Frozen.swift
 SchemaV7Frozen.swift
@@ -121,6 +122,7 @@ Places/FrequentPlaceStore.swift
 Places/KnownPlaceStore.swift
 Places/ManualLocationEditing.swift
 Places/NearestPlaceIndex+Places.swift
+Places/OfflinePlaces+Shipped.swift
 Places/PlaceDisplayName.swift
 Places/PlaceSearch.swift
 Places/PlacesViewModel.swift
