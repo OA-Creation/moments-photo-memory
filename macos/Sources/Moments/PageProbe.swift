@@ -38,6 +38,10 @@ enum PageProbe {
     private static weak var stacks: PhotoStackAnalyzer?
     private static var observer: CFRunLoopObserver?
     private static var commitObserver: CFRunLoopObserver?
+    /// What the system did to the app, marked on the timeline (see
+    /// `observeSystemEvents`).
+    private static var systemObservers: [NSObjectProtocol] = []
+    private static var memoryPressure: DispatchSourceMemoryPressure?
     private static var wokeAt: CFTimeInterval = 0
     /// The same wake-up, for the last before-sleep observer (`commitObserver`).
     private static var commitWokeAt: CFTimeInterval = 0
@@ -164,6 +168,7 @@ enum PageProbe {
         skipped = withLibraryPhases(skipped)
         MainThreadSampler.prepareForStuckStacks()
         startHeartbeat(folder: url)
+        observeSystemEvents()
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
             let now = CACurrentMediaTime()
             MainActor.assumeIsolated {
@@ -206,6 +211,44 @@ enum PageProbe {
             importFolder = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
             reportName = "import-report"
         }
+    }
+
+    /// Marks what the system did to the app: the app or its window made
+    /// inactive or active, the window hidden, resized or moved to another
+    /// screen, the screens asleep or awake, the appearance changed, memory
+    /// pressure. A stall such a change sets off runs only SwiftUI and AppKit
+    /// (the whole window drawn again), so it shows no named job; the mark
+    /// beside it says what happened. Nothing here changes what the app does.
+    private static func observeSystemEvents() {
+        let marks: [(center: NotificationCenter, name: Notification.Name, label: String)] = [
+            (NotificationCenter.default, NSApplication.didBecomeActiveNotification, "app became active"),
+            (NotificationCenter.default, NSApplication.didResignActiveNotification, "app no longer active"),
+            (NotificationCenter.default, NSApplication.didChangeScreenParametersNotification, "screen settings changed"),
+            (NotificationCenter.default, NSWindow.didBecomeKeyNotification, "a window became key"),
+            (NotificationCenter.default, NSWindow.didResignKeyNotification, "a window no longer key"),
+            (NotificationCenter.default, NSWindow.didChangeOcclusionStateNotification, "a window's visibility changed"),
+            (NotificationCenter.default, NSWindow.didResizeNotification, "a window resized"),
+            (NotificationCenter.default, NSWindow.didChangeBackingPropertiesNotification, "a window moved to another screen scale"),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification, "screens asleep"),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification, "screens awake"),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.activeSpaceDidChangeNotification, "another space active"),
+            (DistributedNotificationCenter.default(), Notification.Name("AppleInterfaceThemeChangedNotification"), "appearance changed")
+        ]
+        for mark in marks {
+            let label: String = "system: " + mark.label
+            let token: NSObjectProtocol = mark.center.addObserver(forName: mark.name, object: nil, queue: .main) { (_: Notification) in
+                MainActor.assumeIsolated { PageProbe.event(label) }
+            }
+            systemObservers.append(token)
+        }
+        let source: DispatchSourceMemoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        source.setEventHandler { [weak source] in
+            let level: DispatchSource.MemoryPressureEvent = source?.data ?? []
+            let name: String = level.contains(.critical) ? "critical" : (level.contains(.warning) ? "warning" : "normal")
+            MainActor.assumeIsolated { PageProbe.event("system: memory pressure \(name)") }
+        }
+        source.resume()
+        memoryPressure = source
     }
 
     /// Launch mode: one phase from the process's start (taken from the
@@ -1232,7 +1275,14 @@ enum PageProbe {
                 // regroup starting): a stall with no named job is often the
                 // pages answering one of these.
                 let marked: String = eventsAround(start: stretch.start, end: stretch.start + stretch.withCommit)
-                if !marked.isEmpty { report += "      marked: " + marked + "\n" }
+                if !marked.isEmpty {
+                    report += "      marked: " + marked + "\n"
+                } else if let before = events.last(where: { (entry: (time: CFTimeInterval, name: String)) -> Bool in entry.time < stretch.start }) {
+                    // Nothing marked close by: the last mark before it, however
+                    // far back, so a stall that follows one late is still placed.
+                    let name: String = before.name.count > 100 ? String(before.name.prefix(100)) + "…" : before.name
+                    report += String(format: "      last mark before: %+.0f ms %@\n", (before.time - stretch.start) * 1000, name)
+                }
             }
         }
         if phase.name.hasPrefix("after import") { report += openingTimeline(phase) }
