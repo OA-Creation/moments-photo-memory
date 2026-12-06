@@ -66,16 +66,16 @@ enum ChapterJudgeText {
         }
     }
 
-    /// "November 6 – 9, 2026 · Fri to Mon · 460 km from work"; the dates
-    /// as every page writes them (see `ChapterDateRange`).
-    static func facts(start: Date?, end: Date?, verdict: ChapterVerdict) -> String {
+    /// "November 6 – 9, 2026 · Fri to Mon · 460 km from work": the chapter's
+    /// days as its card counts and writes them (see `ChapterDays` and
+    /// `ChapterDateRange`).
+    static func facts(days: ChapterDays?, verdict: ChapterVerdict) -> String {
         var parts: [String] = []
-        if let start {
-            let end = max(end ?? start, start)
-            parts.append(ChapterDateRange.text(from: start, to: end, locale: .autoupdatingCurrent, calendar: .current))
-            let first = start.formatted(.dateTime.weekday(.abbreviated))
-            let last = end.formatted(.dateTime.weekday(.abbreviated))
-            if !Calendar.autoupdatingCurrent.isDate(start, inSameDayAs: end) {
+        if let days {
+            parts.append(ChapterDateRange.text(days, locale: .autoupdatingCurrent))
+            if days.count > 1 {
+                let first = days.first.formatted(.dateTime.weekday(.abbreviated))
+                let last = days.last.formatted(.dateTime.weekday(.abbreviated))
                 parts.append(String(localized: "\(first) to \(last)"))
             }
         }

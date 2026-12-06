@@ -32,8 +32,10 @@ extension LongStayOuting {
     }
 
     /// Its days on the calendar, counted as its own card counts them.
-    var days: ChapterDays? {
-        ChapterDays(start: startDate, end: endDate, photoDays: photoDays, calendar: .current)
+    var days: ChapterDays? { days(calendar: .current) }
+
+    func days(calendar: Calendar) -> ChapterDays? {
+        ChapterDays(start: startDate, end: endDate, photoDays: photoDays, calendar: calendar)
     }
 
     /// Its photos and videos, counted apart.
@@ -372,9 +374,9 @@ enum LongStayFinder {
             .sorted { (left: LongStayOuting, right: LongStayOuting) -> Bool in
                 (left.startDate ?? .distantPast) > (right.startDate ?? .distantPast)
             }
+            // Each visit's days as its own line under the card counts them.
             let days: Int = rows.reduce(0) { (sum: Int, visit: LongStayOuting) -> Int in
-                guard let start = visit.startDate else { return sum }
-                return sum + LongStayLayout.dayCount(from: start, to: max(start, visit.endDate ?? start), calendar: calendar)
+                sum + (visit.days(calendar: calendar)?.count ?? 0)
             }
             chapters.append(FrequentPlaceChapter(
                 id: id,

@@ -2030,7 +2030,9 @@ final class MomentsUITests: XCTestCase {
     /// the calendar: with a day taken out of the middle, the demo chapter
     /// still covers January 1 to 7, and the 4th is still day 4.
     func testChapterCardAndPageCountTheSameDaysAndPhotos() {
-        let app = launch(language: "en")
+        // The demo's dates are in UTC; on a Mac at UTC+7, say, two of
+        // January 3's photos would fall on other days.
+        let app = launch(language: "en", timeZone: "UTC")
         element(in: app, identifier: "sidebar.trips").click()
         let card = element(in: app, identifier: "trips.card.journeyA")
         XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
@@ -2373,9 +2375,13 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "window.back").click()
     }
 
-    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, extraArguments: [String] = []) -> XCUIApplication {
+    /// `timeZone` (an identifier such as "UTC") sets the app's clock, for a
+    /// test whose expected days depend on it: the demo photos carry no day
+    /// of their own, so the Mac's time zone decides the day each is on.
+    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, timeZone: String? = nil, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", language] + extraArguments
+        if let timeZone { app.launchEnvironment["TZ"] = timeZone }
         if mapProbe { app.launchArguments += ["-MomentsUITestMapProbe"] }
         if darkMode { app.launchArguments += ["-MomentsUITestDarkMode"] }
         if smallWindow { app.launchArguments += ["-MomentsUITestSmallWindow"] }

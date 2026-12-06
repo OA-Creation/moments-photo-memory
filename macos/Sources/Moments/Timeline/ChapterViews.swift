@@ -67,7 +67,7 @@ struct ChapterDensityStrip: View {
                 }
                 .frame(maxHeight: .infinity, alignment: .bottom)
             }
-            Text(String(localized: "\(trip.itemCount) photos"))
+            Text(TripText.counts(trip))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(Paper.muted)
         }

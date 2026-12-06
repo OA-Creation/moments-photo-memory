@@ -75,6 +75,22 @@ final class MemoryBookTests: XCTestCase {
         XCTAssertEqual(MemoryBookPlan.prepared(undatedKey, options: MemoryBookOptions(photos: .all), calendar: calendar).days.map(\.number), [1, 2, 5])
     }
 
+    /// The sample's own dates are moments that, read in UTC, fall a day
+    /// after its first and last photo days (as a trip's first and last
+    /// photo's moments can on a Mac in another time zone). The prepared
+    /// book's dates are the days its pages number, so its cover and its
+    /// card agree.
+    func testTheBooksDatesAreTheDaysItsPagesNumber() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let sample = sampleChapter()
+        XCTAssertEqual(calendar.component(.day, from: try XCTUnwrap(sample.startDate)), 6)
+        let book = MemoryBookPlan.prepared(sample, options: MemoryBookOptions(photos: .all), calendar: calendar)
+        XCTAssertEqual(book.startDate, calendar.date(from: DateComponents(year: 2026, month: 5, day: 5)))
+        XCTAssertEqual(book.endDate, calendar.date(from: DateComponents(year: 2026, month: 5, day: 7)))
+        XCTAssertEqual(book.days.map(\.number), [1, 2, 3])
+    }
+
     func testOnlyPhotosWithMemoriesByDefaultAndEmptyDaysDrop() {
         let book = MemoryBookPlan.prepared(sampleChapter(), options: MemoryBookOptions())
         XCTAssertEqual(book.photos.map(\.id), ["p1", "p3", "p4", "p5"])

@@ -18,20 +18,42 @@ public struct ChapterDays: Equatable, Sendable {
     public let last: Date
     public let calendar: Calendar
 
-    /// The days from `start` to `end`, widened to take in every day in
-    /// `photoDays`: a day can fall outside the chapter's own dates when they
-    /// were set by hand, or when a photo's own day is not the Mac's day for
-    /// the same moment (a trip in another time zone). Without `start` or
-    /// `end`, the photos' days are the chapter's. `nil` when there is no date
-    /// at all.
+    /// From the first day the chapter has photos on to the last, widened by
+    /// its own dates where they were set by hand.
+    ///
+    /// `photoDays` are the photos' own days: where each was taken, read on
+    /// `calendar` (a photo taken at 07:00 in Tokyo on the 1st is on the 1st,
+    /// whatever the Mac's time zone). `start` and `end` are the chapter's own
+    /// dates. Set by hand (the date editor, taking a day out, a split), each
+    /// is the first moment or the last second of a day on `calendar`, and it
+    /// widens the photo days: a chapter given the 1st to the 7th covers seven
+    /// days even with photos on the 2nd to the 5th only. A chapter found on
+    /// import holds its first and last photo's moments instead. Their days
+    /// are photo days already, except that read on this Mac's clock a moment
+    /// abroad can fall on the day before or after (07:00 in Tokyo is 23:00
+    /// the evening before in Berlin), so such a date never widens them.
+    /// Without photo days, the chapter's own dates are its days. `nil` when
+    /// there is no date at all.
     public init?(start: Date?, end: Date?, photoDays: [Date] = [], calendar: Calendar) {
-        var bounds: [Date] = photoDays
-        if let start { bounds.append(start) }
-        if let end { bounds.append(end) }
-        guard let low = bounds.min(), let high = bounds.max() else { return nil }
+        var low: Date? = photoDays.min()
+        var high: Date? = photoDays.max()
+        let hasPhotoDays: Bool = low != nil
+        for date in [start, end].compactMap({ (date: Date?) -> Date? in date }) where !hasPhotoDays || Self.isDayBoundary(date, calendar: calendar) {
+            low = min(low ?? date, date)
+            high = max(high ?? date, date)
+        }
+        guard let low, let high else { return nil }
         first = calendar.startOfDay(for: low)
         last = calendar.startOfDay(for: high)
         self.calendar = calendar
+    }
+
+    /// Whether `date` is the first moment of a day or the last second of one
+    /// on `calendar`, as a chapter's dates set by hand are kept.
+    static func isDayBoundary(_ date: Date, calendar: Calendar) -> Bool {
+        if calendar.startOfDay(for: date) == date { return true }
+        let next: Date = date.addingTimeInterval(1)
+        return calendar.startOfDay(for: next) == next
     }
 
     /// How many days: 1 for a chapter within one day, 7 for the 1st to the 7th.
@@ -125,12 +147,38 @@ public struct ChapterSummary: Equatable, Sendable {
 /// that day.
 public enum ChapterDateRange {
     public static func text(from first: Date, to last: Date, locale: Locale, calendar: Calendar) -> String {
-        Formatters.shared.text(from: min(first, last), to: max(first, last), locale: locale, calendar: calendar)
+        let text: String = Formatters.shared.text(from: min(first, last), to: max(first, last), locale: locale, calendar: calendar)
+        return locale.identifier.hasPrefix("zh") ? spacedChinese(text) : text
     }
 
     /// The days of `days`, first to last.
     public static func text(_ days: ChapterDays, locale: Locale) -> String {
         text(from: days.first, to: days.last, locale: locale, calendar: days.calendar)
+    }
+
+    /// Chinese puts a space between Chinese and digits (`docs/design/copy.md`),
+    /// as the approved after-image writes a run of days: 「2000 年 2 月 1 日至
+    /// 7 日」. The system writes 「2000年2月1日至7日」.
+    static func spacedChinese(_ text: String) -> String {
+        var result: String = ""
+        result.reserveCapacity(text.utf8.count + 8)
+        var previous: Character? = nil
+        for character in text {
+            if let previous, (isDigit(previous) && isHan(character)) || (isHan(previous) && isDigit(character)) {
+                result.append(" ")
+            }
+            result.append(character)
+            previous = character
+        }
+        return result
+    }
+
+    private static func isDigit(_ character: Character) -> Bool {
+        character.isASCII && character.isNumber
+    }
+
+    private static func isHan(_ character: Character) -> Bool {
+        character.unicodeScalars.first?.properties.isIdeographic ?? false
     }
 
     /// One formatter per language, calendar and time zone, kept: a chapter

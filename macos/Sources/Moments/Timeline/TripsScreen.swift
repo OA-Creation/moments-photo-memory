@@ -1468,10 +1468,19 @@ struct TripsScreen: View {
             place: ChapterEvidenceBuilder.placeName(of: items),
             photos: photos,
             photoIDs: items.map(\.id),
-            facts: ChapterJudgeText.facts(start: trip.startDate, end: trip.endDate, verdict: verdict),
+            facts: ChapterJudgeText.facts(days: questionDays(trip), verdict: verdict),
             verdict: verdict,
             options: options
         )
+    }
+
+    /// The chapter's days as its card shows them; from its own dates when
+    /// the page has not laid it out.
+    private func questionDays(_ trip: Trip) -> ChapterDays? {
+        if let shown = document.trips.first(where: { (chapter: TimelineTrip) -> Bool in chapter.id == trip.id }) {
+            return TripText.days(shown)
+        }
+        return ChapterDays(start: trip.startDate, end: trip.endDate, calendar: .current)
     }
 
     /// "Later" on the banner: the questions wait a week.

@@ -189,6 +189,8 @@ public enum MemoryBookPlan {
     /// Days are numbered on the calendar from the chapter's first day (see
     /// `ChapterDays`), as its page numbers them, so a day after one without
     /// photos keeps its place and a dropped day leaves its number unused.
+    /// The book's dates become those days too, so the dates on its cover
+    /// are the ones its card shows and its first day is day 1.
     public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions, calendar: Calendar = .current) -> MemoryBookDocument {
         var result = document
         result.chapterMemories = options.includesChapterAndDayMemories ? cleaned(document.chapterMemories) : []
@@ -196,6 +198,10 @@ public enum MemoryBookPlan {
             if let start = dayStart(day, calendar: calendar) { starts[day.id] = start }
         }
         let chapter = ChapterDays(start: document.startDate, end: document.endDate, photoDays: Array(dayStarts.values), calendar: calendar)
+        if let chapter {
+            result.startDate = chapter.first
+            result.endDate = chapter.last
+        }
         result.days = document.days.compactMap { (original: MemoryBookDay) -> MemoryBookDay? in
             var day = original
             if let chapter, let start = dayStarts[day.id] {
