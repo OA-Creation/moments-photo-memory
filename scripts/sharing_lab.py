@@ -371,9 +371,11 @@ class Scenario:
         self.reopened: list[str] = []
         # A command CloudKit refused for a passing reason is sent again, as
         # a person would press again: up to `tries` times in all, after the
-        # wait the error asks for (at least `retry_floor`, at most a minute).
+        # wait the error asks for (at least `retry_floor`, at most
+        # `retry_ceiling`).
         self.tries = 3
         self.retry_floor = 5.0
+        self.retry_ceiling = 300.0
         self.retried: list[str] = []
         self.poll = poll
         # Past the usual wait syncing every few seconds would only spend
@@ -443,7 +445,8 @@ class Scenario:
         """`device.send`, sent again when CloudKit refused it for a passing
         reason (PASSING_CKERROR). Only for commands that may run twice:
         inviting someone already invited, accepting a share already
-        accepted and wiping what is gone all leave things as they are."""
+        accepted and wiping what is gone all leave things as they are (a
+        wipe that cannot stop or leave a share forgets it on that Mac)."""
         for attempt in range(1, self.tries + 1):
             try:
                 return device.send(op, **args)
@@ -454,7 +457,7 @@ class Scenario:
                 if attempt == self.tries:
                     raise LabError(f"{error} (CloudKit refused it {self.tries} times in a row)") from error
                 asked = RETRY_AFTER.search(str(error))
-                wait = min(max(float(asked.group(1)) if asked else 0.0, self.retry_floor), 60.0)
+                wait = min(max(float(asked.group(1)) if asked else 0.0, self.retry_floor), self.retry_ceiling)
                 self.retried.append(f"{device.name} {op}: CloudKit said {passing.group(1)}, so it was sent "
                                     f"again after {wait:.0f} s")
                 self.sleep(wait)
@@ -503,24 +506,27 @@ class Scenario:
                 step.detail = "; ".join((*self.retried[retried:], str(error)))
                 failed = True
             step.seconds = self.clock() - started
+        self.cleanup()
         self.report.reopens = len(self.reopened)
         self.report.retries = len(self.retried)
         if self.retried:
-            self.report.notes.append(f"CloudKit refused a command {len(self.retried)} time(s) for a passing reason "
-                                     "(the network or the service), and the lab sent it again (see the steps)")
+            self.report.notes.append(f"The lab sent a command again {len(self.retried)} time(s) after CloudKit "
+                                     "refused it for a reason that passes by itself, the network or the service "
+                                     "(see the steps and the cleanup)")
         if self.reopened:
             self.report.notes.append(f"Moments was reopened {len(self.reopened)} time(s) because a change from "
                                      "the other Mac had not come in time (see the steps); pushes.log shows "
                                      "whether a push came")
-        self.cleanup()
         return self.report
 
     def cleanup(self) -> None:
+        retried = len(self.retried)
         for device in (self.owner, self.partner):
             try:
                 self.send_retrying(device, "wipeCloud")
             except (LabError, OSError) as error:
                 self.report.notes.append(f"cleanup on {device.name}: {error}")
+        self.report.notes.extend(f"cleanup: {note}" for note in self.retried[retried:])
 
     # Steps
 
