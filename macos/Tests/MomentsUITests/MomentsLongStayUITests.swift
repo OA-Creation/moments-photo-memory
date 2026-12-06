@@ -35,6 +35,22 @@ final class MomentsLongStayUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.0)
         capture(app, "longstay-01-chapters-evidence")
 
+        // Its page counts the days its card does: the visits' days only,
+        // not the months between them.
+        let line = card(app, prefix: "trips.often.line.")
+        XCTAssertTrue(line.waitForExistence(timeout: timeout), "The frequent place card has no line")
+        let cardDays: String = shownText(line).components(separatedBy: " · ").last ?? ""
+        XCTAssertTrue(cardDays.hasSuffix("天"), "The card's line does not end with its days: \(shownText(line))")
+        let oftenName = card(app, prefix: "trips.card.name.often.")
+        XCTAssertTrue(oftenName.waitForExistence(timeout: timeout))
+        oftenName.click()
+        let summary = element(app, "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: timeout), "The frequent place's page has no summary line")
+        XCTAssertEqual(shownText(summary).components(separatedBy: " · ").first, cardDays, "The page and the card count the place's days differently: \(shownText(summary))")
+        capture(app, "longstay-04-frequent-opened-evidence")
+        element(app, "window.back").click()
+        XCTAssertTrue(often.waitForExistence(timeout: timeout), "Back did not return to the chapters")
+
         // Further down: the long stay, with the trips made from it on its card.
         let stay = card(app, prefix: "trips.card.stay.")
         var scrolls = 0
@@ -77,6 +93,12 @@ final class MomentsLongStayUITests: XCTestCase {
         }
         zoom.click()
         Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    /// What a text shows: macOS gives a SwiftUI text's words as its value,
+    /// and sometimes as its label.
+    private func shownText(_ element: XCUIElement) -> String {
+        (element.value as? String).flatMap { (text: String) -> String? in text.isEmpty ? nil : text } ?? element.label
     }
 
     private func card(_ app: XCUIApplication, prefix: String) -> XCUIElement {

@@ -420,6 +420,7 @@ struct FrequentPlaceCard: View {
             }
             Text(verbatim: "·")
             Text(LongStayText.frequentLine(place, locale: locale))
+                .accessibilityIdentifier("trips.often.line.\(place.id)")
         }
         .font(.caption)
         .foregroundStyle(Paper.muted)
