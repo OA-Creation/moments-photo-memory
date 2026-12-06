@@ -46,11 +46,15 @@ IPHONE_PATHS = (
     'macos/Sources/Moments/Resources/',
     'macos/Sources/Moments/Assets.xcassets/',
     'macos/Sources/Moments/AppIcon.icon/',
+    # The synthetic seed Debug builds carry for the demo states and tests.
+    'demo/sample-data.json',
     '.github/workflows/ios.yml',
     '.github/actions/',
     'scripts/ios_ci.py',
     'scripts/ios_shared_sources.py',
     'scripts/mac_pick.py',
+    # The Mac half of the test app's self-check, type-checked in ios.yml.
+    'scripts/iphone_selfcheck_mac.swift',
 )
 
 

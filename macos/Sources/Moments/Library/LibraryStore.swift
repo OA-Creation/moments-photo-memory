@@ -750,6 +750,17 @@ final class LibraryStore {
     /// The places of `places` by persistent id, kept in step with it, so a
     /// save can look up the few places it changed instead of the whole list.
     @ObservationIgnored private var placeByPID: [PersistentIdentifier: Place] = [:]
+
+    /// Each place's hash (`PlaceRead.hash`), by persistent id, as of the last
+    /// applied batch: a place a batch fetched without naming it (a save not
+    /// applied yet changed or added it) may have an old hash or none until
+    /// that save is applied. A cache built from the places reads again only
+    /// those whose hash here differs from the one it read
+    /// (`LibraryPhotoFactsCache.places`).
+    var placeHashes: [PersistentIdentifier: Int] { placeHash }
+
+    /// The place with this persistent id, from `places`.
+    func place(for pid: PersistentIdentifier) -> Place? { placeByPID[pid] }
     /// What the last applied batch (or the last fetch) looked like;
     /// `revision` moves when one of these values differs.
     @ObservationIgnored private var applied: Measures?
@@ -3400,15 +3411,53 @@ final class LibraryStore {
     }
 
     private static func hash(of place: Place) -> Int {
-        var hasher = Hasher()
-        hasher.combine(place.id)
-        hasher.combine(place.name)
-        hasher.combine(place.correctedName)
-        hasher.combine(place.latitude)
-        hasher.combine(place.longitude)
-        hasher.combine(place.parent?.id)
-        hasher.combine(place.updatedAt)
-        return hasher.finalize()
+        PlaceRead(place).hash
+    }
+
+    /// A place's fields as the store hashes them, read once. The photo facts
+    /// cache builds a place's `LibraryPlaceFacts` from the same read and
+    /// keeps its hash beside them, so a place whose hash here differs from
+    /// that one is read again: a field `facts` reads is a field `hash` covers.
+    struct PlaceRead {
+        let id: String
+        let name: String
+        let correctedName: String?
+        let latitude: Double?
+        let longitude: Double?
+        let parentID: String?
+        let updatedAt: Date
+
+        @MainActor
+        init(_ place: Place) {
+            id = place.id
+            name = place.name
+            correctedName = place.correctedName
+            latitude = place.latitude
+            longitude = place.longitude
+            parentID = place.parent?.id
+            updatedAt = place.updatedAt
+        }
+
+        var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(id)
+            hasher.combine(name)
+            hasher.combine(correctedName)
+            hasher.combine(latitude)
+            hasher.combine(longitude)
+            hasher.combine(parentID)
+            hasher.combine(updatedAt)
+            return hasher.finalize()
+        }
+
+        /// `LibraryPlaceFacts(place:)`, from this read.
+        var facts: LibraryPlaceFacts {
+            LibraryPlaceFacts(
+                name: name,
+                ownName: PlaceDisplayName.ownName(name: name, placeID: id, correctedName: correctedName),
+                parentID: parentID
+            )
+        }
     }
 }
 
