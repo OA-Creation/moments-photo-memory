@@ -36,8 +36,14 @@ final class PhoneBackgroundTests: XCTestCase {
         let delegate: PhoneAppDelegate = PhoneAppDelegate()
         XCTAssertNil(delegate.app.session)
         XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
-        let opened: Bool = await waitUntil { delegate.app.session != nil }
-        XCTAssertTrue(opened, "no page has to appear for the session to open")
+        if delegate.opensSelfCheck {
+            // A self-check the Mac left on this simulator keeps the library shut.
+            try? await Task.sleep(for: .milliseconds(300))
+            XCTAssertNil(delegate.app.session)
+        } else {
+            let opened: Bool = await waitUntil { delegate.app.session != nil }
+            XCTAssertTrue(opened, "no page has to appear for the session to open")
+        }
     }
 
     func testEveryCallerWaitsForTheSameOpening() async {
@@ -57,6 +63,53 @@ final class PhoneBackgroundTests: XCTestCase {
         XCTAssertTrue(ended)
         XCTAssertEqual(sync.starts, 1)
         XCTAssertGreaterThanOrEqual(sync.reads, 4, "it waited through the pass")
+    }
+
+    func testAPassAlreadyRunningEndsBeforeTheOneAskedFor() async {
+        var reads: Int = 0
+        var current: CloudSyncEngine.Status = CloudSyncEngine.Status(isSyncing: true)
+        let ended: Bool = await PhoneSession.waitForPass(
+            within: .seconds(5),
+            poll: .milliseconds(10),
+            start: {},
+            status: { () -> CloudSyncEngine.Status in
+                reads += 1
+                switch reads {
+                case 2:
+                    // The earlier pass ends.
+                    current.isSyncing = false
+                    current.lastSync = Date(timeIntervalSinceReferenceDate: 1)
+                case 3:
+                    current.isSyncing = true
+                case 5:
+                    current.isSyncing = false
+                    current.lastSync = Date(timeIntervalSinceReferenceDate: 2)
+                default:
+                    break
+                }
+                return current
+            }
+        )
+        XCTAssertTrue(ended)
+        XCTAssertEqual(reads, 5, "it waited for the pass it asked for, not the one already running")
+    }
+
+    func testACancelledWaitStopsAtOnce() async {
+        let waiting: Task<Bool, Never> = Task { @MainActor () -> Bool in
+            await PhoneSession.waitForPass(
+                within: .seconds(30),
+                poll: .milliseconds(50),
+                start: {},
+                status: { CloudSyncEngine.Status(isSyncing: true) }
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        let clock = ContinuousClock()
+        let cancelled: ContinuousClock.Instant = clock.now
+        waiting.cancel()
+        let ended: Bool = await waiting.value
+        XCTAssertFalse(ended)
+        XCTAssertLessThan(clock.now - cancelled, .seconds(2), "the system's time is up: it stops instead of polling on")
     }
 
     func testAPassStoppedByAnErrorEndsTheWait() async {

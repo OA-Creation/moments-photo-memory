@@ -14,6 +14,10 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     /// (Debug builds, `Debug/SelfCheck.swift`); the library stays shut.
     let opensSelfCheck: Bool
     private let notifications: PhoneNotificationDelegate?
+    /// Keeps a launch the system made in the background awake while the
+    /// session opens and one sync pass runs.
+    private var launchHold: UIBackgroundTaskIdentifier = .invalid
+    private var launchWork: Task<Void, Never>?
 
     override init() {
         // The photo replica answers the pages on the iPhone from its first
@@ -41,9 +45,34 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        if !opensSelfCheck {
-            Task { await app.start() }
-        }
+        guard !opensSelfCheck else { return true }
+        openHoldingOn(application)
         return true
+    }
+
+    /// Opens the session and takes in one sync pass, with time asked of the
+    /// system for it: a launch for iCloud's push or a refresh has no page on
+    /// show to keep it running. A scene-based app cannot tell that launch
+    /// from one the person made (both read as in the background here), so
+    /// every launch does this; the time goes back as soon as the pass is
+    /// done or the system wants it.
+    private func openHoldingOn(_ application: UIApplication) {
+        launchHold = application.beginBackgroundTask(withName: "Moments opening") { [weak self] in
+            MainActor.assumeIsolated { self?.endLaunchHold(application, cancelling: true) }
+        }
+        let app: PhoneApp = app
+        launchWork = Task { [weak self] in
+            await app.start()
+            await app.session?.syncOnce(within: PhoneBackground.refreshBudget)
+            self?.endLaunchHold(application, cancelling: false)
+        }
+    }
+
+    private func endLaunchHold(_ application: UIApplication, cancelling: Bool) {
+        if cancelling { launchWork?.cancel() }
+        launchWork = nil
+        guard launchHold != .invalid else { return }
+        application.endBackgroundTask(launchHold)
+        launchHold = .invalid
     }
 }

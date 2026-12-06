@@ -33,6 +33,8 @@ final class PhoneSession {
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
     /// A question to iCloud is out.
     private(set) var isAsking = false
+    /// The sync pass a background refresh or launch waits for.
+    private var passing: Task<Bool, Never>?
     /// Something asked again while a question was out, whose answer may
     /// predate it (a sign-in in Settings): ask once more after that answer.
     private var asksOnceMore = false
@@ -213,17 +215,40 @@ final class PhoneSession {
     // MARK: In the background, and notifications
 
     /// Fetches and sends once and waits for that pass, up to `limit`: what a
-    /// background refresh has time for. A launch made for the refresh may
-    /// still be asking iCloud or reading its share, so it waits for that
-    /// first. False when nothing is shared here or the pass did not end in
-    /// time.
+    /// background refresh or a launch for iCloud's push has time for. A
+    /// launch made for it may still be asking iCloud or reading its share,
+    /// so it waits for that first. Callers at the same time share one pass.
+    /// False at once when nothing is shared here, the phone is offline or
+    /// sharing failed to read; false when the pass did not end in time or
+    /// the task was cancelled (the system's time ran out).
     @discardableResult
     func syncOnce(within limit: Duration) async -> Bool {
-        guard let sharing else { return false }
+        if let passing { return await passing.value }
+        let pass: Task<Bool, Never> = Task { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.runOnePass(within: limit)
+        }
+        passing = pass
+        let ended: Bool = await withTaskCancellationHandler {
+            await pass.value
+        } onCancel: {
+            pass.cancel()
+        }
+        passing = nil
+        return ended
+    }
+
+    private func runOnePass(within limit: Duration) async -> Bool {
+        guard let sharing, network?.isOnline != false else { return false }
         let clock = ContinuousClock()
         let deadline: ContinuousClock.Instant = clock.now + limit
-        while clock.now < deadline, isAsking || (status.connection == .connected && sharing.phase == .checking) {
-            try? await Task.sleep(for: .milliseconds(200))
+        let failedBefore: String? = sharing.lastErrorCode
+        while clock.now < deadline, isAsking || (status.connection == .connected && sharing.phase == .checking && sharing.lastErrorCode == failedBefore) {
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return false
+            }
         }
         guard status.connection == .connected else { return false }
         switch sharing.phase {
@@ -234,26 +259,38 @@ final class PhoneSession {
     }
 
     /// Starts a pass and waits until the status says it ended: it ran, or
-    /// it stopped on an error. False when `limit` passed first.
+    /// it stopped on an error. One already running when it starts ends
+    /// first, and the one asked for runs after it. A pass short enough to
+    /// fall between two looks still counts: its time or error changed.
+    /// False when `limit` passed or the task was cancelled.
     static func waitForPass(
         within limit: Duration,
         poll: Duration = .milliseconds(200),
         start: () -> Void,
         status: () -> CloudSyncEngine.Status
     ) async -> Bool {
-        let before: CloudSyncEngine.Status = status()
+        var seen: CloudSyncEngine.Status = status()
+        let endsNeeded: Int = seen.isSyncing ? 2 : 1
+        var ends: Int = 0
         start()
         let clock = ContinuousClock()
         let deadline: ContinuousClock.Instant = clock.now + limit
-        var began: Bool = false
         while clock.now < deadline {
-            try? await Task.sleep(for: poll)
-            let now: CloudSyncEngine.Status = status()
-            if now.isSyncing {
-                began = true
-            } else if began || now.lastSync != before.lastSync || now.lastErrorCode != before.lastErrorCode {
-                return true
+            do {
+                try await Task.sleep(for: poll)
+            } catch {
+                return false
             }
+            let now: CloudSyncEngine.Status = status()
+            let changed: Bool = now.lastSync != seen.lastSync || now.lastErrorCode != seen.lastErrorCode
+            if seen.isSyncing && !now.isSyncing {
+                ends += 1
+            } else if changed {
+                // A whole pass between two looks (and maybe the next begun).
+                ends += 1
+            }
+            seen = now
+            if ends >= endsNeeded { return true }
         }
         return false
     }
@@ -355,6 +392,16 @@ final class PhoneApp {
         }
         opening = task
         await task.value
+    }
+
+    /// A launch that could not open (in the background before the phone
+    /// was first unlocked, say) opens again when the app comes to the
+    /// front, instead of showing that the store is unavailable.
+    func reopenIfFailed() async {
+        guard case .failed = state else { return }
+        opening = nil
+        state = .opening
+        await start()
     }
 
     /// A background refresh the system grants now and then: books the

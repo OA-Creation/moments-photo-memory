@@ -14,6 +14,8 @@ struct MomentsPhoneApp: App {
 
     var body: some Scene {
         let app: PhoneApp = delegate.app
+        // The self-check keeps the library shut, in the background too.
+        let refreshes: Bool = !delegate.opensSelfCheck
         WindowGroup {
             #if DEBUG
             if delegate.opensSelfCheck {
@@ -25,11 +27,18 @@ struct MomentsPhoneApp: App {
             root
             #endif
         }
-        // Leaving for the background books the next refresh.
+        // Leaving for the background books the next refresh; coming back
+        // opens a launch that could not open in the background.
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase == .background { PhoneBackground.bookRefresh() }
+            guard refreshes else { return }
+            switch phase {
+            case .background: PhoneBackground.bookRefresh()
+            case .active: Task { await app.reopenIfFailed() }
+            default: break
+            }
         }
         .backgroundTask(.appRefresh(PhoneBackground.refreshIdentifier)) {
+            guard refreshes else { return }
             await app.refreshInBackground()
         }
     }
