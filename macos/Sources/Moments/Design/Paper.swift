@@ -720,11 +720,15 @@ struct PaperEmptyState<Actions: View>: View {
                 .foregroundStyle(Paper.ink)
                 .multilineTextAlignment(.center)
             if let message {
+                // Never narrower than 240: asked for its smallest size, a
+                // split view offers no width at all, and a line fixed to its
+                // full height then stood one letter per row, some 900 points
+                // high, pushing the sidebar's rows up under the toolbar.
                 Text(message)
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
+                    .frame(minWidth: 240, maxWidth: 320)
                     .fixedSize(horizontal: false, vertical: true)
             }
             actions
