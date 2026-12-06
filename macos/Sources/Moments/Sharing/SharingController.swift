@@ -142,6 +142,10 @@ final class SharingController {
         modelContainer = container
         Self.current = self
         #if DEBUG
+        // UI tests: this chapter shows as recorded together. Nothing talks to iCloud.
+        if let tripID = UserDefaults.standard.string(forKey: "MomentsUITestSharedChapter"), !tripID.isEmpty {
+            sharedTripIDs.insert(tripID)
+        }
         if Self.uiTestStorageFull {
             phase = .shared(isOwner: true)
             sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: true)

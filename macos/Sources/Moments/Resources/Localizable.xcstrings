@@ -9049,28 +9049,6 @@
         }
       }
     },
-    "Import photos and trips appear here on their own. Use + for an event, a celebration or any stretch of time." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Importiere Fotos, und Reisen erscheinen hier von selbst. Mit + legst du ein Ereignis, eine Feier oder einen beliebigen Lebensabschnitt an."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trips appear here on their own once you import photos. Use + for an event, a celebration or a stretch of time."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导入照片后，旅行会自动出现在这里。点 + 可以新建活动、纪念日或任意一段时光。"
-          }
-        }
-      }
-    },
     "No trips yet" : {
       "localizations" : {
         "de" : {
@@ -28687,6 +28665,50 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "Chapters appear here on their own once you import photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitel erscheinen hier von selbst, sobald du Fotos importierst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chapters appear here on their own once you import photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入照片后，篇章会自动出现在这里。"
+          }
+        }
+      }
+    },
+    "These photos are all daily life; no days have become a chapter yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Fotos sind alle Alltag; noch sind keine Tage zu einem Kapitel geworden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These photos are all daily life; no days have become a chapter yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片都是日常，还没有成篇章的日子。"
           }
         }
       }

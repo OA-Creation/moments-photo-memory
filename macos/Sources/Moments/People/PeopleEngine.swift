@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreImage
 import CoreML
 import Foundation
@@ -487,7 +491,11 @@ public actor PeopleScanPipeline {
     private static var shouldPause: Bool { FaceClustering.isPowerPaused }
 
     private static func jpegData(_ image: CGImage) -> Data? {
+        #if os(macOS)
         NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.86])
+        #else
+        UIImage(cgImage: image).jpegData(compressionQuality: 0.86)
+        #endif
     }
 
     private static func decodeEmbedding(_ data: Data) -> [Float] {

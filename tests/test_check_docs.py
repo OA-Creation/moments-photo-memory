@@ -35,6 +35,12 @@ ARCHITECTURE = """# Map
 | `macos/Sources/Moments/A` | the A screen |
 <!-- end directories -->
 
+<!-- directories: macos/Sources/MomentsPhone -->
+| Directory | What |
+|---|---|
+| `macos/Sources/MomentsPhone/C` | the C screen on iPhone |
+<!-- end directories -->
+
 <!-- directories: macos/MomentsCore/Sources/MomentsCore -->
 | Directory | What |
 |---|---|
@@ -72,6 +78,7 @@ class Fixture:
         self.write(".github/workflows/linux.yml", "name: Linux\n")
         self.write("scripts/check_x.py", "print('x')\n")
         self.write("macos/Sources/Moments/A/A.swift", "struct A {}\n")
+        self.write("macos/Sources/MomentsPhone/C/C.swift", "struct C {}\n")
         self.write("macos/MomentsCore/Sources/MomentsCore/B/B.swift", "struct B {}\n")
         self.write(
             "macos/Tests/MomentsUITests/MomentsUITests.swift",
