@@ -147,6 +147,26 @@ public struct ImportConfiguration: Sendable {
     /// What the person said about their places; `nil` reads the library's
     /// own, as it is when the trips are found (`KnownPlaceStore`).
     public var knownPlaces: KnownPlaceBook?
+    /// Review item 15 (`ImportZoneFromBuiltInMap`): a photo with no time
+    /// zone of its own that no lookup placed in one (offline, the lookup
+    /// failing, or the rate limit leaving its city to the backfill) takes
+    /// the zone the map built into the app gives its own position, unless
+    /// the photo nearest in time lends one with the same clock. It is kept as
+    /// a guess, which `PlaceNameBackfill` replaces with Apple's zone once the
+    /// place has a name, and a city whose lookup failed is left to the
+    /// backfill like a deferred one. Where the map has open sea, the photo is
+    /// out at sea as for a lookup that answers without a zone. A wall-clock
+    /// photo with no place of its own (no location, or the map unreadable
+    /// there) takes, as a guess, the zone of the photo nearest in time that
+    /// its own position placed, unless a certain zone is as near
+    /// (`WallClockZones`); the backfill settles that guess for a located
+    /// photo once its city is named, and leaves it as it is for a photo
+    /// with no location. A guessed wall-clock photo whose city the import did
+    /// name is settled there and then with the city's zone. With the switch
+    /// off, a photo whose city lookup failed keeps this Mac's zone for good.
+    public var zoneFromBuiltInMap: Bool
+    /// What the built-in map says at a point (`OfflinePlaces`); tests pass their own.
+    public var builtInTimeZone: @Sendable (GeoPoint) -> BuiltInMapZone?
 
     public init(
         maximumTimeGap: TimeInterval = 36 * 60 * 60,
@@ -155,7 +175,11 @@ public struct ImportConfiguration: Sendable {
         gpsJumpMaximumTimeGap: TimeInterval = 60 * 60,
         captureDateConflictThreshold: TimeInterval = 180 * 24 * 60 * 60,
         homeCoordinate: GeoPoint? = nil,
-        conflictConfiguration: ImportConflictConfiguration = .current
+        conflictConfiguration: ImportConflictConfiguration = .current,
+        zoneFromBuiltInMap: Bool = ImportZoneFromBuiltInMap.isOn,
+        builtInTimeZone: @escaping @Sendable (GeoPoint) -> BuiltInMapZone? = { (point: GeoPoint) -> BuiltInMapZone? in
+            ImportZoneFromBuiltInMap.zone(at: point)
+        }
     ) {
         self.maximumTimeGap = max(0, maximumTimeGap)
         self.maximumTripDistanceMeters = max(0, maximumTripDistanceMeters)
@@ -164,6 +188,46 @@ public struct ImportConfiguration: Sendable {
         self.captureDateConflictThreshold = max(0, captureDateConflictThreshold)
         self.homeCoordinate = homeCoordinate
         self.conflictConfiguration = conflictConfiguration
+        self.zoneFromBuiltInMap = zoneFromBuiltInMap
+        self.builtInTimeZone = builtInTimeZone
+    }
+}
+
+/// What the map built into the app says about a place (review item 15).
+public enum BuiltInMapZone: Hashable, Sendable {
+    /// The zone there. The map reaches about 22 km out to sea, so a beach
+    /// or a harbour has its country's zone.
+    case zone(String)
+    /// Open sea, where the map has no zone: as for a lookup that answers
+    /// without one, a zone lent by a photo nearby in time comes first, then
+    /// the nautical zone of the photo's own longitude.
+    case sea
+}
+
+/// Review item 15's switch: off until the hold-out exam (E5) shows the
+/// chapters no worse, then a pull request of its own turns it on. The launch
+/// argument `-MomentsZoneFromBuiltInMap YES` (or the user default
+/// `MomentsZoneFromBuiltInMap`) turns it on for a build.
+public enum ImportZoneFromBuiltInMap {
+    public static let defaultsKey: String = "MomentsZoneFromBuiltInMap"
+
+    public static var isOn: Bool {
+#if DEBUG
+        // The unit tests the app hosts set the switch themselves: a
+        // developer's `defaults write` must not turn it on under the
+        // existing import and backfill tests.
+        if UnitTestHostDelegate.isUnitTestHost { return false }
+#endif
+        return UserDefaults.standard.bool(forKey: defaultsKey)
+    }
+
+    /// What the map built into the app says about a point: its zone, as
+    /// this system knows it, or open sea where the map has none. Nil when
+    /// the map could not be read, or names a zone this system does not know.
+    public static func zone(at point: GeoPoint) -> BuiltInMapZone? {
+        guard let places = OfflinePlaces.shipped else { return nil }
+        if let zone = places.timeZone(at: point) { return .zone(zone.identifier) }
+        return places.timeZoneIdentifier(at: point) == nil ? .sea : nil
     }
 }
 
