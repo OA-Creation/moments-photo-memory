@@ -1788,6 +1788,10 @@ private struct FirstLaunchImportView: View {
             if !progress.message.isEmpty { return progress.message }
         } else if photosImporting, !photos.progress.message.isEmpty {
             return photos.progress.message
+        } else if !folders.line.leftOut.isEmpty || !folders.line.failed.isEmpty {
+            // A folder brought nothing in: the line above the buttons says
+            // why (review item 3).
+            return String(localized: "Moments is still empty. You can choose another folder.")
         }
         return String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter.")
     }

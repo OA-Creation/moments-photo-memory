@@ -51,11 +51,14 @@ struct MediaMetadataReader {
                 kCGImageSourceThumbnailMaxPixelSize: 64,
                 kCGImageSourceCreateThumbnailWithTransform: true
             ]
-            let perceptualHash = CGImageSourceCreateThumbnailAtIndex(
-                imageSource,
-                0,
-                thumbnailOptions as CFDictionary
-            ).flatMap(PerceptualHash.dHash)
+            // Any bytes named .jpg open as an image source. One with no size,
+            // or nothing to draw (not a photo, or damaged), is not imported:
+            // Moments could only show a made-up picture for it.
+            guard pixelWidth > 0, pixelHeight > 0,
+                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbnailOptions as CFDictionary) else {
+                throw MediaMetadataReaderError.unreadable(url)
+            }
+            let perceptualHash = PerceptualHash.dHash(thumbnail)
             let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
             let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any]
             let parsedDate = Self.captureDate(from: exif)
@@ -104,6 +107,8 @@ struct MediaMetadataReader {
             let size = videoTrack.map { $0.naturalSize.applying($0.preferredTransform) }
             let width = Int(abs(size?.width ?? 0))
             let height = Int(abs(size?.height ?? 0))
+            // No picture in it: not a video, or a damaged one.
+            guard width > 0, height > 0 else { throw MediaMetadataReaderError.unreadable(url) }
             let coordinate = quickTime.location.flatMap {
                 ImportLocation.usable(latitude: $0.latitude, longitude: $0.longitude)
             }

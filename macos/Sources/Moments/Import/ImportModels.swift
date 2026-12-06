@@ -544,6 +544,11 @@ public struct ImportSummary: Identifiable, Equatable, Sendable {
     /// The photos this import brought in (`importedCount` of them), so the
     /// person can be shown them. Empty where nobody asks for them.
     public let importedItemIDs: [String]
+    /// Files left out as screenshots: Moments doesn't import them.
+    public let screenshotCount: Int
+    /// Files that could not be read as photos or videos (not photos, or
+    /// damaged), left out. Kept in memory only, to show them in the Finder.
+    public let unreadableFiles: [URL]
 
     public init(
         importedCount: Int,
@@ -555,7 +560,9 @@ public struct ImportSummary: Identifiable, Equatable, Sendable {
         trips: [ImportTripSummary],
         flags: [ImportReviewFlag],
         conflicts: [ImportConflictEvent] = [],
-        importedItemIDs: [String] = []
+        importedItemIDs: [String] = [],
+        screenshotCount: Int = 0,
+        unreadableFiles: [URL] = []
     ) {
         self.id = UUID().uuidString
         self.importedCount = importedCount
@@ -568,6 +575,8 @@ public struct ImportSummary: Identifiable, Equatable, Sendable {
         self.flags = flags
         self.conflicts = conflicts
         self.importedItemIDs = importedItemIDs
+        self.screenshotCount = screenshotCount
+        self.unreadableFiles = unreadableFiles
     }
 }
 

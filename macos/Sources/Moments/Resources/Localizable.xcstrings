@@ -31594,6 +31594,264 @@
           }
         }
       }
+    },
+    "The file in “%@” can't be read (it isn't a photo, or it's damaged), so nothing was imported." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Datei in „%@“ lässt sich nicht lesen (sie ist kein Foto oder beschädigt), daher wurde nichts importiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file in “%@” can't be read (it isn't a photo, or it's damaged), so nothing was imported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」里的文件读不了（不是照片，或者已经损坏），没有导入。"
+          }
+        }
+      }
+    },
+    "None of the %lld files in “%@” can be read (they aren't photos, or they're damaged), so nothing was imported." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine der %1$lld Dateien in „%2$@“ lässt sich lesen (sie sind keine Fotos oder beschädigt), daher wurde nichts importiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None of the %lld files in “%@” can be read (they aren't photos, or they're damaged), so nothing was imported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%2$@」里的 %1$lld 个文件都读不了（不是照片，或者已经损坏），没有导入。"
+          }
+        }
+      }
+    },
+    "“%@” has only one screenshot, and Moments doesn't import screenshots." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ enthält nur ein Bildschirmfoto, und Moments importiert keine Bildschirmfotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” has only one screenshot, and Moments doesn't import screenshots."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」里只有一张截图，Moments 不导入截图。"
+          }
+        }
+      }
+    },
+    "“%@” has only %lld screenshots, and Moments doesn't import screenshots." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“ enthält nur %2$lld Bildschirmfotos, und Moments importiert keine Bildschirmfotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” has only %lld screenshots, and Moments doesn't import screenshots."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」里只有 %2$lld 张截图，Moments 不导入截图。"
+          }
+        }
+      }
+    },
+    "Show the files Moments couldn't read in the Finder" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Dateien, die Moments nicht lesen konnte, im Finder zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show the files Moments couldn't read in the Finder"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在访达中显示读不了的文件"
+          }
+        }
+      }
+    },
+    "Moments is still empty. You can choose another folder." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Momente“ ist noch leer. Du kannst einen anderen Ordner wählen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments is still empty. You can choose another folder."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「时刻」页还是空的，可以再选一个文件夹。"
+          }
+        }
+      }
+    },
+    "%lld screenshots skipped" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Bildschirmfoto übersprungen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Bildschirmfotos übersprungen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld screenshot skipped"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld screenshots skipped"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "跳过了 %lld 张截图"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld files couldn't be read and weren't imported" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Datei ließ sich nicht lesen und wurde nicht importiert"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Dateien ließen sich nicht lesen und wurden nicht importiert"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld file couldn't be read and wasn't imported"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld files couldn't be read and weren't imported"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 个文件读不了，没有导入"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "The folder is no longer where it was" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Ordner ist nicht mehr da, wo er war"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The folder is no longer where it was"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹不在原来的位置了"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
