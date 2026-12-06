@@ -207,6 +207,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestVideo") {
                     try? DemoSeeder.addSyntheticVideo(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPlaceSamples") {
+                    try? DemoSeeder.addSyntheticPlaceSamples(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
                     try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)
                 }

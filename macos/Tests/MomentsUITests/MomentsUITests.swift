@@ -1348,6 +1348,69 @@ final class MomentsUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
     }
 
+    /// Offline, in Chinese, the visited lists write what Apple could not
+    /// name as the review's recommendation does (item 14): the country and
+    /// the town nearby from the map built into the app ("日本 · 京都附近"),
+    /// the photo over the sea as on the way between Shanghai and Tokyo, the
+    /// demo's photos at sea by where they are, never 「海上」. China and
+    /// Japan count as visited countries. Synthetic photos at public city
+    /// centres (`DemoSeeder.addSyntheticPlaceSamples`).
+    func testOfflineVisitedPlacesReadAsTheRecommendationInChinese() {
+        let app = launch(language: "zh-Hans", timeZone: "UTC", extraArguments: ["-MomentsUITestPlacesOffline", "-MomentsUITestPlaceSamples"])
+        openLargeMap(app)
+        // A row's words: its label, or the texts inside it.
+        let words = { (element: XCUIElement) -> String in
+            let texts: [String] = element.staticTexts.allElementsBoundByIndex.map { (text: XCUIElement) -> String in self.shownText(text) }
+            return ([element.label] + texts).joined(separator: " | ")
+        }
+        let row = { (prefix: String) -> XCUIElement in
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+                .firstMatch
+        }
+
+        let cities = element(in: app, identifier: "map.stats.cities")
+        XCTAssertTrue(cities.waitForExistence(timeout: 30), "The map has no count of cities")
+        cities.click()
+        let shanghai = row("map.city.near-CN|Shanghai|")
+        let tokyo = row("map.city.near-JP|Tokyo|")
+        let kyoto = row("map.city.near-JP|Kyoto|")
+        let flight = row("map.city.transit-demo-place-sea")
+        let sea = row("map.city.unknown-")
+        let found: [Bool] = [shanghai, tokyo, kyoto, flight, sea].map { (place: XCUIElement) -> Bool in place.waitForExistence(timeout: launchTimeout) }
+        let offline = "没联网，新地方先用 App 自带的地图起名"
+        let note = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", offline, offline))
+            .firstMatch
+        let hasNote: Bool = note.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "visited-places-01-cities-evidence")
+        XCTAssertEqual(found, [true, true, true, true, true], "Shanghai, Tokyo, Kyoto, the flight, the demo at sea")
+        XCTAssertTrue(words(shanghai).contains("中国 · 上海附近"), "Shanghai reads \(words(shanghai))")
+        XCTAssertTrue(words(tokyo).contains("日本 · 东京附近"), "Tokyo reads \(words(tokyo))")
+        XCTAssertTrue(words(kyoto).contains("日本 · 京都附近"), "Kyoto reads \(words(kyoto))")
+        XCTAssertTrue(words(flight).contains("在路上 · 可能在飞机上（上海 → 东京）"), "The flight reads \(words(flight))")
+        let seaWords: String = words(sea)
+        XCTAssertTrue(seaWords.contains("未知地点 · 北纬 ") && seaWords.contains("°，东经 "), "The demo at sea reads \(seaWords)")
+        XCTAssertTrue(hasNote, "The list does not say the Mac is offline in those words")
+        let ocean = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "海上", "海上"))
+            .firstMatch
+        XCTAssertFalse(ocean.exists, "A place is called 海上")
+        app.typeKey(.escape, modifierFlags: [])
+
+        let countries = element(in: app, identifier: "map.stats.countries")
+        XCTAssertTrue(countries.waitForExistence(timeout: launchTimeout), "The map has no count of countries")
+        countries.click()
+        let china = element(in: app, identifier: "map.country.CN")
+        let japan = element(in: app, identifier: "map.country.JP")
+        let listed: [Bool] = [china, japan].map { (country: XCUIElement) -> Bool in country.waitForExistence(timeout: launchTimeout) }
+        capture(app, named: "visited-places-02-countries-evidence")
+        XCTAssertEqual(listed, [true, true], "China and Japan are visited countries")
+        XCTAssertTrue(words(china).contains("中国"), "China reads \(words(china))")
+        XCTAssertTrue(words(japan).contains("日本"), "Japan reads \(words(japan))")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     /// The globe sits on black space: scan the middle row and column of the
     /// map for the first and last bright pixels. A cropped globe touches the
     /// map's edges.

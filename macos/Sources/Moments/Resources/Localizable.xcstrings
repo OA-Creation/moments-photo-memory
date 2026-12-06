@@ -33664,6 +33664,28 @@
           }
         }
       }
+    },
+    "%@ · Near %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · In der Nähe von %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Near %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@附近"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

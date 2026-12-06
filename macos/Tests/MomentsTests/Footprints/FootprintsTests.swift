@@ -236,8 +236,9 @@ final class FootprintsTests: XCTestCase {
         let town: OfflineTowns.Town = try XCTUnwrap(batch.offline[harbour.id]?.town)
         XCTAssertEqual(town.englishName, "Hong Kong")
         XCTAssertEqual(unnamed.map(\.id), [FootprintsCitySummary.nearTownID(code: "HK", town: town)])
-        XCTAssertEqual(unnamed.first?.name, FootprintsPlaceText.near(town))
+        XCTAssertEqual(unnamed.first?.name, FootprintsPlaceText.near(town, countryCode: "HK"))
         XCTAssertTrue(unnamed.first?.name.contains(town.name(forLanguage: FootprintsPlaceText.language)) == true)
+        XCTAssertTrue(unnamed.first?.name.hasPrefix(FootprintsPlaceText.countryName(for: "HK")) == true, "The country first, as in Japan · Near Kyoto")
         XCTAssertEqual(unnamed.first?.flag, "🇭🇰")
         XCTAssertEqual(unnamed.first?.photoCount, 2)
 
@@ -353,6 +354,20 @@ final class FootprintsTests: XCTestCase {
         XCTAssertEqual(offline[texas.id]?.town?.englishName, "Pasadena")
         let unnamed = FootprintsCitySummary.unnamedPlaces(clusters: [california, texas], nothingFound: [california.id, texas.id], offline: offline, geocoding: [:])
         XCTAssertEqual(unnamed.count, 2, "Pasadena in California and Pasadena in Texas")
+    }
+
+    /// The row says the country, then the town, as the review's
+    /// recommendation writes it ("Japan · Near Kyoto"); a town that is its
+    /// own country says its name once.
+    func testANearbyTownRowSaysTheCountryFirst() throws {
+        let places: OfflinePlaces = try XCTUnwrap(OfflinePlaces.shipped)
+        let kyoto: OfflineTowns.Town = try XCTUnwrap(places.place(at: GeoPoint(latitude: 35.0116, longitude: 135.7681))?.town)
+        let row: String = FootprintsPlaceText.near(kyoto, countryCode: "JP", language: "en")
+        XCTAssertTrue(row.hasPrefix("Japan · "), row)
+        XCTAssertTrue(row.contains("Kyoto"), row)
+        let singapore: OfflineTowns.Town = try XCTUnwrap(places.place(at: GeoPoint(latitude: 1.2903, longitude: 103.8519))?.town)
+        let once: String = FootprintsPlaceText.near(singapore, countryCode: "SG", language: "en")
+        XCTAssertEqual(once.components(separatedBy: "Singapore").count, 2, "Singapore once: \(once)")
     }
 
     func testAPlaceInACountryFarFromAnyTownIsWrittenByWhereItIsUnderItsFlag() {

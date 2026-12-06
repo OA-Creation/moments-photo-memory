@@ -26,18 +26,22 @@ struct FootprintsGeocodeResult: Codable, Equatable, Hashable, Sendable {
 }
 
 /// How the visited lists write the places Apple's lookup could not name:
-/// near the nearest town the map built into the app knows ("Near Kyoto"),
-/// else by where they are ("Unknown place · 30.12° N, 122.45° E"), never
-/// as open sea.
+/// their country and the nearest town the map built into the app knows
+/// ("Japan · Near Kyoto"), else by where they are ("Unknown place · 30.12° N,
+/// 122.45° E"), never as open sea. The words are the review's (item 14).
 enum FootprintsPlaceText {
     /// The language the app shows itself in, for names from the built-in map.
     static var language: String {
         Bundle.main.preferredLocalizations.first ?? "en"
     }
 
-    static func near(_ town: OfflineTowns.Town, language: String = FootprintsPlaceText.language) -> String {
+    /// "Japan · Near Kyoto"; a town that is its own country, such as
+    /// Singapore, is "Near Singapore".
+    static func near(_ town: OfflineTowns.Town, countryCode: String, language: String = FootprintsPlaceText.language) -> String {
         let name: String = town.name(forLanguage: language)
-        return String(localized: "Near \(name)")
+        let country: String = countryName(for: countryCode, language: language)
+        guard country != name else { return String(localized: "Near \(name)") }
+        return String(localized: "\(country) · Near \(name)")
     }
 
     /// The country's name as the system writes it, in the app's language.
@@ -274,7 +278,7 @@ struct FootprintsCitySummary: Identifiable, Equatable {
     /// The places Apple's lookup could not name (nothing found at any of
     /// their photos, or not asked while offline), after the cities and not
     /// counted among them: one row per town the map built into the app
-    /// finds nearby ("Near Kyoto"), then one row per remaining place,
+    /// finds nearby ("Japan · Near Kyoto"), then one row per remaining place,
     /// written by where it is. A place named in the meantime is left out.
     /// The row id of the places near one town: two towns of one name in
     /// one country stay two rows.
@@ -301,7 +305,7 @@ struct FootprintsCitySummary: Identifiable, Equatable {
                 let earlier: FootprintsCitySummary? = nearTowns[id]
                 nearTowns[id] = FootprintsCitySummary(
                     id: id,
-                    name: earlier?.name ?? FootprintsPlaceText.near(town),
+                    name: earlier?.name ?? FootprintsPlaceText.near(town, countryCode: code),
                     flag: FootprintsCountrySummary.flagEmoji(for: code),
                     photoCount: (earlier?.photoCount ?? 0) + cluster.stopIDs.count,
                     clusterIDs: ((earlier?.clusterIDs ?? []) + [cluster.id]).sorted(),
