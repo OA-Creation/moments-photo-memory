@@ -269,10 +269,13 @@ class GateRun(unittest.TestCase):
         hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
         self.assertEqual(self.run_gate(hub), 0)
-        # macos.yml's daily check is not started yet (DAILY_STARTED).
         self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml'),
-                                     ('dispatch', 'ui-tests.yml', 'daily')])
-        self.assertIn('; daily check on macos-15: ui-tests.yml', hub.descriptions[0])
+                                     ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
+        self.assertIn('; daily check on macos-15: macos.yml, ui-tests.yml', hub.descriptions[0])
+
+    def test_the_batch_starts_both_daily_checks(self):
+        # macos.yml joined once every unit test passed on macOS 15 (#351).
+        self.assertEqual(sorted(gate.DAILY_STARTED), ['macos.yml', 'ui-tests.yml'])
 
     def test_a_failed_look_at_the_daily_runs_starts_the_batch_without_it(self):
         hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
@@ -338,7 +341,14 @@ class GateRun(unittest.TestCase):
                       fail_daily='ui-tests.yml')
         self.assertEqual(self.run_gate(hub), 0)
         self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml'),
-                                     ('dispatch', 'ui-tests.yml', 'daily')])
+                                     ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
+        # The first one failing does not keep the second from starting.
+        hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
+                       dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'],
+                      fail_daily='macos.yml')
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml'),
+                                     ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
 
     def test_a_red_daily_run_rerun_green_turns_the_batch_green(self):
         started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
@@ -355,9 +365,8 @@ class GateRun(unittest.TestCase):
         # workflows back from them.
         commits = [dict(sha=f'c{n}', files=[APP]) for n in range(gate.LOOKBACK - 1, 0, -1)]
         hub = FakeHub(commits + [dict(sha='c0', files=[APP], status='success')], daily_due=list(gate.WORKFLOWS))
-        # Every workflow's daily check, as once macos.yml's joins.
-        with mock.patch.object(gate, 'DAILY_STARTED', list(gate.WORKFLOWS)):
-            self.run_gate(hub, '--force')
+        # Every daily check there is: DAILY_STARTED lists them all.
+        self.run_gate(hub, '--force')
         description = hub.descriptions[0]
         self.assertLessEqual(len(description), 140, description)
         self.assertEqual(gate.started_workflows(description), list(gate.WORKFLOWS))
@@ -471,6 +480,10 @@ class DailyCheck(unittest.TestCase):
         self.assertEqual(len(lines), 3)
         for line in lines:
             self.assertIn("deriveddata-${{ runner.os }}${{ inputs.daily_check && '-daily' || '' }}-", line)
+        # The MomentsCore build cache is the regular runs': a daily run only
+        # restores it.
+        save = MAC[MAC.index('- name: Save the MomentsCore build'):]
+        self.assertIn('&& !inputs.daily_check }}', save[:save.index('uses:')])
 
     def test_the_ui_keeps_the_release_builds_default_of_the_photo_replica(self):
         # PhotoReplica.isEnabled: the default under `#else` (Release). While it
@@ -488,6 +501,8 @@ class DailyCheck(unittest.TestCase):
 
     def test_the_app_skips_only_checks_of_the_source_and_sdk(self):
         skipped = {m.group(1) for m in re.finditer(r"- name: ([^\n]+)\n(?:        [^\n]*\n)*?        if: [^\n]*!inputs\.daily_check", MAC)}
+        # Saving a cache is no check (test_the_daily_check_keeps_its_own_build_cache).
+        skipped.discard('Save the MomentsCore build')
         self.assertEqual(skipped, {
             'Check the source does not compare Dates with >= or <=', 'Build Release app',
             'Check the Release app is Apple silicon only', 'Compile native UI smoke tests',
