@@ -89,14 +89,15 @@ struct ZoneDirectReadGate {
 
     /// Whether a read may start now; if so, the next waits `minimumGap`.
     mutating func take(now: Date) -> Bool {
-        guard now >= notBefore else { return false }
+        guard !(now < notBefore) else { return false }
         notBefore = now.addingTimeInterval(minimumGap)
         return true
     }
 
     /// CloudKit asked to wait `seconds` before asking again.
     mutating func wait(_ seconds: TimeInterval, now: Date) {
-        notBefore = max(notBefore, now.addingTimeInterval(max(seconds, minimumGap)))
+        let until = now.addingTimeInterval(max(seconds, minimumGap))
+        if notBefore < until { notBefore = until }
     }
 }
 
