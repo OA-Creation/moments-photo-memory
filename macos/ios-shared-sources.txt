@@ -7,9 +7,15 @@
 # only with a reason in the pull request. Screens, the page probe and other
 # Mac-only tools stay off the list; on the iPhone, ProbeStandIns.swift takes
 # the probe calls that shared files make inside `#if DEBUG`.
+#
+# The iPhone app compiles exactly these files: after changing the list, run
+# scripts/ios_shared_sources.py, which writes macos/MomentsPhone-shared.yml
+# for macos/project.yml (ios.yml fails while the two disagree).
 
 # Top level
 AppIdentityMigration.swift
+DemoChapters.swift
+DemoSeeder.swift
 MainThreadTurns.swift
 Models.swift
 ProbeStandIns.swift
@@ -139,6 +145,7 @@ Stacks/PhotoStackModel.swift
 Timeline/ChapterCoverLooks.swift
 Timeline/ChapterCoverPicking.swift
 Timeline/ChapterJudging.swift
+Timeline/ChapterShelf.swift
 Timeline/Chapters.swift
 Timeline/ChaptersPhotoSource.swift
 Timeline/EventSuggestions.swift
