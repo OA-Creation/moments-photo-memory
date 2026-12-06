@@ -59,7 +59,7 @@ MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
 RESCUE_EVERY_MINUTES = 5
 # Longer than any of our jobs should run on that lane (window jobs are kept
 # under about 30 minutes; native takes 15 to 35).
-RUN_LIMIT_MINUTES = {'build': 60, 'window': 50}
+RUN_LIMIT_MINUTES = {'build': 60, 'window': 100}  # UI parts ran 54 and 67 minutes there on 12-06
 LANE_STEP = {'build': 'Parallel lane was stuck', 'window': 'Window lane was stuck'}
 HEARTBEAT_REF = 'main'
 REFRESH_SECONDS = 240
@@ -299,6 +299,11 @@ def stuck_lanes(pairs, now=None):
     busy = {lane_of_runner(job.get('runner_name')) for _, job in pairs
             if job['status'] == 'in_progress' and job.get('started_at')
             and minutes_since(job['started_at'], now) < RUN_LIMIT_MINUTES.get(lane_of_runner(job.get('runner_name')), 0)}
+    # A lane that finished one of our jobs lately is working too.
+    busy |= {lane_of_runner(job.get('runner_name')) for _, job in pairs
+             if job['status'] == 'completed' and job.get('completed_at')
+             and minutes_since(job['completed_at'], now) < WAIT_MINUTES}
+    on_mac = runs_on_mac(pairs)
     stuck = {}
     for run, job in pairs:
         lane = lane_of_job(job)
@@ -307,10 +312,18 @@ def stuck_lanes(pairs, now=None):
         waited = minutes_since(job['created_at'], now)
         if waited >= WAIT_MINUTES:
             longest, runs = stuck.get(lane, (0, []))
-            if all(r['id'] != run['id'] for r in runs):
+            # Never a run with a job running on the Mac: cancelling it stops
+            # that job too (12-06: a UI part 54 minutes in).
+            if run['id'] not in on_mac and all(r['id'] != run['id'] for r in runs):
                 runs.append(run)
             stuck[lane] = (max(longest, waited), runs)
     return stuck
+
+
+def runs_on_mac(pairs):
+    """Ids of the runs with a job running on the owner's Mac now."""
+    return {run['id'] for run, job in pairs
+            if job['status'] == 'in_progress' and lane_of_runner(job.get('runner_name'))}
 
 
 def hosted_behind(pairs, now=None):
@@ -333,8 +346,7 @@ def crowded_lanes(pairs, now=None):
     now = now or datetime.now(timezone.utc)
     if hosted_behind(pairs, now):
         return {}
-    on_mac = {run['id'] for run, job in pairs
-              if job['status'] == 'in_progress' and lane_of_runner(job.get('runner_name'))}
+    on_mac = runs_on_mac(pairs)
     crowded = {}
     for run, job in pairs:
         lane = lane_of_job(job)
@@ -408,7 +420,7 @@ def rescue(hub, sleep=time.sleep, out=None):
               f"No Mac lane is stuck; GitHub's Macs are behind too ({behind:.0f} minutes), so waiting runs stay.")
     moving = []
     for lane, (waited, runs) in stuck.items():
-        print(f"The owner's Mac took none of our jobs on its {lane} lane for {waited:.0f} minutes")
+        print(f"The owner's Mac has started none of our jobs on its {lane} lane while one waited {waited:.0f} minutes")
         if out:
             out.write(f'stuck_{lane}=true\n')
         moving += runs

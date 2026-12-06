@@ -218,9 +218,33 @@ class Rescue(unittest.TestCase):
     def test_a_job_running_far_too_long_does_not_keep_the_lane_busy(self):
         hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
                       jobs={7: [mac_job(minutes=30, lane='window')],
-                            8: [mac_job('in_progress', lane='window', ran=66, runner='OAMacBook-Pro-moments-photo-memory')]})
+                            8: [mac_job('in_progress', lane='window', ran=120, runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+
+    def test_a_long_ui_part_keeps_the_lane_busy(self):
+        # 12-06: part 2 had run 54 minutes on the window lane when a rescue cancelled its run.
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=25, lane='window')],
+                            8: [mac_job('in_progress', lane='window', ran=54, runner='OAMacBook-Pro-moments-photo-memory')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+    def test_never_moves_a_run_with_a_job_running_on_the_mac(self):
+        # Part 1 waits, part 2 of the same run runs on the Mac far too long:
+        # the lane counts as stuck, but that run stays.
+        hub = FakeHub(runs=[run(8, status='in_progress')],
+                      jobs={8: [mac_job(minutes=331, lane='window'),
+                                mac_job('in_progress', lane='window', ran=120, runner='OAMacBook-Pro-moments-photo-memory')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+    def test_a_lane_that_just_finished_one_of_our_jobs_is_not_stuck(self):
+        done = dict(mac_job('completed', lane='window', runner='OAMacBook-Pro-moments-photo-memory'), completed_at=ago(6))
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=25, lane='window')], 8: [done]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
 
     def test_the_other_lane_being_busy_does_not_count(self):
         hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
