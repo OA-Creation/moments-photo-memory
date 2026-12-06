@@ -183,13 +183,11 @@ struct KnownPlacesSettingsSection: View {
             }
             .accessibilityIdentifier("settings.places.days")
         } footer: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "After this many days in one place: a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."))
-                // Shorter stays are never long stays, so the setting starts there.
-                Text(String(localized: "At least \(KnownPlaceBook.livedThereDaysRange.lowerBound) days."))
-            }
-            .font(.caption)
-            .foregroundStyle(Paper.muted)
+            // Shorter stays are never long stays, so the setting starts there.
+            Text(String(localized: "After this many days in one place (at least \(KnownPlaceBook.livedThereDaysRange.lowerBound)): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."))
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .accessibilityIdentifier("settings.places.days.note")
         }
     }
 

@@ -1263,6 +1263,26 @@ final class MomentsUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Settings › 我的地点: the line under "a stay this long is no trip" says
+    /// the shortest it goes, as the review's after-image for item 26 writes
+    /// it (`docs/design/approved/stay-length.md`).
+    func testStayLengthSaysItsShortestInChinese() {
+        let app = launch(language: "zh-Hans")
+        app.typeKey(",", modifierFlags: .command)
+        let days = element(in: app, identifier: "settings.places.days")
+        XCTAssertTrue(days.waitForExistence(timeout: launchTimeout), "Settings has no stay length")
+        let note = element(in: app, identifier: "settings.places.days.note")
+        XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "The stay length has no line under it")
+        let window = app.windows.containing(.any, identifier: "settings.places.days").firstMatch
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "stay-length-01-settings-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let words = "住满这么多天（最少 21 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
+        XCTAssertEqual(shownText(note), words, "The line under the stay length says something else")
+        app.terminate()
+    }
+
     func testFootprintsGlobeOpens() {
         let app = launch(language: "en")
         assertGlobeFullyVisible(app, screenshot: "map-04-globe-evidence")
