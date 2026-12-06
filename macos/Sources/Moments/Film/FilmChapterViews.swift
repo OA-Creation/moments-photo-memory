@@ -14,6 +14,10 @@ enum FilmPanel: String, Identifiable {
     case script
     /// Play the film, and save it as a video.
     case player
+    /// "Change it": one sentence, and the shots it is about.
+    case revise
+    /// The same script in another style.
+    case restyle
 
     var id: String { rawValue }
 }

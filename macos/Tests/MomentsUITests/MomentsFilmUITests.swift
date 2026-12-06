@@ -112,6 +112,42 @@ final class MomentsFilmUITests: XCTestCase {
         XCTAssertTrue(exists(app, "film.player"), "The poster does not open the film")
         XCTAssertTrue(exists(app, "film.player.save"), "The film has no Save as Video…")
         capture(app, named: "film-08-player-evidence")
+
+        // "Change Style" offers the styles and goes back to the film.
+        tap(app, "film.player.restyle")
+        XCTAssertTrue(exists(app, "film.restyle.go"), "Change Style shows no styles")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "film.restyle.go").firstMatch.isEnabled,
+                       "The style the film has now is not a change")
+        capture(app, named: "film-09-restyle-evidence")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(exists(app, "film.player.revise"), "Cancel does not go back to the film")
+
+        // "Change It": a sentence and one shot, then a second version comes in.
+        tap(app, "film.player.revise")
+        let wish = app.descendants(matching: .any).matching(identifier: "film.revise.wish").firstMatch
+        XCTAssertTrue(wish.waitForExistence(timeout: launchTimeout), "Change It has nowhere to write")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "film.revise.go").firstMatch.isEnabled,
+                       "Change It starts without a sentence")
+        wish.click()
+        wish.typeText("猫再胖一点。")
+        tap(app, "film.revise.shot.s03")
+        capture(app, named: "film-10-revise-evidence")
+        tap(app, "film.revise.go")
+        let steps = app.descendants(matching: .any).matching(identifier: "film.steps").firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: launchTimeout), "The change shows no progress")
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: steps)
+        waitForExpectations(timeout: 90)
+
+        // The earlier version can be played again.
+        tap(app, "film.poster")
+        tap(app, "film.player.versions")
+        let earlier = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "Version 1")).firstMatch
+        XCTAssertTrue(earlier.waitForExistence(timeout: launchTimeout), "The versions menu has no Version 1")
+        capture(app, named: "film-11-versions-evidence")
+        earlier.click()
+        let shown = app.descendants(matching: .any).matching(identifier: "film.player.versions").firstMatch
+        expectation(for: NSPredicate(format: "label BEGINSWITH %@ OR title BEGINSWITH %@", "Version 1", "Version 1"), evaluatedWith: shown)
+        waitForExpectations(timeout: launchTimeout)
         app.terminate()
     }
 

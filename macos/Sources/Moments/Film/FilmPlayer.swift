@@ -6,10 +6,13 @@ import UniformTypeIdentifiers
 /// The chapter's film, played in a sheet: landscape 16:9 only (maple,
 /// 12-05), with "Save as Video…", which opens the share menu (AirDrop,
 /// Messages and the like) and ends with "Save to Folder…". What is saved
-/// is the very file the sheet plays.
+/// is the very file the sheet plays. "Change It" and "Change Style" start
+/// from the film playing; earlier versions stay and can be played again.
 struct FilmPlayerSheet: View {
     let chapterID: String
     let title: String
+    /// Opens another film panel in place of this one.
+    var open: (FilmPanel) -> Void
     var onClose: () -> Void
     @State private var player: AVPlayer?
     @State private var anchor = SharingPickerAnchor.Holder()
@@ -29,7 +32,17 @@ struct FilmPlayerSheet: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("film.player")
         } footer: {
+            if let record = director.records[chapterID], record.versions.count > 1 {
+                versionMenu(record)
+            }
             Spacer(minLength: 12)
+            let running: Bool = director.records[chapterID]?.jobID != nil
+            Button(String(localized: "Change It")) { open(.revise) }
+                .disabled(film == nil || running)
+                .accessibilityIdentifier("film.player.revise")
+            Button(String(localized: "Change Style")) { open(.restyle) }
+                .disabled(film == nil || running || director.folder.script(chapterID) == nil)
+                .accessibilityIdentifier("film.player.restyle")
             Button(String(localized: "Close"), action: onClose)
                 .keyboardShortcut(.cancelAction)
             Button(String(localized: "Save as Video…")) {
@@ -41,6 +54,10 @@ struct FilmPlayerSheet: View {
             .accessibilityIdentifier("film.player.save")
         }
         .frame(width: 860)
+        .onChange(of: director.latestFilm(chapterID)?.version.id) {
+            player?.pause()
+            player = director.latestFilm(chapterID).map { AVPlayer(url: $0.film) }
+        }
         .onAppear {
             guard let film else { return }
             let player = AVPlayer(url: film.film)
@@ -51,6 +68,28 @@ struct FilmPlayerSheet: View {
             player.play()
         }
         .onDisappear { player?.pause() }
+    }
+
+    /// "Version 3 ▾": the kept versions, newest first, to play an earlier one again.
+    private func versionMenu(_ record: FilmChapterRecord) -> some View {
+        let shown: String? = record.shownVersion?.id
+        return Menu(versionName(record.shownVersion)) {
+            ForEach(record.versions) { version in
+                Button {
+                    director.show(version.id, of: chapterID)
+                } label: {
+                    let line: String = versionName(version) + " · " + FilmStyle.name(version.style)
+                    if version.id == shown { Label(line, systemImage: "checkmark") } else { Text(line) }
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityIdentifier("film.player.versions")
+    }
+
+    private func versionName(_ version: FilmChapterRecord.Version?) -> String {
+        guard let number = version?.number else { return String(localized: "Earlier Versions") }
+        return String(format: String(localized: "Version %lld"), number)
     }
 }
 

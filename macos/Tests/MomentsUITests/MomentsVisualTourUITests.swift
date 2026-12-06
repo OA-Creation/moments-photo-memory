@@ -984,11 +984,70 @@ final class MomentsVisualTourUITests: XCTestCase {
             } else {
                 missing("09", "做动画：播放（存成视频…）", "点海报没有打开动画")
             }
+            tourChangesTheFilm()
         } else {
             missing("08", "做动画：做好了的海报", "动画一直没做好")
             missing("09", "做动画：播放（存成视频…）", "动画一直没做好")
+            missing("10", "做动画：换画风", "动画一直没做好")
+            missing("11", "做动画：改一改", "动画一直没做好")
+            missing("12", "做动画：换回之前的版本", "动画一直没做好")
         }
         finish()
+    }
+
+    /// 09c-10 to 12: from the player, "Change Style" (closed again), "Change
+    /// It" (started), and once the changed film is in, the versions menu.
+    private func tourChangesTheFilm() {
+        if let restyle = find("film.player.restyle"), restyle.isEnabled {
+            restyle.click()
+            if find("film.restyle.go") != nil {
+                settle(0.6)
+                shot("10", "做动画：换画风")
+                app.typeKey(.escape, modifierFlags: [])
+            } else {
+                missing("10", "做动画：换画风", "点「换画风」没有挑画风")
+            }
+        } else {
+            missing("10", "做动画：换画风", "播放页没有能点的「换画风」")
+        }
+        guard let revise = find("film.player.revise"), revise.isEnabled else {
+            missing("11", "做动画：改一改", "播放页没有能点的「改一改」")
+            missing("12", "做动画：换回之前的版本", "没能改一改")
+            return escapeAll()
+        }
+        revise.click()
+        guard let wish = find("film.revise.wish") else {
+            missing("11", "做动画：改一改", "点「改一改」没有改一改")
+            missing("12", "做动画：换回之前的版本", "没能改一改")
+            return escapeAll()
+        }
+        wish.click()
+        wish.typeText("猫再胖一点。")
+        find("film.revise.shot.s02")?.click()
+        settle(0.6)
+        shot("11", "做动画：改一改")
+        find("film.revise.go")?.click()
+        guard waitForSecondVersion(), let poster = find("film.poster", timeout: 10) else {
+            missing("12", "做动画：换回之前的版本", "改过的动画一直没做好")
+            return
+        }
+        poster.click()
+        guard let versions = find("film.player.versions") else {
+            missing("12", "做动画：换回之前的版本", "播放页没有版本菜单")
+            return escapeAll()
+        }
+        versions.click()
+        settle(0.6)
+        shot("12", "做动画：换回之前的版本")
+        app.typeKey(.escape, modifierFlags: [])
+        escapeAll()
+    }
+
+    /// The progress row goes away once the changed film is collected.
+    private func waitForSecondVersion() -> Bool {
+        guard let steps = find("film.steps", timeout: 10) else { return false }
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: steps)
+        return XCTWaiter().wait(for: [gone], timeout: 90) == .completed
     }
 
     /// "Send Diagnostics…": the report first, before anything is sent. The

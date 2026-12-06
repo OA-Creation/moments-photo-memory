@@ -10,12 +10,16 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
         public var style: String
         public var madeAt: Date
         public var seconds: Double?
+        /// "Version 3": counts every film this chapter has had, also the
+        /// ones no longer kept. Given when it is kept.
+        public var number: Int?
 
-        public init(id: String, style: String, madeAt: Date, seconds: Double? = nil) {
+        public init(id: String, style: String, madeAt: Date, seconds: Double? = nil, number: Int? = nil) {
             self.id = id
             self.style = style
             self.madeAt = madeAt
             self.seconds = seconds
+            self.number = number
         }
     }
 
@@ -37,10 +41,17 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
     /// script can show which photos a shot uses. Stays on this Mac.
     public var photos: [String: String]
     public var versions: [Version]
+    /// The version picked to play ("change back"); nil plays the newest.
+    public var shown: String?
+
+    /// The version that plays: the one picked, else the newest.
+    public var shownVersion: Version? {
+        versions.first { $0.id == shown } ?? versions.first
+    }
 
     public init(chapterID: String, title: String, style: String, note: String? = nil, jobID: String? = nil,
                 jobKind: FilmJob.Kind? = nil, byPartner: Bool = false, scriptReady: Bool = false,
-                failed: FilmJob.Kind? = nil, photos: [String: String] = [:], versions: [Version] = []) {
+                failed: FilmJob.Kind? = nil, photos: [String: String] = [:], versions: [Version] = [], shown: String? = nil) {
         self.chapterID = chapterID
         self.title = title
         self.style = style
@@ -52,6 +63,7 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
         self.failed = failed
         self.photos = photos
         self.versions = versions
+        self.shown = shown
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,7 +79,8 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
             scriptReady: try values.decodeIfPresent(Bool.self, forKey: .scriptReady) ?? false,
             failed: try? values.decodeIfPresent(FilmJob.Kind.self, forKey: .failed),
             photos: try values.decodeIfPresent([String: String].self, forKey: .photos) ?? [:],
-            versions: try values.decodeIfPresent([Version].self, forKey: .versions) ?? []
+            versions: try values.decodeIfPresent([Version].self, forKey: .versions) ?? [],
+            shown: try values.decodeIfPresent(String.self, forKey: .shown)
         )
     }
 }
@@ -162,8 +175,14 @@ public struct FilmFolder: Sendable {
         versionFolder(chapterID, version: version).appendingPathComponent("poster.jpg")
     }
 
-    /// Keeps a collected film as the newest version and lets the oldest go
-    /// past `keptVersions`. Answers the record as saved.
+    /// The film's sources, which a "change it" run starts from.
+    public func sourceURL(_ chapterID: String, version: String) -> URL {
+        versionFolder(chapterID, version: version).appendingPathComponent("source.zip")
+    }
+
+    /// Keeps a collected film as the newest version, numbered after the
+    /// ones before it and shown from now on, and lets the oldest go past
+    /// `keptVersions`. Answers the record as saved.
     @discardableResult
     public func addVersion(_ version: FilmChapterRecord.Version, files: [String: Data], to record: FilmChapterRecord) throws -> FilmChapterRecord {
         let folder = versionFolder(record.chapterID, version: version.id)
@@ -172,8 +191,16 @@ public struct FilmFolder: Sendable {
             try data.write(to: folder.appendingPathComponent(name), options: .atomic)
         }
         var record = record
+        var version = version
+        if let kept = record.versions.first(where: { $0.id == version.id }) {
+            version.number = version.number ?? kept.number
+        } else if version.number == nil {
+            let last: Int = record.versions.compactMap(\.number).max() ?? record.versions.count
+            version.number = last + 1
+        }
         record.versions.removeAll { $0.id == version.id }
         record.versions.insert(version, at: 0)
+        record.shown = nil
         for old in record.versions.dropFirst(Self.keptVersions) {
             try? FileManager.default.removeItem(at: versionFolder(record.chapterID, version: old.id))
         }

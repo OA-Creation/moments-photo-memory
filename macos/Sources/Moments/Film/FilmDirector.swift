@@ -75,9 +75,9 @@ final class FilmDirector {
         return FilmStage.of(characterJob, isOwner: isOwner)
     }
 
-    /// The newest film of a chapter, when there is one.
+    /// The film a chapter plays: the version picked, else the newest.
     func latestFilm(_ chapterID: String) -> (version: FilmChapterRecord.Version, film: URL, poster: URL)? {
-        guard let version = records[chapterID]?.versions.first else { return nil }
+        guard let version = records[chapterID]?.shownVersion else { return nil }
         return (version, folder.filmURL(chapterID, version: version.id), folder.posterURL(chapterID, version: version.id))
     }
 
@@ -146,10 +146,49 @@ final class FilmDirector {
         await run(.draw, record: record, trip: trip, extra: extra, container: container)
     }
 
+    /// "Change it": redraws what the sentence asks (only the picked shots,
+    /// when some are picked) from the sources of the film playing now. The
+    /// film before stays, so they can change back.
+    func revise(_ trip: TimelineTrip, wish: String, shots: Set<String>, container: ModelContainer) async {
+        guard var record = records[trip.id] else { return }
+        record.note = FilmRevision.note(wish: wish, shots: shots, in: folder.script(trip.id))
+        await reviseAgain(record, trip: trip, container: container)
+    }
+
+    private func reviseAgain(_ record: FilmChapterRecord, trip: TimelineTrip, container: ModelContainer) async {
+        guard let version = record.shownVersion,
+              let source = try? Data(contentsOf: folder.sourceURL(trip.id, version: version.id)) else {
+            problems[trip.id] = String(localized: "This film's sources are no longer on this Mac, so it can only be drawn again.")
+            return
+        }
+        var extra = characterFiles()
+        if let script = folder.script(trip.id), let data = try? script.data() { extra["script.json"] = data }
+        extra["source.zip"] = source
+        await run(.revise, record: record, trip: trip, extra: extra, container: container)
+    }
+
+    /// "Change style": the same script drawn again in another style.
+    func restyle(_ trip: TimelineTrip, style: String, container: ModelContainer) async {
+        guard var record = records[trip.id] else { return }
+        record.style = style
+        record.note = nil
+        keep(record)
+        await draw(trip, container: container)
+    }
+
+    /// "Change back": plays an earlier version (or the newest again).
+    func show(_ version: String, of chapterID: String) {
+        guard var record = records[chapterID], record.versions.contains(where: { $0.id == version }) else { return }
+        record.shown = version == record.versions.first?.id ? nil : version
+        keep(record)
+    }
+
     /// "Try again" after a failed run: the same step again.
     func retry(_ trip: TimelineTrip, container: ModelContainer) async {
         guard let record = records[trip.id], let kind = record.failed else { return }
-        if kind == .draw || kind == .revise, folder.script(trip.id) != nil {
+        if kind == .revise, record.note != nil, record.shownVersion != nil {
+            await reviseAgain(record, trip: trip, container: container)
+        } else if kind == .draw || kind == .revise, folder.script(trip.id) != nil {
             await draw(trip, container: container)
         } else {
             await start(trip, title: record.title, style: record.style, note: record.note, container: container)

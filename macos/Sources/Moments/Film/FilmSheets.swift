@@ -22,7 +22,11 @@ struct FilmPanels: ViewModifier {
             case .script:
                 FilmScriptSheet(trip: trip, title: title, itemByID: itemByID) { panel = nil }
             case .player:
-                FilmPlayerSheet(chapterID: trip.id, title: title) { panel = nil }
+                FilmPlayerSheet(chapterID: trip.id, title: title, open: { panel = $0 }) { panel = nil }
+            case .revise:
+                FilmReviseSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
+            case .restyle:
+                FilmRestyleSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
             }
         }
     }
@@ -204,11 +208,7 @@ struct FilmStartSheet: View {
                    subtitle: String(format: String(localized: "%@ · Its memories, replies, places and photos go to Claude and are cut like a vlog into a short film of about 50 seconds."), title)) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(String(localized: "Style")).font(.headline)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), alignment: .leading, spacing: 14) {
-                    ForEach(FilmStyle.all) { style in
-                        tile(style)
-                    }
-                }
+                FilmStyleGrid(styleID: $styleID)
                 HStack {
                     Text(String(localized: "Something to put in")).font(.headline)
                     Spacer()
@@ -237,31 +237,6 @@ struct FilmStartSheet: View {
             .accessibilityIdentifier("film.start.go")
         }
         .frame(width: 820)
-    }
-
-    private func tile(_ style: FilmStyle) -> some View {
-        let selected: Bool = style.id == styleID
-        return Button {
-            styleID = style.id
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Image(style.imageName)
-                    .resizable()
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                Text(style.name)
-                    .foregroundStyle(Paper.ink)
-                Text(style.line)
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .lineLimit(1)
-            }
-            .paperCard(cornerRadius: PaperRadius.group, padding: 6, selected: selected)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("film.style.\(style.id)")
     }
 }
 

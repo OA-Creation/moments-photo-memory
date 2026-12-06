@@ -306,6 +306,7 @@ final class FilmStandInStore: FilmLinkStore, @unchecked Sendable {
             .character: ["character.json": Data("{}".utf8), "poster.jpg": poster],
             .script: ["script.json": Data(FilmStandInSamples.script.utf8)],
             .draw: ["film.mp4": Data(), "poster.jpg": poster, "source.zip": Data()],
+            .revise: ["film.mp4": Data(), "poster.jpg": poster, "source.zip": Data()],
         ]
         let store = FilmStandInStore(relay: relay)
         let arguments = ProcessInfo.processInfo.arguments
