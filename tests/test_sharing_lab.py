@@ -713,7 +713,10 @@ class RunTests(unittest.TestCase):
         with unittest.mock.patch.object(lab, 'cmd_scenario', capture), \
                 unittest.mock.patch.object(lab, 'stay_awake', lambda argv: None):
             lab.main(['scenario', '--push-wait', '45'])
+            lab.main(['scenario'])
         self.assertEqual(parser_args[0].push_wait, 45.0)
+        # Off unless asked for.
+        self.assertEqual(parser_args[1].push_wait, 0.0)
 
     def test_a_run_passes_and_quits_both_apps(self):
         self.lab = FakeLab(self.root)
