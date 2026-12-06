@@ -7,14 +7,16 @@ import SwiftUI
 /// content, which scrolls. The sheet's own glass, grabber and detents are
 /// the system's: present it with `.sheet` and pick its detents there. The
 /// system glass is warmed with the raised paper (the mock-up's sheets are
-/// warm frosted glass, not grey), and switches inside are the mock-up's
-/// green (`.phoneSwitch`). Like `Text`, a literal title is a key of the
-/// String Catalog.
+/// warm frosted glass, not grey); a sheet that only ever fills the screen
+/// (the mock-up's settings) adds `.phoneSheetFillsScreen()` for solid paper
+/// and well-toned groups. Switches inside are green (`.phoneSwitch`). Like
+/// `Text`, a literal title is a key of the String Catalog.
 struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
     let title: Text
     @ViewBuilder var content: Content
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
+    @Environment(\.phoneSheetFillsScreen) private var fillsScreen
 
     init(
         _ titleKey: LocalizedStringKey,
@@ -74,8 +76,9 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
         .tint(Paper.accent)
         .toggleStyle(.phoneSwitch)
         // Over the system's glass, not in place of it (`presentationBackground`
-        // would take the glass away): the mock-up's 0.72–0.80 of paper.
-        .background { Paper.raised.opacity(0.75).ignoresSafeArea() }
+        // would take the glass away): the mock-up's 0.72–0.80 of paper, or
+        // solid paper for a sheet that fills the screen.
+        .background { Paper.raised.opacity(fillsScreen ? 1 : 0.75).ignoresSafeArea() }
         .presentationDragIndicator(.visible)
     }
 }
@@ -92,18 +95,27 @@ extension PhoneSheet where Leading == EmptyView {
 }
 
 extension View {
-    /// A group of rows inside a sheet (the mock-up's settings and choices),
-    /// rounded 24. In a sheet that floats over the page (a partial height)
-    /// the group is a lighter, see-through layer with a hairline, as in the
-    /// mock-up's glass sheets; `solid: true` is the well tone, for a sheet
-    /// that fills the screen (the mock-up's settings).
-    func phoneGroup(solid: Bool = false) -> some View {
-        modifier(PhoneGroup(solid: solid))
+    /// A group of rows (the mock-up's settings and choices), rounded 24: a
+    /// lighter, see-through layer with a hairline, as in the mock-up's
+    /// floating glass sheets; in a sheet marked `phoneSheetFillsScreen()` it
+    /// is the well tone, as in the mock-up's full-screen settings.
+    func phoneGroup() -> some View {
+        modifier(PhoneGroup())
+    }
+
+    /// Marks a `PhoneSheet` (or a page laid out like one) that fills the
+    /// screen: solid raised paper behind it, and its groups in the well tone.
+    func phoneSheetFillsScreen(_ fills: Bool = true) -> some View {
+        environment(\.phoneSheetFillsScreen, fills)
     }
 }
 
+extension EnvironmentValues {
+    @Entry var phoneSheetFillsScreen: Bool = false
+}
+
 private struct PhoneGroup: ViewModifier {
-    let solid: Bool
+    @Environment(\.phoneSheetFillsScreen) private var solid
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
@@ -122,8 +134,10 @@ private struct PhoneGroup: ViewModifier {
     }
 }
 
-/// The mock-up's switch: green when on (the palette's `positive`), not the
-/// accent that tints the rest of a sheet.
+/// A switch that is green when on, as in the mock-up, not the accent that
+/// tints the rest of a sheet: the palette's green (`positive`), the nearest
+/// to the mock-up's (#4F9A5E), so the palette gets no colour of its own for
+/// it.
 struct PhoneSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Toggle(configuration)

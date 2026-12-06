@@ -236,7 +236,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 
 页面只用这些。
 除了注明在 `Paper.swift` 的（两端共用），都在 `macos/Sources/MomentsPhone/Design/`。
-调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`）把它们都摆出来：启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节；`App/` 启动时用 `PhoneShowcase.isRequested` 认这个参数。
+调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`）把它们都摆出来：启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节。`App/`（App 线程管）还没接上：接上时在启动处查 `PhoneShowcase.isRequested`，是就显示它而不是底栏几页。
 改了共用件，在那一页浅色、深色、最大字号下各看一眼。
 
 | 要做的 | 用 | 说明 |
@@ -248,8 +248,8 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来 |
 | 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |
 | 提示卡 | `PhoneNotice` | 强调色图标和一句话、灰色说明、回答按钮（`PhoneActionButton` 的 `.small`），磨砂玻璃、圆角 26 |
-| 弹出面板 | `PhoneSheet` | 52 高的标题栏：衬线标题在中间，两头是圆的玻璃按钮（左边取消或返回，右边确定）；内容能滚。面板自己的玻璃、把手和高度档用系统的 `.sheet`，玻璃上再铺 0.75 的 `Paper.raised`，和样稿一样是暖的磨砂（不用 `presentationBackground`，那样系统的玻璃就没了）。里面成组的行用 `phoneGroup()`：浮在页面上的面板是更亮、半透明、带细边的一组；占满屏的面板用 `phoneGroup(solid: true)`（well 色）。`sheet-shell` 也认 `PaperSheet`，但 iPhone 上用 `PhoneSheet` |
-| 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 样稿的开关：打开时是绿色（`Paper.positive`），不跟强调色。`PhoneSheet` 里自动用它 |
+| 弹出面板 | `PhoneSheet` | 52 高的标题栏：衬线标题在中间，两头是圆的玻璃按钮（左边取消或返回，右边确定）；内容能滚。面板自己的玻璃、把手和高度档用系统的 `.sheet`，玻璃上再铺 0.75 的 `Paper.raised`，和样稿一样是暖的磨砂（不用 `presentationBackground`，那样系统的玻璃就没了）。里面成组的行用 `phoneGroup()`：浮在页面上的面板里是更亮、半透明、带细边的一组。只会占满屏的面板（样稿的设置）加 `.phoneSheetFillsScreen()`：底是实的 `Paper.raised`，组是 well 色。`sheet-shell` 也认 `PaperSheet`，但 iPhone 上用 `PhoneSheet` |
+| 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 和样稿一样打开时是绿色，不跟强调色。用调色板里的绿（`Paper.positive`），是最接近样稿那个绿（#4F9A5E）的，不为开关另加颜色。`PhoneSheet` 里自动用它 |
 | 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」顶上 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
 | 谁写过 | `writerDot(_:)`（`PhoneWriterDot`） | 照片左下角往里 8 点的 10 点小圆点，带白边：赤陶色是我，紫色是对方，一半一半是两个人都写了 |
 | 等待 | `WaitingIndicator`（`Paper.swift`） | 和 Mac 一样的三档；iPhone 上小圆底是系统的玻璃 |

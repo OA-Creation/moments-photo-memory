@@ -5,10 +5,12 @@ import UIKit
 
 /// Debug builds only: every piece of the iPhone's design on one page, in the
 /// appearance and text size the phone is set to, to check the design base by
-/// eye and to take its screenshots. Launch with `-MomentsPhoneShowcase`;
-/// follow it with a section's name (`colours`, `type`, `glass`, `controls`,
-/// `cards`, `plane`, `sheet`) to show only that section. Nothing here is
-/// real data: the photos and faces are drawn from the palette.
+/// eye and to take its screenshots. It is asked for with
+/// `-MomentsPhoneShowcase`, optionally followed by a section's name
+/// (`colours`, `type`, `glass`, `controls`, `cards`, `plane`, `sheet`) to show
+/// only that section; start-up (`App/`, not wired yet) shows it in place of
+/// the tabs when `isRequested` says so. Nothing here is real data: the
+/// photos and faces are drawn from the palette.
 struct PhoneShowcase: View {
     enum Section: String, CaseIterable, Identifiable {
         case colours

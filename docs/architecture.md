@@ -184,7 +184,7 @@ screens from here together with the shared app files listed in
 | Directory | What lives here |
 |---|---|
 | `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
-| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the design showcase (every shared piece in light, dark and any text size; `PhoneShowcase.isRequested` tells start-up the launch asked for it with `-MomentsPhoneShowcase`) |
+| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the design showcase (every shared piece in light, dark and any text size; `PhoneShowcase.isRequested` is the check start-up will make for `-MomentsPhoneShowcase`; not wired into `App/` yet) |
 | `macos/Sources/MomentsPhone/Design` | The iPhone's own look on top of `Paper.swift`: its corners and distances, glass buttons, chips, panels and notices, the tab bar, cards, sheets, avatars, the writer dot, the sent paper plane, the two haptic taps (`docs/design/ui.md`, iPhone) |
 <!-- end directories -->
 
