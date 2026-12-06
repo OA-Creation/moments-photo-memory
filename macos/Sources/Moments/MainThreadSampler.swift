@@ -471,6 +471,15 @@ enum MainThreadSampler {
                 for (symbol, hits) in tally.selfCounts.sorted(by: byHits).prefix(selfTop) {
                     text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), String(symbol.prefix(200)))
                 }
+                // Mostly framework code: every frame under it, which says
+                // what kind of work it was (the view graph, layout, drawing,
+                // accessibility) and often for which view.
+                if tally.withoutMoments * 2 >= tally.count {
+                    text += "inside the worst stall, every frame (inclusive):\n"
+                    for (symbol, hits) in tally.inclusive.sorted(by: byHits).prefix(60) {
+                        text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), String(symbol.prefix(220)))
+                    }
+                }
             } else {
                 text += "  calls out of Moments code:\n"
                 for (symbol, hits) in tally.callsOut.sorted(by: byHits).prefix(5) {

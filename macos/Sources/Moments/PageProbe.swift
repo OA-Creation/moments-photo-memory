@@ -497,6 +497,12 @@ enum PageProbe {
     /// first, with the longest single one. Ignored when no phase is active.
     static func tally(_ key: String, seconds: Double = 0) {
         guard activePhaseName != nil, activePhaseStart != nil else { return }
+        // A long job that ran off the main thread is marked when it reports
+        // here (on the main thread): what it hands over can set off a stall
+        // that runs no named job.
+        if seconds >= 0.1, key.contains("off main") {
+            event(String(format: "finished: %@ (%.0f ms)", key, seconds * 1000))
+        }
         var entry: Tally = tallies[key] ?? Tally()
         entry.count += 1
         entry.seconds += seconds
