@@ -132,6 +132,7 @@ struct FilmReviseSheet: View {
                         .padding(4)
                     }
                     .frame(height: 104)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("film.revise.shots")
                 }
             }
