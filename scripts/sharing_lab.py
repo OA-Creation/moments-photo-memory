@@ -56,6 +56,14 @@ CONFIG_TEMPLATE = {
     "results_copy": "",
 }
 
+# CloudKit's refusals that pass by themselves (no network, the connection
+# lost, the service busy or limiting requests, the zone busy): Apple's advice
+# is to try again after the error's retryAfterSeconds, which its text shows
+# as "Retry after N seconds". The app answers with the error as CloudKit
+# writes it: <CKError 0x…: "Network Failure" (4/NSURLErrorDomain:-1005); …>.
+PASSING_CKERROR = re.compile(r'<CKError [^:>]*: ("[^"]*" \((?:3|4|6|7|23)/[^)]*\))')
+RETRY_AFTER = re.compile(r"Retry after ([0-9.]+) seconds")
+
 
 # MARK: Mailbox and devices
 
@@ -288,6 +296,8 @@ class Report:
     notes: list[str] = field(default_factory=list)
     # How many times an app was reopened because a change had not come.
     reopens: int = 0
+    # How many commands were sent again after a passing CloudKit refusal.
+    retries: int = 0
 
     @property
     def passed(self) -> bool:
@@ -299,6 +309,7 @@ class Report:
             "started": self.started,
             "passed": self.passed,
             "reopens": self.reopens,
+            "retries": self.retries,
             "steps": [s.__dict__ for s in self.steps],
             "notes": self.notes,
         }
@@ -358,6 +369,12 @@ class Scenario:
         self.reopen = reopen
         # What each reopening was for, for the step's detail and the notes.
         self.reopened: list[str] = []
+        # A command CloudKit refused for a passing reason is sent again, as
+        # a person would press again: up to `tries` times in all, after the
+        # wait the error asks for (at least `retry_floor`, at most a minute).
+        self.tries = 3
+        self.retry_floor = 5.0
+        self.retried: list[str] = []
         self.poll = poll
         # Past the usual wait syncing every few seconds would only spend
         # CloudKit's request budget.
@@ -422,6 +439,27 @@ class Scenario:
         return self.wait_for(device, f"in phase {sorted(phases)}", lambda s: s.get("phase") in phases,
                              sync_both=sync_both, timeout=timeout)
 
+    def send_retrying(self, device: Device, op: str, **args: str) -> dict:
+        """`device.send`, sent again when CloudKit refused it for a passing
+        reason (PASSING_CKERROR). Only for commands that may run twice:
+        inviting someone already invited, accepting a share already
+        accepted and wiping what is gone all leave things as they are."""
+        for attempt in range(1, self.tries + 1):
+            try:
+                return device.send(op, **args)
+            except LabError as error:
+                passing = PASSING_CKERROR.search(str(error))
+                if passing is None:
+                    raise
+                if attempt == self.tries:
+                    raise LabError(f"{error} (CloudKit refused it {self.tries} times in a row)") from error
+                asked = RETRY_AFTER.search(str(error))
+                wait = min(max(float(asked.group(1)) if asked else 0.0, self.retry_floor), 60.0)
+                self.retried.append(f"{device.name} {op}: CloudKit said {passing.group(1)}, so it was sent "
+                                    f"again after {wait:.0f} s")
+                self.sleep(wait)
+        raise AssertionError("unreachable")
+
     # Running
 
     def run(self) -> Report:
@@ -454,17 +492,22 @@ class Scenario:
                 step.status = "skipped"
                 continue
             started = self.clock()
-            reopened = len(self.reopened)
+            reopened, retried = len(self.reopened), len(self.retried)
             try:
                 detail = action() or ""
-                step.detail = "; ".join(part for part in (detail, *self.reopened[reopened:]) if part)
+                step.detail = "; ".join(part for part in (detail, *self.retried[retried:],
+                                                          *self.reopened[reopened:]) if part)
                 step.status = "passed"
             except (LabError, OSError) as error:
                 step.status = "failed"
-                step.detail = str(error)
+                step.detail = "; ".join((*self.retried[retried:], str(error)))
                 failed = True
             step.seconds = self.clock() - started
         self.report.reopens = len(self.reopened)
+        self.report.retries = len(self.retried)
+        if self.retried:
+            self.report.notes.append(f"CloudKit refused a command {len(self.retried)} time(s) for a passing reason "
+                                     "(the network or the service), and the lab sent it again (see the steps)")
         if self.reopened:
             self.report.notes.append(f"Moments was reopened {len(self.reopened)} time(s) because a change from "
                                      "the other Mac had not come in time (see the steps); pushes.log shows "
@@ -475,7 +518,7 @@ class Scenario:
     def cleanup(self) -> None:
         for device in (self.owner, self.partner):
             try:
-                device.send("wipeCloud")
+                self.send_retrying(device, "wipeCloud")
             except (LabError, OSError) as error:
                 self.report.notes.append(f"cleanup on {device.name}: {error}")
 
@@ -502,7 +545,7 @@ class Scenario:
 
     def step_clean(self) -> str:
         for device in (self.owner, self.partner):
-            device.send("wipeCloud")
+            self.send_retrying(device, "wipeCloud")
         for device in (self.owner, self.partner):
             self.wait_phase(device, {"notShared"}, timeout=60)
         return ""
@@ -513,7 +556,7 @@ class Scenario:
         return f"owner {len(owner.get('trips', []))} trips, partner {len(partner.get('trips', []))}"
 
     def step_invite(self) -> str:
-        result = self.owner.send("invite", account=self.partner_account, trips="lab-trip-1")
+        result = self.send_retrying(self.owner, "invite", account=self.partner_account, trips="lab-trip-1")
         self.url = result.get("url")
         if not self.url:
             raise LabError("owner: the invitation gave no link")
@@ -523,7 +566,7 @@ class Scenario:
 
     def step_accept(self) -> str:
         assert self.url
-        result = self.partner.send("accept", url=self.url)
+        result = self.send_retrying(self.partner, "accept", url=self.url)
         if result.get("phase") != "sharedPartner":
             raise LabError(f"partner: phase {result.get('phase')} after accepting "
                            f"(joining {result.get('joining')}, error {result.get('lastError')})")
