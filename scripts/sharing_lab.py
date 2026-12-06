@@ -286,6 +286,8 @@ class Report:
     started: str
     steps: list[Step] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # How many times an app was reopened because a change had not come.
+    reopens: int = 0
 
     @property
     def passed(self) -> bool:
@@ -296,6 +298,7 @@ class Report:
             "run_id": self.run_id,
             "started": self.started,
             "passed": self.passed,
+            "reopens": self.reopens,
             "steps": [s.__dict__ for s in self.steps],
             "notes": self.notes,
         }
@@ -305,7 +308,8 @@ class Report:
         lines = [
             f"# Sharing lab {self.run_id}",
             "",
-            f"Result / 结果: {'PASSED 通过' if self.passed else 'FAILED 未通过'}",
+            f"Result / 结果: {'PASSED 通过' if self.passed else 'FAILED 未通过'}"
+            + (f" (Moments reopened {self.reopens} time(s) / 重开过 {self.reopens} 次)" if self.reopens else ""),
             "",
             "| | Step / 步骤 | Seconds | Detail |",
             "|---|---|---:|---|",
@@ -393,16 +397,20 @@ class Scenario:
             if self.clock() >= deadline:
                 if can_reopen and reopened_at is None:
                     waited = self.clock() - start
-                    self.reopen(device)
+                    try:
+                        self.reopen(device)
+                    except (LabError, OSError) as error:
+                        raise LabError(f"{device.name}: still not {what} after {waited:.0f} s, and reopening "
+                                       f"Moments there failed: {error}") from error
                     reopened_at = self.clock()
-                    self.reopened.append(f"{device.name}: no push in {waited:.0f} s, so Moments was reopened "
-                                         f"there, as its user would open it later")
+                    self.reopened.append(f"{device.name}: not {what} after {waited:.0f} s, so Moments was "
+                                         f"reopened there, as its user would open it later")
                     deadline = reopened_at + limit
                     continue
                 if reopened_at is not None:
                     raise LabError(f"{device.name}: still not {what} {self.clock() - reopened_at:.0f} s after "
-                                   f"Moments was reopened there (no push in the {reopened_at - start:.0f} s "
-                                   f"before) {state}")
+                                   f"Moments was reopened there (it was not after {waited:.0f} s before that) "
+                                   f"{state}")
                 raise LabError(f"{device.name}: still not {what} after {limit:.0f} s {state}")
             slow = self.clock() - (start if reopened_at is None else reopened_at) >= self.wait_timeout
             self.sleep(min(max(self.poll, self.slow_poll) if slow else self.poll,
@@ -454,9 +462,11 @@ class Scenario:
                 step.detail = str(error)
                 failed = True
             step.seconds = self.clock() - started
+        self.report.reopens = len(self.reopened)
         if self.reopened:
-            self.report.notes.append(f"Moments was reopened {len(self.reopened)} time(s) because a change had "
-                                     f"not come within {self.push_wait:.0f} s (no push); see the steps")
+            self.report.notes.append(f"Moments was reopened {len(self.reopened)} time(s) because a change from "
+                                     "the other Mac had not come in time (see the steps); pushes.log shows "
+                                     "whether a push came")
         self.cleanup()
         return self.report
 
@@ -520,11 +530,12 @@ class Scenario:
     def step_joined(self) -> str:
         # The lab syncs as the Sync now button does and never reopens the app
         # here, so this passes only if the owner's Mac shows her joining by
-        # itself (while invited it reads the share after every sync).
+        # itself: while invited it reads the share after every fetch it asks
+        # the engine for, even one that asks iCloud nothing.
         try:
             self.wait_phase(self.owner, {"sharedOwner"}, sync_both=True)
         except LabError as error:
-            raise LabError(f"{error}; the owner's Mac did not show her joining without a relaunch") from error
+            raise LabError(f"{error}; the owner's Mac did not show her joining without a reopen") from error
         return ""
 
     def step_arrived(self) -> str:
@@ -919,6 +930,36 @@ class Lab:
         library and sync state as they are."""
         self.ask(role, "reopen", timeout=180)
 
+    def keep_before_reopen(self, role: str, device: Device, number: int, minutes: int) -> None:
+        """Before the app that missed a change is quit: its own log (it
+        holds the diagnostics journal, which a new process starts empty)
+        and its stall log, renamed so the reopened app writes new ones.
+        `collect_before_reopen` takes them into the results."""
+        logs = self.mailbox(role) / "logs"
+        raw = logs / "app.log"
+        raw.unlink(missing_ok=True)
+        if device.listening():
+            try:
+                device.send("saveLog", wait=60, minutes=str(minutes))
+            except LabError as error:
+                (logs / f"app-before-reopen-{number}.log").write_text(f"log not saved before the reopen: {error}\n")
+        for name in ("app", "stuck"):
+            if (logs / f"{name}.log").exists():
+                (logs / f"{name}.log").rename(logs / f"{name}-before-reopen-{number}.log")
+
+    def collect_before_reopen(self, role: str, folder: Path) -> list[str]:
+        """What `keep_before_reopen` kept, into `folder` as
+        `<role>-app-before-reopen-<n>.log` and
+        `<role>-stuck-before-reopen-<n>.log`; the shared folder's copies go."""
+        names = []
+        logs = self.mailbox(role) / "logs"
+        for raw in sorted(logs.glob("*-before-reopen-*.log")) if logs.is_dir() else []:
+            target = folder / f"{role}-{raw.name}"
+            shutil.copyfile(raw, target)
+            raw.unlink()
+            names.append(target.name)
+        return names
+
     def collect_logs(self, role: str, folder: Path, minutes: int, device: Device | None = None) -> None:
         """The app's own log: the app saves it if it still listens (macOS
         lets a process read its own log), otherwise the helper tries. The
@@ -1260,6 +1301,15 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             if stuck:
                 report.notes.append(f"{role}: the app's main thread stopped answering for over 3 s; where it "
                                     f"was is in {stuck}")
+            try:
+                kept = lab.collect_before_reopen(role, out)
+            except OSError as error:
+                report.notes.append(f"{role}: the logs kept before a reopen could not be collected: {error}")
+                kept = []
+            stalls = [name for name in kept if "-stuck-" in name]
+            if stalls:
+                report.notes.append(f"{role}: before a reopen, the app's main thread had stopped answering for "
+                                    f"over 3 s; see {', '.join(stalls)}")
         try:
             counts = lab.collect_pushes(out, since)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1309,7 +1359,15 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
     for role, device in devices.items():
         device.gone = lambda role=role: lab.app_gone(role)
+    reopens = [0]
+
     def reopen(device: Device) -> None:
+        reopens[0] += 1
+        minutes = int((time.monotonic() - started) / 60) + 5
+        try:
+            lab.keep_before_reopen(device.name, device, reopens[0], minutes)
+        except OSError as error:
+            scenario.report.notes.append(f"{device.name}: its log before reopen {reopens[0]} was not kept: {error}")
         device.reset()
         lab.reopen(device.name)
         device.wait_hello(timeout=180)

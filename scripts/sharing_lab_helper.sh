@@ -201,6 +201,10 @@ reopen_app() {
     return
   fi
   quit_app >/dev/null
+  # Quit by a signal, the app leaves its window state behind, and macOS
+  # would then ask whether to reopen its windows, which blocks the launch
+  # with nobody in this session to answer. The library stays as it is.
+  rm -rf "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState"
   start_app "$role"
 }
 

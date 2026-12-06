@@ -45,9 +45,9 @@ pressing Sync now → the same with a memory she writes (the shared trip
 uses his storage) → she leaves and her words stay with him → he stops
 sharing. Most steps sync both sides while they wait (the full-iCloud steps
 sync only the other Mac, so that nothing but the app's own try sends the
-memory) and record how long the other side took. The apps are never
-relaunched during a run, so anything a person would only see after
-reopening the app fails its step.
+memory) and record how long the other side took.
+A change from the other Mac that has not come within `--push-wait` makes the lab reopen the app that should show it, once (see below), so such a step may pass only after a reopen; its detail, the notes and the result line say so.
+Only the owner seeing the partner join must happen with no reopen at all.
 
 ## Safety
 
@@ -167,7 +167,9 @@ The engine registers for pushes by itself (each test user's `usernoted` logs "re
 In the 12-06 runs, pushes to the test users came from 3 seconds to over 15 minutes after the change reached iCloud, and one (the owner unsharing a trip) did not come within 5 minutes at all.
 So a step that waits for a change from the other Mac waits `--push-wait` seconds (2 minutes) for its push; if the change has not come, the lab reopens Moments on that Mac with its library as it is (as its user would open it later, which makes the engine fetch) and waits `--wait` again.
 The step's detail and the summary's notes say when that happened; a change that does not come even after the reopen fails the step.
-Showing the partner joined is never helped by a reopen: while the owner's Mac waits for the partner, it reads the share after every sync.
+Showing the partner joined is never helped by a reopen: while the owner's Mac waits for the partner, it reads the share after every fetch it asks the engine for, even one that asks iCloud nothing.
+In the second 12-06 run the owner's Mac showed the partner joined 88 seconds after the invitation was accepted, with no push to the owner until about 9 minutes later.
+Before a reopen the lab keeps the app's own log and stall log (`<role>-app-before-reopen-<n>.log`, `<role>-stuck-before-reopen-<n>.log`); `<role>-system.log` holds both processes' lines.
 When a step waiting for the other Mac fails, read `pushes.log` and the summary's notes first: no push means iCloud never told that Mac, not that the app lost the change.
 
 `setup` (and each run) copies in the repository's helper, and a running

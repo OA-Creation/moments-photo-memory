@@ -153,6 +153,8 @@ class FakeApp(threading.Thread):
                 (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
             return self.status()
         if op == 'invite':
+            # The owner's sync engine starts here and fetches once.
+            self.may_fetch()
             with c.lock:
                 c.zone, c.invited = True, args['account']
             self.shared |= set(args['trips'].split(','))
@@ -225,11 +227,14 @@ class FakeApp(threading.Thread):
         with c.lock:
             if self.role == 'owner':
                 fetch = c.zone and self.may_fetch()
+                # Her joining shows at once (while invited the owner's Mac
+                # reads the share after any fetch it asks for), unless the
+                # 'join-needs-fetch' fault says it takes a real fetch; her
+                # leaving shows only with a real fetch.
                 if c.zone and c.accepted:
-                    self.phase = 'sharedOwner'
+                    if self.phase == 'sharedOwner' or fetch or 'join-needs-fetch' not in self.faults:
+                        self.phase = 'sharedOwner'
                 elif c.zone and (self.phase != 'sharedOwner' or fetch):
-                    # Her joining shows at once (while invited the owner's
-                    # Mac reads the share); her leaving only with a fetch.
                     self.phase = 'invited'
                 if not c.zone:
                     return
@@ -343,12 +348,19 @@ class ScenarioTests(unittest.TestCase):
                              ('share-more', 'partner'), ('unshare', 'partner'), ('full-owner', 'partner'),
                              ('full-partner', 'owner'), ('leave', 'owner')):
             with self.subTest(step=name):
-                self.assertRegex(steps[name].detail, rf'{device}: no push in \d+ s, so Moments was reopened there')
+                self.assertRegex(steps[name].detail, rf'{device}: not .* after \d+ s, so Moments was reopened there')
                 self.assertGreaterEqual(steps[name].seconds, 0.5)
         # Joining is checked without a reopen: while invited, the owner's
         # Mac reads the share itself.
         self.assertNotIn('reopened', steps['joined'].detail)
-        self.assertTrue(any(note.startswith('Moments was reopened ') for note in report.notes), report.notes)
+        # The shared trip may also need one, depending on when the
+        # partner's first fetch came.
+        self.assertGreaterEqual(report.reopens, 8)
+        count = report.reopens
+        self.assertTrue(any(note.startswith(f'Moments was reopened {count} time(s)') for note in report.notes),
+                        report.notes)
+        self.assertIn(f'Result / 结果: PASSED 通过 (Moments reopened {count} time(s) / 重开过 {count} 次)',
+                      report.to_markdown())
         # Each reopened app's process ID is kept too.
         self.assertGreater(len(owner.pids), 1)
         self.assertGreater(len(partner.pids), 1)
@@ -365,8 +377,8 @@ class ScenarioTests(unittest.TestCase):
         report = self.scenario(owner, partner, wait_timeout=1).run()
         step = next(s for s in report.steps if s.name == 'partner-memory')
         self.assertEqual(step.status, 'failed')
-        self.assertRegex(step.detail, r"owner: still not showing the partner's memory 1 s after Moments was "
-                                      r"reopened there \(no push in the \d+ s before\)")
+        self.assertRegex(step.detail, r"owner: still not showing the partner's memory \d+ s after Moments was "
+                                      r"reopened there \(it was not after \d+ s before that\)")
         self.assertEqual(len([app for app in self.apps if app.role == 'owner']), 2)
 
     def test_a_reopen_that_fails_fails_the_step(self):
@@ -377,7 +389,19 @@ class ScenarioTests(unittest.TestCase):
         report = self.scenario(owner, partner, reopen=broken).run()
         step = next(s for s in report.steps if s.name == 'partner-memory')
         self.assertEqual(step.status, 'failed')
-        self.assertEqual(step.detail, 'owner helper, reopen: error: Moments did not start')
+        self.assertRegex(step.detail, r"^owner: still not showing the partner's memory after \d+ s, and reopening "
+                                      r"Moments there failed: owner helper, reopen: error: Moments did not start$")
+
+    def test_joining_must_show_without_a_reopen(self):
+        # An owner's Mac that would show her joining only after a real fetch
+        # fails the step: a reopen is never tried there.
+        owner, partner = self.start(owner_faults={'no-push', 'join-needs-fetch'})
+        report = self.scenario(owner, partner, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'joined')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn("did not show her joining without a reopen", step.detail)
+        self.assertEqual(len(self.apps), 2)
+        self.assertEqual(report.reopens, 0)
 
     def test_past_the_usual_wait_the_lab_syncs_every_30_seconds(self):
         now = [0.0]
@@ -545,6 +569,16 @@ class FakeLab:
         self._step('launch', role)
         self.start_app(role)
 
+    def keep_before_reopen(self, role, device, number, minutes):
+        self._step('keep_before_reopen', role)
+
+    def collect_before_reopen(self, role, folder):
+        self._step('collect_before_reopen', role)
+        names = getattr(self, 'kept_before_reopen', {}).get(role, [])
+        for name in names:
+            (folder / name).write_text('stuck 1\n')
+        return list(names)
+
     def reopen(self, role):
         self._step('reopen', role)
         old = next(app for app in reversed(self.apps) if app.role == role)
@@ -637,9 +671,16 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0, printed)
         folder, report = self.report()
         steps = {s['name']: s for s in report['steps']}
-        self.assertRegex(steps['unshare']['detail'], r'partner: no push in \d+ s, so Moments was reopened there')
+        self.assertRegex(steps['unshare']['detail'], r'partner: not without Lab Trip 2 after \d+ s, so Moments was '
+                                                     r'reopened there')
         self.assertIn(('reopen', 'partner'), self.lab.calls)
         self.assertNotIn(('reopen', 'owner'), self.lab.calls)
+        # The app's own log is kept before each reopen, then collected.
+        calls = self.lab.calls
+        self.assertLess(calls.index(('keep_before_reopen', 'partner')), calls.index(('reopen', 'partner')))
+        self.assertIn(('collect_before_reopen', 'partner'), calls)
+        self.assertGreater(report['reopens'], 0)
+        self.assertIn('Moments reopened', (folder / 'summary.md').read_text())
         self.assertTrue(any(note.startswith('Moments was reopened ') for note in report['notes']))
         # The reopened app's lines are in its system log too.
         partner_pids, _ = self.lab.system_log_pids['partner']
@@ -652,7 +693,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1, printed)
         _, report = self.report()
         step = next(s for s in report['steps'] if s['name'] == 'partner-memory')
-        self.assertIn("Moments was reopened there (no push in the 1 s before)", step['detail'])
+        self.assertRegex(step['detail'], r"Moments was reopened there \(it was not after 1 s before that\)")
 
     def test_push_wait_is_a_command_line_option(self):
         parser_args = []
@@ -691,6 +732,15 @@ class RunTests(unittest.TestCase):
         self.assertNotIn('partner@example.invalid',
                          (folder / 'partner-crash-Moments-2026-12-05-020553.ips').read_text())
         self.assertIn(('collect_crashes', 'owner'), self.lab.calls)
+
+    def test_a_stall_before_a_reopen_is_named_in_the_summary(self):
+        self.lab = FakeLab(self.root)
+        self.lab.kept_before_reopen = {'owner': ['owner-app-before-reopen-1.log', 'owner-stuck-before-reopen-1.log']}
+        self.run_lab()
+        folder, report = self.report()
+        self.assertIn("owner: before a reopen, the app's main thread had stopped answering for over 3 s; see "
+                      'owner-stuck-before-reopen-1.log', report['notes'])
+        self.assertTrue((folder / 'owner-app-before-reopen-1.log').exists())
 
     def test_a_main_thread_stall_is_named_in_the_summary(self):
         self.lab = FakeLab(self.root, faults={'owner': {'stuck'}})
@@ -1144,6 +1194,23 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.lab.collect_stuck('owner', folder), 'owner-stuck.log')
         self.assertIn('3.2 s', (folder / 'owner-stuck.log').read_text())
         self.assertFalse(raw.exists())
+
+    def test_logs_kept_before_a_reopen_leave_the_shared_folder_for_the_results(self):
+        logs = self.lab.mailbox('owner') / 'logs'
+        (logs / 'stuck.log').write_text('stuck 1: the main thread has not answered for 3.4 s\n')
+        (logs / 'app.log').write_text('from an earlier ask\n')
+        device = lab.Device('owner', self.lab.mailbox('owner'))
+        # Not listening (no hello): its log cannot be asked for; the stall log
+        # is still kept, and a stale app.log is not taken for this app's.
+        self.lab.keep_before_reopen('owner', device, 1, 5)
+        self.assertFalse((logs / 'stuck.log').exists())
+        self.assertFalse((logs / 'app.log').exists())
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        self.assertEqual(self.lab.collect_before_reopen('owner', folder), ['owner-stuck-before-reopen-1.log'])
+        self.assertIn('3.4 s', (folder / 'owner-stuck-before-reopen-1.log').read_text())
+        self.assertEqual(list(logs.glob('*before-reopen*')), [])
+        self.assertEqual(self.lab.collect_before_reopen('partner', folder), [])
 
     def test_the_system_log_is_read_by_this_user_for_each_apps_own_process(self):
         folder = self.lab.root / 'results'
@@ -1613,7 +1680,14 @@ class HelperScriptTests(unittest.TestCase):
         library.mkdir(parents=True)
         (library / 'Moments.store').write_text('this run')
         (self.shared / 'owner/logs/stuck.log').write_text('stuck 1')
+        saved_state = self.home / 'Library/Saved Application State/com.momentsphotomemory.Moments.savedState'
+        saved_state.mkdir(parents=True)
+        launched_calls = (self.stub / 'calls').read_text()
         self.assertEqual(self.ask('reopen'), 'ok')
+        # Its window state goes (macOS would ask to restore windows), and
+        # nothing else of its settings.
+        self.assertFalse(saved_state.exists())
+        self.assertNotIn('defaults', (self.stub / 'calls').read_text()[len(launched_calls):])
         self.assertEqual((library / 'Moments.store').read_text(), 'this run')
         self.assertFalse((self.mark.parent / 'previous-library').exists())
         # What the app wrote about a stall before it was reopened stays.
