@@ -499,8 +499,19 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(says(line, "Internet"))
         let window = app.windows.firstMatch.frame
         XCTAssertTrue(window.contains(line.frame), "The line spills outside the small window")
-        XCTAssertTrue(element(in: app, identifier: "viewer.original.tryAgain").isHittable)
+        // The viewer is a card over the whole window, and the accessibility
+        // hit test does not find its controls there (XCTest clicks Close and
+        // Make Postcard at their centre point too), so `isHittable` is false
+        // however they are drawn. Try Again sits whole inside the line, and
+        // a click on it takes.
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for the video")
+        XCTAssertTrue(tryAgain.frame.width > 0 && line.frame.insetBy(dx: -1, dy: -1).contains(tryAgain.frame),
+                      "Try Again is squeezed out of the line (\(tryAgain.frame) in \(line.frame))")
         capture(app, named: "viewer-original-04-video-small-window-evidence")
+        tryAgain.click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+        waitForExpectations(timeout: launchTimeout)
     }
 
     /// Whether an element or one of its texts shows these words: a SwiftUI
