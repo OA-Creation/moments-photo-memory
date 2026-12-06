@@ -129,7 +129,9 @@ class FakeApp(threading.Thread):
 
     def perform(self, op, args):
         if self.fail_next.get(op):
-            raise RuntimeError(self.fail_next[op].pop(0))
+            error = self.fail_next[op].pop(0)
+            if error is not None:
+                raise RuntimeError(error)
         c = self.cloud
         if op == 'ping':
             return self.status()
@@ -342,13 +344,17 @@ class ScenarioTests(unittest.TestCase):
         owner_app, partner_app = self.apps
         owner_app.fail_next['invite'] = [self.LOST]
         owner_app.fail_next['wipeCloud'] = ['<CKError 0x1: "Service Unavailable" (6/2022); "busy">']
-        partner_app.fail_next['accept'] = ['<CKError 0x2: "Request Rate Limited" (7/2009); "slow down"; '
+        # The app answers a failed accept with the error it noted, as
+        # SharingController.labAccept does.
+        partner_app.fail_next['accept'] = ['refused: <CKError 0x2: "Request Rate Limited" (7/2009); "slow down"; '
                                            'Retry after 30.0 seconds>']
+        # A wipe at the end is sent again too, and the notes say so.
+        partner_app.fail_next['wipeCloud'] = [None, self.LOST]
         waits, sleep = self.recording_sleep()
         report = self.scenario(owner, partner, sleep=sleep).run()
         self.assertTrue(report.passed, [(s.name, s.detail) for s in report.steps if s.status != 'passed'])
         # The wait CloudKit asks for, at least 5 s.
-        self.assertEqual([w for w in waits if w >= 1], [5.0, 5.0, 30.0])
+        self.assertEqual([w for w in waits if w >= 1], [5.0, 5.0, 30.0, 5.0])
         detail = {s.name: s.detail for s in report.steps}
         self.assertEqual(detail['clean'], 'owner wipeCloud: CloudKit said "Service Unavailable" (6/2022), so it '
                                           'was sent again after 5 s')
@@ -357,9 +363,21 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn('partner accept: CloudKit said "Request Rate Limited" (7/2009), so it was sent again '
                       'after 30 s', detail['accept'])
         self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 2)
-        self.assertEqual(report.retries, 3)
-        self.assertEqual(report.to_json()['retries'], 3)
-        self.assertIn('CloudKit refused a command 3 time(s) for a passing reason', ' '.join(report.notes))
+        self.assertEqual(report.retries, 4)
+        self.assertEqual(report.to_json()['retries'], 4)
+        self.assertIn('The lab sent a command again 4 time(s) after CloudKit refused it', ' '.join(report.notes))
+        self.assertIn('cleanup: partner wipeCloud: CloudKit said "Network Failure" (4/NSURLErrorDomain:-1005), so '
+                      'it was sent again after 5 s', report.notes)
+
+    def test_the_wait_is_what_cloudkit_asks_for_up_to_five_minutes(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['invite'] = [
+            '<CKError 0x4: "Request Rate Limited" (7/2009); "x"; Retry after 120.0 seconds>',
+            '<CKError 0x4: "Request Rate Limited" (7/2009); "x"; Retry after 900.0 seconds>']
+        waits, sleep = self.recording_sleep()
+        report = self.scenario(owner, partner, sleep=sleep).run()
+        self.assertTrue(report.passed)
+        self.assertEqual([w for w in waits if w >= 1], [120.0, 300.0])
 
     def test_a_refusal_that_will_not_pass_is_not_sent_again(self):
         owner, partner = self.start()
@@ -379,6 +397,7 @@ class ScenarioTests(unittest.TestCase):
         invite = next(s for s in report.steps if s.name == 'invite')
         self.assertEqual(invite.status, 'failed')
         self.assertEqual(invite.detail.count('so it was sent again after 5 s'), 2)
+        self.assertIn('The lab sent a command again 2 time(s)', ' '.join(report.notes))
         self.assertTrue(invite.detail.endswith('Retry after 3.0 seconds> (CloudKit refused it 3 times in a row)'),
                         invite.detail)
         self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 3)

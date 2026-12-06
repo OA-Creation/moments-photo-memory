@@ -53,6 +53,12 @@ final class SharingController {
     /// Shown on the first screen, where a new library has nothing else.
     private(set) var joining: Joining?
     private var lastInvitation: CKShare.Metadata?
+    #if DEBUG
+    /// The last failure as thrown, for the sharing lab: it answers with
+    /// CloudKit's own words (code, "Retry after"), not the sentence shown
+    /// on the page, so it can tell a passing failure from a lasting one.
+    @ObservationIgnored private var labLastFailure: (any Error)?
+    #endif
 
     enum Joining: Equatable {
         case inProgress
@@ -244,6 +250,9 @@ final class SharingController {
     private func noteFailure(_ error: any Error, file: StaticString = #fileID, line: UInt = #line) {
         lastError = error.localizedDescription
         lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+        #if DEBUG
+        labLastFailure = error
+        #endif
         MomentsLog.error(.sharing, "sharing-failed", error: error, file: file, line: line)
     }
 
@@ -725,8 +734,12 @@ extension SharingController {
                 }
             }
         }
+        labLastFailure = nil
         await accept(metadata)
         if case .failed(let message)? = joining {
+            if let failure = labLastFailure {
+                throw SharingLabError.refused(String(describing: failure))
+            }
             throw SharingLabError.refused(message ?? "joining failed")
         }
     }
@@ -777,6 +790,15 @@ extension SharingController {
             await stopSharing()
         case .shared(isOwner: false):
             await leave()
+        default:
+            break
+        }
+        switch phase {
+        case .invited, .shared:
+            // Stopping or leaving failed, for one because an earlier wipe
+            // whose answer was lost already removed the zone: this Mac
+            // forgets the share all the same, and the zone goes below.
+            await shareEnded()
         default:
             break
         }
