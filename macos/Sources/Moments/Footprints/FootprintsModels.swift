@@ -143,6 +143,9 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
         struct Accumulator {
             var name: String
             var flag: String
+            /// The name is the one Apple's lookup gave, not the system's
+            /// name for the code; Apple's wins when a country has both.
+            var isApples: Bool
             var photoCount = 0
             var clusterIDs: [String] = []
             var centers: [GeoPoint] = []
@@ -152,17 +155,23 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
         for cluster in clusters {
             // Not looked up yet, or no country found anywhere: no country to
             // put it under.
-            let (id, name, flag): (String, String, String) = if let result = geocoding[cluster.id], let code = result.countryCode {
-                (code.uppercased(), result.displayName, result.flagEmoji)
+            let (id, name, flag, isApples): (String, String, String, Bool) = if let result = geocoding[cluster.id], let code = result.countryCode {
+                (code.uppercased(), result.displayName, result.flagEmoji, true)
             } else if let code = offline[cluster.id]?.countryCode {
-                (code, FootprintsPlaceText.countryName(for: code), flagEmoji(for: code))
+                (code.uppercased(), FootprintsPlaceText.countryName(for: code), flagEmoji(for: code), false)
             } else {
-                ("unknown", String(localized: "Unknown location"), "🌐")
+                ("unknown", String(localized: "Unknown location"), "🌐", false)
             }
             var accumulator = grouped[id] ?? Accumulator(
                 name: name,
-                flag: flag
+                flag: flag,
+                isApples: isApples
             )
+            if isApples, !accumulator.isApples {
+                accumulator.name = name
+                accumulator.flag = flag
+                accumulator.isApples = true
+            }
             accumulator.photoCount += cluster.stopIDs.count
             accumulator.clusterIDs.append(cluster.id)
             if let center = cluster.center {
@@ -267,6 +276,12 @@ struct FootprintsCitySummary: Identifiable, Equatable {
     /// counted among them: one row per town the map built into the app
     /// finds nearby ("Near Kyoto"), then one row per remaining place,
     /// written by where it is. A place named in the meantime is left out.
+    /// The row id of the places near one town: two towns of one name in
+    /// one country stay two rows.
+    static func nearTownID(code: String, town: OfflineTowns.Town) -> String {
+        "near-\(code)|\(town.englishName)|\(town.point.latitude),\(town.point.longitude)"
+    }
+
     static func unnamedPlaces(
         clusters: [PlaceCluster],
         nothingFound: Set<String>,
@@ -282,7 +297,7 @@ struct FootprintsCitySummary: Identifiable, Equatable {
             let place: OfflinePlace? = offline[cluster.id]
             if let town = place?.town {
                 let code: String = place?.countryCode ?? town.countryCode
-                let id: String = "near-\(code)|\(town.englishName)"
+                let id: String = nearTownID(code: code, town: town)
                 let earlier: FootprintsCitySummary? = nearTowns[id]
                 nearTowns[id] = FootprintsCitySummary(
                     id: id,
@@ -459,7 +474,8 @@ enum FootprintsCalculator {
     static func statistics(
         for snapshot: FootprintsSnapshot,
         geocoding: [String: FootprintsGeocodeResult],
-        offline: [String: OfflinePlace] = [:]
+        offline: [String: OfflinePlace] = [:],
+        nothingFound: Set<String> = []
     ) -> FootprintsStatistics {
         let countryCodes = Set(
             snapshot.cityClusters.compactMap { (cluster: PlaceCluster) in
@@ -470,11 +486,16 @@ enum FootprintsCalculator {
             clusters: snapshot.cityClusters,
             geocoding: geocoding
         )
+        // Before any city name is known (empty cache, first lookup still
+        // running) the places still waiting for one are the closest true
+        // answer. A place named only by the built-in map, or by nothing, is
+        // no city.
+        let waiting: Int = snapshot.cityClusters.filter { (cluster: PlaceCluster) in
+            geocoding[cluster.id] == nil && offline[cluster.id] == nil && !nothingFound.contains(cluster.id)
+        }.count
         return FootprintsStatistics(
             countryCount: countryCodes.count,
-            // Before any city name is known (empty cache, first lookup still
-            // running) the cluster count is the closest true answer.
-            cityCount: cities.isEmpty ? snapshot.cityClusters.count : cities.count,
+            cityCount: cities.isEmpty ? waiting : cities.count,
             kilometres: snapshot.overviewSegments.reduce(0) { $0 + $1.distanceKilometers }
         )
     }

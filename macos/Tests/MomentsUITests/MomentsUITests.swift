@@ -1323,6 +1323,31 @@ final class MomentsUITests: XCTestCase {
         assertGlobeFullyVisible(app, screenshot: "map-05-globe-small-window-evidence")
     }
 
+    /// Offline, the visited cities name what they can from the map built
+    /// into the app. The demo photos are at sea off Africa, where it knows
+    /// nothing either: the place is written by where it is, never as open
+    /// sea, and the list says the Mac is offline (review item 14).
+    func testOfflineAPlaceAtSeaIsWrittenByWhereItIs() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestPlacesOffline"])
+        openLargeMap(app)
+        let cities = element(in: app, identifier: "map.stats.cities")
+        XCTAssertTrue(cities.waitForExistence(timeout: 30), "The map has no count of cities")
+        cities.click()
+        let place = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "map.city.unknown-"))
+            .firstMatch
+        XCTAssertTrue(place.waitForExistence(timeout: launchTimeout), "The visited cities have no place written by where it is")
+        XCTAssertTrue(place.label.contains("Unknown place"), "The place at sea reads \(place.label)")
+        let note = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "named from the built-in map"))
+            .firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "The list does not say the Mac is offline")
+        let ocean = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "ocean")).firstMatch
+        XCTAssertFalse(ocean.exists, "A place is called open ocean")
+        capture(app, named: "map-08-offline-place-at-sea-evidence")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     /// The globe sits on black space: scan the middle row and column of the
     /// map for the first and last bright pixels. A cropped globe touches the
     /// map's edges.

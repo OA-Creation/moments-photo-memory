@@ -11,6 +11,13 @@ protocol FootprintsGeocoder {
     func reverseGeocode(coordinate: GeoPoint) async throws -> FootprintsGeocodeResult?
 }
 
+/// A geocoder on a Mac without a network: every request fails.
+struct UnreachableFootprintsGeocoder: FootprintsGeocoder {
+    func reverseGeocode(coordinate: GeoPoint) async throws -> FootprintsGeocodeResult? {
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
 struct CoreLocationFootprintsGeocoder: FootprintsGeocoder {
     func reverseGeocode(coordinate: GeoPoint) async throws -> FootprintsGeocodeResult? {
         // A geocoder per request, so a cancelled or timed-out lookup really
@@ -184,8 +191,9 @@ struct FootprintsGeocodeBatch: Equatable {
     let nothingFound: Set<String>
     /// What the map built into the app says about the places the geocoder
     /// could not name: those in `nothingFound`, and those left unasked
-    /// while the Mac was offline. An empty place: the map knows nothing
-    /// there either. Never cached; the geocoder is asked again next time.
+    /// when the run stopped early (the Mac offline, or the geocoder failing
+    /// again and again). An empty place: the map knows nothing there
+    /// either. Never cached; the geocoder is asked again next time.
     var offline: [String: OfflinePlace] = [:]
     /// The Mac was offline before every place was asked.
     let didEncounterError: Bool
@@ -199,10 +207,13 @@ private enum FootprintsGeocodingError: Error {
 /// geocoder at the places' own photos (`VisitedPlaceNaming`), through the
 /// pace every place lookup in the app shares, so the map and an import
 /// together stay under the geocoder's limit. A refused request waits a
-/// minute and asks again; only an offline Mac stops the run. What the
-/// geocoder cannot name, the map built into the app names at the same
-/// photos (`OfflinePlaces`), on the device.
-final class FootprintsGeocodeResolver {
+/// minute and asks again; an offline Mac stops the run, and so do five
+/// refusals in a row (the geocoder is down). What the geocoder cannot
+/// name, or never got to, the map built into the app names at the same
+/// photos (`OfflinePlaces`), on the device. An actor: the map starts a new
+/// run while a cancelled one may still be finishing, and both use the
+/// cache.
+actor FootprintsGeocodeResolver {
     private let geocoder: any FootprintsGeocoder
     private let cache: FootprintsGeocodeCache
     private let pace: () async -> Void
@@ -235,10 +246,25 @@ final class FootprintsGeocodeResolver {
         self.now = now
     }
 
-    convenience init() {
+    init() {
         self.init(
             geocoder: CoreLocationFootprintsGeocoder(),
             cache: FootprintsGeocodeCache()
+        )
+    }
+
+    /// The map's resolver. UI tests launched with
+    /// `-MomentsUITestPlacesOffline` get one on an offline Mac: every lookup
+    /// fails, nothing is cached, and the lists show what the built-in map
+    /// names.
+    static func forThisLaunch(arguments: [String] = ProcessInfo.processInfo.arguments) -> FootprintsGeocodeResolver {
+        guard arguments.contains("-MomentsUITestPlacesOffline") else { return FootprintsGeocodeResolver() }
+        let cache: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MomentsUITestPlacesOffline-\(UUID().uuidString).json")
+        return FootprintsGeocodeResolver(
+            geocoder: UnreachableFootprintsGeocoder(),
+            cache: FootprintsGeocodeCache(fileURL: cache),
+            isOnline: { false }
         )
     }
 
@@ -307,6 +333,7 @@ final class FootprintsGeocodeResolver {
             }
         )
         let cache: FootprintsGeocodeCache = self.cache
+        let clock: () -> Date = now
         var answered: Set<String> = []
         let ending = await naming.run(toAsk) { (place, outcome) in
             guard let center = centres[place.id] else { return }
@@ -319,7 +346,7 @@ final class FootprintsGeocodeResolver {
                 // A place that already has its country keeps it when the
                 // second look for its city finds nothing.
                 guard results[place.id] == nil else { break }
-                cache.insertNothingFound(for: center, at: self.now())
+                cache.insertNothingFound(for: center, at: clock())
                 nothingFound.insert(place.id)
                 offline[place.id] = offlinePlace(at: place.probes)
             }
@@ -334,10 +361,17 @@ final class FootprintsGeocodeResolver {
         for (clusterID, key) in refreshedKeys where !answered.contains(clusterID) {
             refreshedCityNameKeys.remove(key)
         }
-        // Offline: what the geocoder never got to, the built-in map names.
-        if ending == .offline {
-            for place in toAsk where !answered.contains(place.id) && results[place.id] == nil {
+        // Offline, or the geocoder down: what it never got to, the built-in
+        // map names, until the next run asks again.
+        if ending == .offline || ending == .gaveUp {
+            let left: [VisitedPlaceNaming<FootprintsGeocodeResult>.Place] = toAsk.filter { (place) in
+                !answered.contains(place.id) && results[place.id] == nil
+            }
+            for place in left {
                 offline[place.id] = offlinePlace(at: place.probes)
+            }
+            if ending == .gaveUp {
+                MomentsLog.notice(.app, "visited-places-geocoder-gave-up", count: left.count)
             }
         }
         return FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, offline: offline, didEncounterError: ending == .offline)

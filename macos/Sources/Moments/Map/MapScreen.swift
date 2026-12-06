@@ -1300,7 +1300,7 @@ struct MapScreen: View {
             world.isGeocoding = false
             return
         }
-        let resolver = geocodeResolver ?? FootprintsGeocodeResolver()
+        let resolver = geocodeResolver ?? FootprintsGeocodeResolver.forThisLaunch()
         geocodeResolver = resolver
         // Names arrive as they are found: at the shared pace of about 40
         // lookups a minute, a large library takes minutes to name in full.
@@ -1355,7 +1355,7 @@ private struct MapWorldState {
     var didEncounterGeocodingError = false
 
     var statistics: FootprintsStatistics {
-        FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding, offline: offline)
+        FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding, offline: offline, nothingFound: nothingFound)
     }
 
     var countrySummaries: [FootprintsCountrySummary] {
