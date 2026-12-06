@@ -117,7 +117,8 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
                 id: "\(itemID)-memory-\(index)",
                 text: line.text,
                 authorRaw: line.authorRaw,
-                isOwn: line.isOwn
+                isOwn: line.isOwn,
+                memoryID: line.id
             )
         }
     }
@@ -152,11 +153,14 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
 }
 
 struct TimelineMemorySnippet: Identifiable, Equatable, Sendable {
+    /// The line's place under its photo (`<photo>-memory-<n>`).
     let id: String
     let text: String
     let authorRaw: String
     /// Written by the person using this Mac (see `Memory.isOwn`).
     var isOwn = true
+    /// The memory's own id, for marks and links that name one memory.
+    var memoryID = ""
 }
 
 struct TimelineSourceTrip: Identifiable, Equatable, Sendable {

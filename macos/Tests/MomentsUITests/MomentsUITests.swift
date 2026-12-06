@@ -1810,10 +1810,17 @@ final class MomentsUITests: XCTestCase {
     func testEmptyChaptersOfferImportsAndDailyLifeOffersANewChapter() {
         let empty: URL = throwawayStore("empty-chapters")
         defer { try? FileManager.default.removeItem(at: empty) }
-        let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path])
-        element(in: app, identifier: "sidebar.trips").click()
+        // The first launch is over, as after any earlier test: Moments shows
+        // its empty page, not the first-launch screen, whatever ran before.
+        let app = launch(language: "en", extraArguments: [
+            "-MomentsUITestStoreDirectory", empty.path, "-moments.library.firstLaunchCompleted", "YES",
+        ])
+        let sidebarTrips = element(in: app, identifier: "sidebar.trips")
+        XCTAssertTrue(sidebarTrips.isHittable, "Moments' empty page pushed the sidebar out of reach")
+        sidebarTrips.click()
         let page = element(in: app, identifier: "trips.empty")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Chapters without photos shows no empty page")
+        XCTAssertTrue(element(in: app, identifier: "sidebar.library").isHittable, "The empty Chapters page pushed the sidebar out of reach")
         XCTAssertTrue(hasText(page, "Chapters appear here on their own once you import photos."), "The empty page does not say what happens")
         XCTAssertFalse(hasText(page, "+"), "The empty page points at a + it does not have")
         let photos = element(in: app, identifier: "trips.empty.importPhotos")
