@@ -1,0 +1,163 @@
+import MomentsCore
+import SwiftUI
+
+/// The app's root: opening, the store that could not open, or the session.
+struct PhoneRootView: View {
+    let app: PhoneApp
+
+    var body: some View {
+        switch app.state {
+        case .opening:
+            WaitingIndicator()
+        case .failed:
+            PaperEmptyState(
+                symbol: "externaldrive.badge.exclamationmark",
+                title: String(localized: "Moments store unavailable"),
+                message: String(localized: "Moments could not open its local store. Your existing data was left untouched.")
+            ) {
+                EmptyView()
+            }
+        case .open(let session):
+            PhoneSessionView(session: session, router: app.router)
+                .environment(session.shelf)
+                .environment(session.status)
+                .environment(app.router)
+        }
+    }
+}
+
+/// The first screen or the three ways into the app from the approved
+/// mock-up (12-03, section 1), by how iCloud stands (`PhoneStatus.entry`);
+/// the notices over every page; and the settings sheet. Every page is
+/// pushed from here (`PhoneRoute`), so links land in one place
+/// (`PhoneRouter`). Recent is U5, Chapters U1, Moments stage 3.
+private struct PhoneSessionView: View {
+    let session: PhoneSession
+    @Bindable var router: PhoneRouter
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Group {
+            switch session.status.entry {
+            case .checking:
+                WaitingIndicator()
+            case .signInToICloud:
+                WelcomePage()
+            case .app:
+                tabs
+            }
+        }
+        // Builds the chapters again whenever the library moves, then opens
+        // a link that was waiting for them.
+        .background {
+            Color.clear
+                .task(id: session.shelf.buildKey) {
+                    await session.shelf.refresh()
+                    router.retryPending(in: session.shelf)
+                }
+        }
+        .sheet(isPresented: $router.isShowingSettings) {
+            SettingsPage()
+        }
+        // Back from Settings, a sign-in made there shows without a relaunch.
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase == .active { session.askAgain() }
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $router.tab) {
+            ForEach(PhoneTab.allCases) { (entry: PhoneTab) in
+                Tab(entry.title, systemImage: entry.symbol, value: entry) {
+                    NavigationStack(path: path(of: entry)) {
+                        root(of: entry)
+                            .navigationDestination(for: PhoneRoute.self) { (route: PhoneRoute) in
+                                destination(route)
+                            }
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button {
+                                        router.showSettings()
+                                    } label: {
+                                        Label("Settings", systemImage: "person.crop.circle")
+                                    }
+                                    .accessibilityIdentifier("settings.open")
+                                }
+                            }
+                    }
+                }
+                .accessibilityIdentifier(entry.identifier)
+            }
+        }
+        .overlay(alignment: .top) {
+            StatusLayer()
+        }
+    }
+
+    private func path(of tab: PhoneTab) -> Binding<[PhoneRoute]> {
+        switch tab {
+        case .recent: $router.recentPath
+        case .chapters: $router.chaptersPath
+        case .moments: $router.momentsPath
+        }
+    }
+
+    @ViewBuilder
+    private func root(of tab: PhoneTab) -> some View {
+        switch tab {
+        case .recent:
+            RecentPage()
+        case .chapters:
+            ChaptersPage()
+        case .moments:
+            PhoneTabPlaceholder()
+                .navigationTitle(tab.title)
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: PhoneRoute) -> some View {
+        switch route {
+        case .chapter(let chapterID):
+            ChapterReadPage(chapterID: chapterID)
+        case .photo(let photoID, let memoryID):
+            WritingPage(photoID: photoID, memoryID: memoryID)
+        }
+    }
+}
+
+/// An entry of the tab bar.
+enum PhoneTab: String, CaseIterable, Identifiable, Hashable {
+    case recent
+    case chapters
+    case moments
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recent: String(localized: "Recent")
+        case .chapters: String(localized: "Chapters")
+        case .moments: String(localized: "page.moments", defaultValue: "Moments")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .recent: "clock"
+        case .chapters: "book.closed"
+        case .moments: "square.grid.2x2"
+        }
+    }
+
+    var identifier: String { "tab.\(rawValue)" }
+}
+
+/// Fills a tab until its screen exists.
+private struct PhoneTabPlaceholder: View {
+    var body: some View {
+        ScrollView {
+            Spacer(minLength: 0)
+        }
+    }
+}

@@ -135,14 +135,25 @@ class Device:
             return False
 
     def wait_hello(self, timeout: float) -> dict:
+        """The app's hello. Stops at once when the app is gone (two looks,
+        10 s apart), and otherwise says where to look."""
         deadline = self.clock() + timeout
+        next_look = self.clock() + 10
+        gone_twice = 0
         while self.clock() < deadline:
             hello = self.read_hello()
             if hello is not None:
                 return hello
+            if self.gone is not None and self.clock() >= next_look:
+                next_look = self.clock() + 10
+                gone_twice = gone_twice + 1 if self.gone() else 0
+                if gone_twice >= 2:
+                    raise LabError(f"{self.name}: Moments quit before it started listening (see the crash "
+                                   f"reports and {self.name}-system.log in the results)")
             self.sleep(self.poll)
-        raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s. If this keeps "
-                       "happening, a prompt may be waiting in that test user: switch to it once and look.")
+        raise LabError(f"{self.name}: Moments did not start listening within {timeout:.0f} s (see "
+                       f"{self.name}-system.log, and {self.name}-stuck.log if the results have one). If this "
+                       "keeps happening, a prompt may be waiting in that test user: switch to it once and look.")
 
     def send(self, op: str, *, wait: float | None = None, **args: str) -> dict:
         """Sends one command and waits for its answer (`wait` seconds, or
@@ -593,9 +604,10 @@ class Scenario:
 
 
 def run(cmd: list[str], *, check: bool = True, capture: bool = False, timeout: float | None = None,
-        input_text: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
+        input_text: str | None = None, env: dict | None = None,
+        errors: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=check, text=True, capture_output=capture, timeout=timeout,
-                          input=input_text, env=env)
+                          input=input_text, env=env, errors=errors)
 
 
 # What each test user may do in its own folder (and what it creates there):
@@ -860,6 +872,47 @@ class Lab:
             if raw.exists():
                 raw.unlink()
 
+    def collect_system_log(self, role: str, folder: Path, since: str) -> None:
+        """What macOS logged for the lab's app in that test user since
+        `since` (local time, "YYYY-MM-DD HH:MM:SS"), read by this user: the
+        test user may not read the system log, and an app that never started
+        listening cannot save its own. Into `folder` as `<role>-system.log`.
+        Reading it needs an administrator; otherwise the file says why."""
+        user = self.user(role)
+        target = folder / f"{role}-system.log"
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
+            target.write_text(f"not read: unexpected user name {user!r}\n")
+            return
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            home = f"/Users/{user}"
+        command = ["/usr/bin/log", "show", "--start", since, "--info", "--style", "compact",
+                   "--predicate", f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"']
+        try:
+            result = run(command, check=False, capture=True, timeout=300, errors="replace")
+            target.write_text(result.stdout + result.stderr)
+        except subprocess.TimeoutExpired as error:
+            partial = error.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode(errors="replace")
+            target.write_text(partial + f"\nlog show stopped after {error.timeout:.0f} s\n")
+        except (OSError, subprocess.SubprocessError) as error:
+            target.write_text(f"log show failed: {error}\n")
+
+    def collect_stuck(self, role: str, folder: Path) -> str | None:
+        """Where the app's main thread was when it stopped answering for 3 s
+        (the app writes it, see StuckWatchdog), into `folder` as
+        `<role>-stuck.log`. Returns the name, or None when it never stuck.
+        The shared folder's copy goes once it is in `folder`."""
+        raw = self.mailbox(role) / "logs" / "stuck.log"
+        if not raw.exists():
+            return None
+        target = folder / f"{role}-stuck.log"
+        shutil.copyfile(raw, target)
+        raw.unlink()
+        return target.name
+
     def stop(self, role: str) -> None:
         self.ask(role, "quit", timeout=60)
 
@@ -1050,15 +1103,26 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
     `results_copy` when set."""
     out = lab.root / "results" / report.run_id
     out.mkdir(parents=True, exist_ok=True)
+    # The system log from a minute before the run, so the launch is in it
+    # however long the other collections take.
+    since = (_dt.datetime.fromisoformat(report.started) - _dt.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
     if log_minutes is not None:
         for role in ROLES:
             try:
                 names = lab.collect_crashes(role, out, log_minutes)
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 report.notes.append(f"{role}: crash reports could not be collected: {error}")
-                continue
+                names = []
             if names:
                 report.notes.append(f"{role}: Moments crashed or hung during the run: {', '.join(names)}")
+            try:
+                stuck = lab.collect_stuck(role, out)
+            except OSError as error:
+                report.notes.append(f"{role}: the main thread's stall log could not be collected: {error}")
+                stuck = None
+            if stuck:
+                report.notes.append(f"{role}: the app's main thread stopped answering for over 3 s; where it "
+                                    f"was is in {stuck}")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1069,6 +1133,10 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                 lab.collect_logs(role, out, log_minutes, devices[role])
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
+            try:
+                lab.collect_system_log(role, out, since)
+            except (OSError, ValueError) as error:
+                (out / f"{role}-system.log").write_text(f"log collection failed: {error}\n")
     redactor.folder(out)
     copy_to = lab.config.get("results_copy")
     if copy_to:

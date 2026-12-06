@@ -60,6 +60,14 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 | `MotionTiming.waitIndicatorDelay` | 0.4 秒 | 等待超过它才出现转圈 |
 | `MotionTiming.waitExplanationDelay` | 2.0 秒 | 等待超过它，转圈旁边多一句话说在等什么 |
 | `MotionTiming.inkRevealDuration()` | min(0.35 + 0.018 × 字数, 1.4) 秒 | 墨水落纸的总时长 |
+| `MotionTiming.chapterPrintsAside` | 20 点 | 打开篇章时，垫在下面的两张照片各自往两边让开的距离 |
+| `MotionTiming.chapterPrintsTurn` | 7 度 | 那两张同时多转的角度 |
+| `MotionTiming.chapterPrintsReturnDelay` | 0.08 秒 | 关上篇章时，那两张比封面晚多久开始回到原位 |
+| `MotionTiming.chapterBodyRise` | 36 点 | 篇章正文入场时往上走的距离 |
+| `MotionTiming.chapterBodyDelay` | 0.10 秒 | 正文比点击晚多久开始上移 |
+| `MotionTiming.chapterTitleRise` | 10 点 | 封面上的篇章名和日期入场时往上走的距离 |
+| `MotionTiming.chapterTitleDelay` | 0.22 秒 | 篇章名和日期比点击晚多久开始淡入 |
+| `MotionTiming.chapterSharpNotBefore` | 0.18 秒 | 封面的清晰图最早什么时候淡入 |
 | `RemovalMotion.maximumCells` | 3 张 | 一次删掉或移走不超过这些张，才做淡出和补位 |
 | `RemovalMotion.leavingScale` | 0.7 | 离开的那格一边淡出一边缩到多大 |
 | `RemovalMotion.patience` | 3 秒 | 删除过了这么久还没反映到图库，就不再做动画 |
@@ -132,6 +140,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 - 关闭原路返回：标题和返回键先淡出，正文 `close` 落下，封面 `close` 缩回篇章卡，列表稍晚淡入，垫着的两张再晚一点用 `move` 回到原位。
 - 只在点开、关上篇章时播。侧栏切进篇章页不播（见第 5 节，转场不自带 `.animation`）。
 - iPhone 往下读时封面收起、标题缩到顶栏都跟着手指一比一走，用系统的。
+- Mac 的写法（`Timeline/ChapterFlight.swift`）：飞的是篇章卡上照片的副本，画在篇章页上面一层（`ChapterFlightLayer`），从卡上那张的位置长到封面（`ChapterCover`）的位置；两头先在同一次更新里藏起来，下一次更新才换页，所以离开的那页不会在副本底下再露一份。Mac 篇章页照手机样稿（maple 12-06 定，`docs/design/approved/chapter-open.md`）：封面从窗口最上沿开始，高度是页面（连标题栏）的四成，在 200 到 360 点之间，标题栏这时透明、按钮浮在照片上，不写篇章名；往下滚时照片比页面慢三成（`ChapterCoverMetrics.parallax`），封面滚过标题栏以后标题栏变回纸色，写篇章名和日期 · 天数，双击改名照旧；滚回顶上又透明。垫着的两张淡出用 `quick`，篇章名和日期淡入用 `move`（Mac 没有单独的 0.22、0.28 秒档）。从地图上的足迹点开、或卡片不在眼前时，不飞，照常淡入。关上时封面已经滚出视野，也不飞。
 
 ### 6.3 删除、移走照片
 
@@ -220,8 +229,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 
 和上面的规矩比，现在 Mac 代码里还差这些。做到了就把这一条删掉。
 
-- Mac 篇章页还没有封面，打开时是列表淡出、阅读页上移淡入，没有「照片放大成封面」（6.2，在重做）。
-- 篇章过渡自带 `.animation`，侧栏切进篇章页时也会播（#316 在改）。小地图长成大地图的转场（`MapZoom.swift`）也自带 `.animation`。
+- 小地图长成大地图的转场（`MapZoom.swift`）自带 `.animation`。
 - 侧栏切页后晚到的缩略图直接出现，没有各自淡入（6.4）。
 - 「减弱动态效果」下：点开大图是直接出现，不是 0.2 秒淡入；跟随者入场、撤销提示条也是直接出现，不是原地淡入（第 9 节）。
 - 图库选择圆圈用了系统的 `.symbolEffect(.bounce)`，和「只有小勾有明显回弹」不一致，界面统一时一起看。

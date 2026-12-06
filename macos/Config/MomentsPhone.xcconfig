@@ -1,0 +1,29 @@
+// Code signing and identity for the iPhone app target (MomentsPhone).
+//
+// Committed defaults build the test app, unsigned (CI and fresh clones).
+// The test app is its own app on the phone: bundle identifier ending in
+// .dev, named "Moments 测试", on iCloud's development environment, so testing
+// never touches the real library. The real identity
+// (com.momentsphotomemory.Moments, "Moments", iCloud Production) is set only
+// by scripts/release_ios.sh for TestFlight and the App Store.
+//
+// To sign on a Mac, Local.xcconfig (gitignored, see Local.xcconfig.example,
+// read through Signing.xcconfig) supplies the team, as for the Mac app. To
+// try iCloud in the test app, LocalPhone.xcconfig (gitignored too) sets:
+//   MOMENTS_PHONE_ENTITLEMENTS = Config/MomentsPhone.entitlements
+//   MOMENTS_PHONE_ICLOUD_CONTAINER = $(MOMENTS_ICLOUD_CONTAINER)
+
+#include "Signing.xcconfig"
+
+MOMENTS_PHONE_BUNDLE_ID = com.momentsphotomemory.Moments.dev
+MOMENTS_PHONE_DISPLAY_NAME = Moments 测试
+PRODUCT_BUNDLE_IDENTIFIER = $(MOMENTS_PHONE_BUNDLE_ID)
+// The iCloud container the app may use (MomentsPhone-Info.plist). Empty
+// unless the build carries the iCloud entitlement: iOS has no public way to
+// read an app's own entitlements, so an unsigned build is kept away from
+// CloudKit by not naming a container at all.
+MOMENTS_PHONE_ICLOUD_CONTAINER =
+MOMENTS_PHONE_ICLOUD_ENVIRONMENT = Development
+MOMENTS_PHONE_ENTITLEMENTS =
+
+#include? "LocalPhone.xcconfig"

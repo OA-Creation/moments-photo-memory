@@ -375,6 +375,9 @@ jobs:
           TEST_RUNNER_MOMENTS_SCROLL_DIR: ${{ runner.temp }}/scroll
           TEST_RUNNER_MOMENTS_RESIZE_DIR: ${{ runner.temp }}/resize
           TEST_RUNNER_MOMENTS_MARQUEE_DIR: ${{ runner.temp }}/marquee
+          # A run of a few named tests may also keep the frames of motions (they
+          # are attached as evidence); a full or core run does not.
+          TEST_RUNNER_MOMENTS_MOTION_FRAMES: ${{ needs.plan.outputs.mode == 'only' && '1' || '' }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           TEST_MODE: ${{ needs.plan.outputs.mode }}
           PART: ${{ matrix.part }}

@@ -894,6 +894,24 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("03", "从备份恢复（还没有备份）", "设置里的「从备份恢复」按不了")
         }
+        // Photos, but only daily life: no chapter yet.
+        app.terminate()
+        let daily = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-tour-daily-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: daily, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: daily) }
+        launch(["-MomentsUITestStoreDirectory", daily.path, "-MomentsUITestStressCount", "40", "-MomentsUITestStressNoTrip"])
+        if let trips = find("sidebar.trips") {
+            trips.click()
+            if find("trips.empty.everyday", timeout: 20) != nil {
+                settle(0.8)
+                shot("04", "篇章：只有日常照片")
+            } else {
+                missing("04", "篇章：只有日常照片", "只有日常照片时篇章页什么都没说")
+            }
+        } else {
+            missing("04", "篇章：只有日常照片", "没有「篇章」")
+        }
         finish()
     }
 

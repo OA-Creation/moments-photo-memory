@@ -180,9 +180,14 @@ launch_app() {
     echo "error: could not copy the build"
     return
   fi
-  # Not hidden (-j): its window must load for the app to start the lab.
-  # Nobody sees it; this session is in the background.
-  open -n -g "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role"
+  # Not hidden (-j), so its window loads as a user's would; the lab itself
+  # starts at launch, window or not. Nobody sees it: this session is in the
+  # background. When the main thread stops answering for 3 s, the app
+  # writes where it was to stuck.log, which the run copies to its results.
+  mkdir -p "$SHARED/$role/logs"
+  rm -f "$SHARED/$role/logs/stuck.log"
+  open -n -g "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role" \
+    -MomentsUITestStuckLog "$SHARED/$role/logs/stuck.log"
   while [ -z "$(app_pid)" ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
