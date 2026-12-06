@@ -68,6 +68,10 @@ final class SharingController {
     /// The engine's own context: its saves are fetched changes, not edits.
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
+    /// A pass asked to read the zone directly, kept when a later pass
+    /// replaces it before it ran.
+    private var readZoneOnNextPass = false
     private var pendingReconcile: Task<Void, Never>?
     /// Synced rows saved since the last reconcile was handed its changes,
     /// so the engine reads only those again.
@@ -557,6 +561,7 @@ final class SharingController {
             await engine.start()
         }
         observeSaves()
+        observeActivation()
         scheduleSync(after: 0)
     }
 
@@ -579,17 +584,36 @@ final class SharingController {
     }
 
     /// The Sync now button: also tries at once when a full iCloud is
-    /// holding sending back.
+    /// holding sending back, and reads the zone itself, as the engine's
+    /// fetch reads nothing when no push came (`CloudSyncEngine.readZoneDirectly()`).
     func syncNow() {
         guard let engine else { return }
         Task {
             await engine.tryNow()
-            scheduleSync(after: 0)
+            scheduleSync(after: 0, readZone: true)
         }
     }
 
-    func scheduleSync(after seconds: Double = 0) {
+    /// The app came to the front: read the zone, as after Sync now. The
+    /// engine fetches then too, but only zones a push marked as changed.
+    private func observeActivation() {
+        guard activationObserver == nil else { return }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.engine != nil else { return }
+                self.scheduleSync(after: 0, readZone: true)
+            }
+        }
+    }
+
+    /// `readZone`: also read the zone directly before the engine's pass
+    /// (Sync now, the app coming to the front); the read waits its turn
+    /// there, at most one every few seconds.
+    func scheduleSync(after seconds: Double = 0, readZone: Bool = false) {
         guard let engine else { return }
+        if readZone { readZoneOnNextPass = true }
         let scope: SharingScope? = settings.role == .owner ? settings.scope : nil
         pendingReconcile?.cancel()
         pendingReconcile = Task {
@@ -604,12 +628,18 @@ final class SharingController {
             // point has already handed them on.
             let changes = self.unsyncedChanges
             self.unsyncedChanges = SyncLocalChanges()
+            let readZone = self.readZoneOnNextPass
+            self.readZoneOnNextPass = false
             await engine.reconcile(sharingScope: scope, localChanges: changes)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                // The pass that replaced this one reads the zone instead.
+                if readZone { self.readZoneOnNextPass = true }
+                return
+            }
             let previous = runningSync
             let pass = Task {
                 await previous?.value
-                await engine.syncNow()
+                await engine.syncNow(readZone: readZone)
             }
             runningSync = pass
             await pass.value
@@ -711,7 +741,8 @@ extension SharingController {
         // back. Only the owner's page has it; on the partner's Mac this is
         // the pass any edit or arrival starts.
         if pressingSyncNow, settings.role == .owner, let engine { await engine.tryNow() }
-        scheduleSync(after: 0)
+        // Sync now reads the zone; the pass after an edit does not.
+        scheduleSync(after: 0, readZone: pressingSyncNow)
         // A save meanwhile replaces this pass with a later one: wait for
         // whichever is the last, then for the sync it started.
         var waited: Task<Void, Never>?

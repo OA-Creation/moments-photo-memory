@@ -70,6 +70,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Asks the app for a sync pass when a full iCloud's wait is over, so
     /// the try runs in line with the app's other passes.
     private var onStorageRetry: (@Sendable () -> Void)?
+    /// The direct read's change token (``readZoneDirectly()``), and how
+    /// often it may run.
+    private let directReadToken: ZoneChangeTokenFile
+    private var directReadGate = ZoneDirectReadGate()
+    private var directReading = false
+    /// Between the engine's `willFetchChanges` and `didFetchChanges`.
+    private var engineFetching = false
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -102,6 +109,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.store = store
         self.coordinator = SyncCoordinator(accounts: accounts, state: state, database: scope, local: store)
         self.previews = previews
+        self.directReadToken = ZoneChangeTokenFile(stateFolder: stateFolder, scope: scope.rawValue)
     }
 
     func setStatusHandler(_ handler: @escaping @Sendable (Status) -> Void) {
@@ -251,10 +259,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         mirrorPendingIntoEngine()
     }
 
-    func syncNow() async {
+    /// One pass of the engine. `readZone`: the person asked for it (Sync
+    /// now, or the app came to the front), so the zone is also read
+    /// directly first; the engine's fetch asks the server nothing when no
+    /// push came (``readZoneDirectly()``).
+    func syncNow(readZone: Bool = false) async {
         guard let engine else { return }
         status.isSyncing = true
         publish()
+        if readZone { await readZoneDirectly() }
         do {
             try await Self.runPass(on: engine)
             status.lastSync = .now
@@ -345,35 +358,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
 
         case .fetchedRecordZoneChanges(let changes):
-            var arrivals: [SyncArrival] = []
-            for modification in changes.modifications {
-                let ckRecord = modification.record
-                if Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: zoneID) {
-                    fetchBroughtShare = true
-                }
-                guard ckRecord.recordID.zoneID == zoneID,
-                      let record = CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: { url in
-                          storePreview(at: url, of: ckRecord)
-                      }) else { continue }
-                if announcesArrivals, let arrival = coordinator.arrival(of: record) { arrivals.append(arrival) }
-                coordinator.fetched(
-                    record,
-                    recordName: ckRecord.recordID.recordName,
-                    systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
-                )
-            }
-            for deletion in changes.deletions where deletion.recordID.zoneID == zoneID {
-                if Self.isShare(recordType: deletion.recordType, zoneID: deletion.recordID.zoneID, of: zoneID) {
-                    fetchBroughtShare = true
-                }
-                guard let type = SyncRecordType(rawValue: deletion.recordType) else { continue }
-                coordinator.fetchedDeletion(type: type, recordName: deletion.recordID.recordName)
-                fetchBroughtDeletions = true
-            }
-            fetchedBatches += 1
-            saveLocal()
-            mirrorPendingIntoEngine()
-            if !arrivals.isEmpty { onArrivals?(arrivals) }
+            applyFetched(
+                modifications: changes.modifications.map(\.record),
+                deletions: changes.deletions.map { (id: $0.recordID, type: $0.recordType) }
+            )
 
         case .sentRecordZoneChanges(let sent):
             // A save went through and none was refused for space: there is
@@ -444,6 +432,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
 
         case .willFetchChanges:
+            engineFetching = true
             coordinator.zoneIsComplete = false
             zoneFetchFailed = false
 
@@ -451,18 +440,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if event.zoneID == zoneID, event.error != nil { zoneFetchFailed = true }
 
         case .didFetchChanges:
+            engineFetching = false
             // A fetch that failed partway leaves the zone partial here.
             coordinator.zoneIsComplete = !zoneFetchFailed
-            if !zoneFetchFailed, !fetchedSinceStart || fetchBroughtDeletions || coordinator.waitedForWholeZone {
-                fetchedSinceStart = true
-                fetchBroughtDeletions = false
-                coordinator.waitedForWholeZone = false
-                onFetchSettled?()
-            }
-            if !zoneFetchFailed {
-                onFetchCompleted?(fetchBroughtShare)
-                fetchBroughtShare = false
-            }
+            if !zoneFetchFailed { fetchFinished() }
+            // The direct read starts from where this fetch got to.
+            if !zoneFetchFailed, directReadToken.load() == nil { startTakingDirectReadToken() }
             // The first download is done; from now on new words are news.
             announcesArrivals = true
             status.lastSync = .now
@@ -534,6 +517,169 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if toSave.isEmpty, toDelete.isEmpty { return nil }
         #endif
         return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
+    }
+
+    /// Every fetched change goes through here, whether the engine fetched
+    /// it or ``readZoneDirectly()`` read it.
+    private func applyFetched(modifications: [CKRecord], deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]) {
+        var arrivals: [SyncArrival] = []
+        for ckRecord in modifications {
+            if Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: zoneID) {
+                fetchBroughtShare = true
+            }
+            guard ckRecord.recordID.zoneID == zoneID,
+                  let record = CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: { url in
+                      storePreview(at: url, of: ckRecord)
+                  }) else { continue }
+            if announcesArrivals, let arrival = coordinator.arrival(of: record) { arrivals.append(arrival) }
+            coordinator.fetched(
+                record,
+                recordName: ckRecord.recordID.recordName,
+                systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord)
+            )
+        }
+        for deletion in deletions where deletion.id.zoneID == zoneID {
+            if Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: zoneID) {
+                fetchBroughtShare = true
+            }
+            guard let type = SyncRecordType(rawValue: deletion.type) else { continue }
+            coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
+            fetchBroughtDeletions = true
+        }
+        fetchedBatches += 1
+        saveLocal()
+        mirrorPendingIntoEngine()
+        if !arrivals.isEmpty { onArrivals?(arrivals) }
+    }
+
+    /// A fetch brought the zone up to date (the engine's, or a direct
+    /// read): tidy what may be left over, and tell the app whether the share
+    /// record came.
+    private func fetchFinished() {
+        if !fetchedSinceStart || fetchBroughtDeletions || coordinator.waitedForWholeZone {
+            fetchedSinceStart = true
+            fetchBroughtDeletions = false
+            coordinator.waitedForWholeZone = false
+            onFetchSettled?()
+        }
+        onFetchCompleted?(fetchBroughtShare)
+        fetchBroughtShare = false
+    }
+
+    // MARK: Direct read
+
+    /// Reads what changed in the zone since the last direct read, straight
+    /// from CloudKit, and applies it as the engine's fetches are applied
+    /// (``ZoneDirectRead``). `CKSyncEngine` fetches only after a push, at
+    /// its start and when the app comes to the front; its `fetchChanges()`
+    /// alone asks the server nothing.
+    ///
+    /// Only once the engine has fetched the whole zone since it started,
+    /// never while it fetches, and at most every few seconds. The engine
+    /// brings the same changes again later; the sync layer takes those as
+    /// echoes. Nothing is applied when the engine fetched while the read
+    /// waited for the server: the engine's copy may be newer, and the token
+    /// is not moved, so the next read brings it again.
+    func readZoneDirectly() async {
+        guard engine != nil, fetchedSinceStart, !engineFetching, !directReading else { return }
+        // Without a token the engine's next complete fetch takes one.
+        guard let start = directReadToken.load() else { return }
+        guard directReadGate.take(now: .now) else { return }
+        directReading = true
+        defer { directReading = false }
+        let engineAtStart = engine
+        var token = start
+        var applied = false
+        var pages = 0
+        let wasComplete = coordinator.zoneIsComplete
+        do {
+            while true {
+                let batches = fetchedBatches
+                let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token)
+                guard engine === engineAtStart, engine != nil, !engineFetching, batches == fetchedBatches else {
+                    MomentsLog.notice(.sharing, "direct-read-overtaken")
+                    break
+                }
+                if !page.modifications.isEmpty || !page.deletions.isEmpty {
+                    if !applied { coordinator.zoneIsComplete = false }
+                    applied = true
+                    pages += 1
+                    applyFetched(modifications: page.modifications, deletions: page.deletions)
+                }
+                try directReadToken.save(page.token)
+                token = page.token
+                if !page.moreComing {
+                    if applied {
+                        coordinator.zoneIsComplete = true
+                        MomentsLog.notice(.sharing, "direct-read-applied", count: pages)
+                        fetchFinished()
+                        status.lastSync = .now
+                        publish()
+                    }
+                    return
+                }
+            }
+        } catch {
+            directReadFailed(error)
+        }
+        // Stopped partway: what came is applied, the rest comes next time.
+        if !applied { coordinator.zoneIsComplete = wasComplete }
+    }
+
+    private func directReadFailed(_ error: Error) {
+        switch ZoneDirectRead.failure(of: error) {
+        case .zoneGone:
+            // On the partner's Mac the owner stopped sharing: the engine
+            // learns it only from a database push. On the owner's Mac the
+            // engine makes the zone again when it next sends.
+            MomentsLog.notice(.sharing, "direct-read-zone-gone")
+            if scope == .sharedDatabase, engine != nil { shareEnded() }
+        case .tokenExpired:
+            directReadToken.remove()
+            MomentsLog.notice(.sharing, "direct-read-token-expired")
+        case .wait(let seconds):
+            directReadGate.wait(seconds, now: .now)
+            MomentsLog.notice(.sharing, "direct-read-wait", count: Int(seconds.rounded(.up)))
+        case .other:
+            // Not shown as a sync error: the engine's pass right after
+            // reports what is wrong with the connection.
+            MomentsLog.error(.sharing, "direct-read-failed", error: error, count: coordinator.pending.count)
+        }
+    }
+
+    /// Takes the direct read's first token, a moment after the engine has
+    /// fetched the whole zone: system fields only, nothing applied, so no
+    /// preview is downloaded twice. A change saved between the engine's
+    /// fetch and this read is skipped by the direct read; the engine brings
+    /// it with its next push, start or return to the front.
+    private func startTakingDirectReadToken() {
+        guard !directReading else { return }
+        directReading = true
+        // Detached: started from a delegate callback (see
+        // ``outsideDelegateCallbacks(_:)``), though it never calls the engine.
+        Task.detached { [weak self] in await self?.takeDirectReadToken() }
+    }
+
+    private func takeDirectReadToken() async {
+        defer { directReading = false }
+        let engineAtStart = engine
+        var token: CKServerChangeToken?
+        do {
+            while true {
+                let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token, desiredKeys: [])
+                token = page.token
+                if !page.moreComing { break }
+            }
+        } catch {
+            MomentsLog.notice(.sharing, "direct-read-token-not-taken")
+            return
+        }
+        guard engine === engineAtStart, engine != nil, let token else { return }
+        do {
+            try directReadToken.save(token)
+        } catch {
+            MomentsLog.error(.sharing, "direct-read-token-not-saved", error: error, count: 0)
+        }
     }
 
     // MARK: Helpers
