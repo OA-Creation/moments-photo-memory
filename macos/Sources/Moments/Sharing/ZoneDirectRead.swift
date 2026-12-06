@@ -17,6 +17,9 @@ enum ZoneDirectRead {
     /// One page of a zone's changes since a token.
     struct Page {
         var modifications: [CKRecord]
+        /// Every record the page names as present, including any that could
+        /// not be read: a list of the zone must not take those as deleted.
+        var presentIDs: [CKRecord.ID]
         var deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
         var token: CKServerChangeToken
         var moreComing: Bool
@@ -36,7 +39,13 @@ enum ZoneDirectRead {
         // fetches leave it.
         let records = result.modificationResultsByID.values.compactMap { try? $0.get().record }
         let deletions = result.deletions.map { (id: $0.recordID, type: $0.recordType) }
-        return Page(modifications: records, deletions: deletions, token: result.changeToken, moreComing: result.moreComing)
+        return Page(
+            modifications: records,
+            presentIDs: Array(result.modificationResultsByID.keys),
+            deletions: deletions,
+            token: result.changeToken,
+            moreComing: result.moreComing
+        )
     }
 
     /// What a failed read means.

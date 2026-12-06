@@ -602,8 +602,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         // The sharing lab saw the engine fetch nothing at a start either:
         // a token kept from an earlier run is read from without waiting.
         guard let start = directReadToken.load() else {
-            // No token yet: take one now, unless this Mac has never had
-            // the whole zone (the engine's first download is still to come).
+            // No token yet: take one now, unless the engine has not started
+            // downloading the zone (its saved state is written partway
+            // through the first download; the list below brings whatever
+            // that one left out).
             guard fetchedSinceStart || startedFromSavedState, directReadGate.take(now: .now) else { return }
             directReading = true
             await takeDirectReadToken()
@@ -625,11 +627,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     MomentsLog.notice(.sharing, "direct-read-overtaken")
                     break
                 }
-                if !page.modifications.isEmpty || !page.deletions.isEmpty {
+                let deletions = page.deletions.filter { !isOwnDeleteUnderWay($0) }
+                if !page.modifications.isEmpty || !deletions.isEmpty {
                     if !applied { coordinator.zoneIsComplete = false }
                     applied = true
                     pages += 1
-                    applyFetched(modifications: page.modifications, deletions: page.deletions)
+                    applyFetched(modifications: page.modifications, deletions: deletions)
                 }
                 try directReadToken.save(page.token)
                 token = page.token
@@ -700,16 +703,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
         var listed: [CKRecord] = []
+        var present = Set<String>()
         do {
             while true {
                 let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token, desiredKeys: [])
                 listed += page.modifications
+                present.formUnion(page.presentIDs.map(\.recordName))
                 token = page.token
                 if !page.moreComing { break }
             }
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
             let changed = listed.filter { !isKnownAsIs($0) }.map(\.recordID)
-            let deletions = deletionsMissing(from: listed)
+            let deletions = deletionsMissing(present: present)
             var fetched: [CKRecord] = []
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
@@ -735,23 +740,40 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// Records this Mac holds a server copy of that a complete list of the
-    /// zone no longer has: deleted since this Mac last fetched. None when
-    /// that would be most of them (more than half of over 20): a list that
-    /// says so is more likely wrong than true, and the engine's next fetch
-    /// brings real deletions anyway.
-    private func deletionsMissing(from listed: [CKRecord]) -> [(id: CKRecord.ID, type: CKRecord.RecordType)] {
-        let names = Set(listed.map(\.recordID.recordName))
+    /// zone (`present`: record names) no longer has: deleted since this Mac
+    /// last fetched. Not a record this Mac is deleting itself (its own
+    /// delete, which takes it out of the zone and leaves it here). None
+    /// when the list is empty or that would be most of them (more than half
+    /// of over 20): such a list (a zone made again empty, say) is more
+    /// likely wrong than true, and the engine's next fetch brings real
+    /// deletions anyway.
+    private func deletionsMissing(present: Set<String>) -> [(id: CKRecord.ID, type: CKRecord.RecordType)] {
+        guard !present.isEmpty else { return [] }
         var missing: [(id: CKRecord.ID, type: CKRecord.RecordType)] = []
         let keys = state.allBaseKeys()
         for key in keys {
-            guard let entry = state.baseEntry(for: key), !names.contains(entry.recordName) else { continue }
-            missing.append((id: CKRecord.ID(recordName: entry.recordName, zoneID: zoneID), type: key.type.rawValue))
+            guard let entry = state.baseEntry(for: key), !present.contains(entry.recordName) else { continue }
+            let deletion = (id: CKRecord.ID(recordName: entry.recordName, zoneID: zoneID), type: key.type.rawValue)
+            if isOwnDeleteUnderWay(deletion) { continue }
+            missing.append(deletion)
         }
         if keys.count > 20, missing.count * 2 > keys.count {
             MomentsLog.notice(.sharing, "direct-read-deletions-held-back", count: missing.count)
             return []
         }
         return missing
+    }
+
+    /// A deletion the direct read found that is this Mac's own delete,
+    /// still queued or on its way: the engine's send event settles it. Taken
+    /// as the other person's, it would delete the record here too (the
+    /// owner's trip taken out of sharing would leave his library).
+    private func isOwnDeleteUnderWay(_ deletion: (id: CKRecord.ID, type: CKRecord.RecordType)) -> Bool {
+        let name = deletion.id.recordName
+        if inFlight[name] != nil { return true }
+        guard let type = SyncRecordType(rawValue: deletion.type),
+              let key = coordinator.localKey(type: type, recordName: name) else { return false }
+        return coordinator.pending.pending(key)?.operation == .delete
     }
 
     /// Whether this Mac already holds `record` (listed with system fields
