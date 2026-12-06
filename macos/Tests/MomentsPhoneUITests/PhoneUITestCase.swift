@@ -32,6 +32,7 @@ class PhoneUITestCase: XCTestCase {
         var arguments: [String] = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", locale]
         if let scenario { arguments += ["-MomentsPhoneScenario", scenario] }
         if let link { arguments += ["-MomentsPhoneOpen", link] }
+        launchedLanguage = language
         app = XCUIApplication()
         app.launchArguments = arguments + more
         app.launch()
@@ -60,29 +61,48 @@ class PhoneUITestCase: XCTestCase {
         return element
     }
 
-    /// The tabs in the order of `PhoneTab`.
+    /// The tabs in the order of `PhoneTab`, with their titles in each
+    /// language the tests open the app in (the String Catalog's words).
     static let tabs: [String] = ["tab.recent", "tab.chapters", "tab.moments"]
+    static let tabTitles: [String: [String: String]] = [
+        "tab.recent": ["en": "Recent", "zh-Hans": "最近", "de": "Zuletzt"],
+        "tab.chapters": ["en": "Chapters", "zh-Hans": "篇章", "de": "Kapitel"],
+        "tab.moments": ["en": "Moments", "zh-Hans": "时刻", "de": "Momente"],
+    ]
+    /// The language of the last launch.
+    private(set) var launchedLanguage = "en"
 
     /// A tab of the tab bar (`PhoneTab.identifier`: tab.recent,
-    /// tab.chapters, tab.moments). When the system does not pass the
-    /// identifier on to the tab bar button, the button in the same place.
+    /// tab.chapters, tab.moments). iOS 26 does not always pass the
+    /// identifier set on a `Tab` on to its button, so after the identifier
+    /// it looks for the button by its title.
     func openTab(_ identifier: String) -> Bool {
+        // The tabs are up once the toolbar's settings button shows.
+        _ = find("settings.open")
         let byIdentifier: XCUIElement = app.tabBars.buttons.matching(identifier: identifier).firstMatch
-        if byIdentifier.waitForExistence(timeout: timeout) {
+        if byIdentifier.waitForExistence(timeout: 5) {
             byIdentifier.tap()
             return true
         }
         let anywhere: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-        if anywhere.exists {
+        if anywhere.exists, anywhere.isHittable {
             anywhere.tap()
             return true
         }
-        guard let index = Self.tabs.firstIndex(of: identifier) else { return false }
-        let buttons: XCUIElementQuery = app.tabBars.buttons
-        guard buttons.count == Self.tabs.count else { return false }
-        print("TAB \(identifier): no identifier on the tab bar, tapping button \(index)")
-        buttons.element(boundBy: index).tap()
-        return true
+        if let title = Self.tabTitles[identifier]?[launchedLanguage] {
+            let inBar: XCUIElement = app.tabBars.buttons[title].firstMatch
+            if inBar.exists {
+                inBar.tap()
+                return true
+            }
+            let button: XCUIElement = app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            if button.exists {
+                button.tap()
+                return true
+            }
+        }
+        print("TAB \(identifier) not found. The screen:\n\(app.debugDescription)")
+        return false
     }
 
     func settle(_ seconds: TimeInterval) {
