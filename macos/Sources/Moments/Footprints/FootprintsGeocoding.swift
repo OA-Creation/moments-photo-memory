@@ -182,6 +182,11 @@ struct FootprintsGeocodeBatch: Equatable {
     /// Places the geocoder knew nothing about at any of their photos, now or
     /// within `FootprintsGeocodeCache.nothingFoundLifetime`.
     let nothingFound: Set<String>
+    /// What the map built into the app says about the places the geocoder
+    /// could not name: those in `nothingFound`, and those left unasked
+    /// while the Mac was offline. An empty place: the map knows nothing
+    /// there either. Never cached; the geocoder is asked again next time.
+    var offline: [String: OfflinePlace] = [:]
     /// The Mac was offline before every place was asked.
     let didEncounterError: Bool
 }
@@ -194,12 +199,15 @@ private enum FootprintsGeocodingError: Error {
 /// geocoder at the places' own photos (`VisitedPlaceNaming`), through the
 /// pace every place lookup in the app shares, so the map and an import
 /// together stay under the geocoder's limit. A refused request waits a
-/// minute and asks again; only an offline Mac stops the run.
+/// minute and asks again; only an offline Mac stops the run. What the
+/// geocoder cannot name, the map built into the app names at the same
+/// photos (`OfflinePlaces`), on the device.
 final class FootprintsGeocodeResolver {
     private let geocoder: any FootprintsGeocoder
     private let cache: FootprintsGeocodeCache
     private let pace: () async -> Void
     private let isOnline: () async -> Bool
+    private let offlinePlaces: () -> OfflinePlaces?
     private let retryDelay: Duration
     private let requestTimeout: TimeInterval
     private let now: () -> Date
@@ -212,6 +220,7 @@ final class FootprintsGeocodeResolver {
         cache: FootprintsGeocodeCache,
         pace: @escaping () async -> Void = { await ImportGeocodePacer.shared.wait() },
         isOnline: @escaping () async -> Bool = { await NetworkStatus.shared.isOnline },
+        offlinePlaces: @escaping () -> OfflinePlaces? = { OfflinePlaces.shipped },
         retryDelay: Duration = .seconds(60),
         requestTimeout: TimeInterval = 10,
         now: @escaping () -> Date = { Date() }
@@ -220,6 +229,7 @@ final class FootprintsGeocodeResolver {
         self.cache = cache
         self.pace = pace
         self.isOnline = isOnline
+        self.offlinePlaces = offlinePlaces
         self.retryDelay = retryDelay
         self.requestTimeout = max(0, requestTimeout)
         self.now = now
@@ -242,14 +252,23 @@ final class FootprintsGeocodeResolver {
     ) async -> FootprintsGeocodeBatch {
         var results: [String: FootprintsGeocodeResult] = [:]
         var nothingFound: Set<String> = []
+        var offline: [String: OfflinePlace] = [:]
         var toAsk: [VisitedPlaceNaming<FootprintsGeocodeResult>.Place] = []
         var centres: [String: GeoPoint] = [:]
         var refreshedKeys: [String: String] = [:]
         let today: Date = now()
+        let offlinePlaces = self.offlinePlaces
+        /// The built-in map's answer at a place's photos; read only when
+        /// some place needs it.
+        func offlinePlace(at points: [GeoPoint]) -> OfflinePlace? {
+            guard let places = offlinePlaces() else { return nil }
+            return places.place(atAny: points) ?? OfflinePlace(countryCode: nil, town: nil)
+        }
 
         for cluster in clusters {
             guard let center = cluster.center else { continue }
             let key: String = FootprintsGeocodeCache.key(for: center)
+            let points: [GeoPoint] = probes[cluster.id].flatMap { $0.isEmpty ? nil : $0 } ?? [center]
             if let cached = cache.result(for: center) {
                 // Old cache entries have a country but no city. Look those up
                 // once more, keeping the country meanwhile.
@@ -259,11 +278,11 @@ final class FootprintsGeocodeResolver {
                 refreshedKeys[cluster.id] = key
             } else if cache.knowsNothing(at: center, now: today) {
                 nothingFound.insert(cluster.id)
+                offline[cluster.id] = offlinePlace(at: points)
                 continue
             }
             centres[cluster.id] = center
-            let points: [GeoPoint] = probes[cluster.id] ?? []
-            toAsk.append(.init(id: cluster.id, probes: points.isEmpty ? [center] : points))
+            toAsk.append(.init(id: cluster.id, probes: points))
         }
 
         let geocoder = self.geocoder
@@ -302,10 +321,11 @@ final class FootprintsGeocodeResolver {
                 guard results[place.id] == nil else { break }
                 cache.insertNothingFound(for: center, at: self.now())
                 nothingFound.insert(place.id)
+                offline[place.id] = offlinePlace(at: place.probes)
             }
             try? cache.save()
             if let progress {
-                let batch = FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, didEncounterError: false)
+                let batch = FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, offline: offline, didEncounterError: false)
                 await progress(batch)
             }
         }
@@ -314,7 +334,13 @@ final class FootprintsGeocodeResolver {
         for (clusterID, key) in refreshedKeys where !answered.contains(clusterID) {
             refreshedCityNameKeys.remove(key)
         }
-        return FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, didEncounterError: ending == .offline)
+        // Offline: what the geocoder never got to, the built-in map names.
+        if ending == .offline {
+            for place in toAsk where !answered.contains(place.id) && results[place.id] == nil {
+                offline[place.id] = offlinePlace(at: place.probes)
+            }
+        }
+        return FootprintsGeocodeBatch(results: results, nothingFound: nothingFound, offline: offline, didEncounterError: ending == .offline)
     }
 
     private static func reverseGeocode(

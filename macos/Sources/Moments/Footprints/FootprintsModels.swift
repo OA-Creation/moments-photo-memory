@@ -25,9 +25,26 @@ struct FootprintsGeocodeResult: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// How the visited lists write a place no lookup could name: by where it is,
-/// as "Unknown place · 30.12° N, 122.45° E", never as open sea.
+/// How the visited lists write the places Apple's lookup could not name:
+/// near the nearest town the map built into the app knows ("Near Kyoto"),
+/// else by where they are ("Unknown place · 30.12° N, 122.45° E"), never
+/// as open sea.
 enum FootprintsPlaceText {
+    /// The language the app shows itself in, for names from the built-in map.
+    static var language: String {
+        Bundle.main.preferredLocalizations.first ?? "en"
+    }
+
+    static func near(_ town: OfflineTowns.Town, language: String = FootprintsPlaceText.language) -> String {
+        let name: String = town.name(forLanguage: language)
+        return String(localized: "Near \(name)")
+    }
+
+    /// The country's name as the system writes it, in the app's language.
+    static func countryName(for code: String, language: String = FootprintsPlaceText.language) -> String {
+        Locale(identifier: language).localizedString(forRegionCode: code) ?? code
+    }
+
     static func unknownPlace(at point: GeoPoint) -> String {
         let latitude: String = abs(point.latitude).formatted(.number.precision(.fractionLength(2)))
         let longitude: String = abs(point.longitude).formatted(.number.precision(.fractionLength(2)))
@@ -93,9 +110,12 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
 
     var firstCenter: GeoPoint? { centers.first }
 
+    /// `offline` names the country of a place Apple's lookup could not
+    /// name, from the map built into the app (`FootprintsGeocodeBatch`).
     static func build(
         clusters: [PlaceCluster],
-        geocoding: [String: FootprintsGeocodeResult]
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace] = [:]
     ) -> [FootprintsCountrySummary] {
         struct Accumulator {
             var name: String
@@ -107,10 +127,12 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
 
         var grouped: [String: Accumulator] = [:]
         for cluster in clusters {
-            // Not looked up yet, or nothing found at any of its photos: no
-            // country to put it under.
+            // Not looked up yet, or no country found anywhere: no country to
+            // put it under.
             let (id, name, flag): (String, String, String) = if let result = geocoding[cluster.id], let code = result.countryCode {
                 (code.uppercased(), result.displayName, result.flagEmoji)
+            } else if let code = offline[cluster.id]?.countryCode {
+                (code, FootprintsPlaceText.countryName(for: code), flagEmoji(for: code))
             } else {
                 ("unknown", String(localized: "Unknown location"), "🌐")
             }
@@ -217,28 +239,51 @@ struct FootprintsCitySummary: Identifiable, Equatable {
         }
     }
 
-    /// The places no lookup could name, one row each, written by where they
-    /// are, after the cities and not counted among them. A place that was
-    /// named in the meantime is left out.
-    static func unknownPlaces(
+    /// The places Apple's lookup could not name (nothing found at any of
+    /// their photos, or not asked while offline), after the cities and not
+    /// counted among them: one row per town the map built into the app
+    /// finds nearby ("Near Kyoto"), then one row per remaining place,
+    /// written by where it is. A place named in the meantime is left out.
+    static func unnamedPlaces(
         clusters: [PlaceCluster],
         nothingFound: Set<String>,
+        offline: [String: OfflinePlace],
         geocoding: [String: FootprintsGeocodeResult]
     ) -> [FootprintsCitySummary] {
-        clusters
-            .filter { (cluster: PlaceCluster) in nothingFound.contains(cluster.id) && geocoding[cluster.id] == nil }
-            .compactMap { (cluster: PlaceCluster) -> FootprintsCitySummary? in
-                guard let center = cluster.center else { return nil }
-                return FootprintsCitySummary(
+        var nearTowns: [String: FootprintsCitySummary] = [:]
+        var unknown: [FootprintsCitySummary] = []
+        for cluster in clusters {
+            guard geocoding[cluster.id] == nil,
+                  nothingFound.contains(cluster.id) || offline[cluster.id] != nil,
+                  let center = cluster.center else { continue }
+            let place: OfflinePlace? = offline[cluster.id]
+            if let town = place?.town {
+                let code: String = place?.countryCode ?? town.countryCode
+                let id: String = "near-\(code)|\(town.englishName)"
+                let earlier: FootprintsCitySummary? = nearTowns[id]
+                nearTowns[id] = FootprintsCitySummary(
+                    id: id,
+                    name: earlier?.name ?? FootprintsPlaceText.near(town),
+                    flag: FootprintsCountrySummary.flagEmoji(for: code),
+                    photoCount: (earlier?.photoCount ?? 0) + cluster.stopIDs.count,
+                    clusterIDs: ((earlier?.clusterIDs ?? []) + [cluster.id]).sorted(),
+                    centers: (earlier?.centers ?? []) + [center]
+                )
+            } else {
+                unknown.append(FootprintsCitySummary(
                     id: "unknown-\(cluster.id)",
                     name: FootprintsPlaceText.unknownPlace(at: center),
-                    flag: "🌐",
+                    flag: place?.countryCode.map(FootprintsCountrySummary.flagEmoji(for:)) ?? "🌐",
                     photoCount: cluster.stopIDs.count,
                     clusterIDs: [cluster.id],
                     centers: [center]
-                )
+                ))
             }
-            .sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in lhs.id < rhs.id }
+        }
+        let towns: [FootprintsCitySummary] = nearTowns.values.sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in
+            lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        return towns + unknown.sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in lhs.id < rhs.id }
     }
 }
 
@@ -324,12 +369,17 @@ enum FootprintsCalculator {
         )
     }
 
+    /// Countries count the built-in map's answers (`offline`) too; cities
+    /// only the names Apple's lookup gave.
     static func statistics(
         for snapshot: FootprintsSnapshot,
-        geocoding: [String: FootprintsGeocodeResult]
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace] = [:]
     ) -> FootprintsStatistics {
         let countryCodes = Set(
-            snapshot.cityClusters.compactMap { geocoding[$0.id]?.countryCode?.uppercased() }
+            snapshot.cityClusters.compactMap { (cluster: PlaceCluster) in
+                (geocoding[cluster.id]?.countryCode ?? offline[cluster.id]?.countryCode)?.uppercased()
+            }
         )
         let cities = FootprintsCitySummary.build(
             clusters: snapshot.cityClusters,

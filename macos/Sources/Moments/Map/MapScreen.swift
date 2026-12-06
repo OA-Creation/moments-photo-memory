@@ -675,7 +675,7 @@ struct MapScreen: View {
                     .padding(.top, 14)
                     .padding(.bottom, 6)
                 if world.didEncounterGeocodingError {
-                    Label("Offline: cached countries only", systemImage: "wifi.slash")
+                    Label("Offline: new places named from the built-in map", systemImage: "wifi.slash")
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                         .padding(.horizontal, 16)
@@ -744,14 +744,14 @@ struct MapScreen: View {
                     .padding(.top, 14)
                     .padding(.bottom, 6)
                 if world.didEncounterGeocodingError {
-                    Label("Offline: cached cities only", systemImage: "wifi.slash")
+                    Label("Offline: new places named from the built-in map", systemImage: "wifi.slash")
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 6)
                 }
-                // The places no lookup could name come after the cities.
-                ForEach(world.citySummaries + world.unknownPlaces) { city in
+                // The places Apple's lookup could not name come after the cities.
+                ForEach(world.citySummaries + world.unnamedPlaces) { city in
                     HStack(spacing: 0) {
                         Button {
                             showingCities = false
@@ -1288,6 +1288,7 @@ struct MapScreen: View {
             snapshot: snapshot,
             geocoding: world.geocoding,
             nothingFound: world.nothingFound,
+            offline: world.offline,
             isGeocoding: !snapshot.cityClusters.isEmpty,
             didEncounterGeocodingError: false
         )
@@ -1306,10 +1307,12 @@ struct MapScreen: View {
             guard !Task.isCancelled else { return }
             world.geocoding = partial.results
             world.nothingFound = partial.nothingFound
+            world.offline = partial.offline
         }
         guard !Task.isCancelled else { return }
         world.geocoding = batch.results
         world.nothingFound = batch.nothingFound
+        world.offline = batch.offline
         world.isGeocoding = false
         world.didEncounterGeocodingError = batch.didEncounterError
     }
@@ -1342,17 +1345,20 @@ struct MapScreen: View {
 private struct MapWorldState {
     var snapshot = FootprintsSnapshot.empty
     var geocoding: [String: FootprintsGeocodeResult] = [:]
-    /// Clusters no lookup could name: listed by where they are.
+    /// Clusters Apple's lookup knew nothing about.
     var nothingFound: Set<String> = []
+    /// What the map built into the app says about the clusters Apple's
+    /// lookup could not name.
+    var offline: [String: OfflinePlace] = [:]
     var isGeocoding = false
     var didEncounterGeocodingError = false
 
     var statistics: FootprintsStatistics {
-        FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding)
+        FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding, offline: offline)
     }
 
     var countrySummaries: [FootprintsCountrySummary] {
-        FootprintsCountrySummary.build(clusters: snapshot.cityClusters, geocoding: geocoding)
+        FootprintsCountrySummary.build(clusters: snapshot.cityClusters, geocoding: geocoding, offline: offline)
     }
 
     var citySummaries: [FootprintsCitySummary] {
@@ -1360,8 +1366,8 @@ private struct MapWorldState {
     }
 
     /// After the cities, not counted among them.
-    var unknownPlaces: [FootprintsCitySummary] {
-        FootprintsCitySummary.unknownPlaces(clusters: snapshot.cityClusters, nothingFound: nothingFound, geocoding: geocoding)
+    var unnamedPlaces: [FootprintsCitySummary] {
+        FootprintsCitySummary.unnamedPlaces(clusters: snapshot.cityClusters, nothingFound: nothingFound, offline: offline, geocoding: geocoding)
     }
 }
 

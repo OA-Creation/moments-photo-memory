@@ -69,6 +69,14 @@ PINNED={
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/FilmStyle-pixel.jpg':'7323f40ad9c94f1e758ab6e4a527342e7bba17799cb9906d4aca292c8b75c23f',
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/FilmStyle-chalk.jpg':'a3abae38555f7b27af726dd11e57011574389a1207015ac55c0de4fc300827b4',
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
+ # Offline place names for the map when Apple's lookup has no answer:
+ # Natural Earth 1:10m countries and towns (public domain) and
+ # timezone-boundary-builder 2026f zones (ODbL). Rebuild with
+ # scripts/build_offline_places.py and update these hashes in the same commit.
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineCountries.bin':'46a2b13269791a7e677bdad270557c8c04f05f54b1a820857680fd794b237151',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin':'61ab67f8fe450a2d69679767fca7294c17f71fb9a58e18d984e9c0cd4f0f2b4a',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTimeZones.bin':'e7b0fb6c7d7d06c4f1ff96da2f574e9fb92ae429ada6d8b054751622b815846a',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflinePlaces-LICENSE.txt':'42b77619744e09b68bea6743a6f8026fd855f94a91111489dfba353347697072',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.

@@ -85,9 +85,10 @@ final class FootprintsTests: XCTestCase {
         XCTAssertEqual(countries.last?.flag, "🌐")
         XCTAssertEqual(countries.last?.photoCount, 3)
 
-        let unknown = FootprintsCitySummary.unknownPlaces(
+        let unknown = FootprintsCitySummary.unnamedPlaces(
             clusters: [unnamed, south, paris],
             nothingFound: [unnamed.id, south.id, paris.id],
+            offline: [:],
             geocoding: geocoding
         )
         XCTAssertEqual(unknown.map(\.name), [
@@ -196,6 +197,101 @@ final class FootprintsTests: XCTestCase {
         XCTAssertEqual(online.asked.count, 3)
     }
 
+    func testTheBuiltInMapIsInTheApp() throws {
+        let places: OfflinePlaces = try XCTUnwrap(OfflinePlaces.shipped, "The three files are in the app's resources")
+        XCTAssertEqual(places.place(at: GeoPoint(latitude: 35.0116, longitude: 135.7681))?.town?.englishName, "Kyoto")
+        XCTAssertEqual(places.timeZone(at: GeoPoint(latitude: 31.2304, longitude: 121.4737))?.identifier, "Asia/Shanghai")
+    }
+
+    func testAPlaceAppleCannotNameIsNamedFromTheBuiltInMap() async throws {
+        let cacheURL = temporaryCacheURL()
+        defer { removeCache(at: cacheURL) }
+        let places: OfflinePlaces = try XCTUnwrap(OfflinePlaces.shipped)
+        // A ferry photo in Victoria Harbour: Apple's lookup knows nothing on
+        // the water; the built-in map knows the town and its country.
+        let harbour = cluster(id: "harbour", stopIDs: ["a", "b"], latitude: 22.2900, longitude: 114.1700)
+        let paris = cluster(id: "paris", stopIDs: ["c"], latitude: 48.8566, longitude: 2.3522)
+        let fake = ScriptedGeocoder()
+        fake.answers[paris.center!] = FootprintsGeocodeResult(countryCode: "FR", countryName: "France", cityName: "Paris")
+
+        let batch = await resolver(fake, cacheURL: cacheURL, offlinePlaces: { places }).resolve(clusters: [harbour, paris])
+        XCTAssertEqual(batch.nothingFound, [harbour.id])
+        XCTAssertEqual(batch.offline[harbour.id]?.countryCode, "HK")
+        XCTAssertEqual(batch.offline[harbour.id]?.town?.englishName, "Hong Kong")
+        XCTAssertNil(batch.offline[paris.id], "Only what Apple could not name")
+
+        let clusters: [PlaceCluster] = [harbour, paris]
+        let countries = FootprintsCountrySummary.build(clusters: clusters, geocoding: batch.results, offline: batch.offline)
+        XCTAssertEqual(Set(countries.map(\.id)), ["HK", "FR"], "No Unknown location: the harbour is in Hong Kong")
+        let hongKong = try XCTUnwrap(countries.first { $0.id == "HK" })
+        XCTAssertEqual(hongKong.name, FootprintsPlaceText.countryName(for: "HK"), "The system's own name for the country")
+        XCTAssertEqual(hongKong.flag, "🇭🇰")
+
+        let cities = FootprintsCitySummary.build(clusters: clusters, geocoding: batch.results)
+        let unnamed = FootprintsCitySummary.unnamedPlaces(clusters: clusters, nothingFound: batch.nothingFound, offline: batch.offline, geocoding: batch.results)
+        XCTAssertEqual(cities.map(\.name), ["Paris"])
+        XCTAssertEqual(unnamed.map(\.id), ["near-HK|Hong Kong"])
+        let town: OfflineTowns.Town = try XCTUnwrap(batch.offline[harbour.id]?.town)
+        XCTAssertEqual(unnamed.first?.name, FootprintsPlaceText.near(town))
+        XCTAssertTrue(unnamed.first?.name.contains(town.name(forLanguage: FootprintsPlaceText.language)) == true)
+        XCTAssertEqual(unnamed.first?.flag, "🇭🇰")
+        XCTAssertEqual(unnamed.first?.photoCount, 2)
+
+        let snapshot = FootprintsSnapshot(cityClusters: clusters, overviewSegments: [], cameraTarget: FootprintsCalculator.cameraTarget(for: clusters))
+        let statistics = FootprintsCalculator.statistics(for: snapshot, geocoding: batch.results, offline: batch.offline)
+        XCTAssertEqual(statistics.countryCount, 2, "Hong Kong counts as a country")
+        XCTAssertEqual(statistics.cityCount, 1, "Near Hong Kong is not counted as a city")
+    }
+
+    func testOfflineEveryPlaceNotAskedIsNamedFromTheBuiltInMap() async throws {
+        let cacheURL = temporaryCacheURL()
+        defer { removeCache(at: cacheURL) }
+        let places: OfflinePlaces = try XCTUnwrap(OfflinePlaces.shipped)
+        let kyoto = cluster(id: "kyoto", stopIDs: ["a"], latitude: 35.0116, longitude: 135.7681)
+        let munich = cluster(id: "munich", stopIDs: ["b"], latitude: 48.1374, longitude: 11.5755)
+        let otherKyoto = cluster(id: "kyoto-2", stopIDs: ["c", "d"], latitude: 35.0300, longitude: 135.7300)
+        let atlantic = cluster(id: "atlantic", stopIDs: ["e"], latitude: 0, longitude: -30)
+        let fake = ScriptedGeocoder()
+        fake.failures[kyoto.center!] = 1
+
+        let clusters: [PlaceCluster] = [kyoto, munich, otherKyoto, atlantic]
+        let batch = await resolver(fake, cacheURL: cacheURL, online: false, offlinePlaces: { places }).resolve(clusters: clusters)
+        XCTAssertTrue(batch.didEncounterError)
+        XCTAssertEqual(fake.asked.count, 1, "Nothing more is asked once the Mac is offline")
+        XCTAssertTrue(batch.nothingFound.isEmpty, "Not asked is not nothing found: asked again next time")
+        XCTAssertEqual(batch.offline[kyoto.id]?.town?.englishName, "Kyoto")
+        XCTAssertEqual(batch.offline[munich.id]?.countryCode, "DE")
+        XCTAssertEqual(batch.offline[atlantic.id], OfflinePlace(countryCode: nil, town: nil), "The built-in map knows nothing out at sea either")
+
+        let unnamed = FootprintsCitySummary.unnamedPlaces(clusters: clusters, nothingFound: batch.nothingFound, offline: batch.offline, geocoding: batch.results)
+        XCTAssertEqual(unnamed.count, 3, "Both Kyoto places on one row, Munich, then the sea by where it is")
+        XCTAssertEqual(unnamed.first { $0.id == "near-JP|Kyoto" }?.photoCount, 3)
+        XCTAssertEqual(unnamed.last?.id, "unknown-atlantic")
+        XCTAssertEqual(unnamed.last?.name, FootprintsPlaceText.unknownPlace(at: atlantic.center!))
+        XCTAssertEqual(unnamed.last?.flag, "🌐")
+
+        let snapshot = FootprintsSnapshot(cityClusters: clusters, overviewSegments: [], cameraTarget: FootprintsCalculator.cameraTarget(for: clusters))
+        XCTAssertEqual(FootprintsCalculator.statistics(for: snapshot, geocoding: batch.results, offline: batch.offline).countryCount, 2)
+
+        // Back online, Apple's names replace the built-in map's, and are kept.
+        let online = ScriptedGeocoder()
+        online.answers[kyoto.center!] = FootprintsGeocodeResult(countryCode: "JP", countryName: "Japan", cityName: "Kyoto")
+        let later = await resolver(online, cacheURL: cacheURL, offlinePlaces: { places }).resolve(clusters: [kyoto])
+        XCTAssertEqual(later.results[kyoto.id]?.cityName, "Kyoto")
+        XCTAssertNil(later.offline[kyoto.id])
+    }
+
+    func testAPlaceInACountryFarFromAnyTownIsWrittenByWhereItIsUnderItsFlag() {
+        // The middle of Lake Baikal: in Russia, no town within 50 km.
+        let lake = cluster(id: "lake", stopIDs: ["a"], latitude: 53.5, longitude: 108.0)
+        let place: OfflinePlace = OfflinePlace(countryCode: "RU", town: nil)
+        let unnamed = FootprintsCitySummary.unnamedPlaces(clusters: [lake], nothingFound: [lake.id], offline: [lake.id: place], geocoding: [:])
+        XCTAssertEqual(unnamed.map(\.name), [FootprintsPlaceText.unknownPlace(at: lake.center!)])
+        XCTAssertEqual(unnamed.first?.flag, "🇷🇺")
+        let countries = FootprintsCountrySummary.build(clusters: [lake], geocoding: [:], offline: [lake.id: place])
+        XCTAssertEqual(countries.map(\.id), ["RU"])
+    }
+
     private func temporaryCacheURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("footprints-\(UUID().uuidString)", isDirectory: true)
@@ -206,10 +302,12 @@ final class FootprintsTests: XCTestCase {
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
+    /// Without the built-in map unless a test passes it.
     private func resolver(
         _ geocoder: any FootprintsGeocoder,
         cacheURL: URL,
         online: Bool = true,
+        offlinePlaces: @escaping () -> OfflinePlaces? = { nil },
         now: @escaping () -> Date = { Date() }
     ) -> FootprintsGeocodeResolver {
         FootprintsGeocodeResolver(
@@ -217,6 +315,7 @@ final class FootprintsTests: XCTestCase {
             cache: FootprintsGeocodeCache(fileURL: cacheURL),
             pace: {},
             isOnline: { online },
+            offlinePlaces: offlinePlaces,
             retryDelay: .zero,
             now: now
         )

@@ -3745,28 +3745,6 @@
         }
       }
     },
-    "Offline: cached countries only" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: nur Länder"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: showing countries only"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没联网，只显示国家"
-          }
-        }
-      }
-    },
     "Oldest first" : {
       "localizations" : {
         "de" : {
@@ -14923,28 +14901,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "去过的城市"
-          }
-        }
-      }
-    },
-    "Offline: cached cities only" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: nur Städte"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: showing cities only"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没联网，只显示城市"
           }
         }
       }
@@ -33617,6 +33573,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知地点 · 南纬 %1$@°，西经 %2$@°"
+          }
+        }
+      }
+    },
+    "Near %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Nähe von %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Near %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@附近"
+          }
+        }
+      }
+    },
+    "Offline: new places named from the built-in map" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline: Neue Orte nach der eingebauten Karte benannt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline: new places named from the built-in map"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网，新地方先用 App 自带的地图起名"
           }
         }
       }
