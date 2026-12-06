@@ -1301,15 +1301,6 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             if stuck:
                 report.notes.append(f"{role}: the app's main thread stopped answering for over 3 s; where it "
                                     f"was is in {stuck}")
-            try:
-                kept = lab.collect_before_reopen(role, out)
-            except OSError as error:
-                report.notes.append(f"{role}: the logs kept before a reopen could not be collected: {error}")
-                kept = []
-            stalls = [name for name in kept if "-stuck-" in name]
-            if stalls:
-                report.notes.append(f"{role}: before a reopen, the app's main thread had stopped answering for "
-                                    f"over 3 s; see {', '.join(stalls)}")
         try:
             counts = lab.collect_pushes(out, since)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1326,6 +1317,18 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                     report.notes.append(f"{role}: no push came, so that Mac only fetched the other Mac's "
                                         "changes at launch (including when the lab reopened it). Pushes to "
                                         "the test users took from 3 s to over 15 minutes (12-06).")
+    # Kept by any run that reopened an app, with or without a launch, so
+    # none stays in the shared folder or is taken for a later run's.
+    for role in ROLES:
+        try:
+            kept = lab.collect_before_reopen(role, out)
+        except OSError as error:
+            report.notes.append(f"{role}: the logs kept before a reopen could not be collected: {error}")
+            kept = []
+        stalls = [name for name in kept if "-stuck-" in name]
+        if stalls:
+            report.notes.append(f"{role}: before a reopen, the app's main thread had stopped answering for "
+                                f"over 3 s; see {', '.join(stalls)}")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},

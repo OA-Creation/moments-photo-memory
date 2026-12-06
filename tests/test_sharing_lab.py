@@ -742,6 +742,16 @@ class RunTests(unittest.TestCase):
                       'owner-stuck-before-reopen-1.log', report['notes'])
         self.assertTrue((folder / 'owner-app-before-reopen-1.log').exists())
 
+    def test_logs_kept_before_a_reopen_are_collected_without_a_launch_too(self):
+        self.lab = FakeLab(self.root)
+        for role in lab.ROLES:
+            self.lab.launch(role)
+        self.lab.kept_before_reopen = {'partner': ['partner-app-before-reopen-1.log']}
+        self.run_lab(launch=False)
+        folder, _ = self.report()
+        self.assertIn(('collect_before_reopen', 'partner'), self.lab.calls)
+        self.assertTrue((folder / 'partner-app-before-reopen-1.log').exists())
+
     def test_a_main_thread_stall_is_named_in_the_summary(self):
         self.lab = FakeLab(self.root, faults={'owner': {'stuck'}})
         self.run_lab()
