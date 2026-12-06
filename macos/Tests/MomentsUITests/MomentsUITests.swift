@@ -1196,6 +1196,72 @@ final class MomentsUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
     }
 
+    /// Review item 20 (`docs/design/approved/text-fixes.md`), in Chinese at
+    /// the small window size: the search field says 搜索, as search fields
+    /// do on the Mac, and once clicked says what it finds on a line under
+    /// it; the memory book's names line says where else the names are used.
+    func testSearchSaysSearchAndTheBookSaysWhereItsNamesGo() {
+        let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
+            "-moments.people.myName", "Synthetic Robin",
+            "-moments.people.partnerName", "Synthetic Kai",
+        ])
+        let search = app.searchFields.firstMatch
+        let hasSearch: Bool = search.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-01-search-evidence")
+        XCTAssertTrue(hasSearch, "Moments has no search field in the small window")
+        XCTAssertEqual(search.placeholderValue, "搜索", "The search field does not just say 搜索")
+        search.click()
+        let hint = element(in: app, identifier: "search.hint")
+        let hinted: Bool = hint.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-02-search-clicked-evidence")
+        XCTAssertTrue(hinted, "Clicking the search field does not say what it finds")
+        XCTAssertTrue(says(hint, "搜索人物、地点、篇章、年份、回忆和留言"), "The line under the search field says something else")
+        app.typeKey(.escape, modifierFlags: [])
+
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "journeyA has no card")
+        card.click()
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout), "The chapter has no More menu")
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "做成回忆册…")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no memory book")
+        item.click()
+        let note = element(in: app, identifier: "memoryBook.namesNote")
+        let noted: Bool = note.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-03-book-names-evidence")
+        XCTAssertTrue(noted, "The memory book has no line under the names")
+        XCTAssertTrue(says(note, "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"), "The line under the names says something else")
+        element(in: app, identifier: "memoryBook.cancel").click()
+    }
+
+    /// Review item 20: a backup that failed says why in full, on more lines
+    /// when it must, never cut in the middle (`docs/design/approved/text-fixes.md`).
+    func testAFailedBackupSaysWhyInFull() {
+        let reason = "备份文件夹所在的磁盘在复制资料库时断开了，今天的备份只做了一半，已经删掉"
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBackupFailure", reason])
+        app.typeKey(",", modifierFlags: .command)
+        let status = element(in: app, identifier: "settings.backup-status")
+        XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
+        // The backup row is near the bottom of the page.
+        let page = element(in: app, identifier: "settings.page")
+        for _ in 0..<6 where !status.isHittable {
+            page.scroll(byDeltaX: 0, deltaY: -420)
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        let window = app.windows.containing(.any, identifier: "settings.backup-status").firstMatch
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "text-fixes-04-backup-failed-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(says(status, "没能备份：\(reason)"), "The backup row does not say the whole reason")
+        // More than one line high: the reason wraps instead of being cut.
+        XCTAssertGreaterThan(status.frame.height, 24, "The reason stays on one line (\(status.frame))")
+        XCTAssertTrue(element(in: app, identifier: "settings.backup-restore").isHittable, "The reason pushed Restore from Backup out of reach")
+        app.terminate()
+    }
+
     /// Settings: AI starts on, and a custom model is an address, a model
     /// name and a key, tied to no one provider.
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {

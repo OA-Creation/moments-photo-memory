@@ -33599,24 +33599,24 @@
         }
       }
     },
-    "Each memory in the book shows who wrote it. The names come from the people marked Me and Sweetheart in People." : {
+    "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Die Namen kommen von den Personen, die unter „Personen“ als „Ich“ und „Partner/in“ markiert sind."
+            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Änderst du die Namen einmal, nutzt auch „Erinnerungen als Text sichern“ sie."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Each memory in the book shows who wrote it. The names come from the people marked Me and Sweetheart in People."
+            "value" : "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "册子里每条回忆都会写明是谁写的。名字取自「人物」里标成「我」和「恋人」的人。"
+            "value" : "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"
           }
         }
       }

@@ -73,6 +73,14 @@ struct MomentsApp: App {
         return Int(ProcessInfo.processInfo.arguments[index + 1])
     }
 
+    /// `-MomentsUITestBackupFailure <reason>`: Settings shows the backup row
+    /// as after a backup that failed for that reason.
+    private static var uiTestBackupFailure: String? {
+        guard let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-MomentsUITestBackupFailure"),
+              index + 1 < ProcessInfo.processInfo.arguments.count else { return nil }
+        return ProcessInfo.processInfo.arguments[index + 1]
+    }
+
     /// `-MomentsUITestStressSpacing <seconds>` spaces them out in time (two
     /// minutes apart otherwise), so grouping by month gives many small sections.
     private static var uiTestStressSpacing: TimeInterval {
@@ -196,6 +204,7 @@ struct MomentsApp: App {
                 // -MomentsUITesting on the on-disk store, so a second launch
                 // opens the library the first one imported.
                 container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
+                if let reason = Self.uiTestBackupFailure { backups.showFailureForTesting(reason) }
             } else {
                 container = try Self.openUserStore(backups: backups)
             }

@@ -284,10 +284,11 @@ struct MemoryBookSheet: View {
                         .accessibilityIdentifier("memoryBook.changeNames")
                 }
             }
-            Text(String(localized: "Each memory in the book shows who wrote it. The names come from the people marked Me and Sweetheart in People."))
+            Text(String(localized: "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("memoryBook.namesNote")
         }
     }
 
