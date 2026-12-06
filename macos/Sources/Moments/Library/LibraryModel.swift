@@ -43,11 +43,6 @@ enum LibraryLaunchState {
     }
 }
 
-enum LibraryScreenshotFilter: String, CaseIterable, Sendable {
-    case all
-    case possibleOnly
-}
-
 struct LibraryPlaceOption: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -65,9 +60,8 @@ struct LibraryFilterCriteria: Equatable, Sendable {
     var mediaType: LibraryMediaTypeFilter
     var favoritesOnly: Bool
     var tripKey: String?
-    var screenshotFilter: LibraryScreenshotFilter
     var memoryFilter: LibraryMemoryFilter
-    /// Optional tag identifier or normalized/display name used by smart groups.
+    /// Optional tag identifier or normalized/display name.
     var tagID: String?
     /// A local Person identifier. The relationship is intentionally resolved
     /// by the caller from FaceObservation records so the media schema stays
@@ -84,7 +78,6 @@ struct LibraryFilterCriteria: Equatable, Sendable {
         mediaType: LibraryMediaTypeFilter = .all,
         favoritesOnly: Bool = false,
         tripKey: String? = nil,
-        screenshotFilter: LibraryScreenshotFilter = .all,
         memoryFilter: LibraryMemoryFilter = .all,
         tagID: String? = nil,
         personID: String? = nil,
@@ -97,7 +90,6 @@ struct LibraryFilterCriteria: Equatable, Sendable {
         self.mediaType = mediaType == .favorite ? .all : mediaType
         self.favoritesOnly = favoritesOnly || mediaType == .favorite
         self.tripKey = tripKey
-        self.screenshotFilter = screenshotFilter
         self.memoryFilter = memoryFilter
         self.tagID = tagID
         self.personID = personID
@@ -229,8 +221,8 @@ enum LibraryMemoryPersistence {
 }
 
 /// The app-layer mapping from SwiftData to the package's privacy-safe descriptor.
-/// Explicit `true` is carried into the detector; `false` remains `nil` so a
-/// heuristic can be presented as a possible screenshot without hiding the item.
+/// Explicit `true` is carried over; `false` stays `nil`, so the grouper's
+/// screenshot detector still judges the photo itself.
 enum MediaDescriptorMapper {
     static func descriptor(for item: MediaItem) -> MediaDescriptor {
         MediaDescriptor(
@@ -265,16 +257,6 @@ enum LibraryFilterEngine {
         return (folded, counts)
     }
 
-    private static let detector = ScreenshotDetector()
-
-    static func detection(for item: MediaItem) -> ScreenshotDetection {
-        detector.detect(MediaDescriptorMapper.descriptor(for: item))
-    }
-
-    static func isPossibleScreenshot(_ item: MediaItem) -> Bool {
-        !item.isScreenshot && detection(for: item).isScreenshot
-    }
-
     static func filteredItems(
         _ items: [MediaItem],
         by criteria: LibraryFilterCriteria,
@@ -287,8 +269,8 @@ enum LibraryFilterEngine {
     }
 
     /// Evaluates a single item against the shared filter semantics. Screenshot
-    /// hiding belongs to the Library's normal segment; callers such as smart
-    /// groups can disable it while still using the same predicate.
+    /// hiding belongs to the Library's normal segment; a caller asking about
+    /// one photo can leave it off while still using the same predicate.
     static func matches(
         _ item: MediaItem,
         criteria: LibraryFilterCriteria,
@@ -304,7 +286,6 @@ enum LibraryFilterEngine {
             // The Library hides screenshots in every segment except Screenshots.
             guard !item.isScreenshot else { return false }
         }
-        if criteria.screenshotFilter == .possibleOnly && !isPossibleScreenshot(item) { return false }
         if let from = criteria.fromDate.map(calendar.startOfDay(for:)) {
             guard let captureDate = item.effectiveCaptureDate, captureDate.isOnOrAfter(from) else { return false }
         }

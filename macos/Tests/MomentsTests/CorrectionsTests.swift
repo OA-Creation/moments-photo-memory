@@ -299,7 +299,6 @@ final class CorrectionsTests: XCTestCase {
 
         let changes = PlaceNames.rename(key: key, to: "京都", items: [a], context: context)
         XCTAssertEqual(group.rules.rules.first?.value, PlaceNames.optionPrefix + PlaceNames.key("京都"))
-        XCTAssertTrue(UserGroupRuleEngine.matches(a, ruleSet: group.rules))
         XCTAssertEqual(note.placeKey, PlaceNote.key(for: "京都"))
 
         PlaceNames.restore(changes, context: context)
