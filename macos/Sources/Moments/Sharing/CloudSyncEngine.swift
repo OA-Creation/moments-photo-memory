@@ -77,6 +77,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var directReading = false
     /// Between the engine's `willFetchChanges` and `didFetchChanges`.
     private var engineFetching = false
+    /// Counts sent batches: a direct read that a send overtook may bring a
+    /// copy older than the one just saved.
+    private var sentBatches = 0
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -267,7 +270,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let engine else { return }
         status.isSyncing = true
         publish()
-        if readZone { await readZoneDirectly() }
+        if readZone {
+            await readZoneDirectly()
+            // The read found the zone gone and ended the share.
+            guard self.engine === engine else {
+                status.isSyncing = false
+                publish()
+                return
+            }
+        }
         do {
             try await Self.runPass(on: engine)
             status.lastSync = .now
@@ -364,6 +375,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             )
 
         case .sentRecordZoneChanges(let sent):
+            sentBatches += 1
             // A save went through and none was refused for space: there is
             // room in iCloud again. (Small records may fit while a preview
             // does not; that keeps the hold and its growing wait.)
@@ -594,9 +606,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let wasComplete = coordinator.zoneIsComplete
         do {
             while true {
-                let batches = fetchedBatches
+                let batches = (fetchedBatches, sentBatches)
                 let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token)
-                guard engine === engineAtStart, engine != nil, !engineFetching, batches == fetchedBatches else {
+                guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else {
                     MomentsLog.notice(.sharing, "direct-read-overtaken")
                     break
                 }
@@ -609,8 +621,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 try directReadToken.save(page.token)
                 token = page.token
                 if !page.moreComing {
+                    // Everything up to now is here: also after an earlier
+                    // read stopped partway.
+                    coordinator.zoneIsComplete = true
                     if applied {
-                        coordinator.zoneIsComplete = true
                         MomentsLog.notice(.sharing, "direct-read-applied", count: pages)
                         fetchFinished()
                         status.lastSync = .now
@@ -622,7 +636,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } catch {
             directReadFailed(error)
         }
-        // Stopped partway: what came is applied, the rest comes next time.
+        // Stopped partway: what came is applied, the rest comes next time,
+        // and the zone counts as complete again once a read or fetch ends.
         if !applied { coordinator.zoneIsComplete = wasComplete }
     }
 
@@ -648,10 +663,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// Takes the direct read's first token, a moment after the engine has
-    /// fetched the whole zone: system fields only, nothing applied, so no
-    /// preview is downloaded twice. A change saved between the engine's
-    /// fetch and this read is skipped by the direct read; the engine brings
-    /// it with its next push, start or return to the front.
+    /// fetched the whole zone. The zone is listed with system fields only,
+    /// so no preview is downloaded twice; a record whose change tag differs
+    /// from the copy here (saved between the engine's fetch and this list)
+    /// is then read in full and applied. A deletion in that moment is left
+    /// to the engine's next fetch (a push, a start, the app coming to the
+    /// front).
     private func startTakingDirectReadToken() {
         guard !directReading else { return }
         directReading = true
@@ -663,23 +680,53 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func takeDirectReadToken() async {
         defer { directReading = false }
         let engineAtStart = engine
+        let batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
+        var listed: [CKRecord] = []
         do {
             while true {
                 let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token, desiredKeys: [])
+                listed += page.modifications
                 token = page.token
                 if !page.moreComing { break }
+            }
+            guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
+            let changed = listed.filter { !isKnownAsIs($0) }.map(\.recordID)
+            var fetched: [CKRecord] = []
+            for start in stride(from: 0, to: changed.count, by: 200) {
+                let ids = Array(changed[start..<min(start + 200, changed.count)])
+                let results = try await database.records(for: ids)
+                fetched += results.values.compactMap { try? $0.get() }
+            }
+            guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
+            if !fetched.isEmpty {
+                MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count)
+                applyFetched(modifications: fetched, deletions: [])
+                fetchFinished()
             }
         } catch {
             MomentsLog.notice(.sharing, "direct-read-token-not-taken")
             return
         }
-        guard engine === engineAtStart, engine != nil, let token else { return }
+        guard let token else { return }
         do {
             try directReadToken.save(token)
         } catch {
             MomentsLog.error(.sharing, "direct-read-token-not-saved", error: error, count: 0)
         }
+    }
+
+    /// Whether this Mac already holds `record` (listed with system fields
+    /// only) at the server's current version. The share record and types
+    /// this version does not know never are, so the share is read again and
+    /// the rest is dropped as every fetch drops it.
+    private func isKnownAsIs(_ record: CKRecord) -> Bool {
+        if Self.isShare(recordType: record.recordType, zoneID: record.recordID.zoneID, of: zoneID) { return false }
+        guard let type = SyncRecordType(rawValue: record.recordType) else { return true }
+        guard let key = coordinator.localKey(type: type, recordName: record.recordID.recordName),
+              let fields = state.baseEntry(for: key)?.systemFields,
+              let tag = CloudKitRecordCoding.decodeSystemFields(fields)?.recordChangeTag else { return false }
+        return tag == record.recordChangeTag
     }
 
     // MARK: Helpers

@@ -594,23 +594,27 @@ final class SharingController {
         }
     }
 
-    /// The app came to the front: read the zone, as after Sync now. The
+    /// The app came to the front: read the zone, as Sync now does. The
     /// engine fetches then too, but only zones a push marked as changed.
+    /// (The iPhone wires its own moments in when it adopts the engine.)
     private func observeActivation() {
+        #if os(macOS)
         guard activationObserver == nil else { return }
         activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.engine != nil else { return }
-                self.scheduleSync(after: 0, readZone: true)
+                // Only the read: a pass follows if it brought anything.
+                guard let engine = self?.engine else { return }
+                await engine.readZoneDirectly()
             }
         }
+        #endif
     }
 
     /// `readZone`: also read the zone directly before the engine's pass
-    /// (Sync now, the app coming to the front); the read waits its turn
-    /// there, at most one every few seconds.
+    /// (Sync now); the read waits its turn there, at most one every few
+    /// seconds.
     func scheduleSync(after seconds: Double = 0, readZone: Bool = false) {
         guard let engine else { return }
         if readZone { readZoneOnNextPass = true }
@@ -628,14 +632,12 @@ final class SharingController {
             // point has already handed them on.
             let changes = self.unsyncedChanges
             self.unsyncedChanges = SyncLocalChanges()
+            await engine.reconcile(sharingScope: scope, localChanges: changes)
+            guard !Task.isCancelled else { return }
+            // Taken only now: a pass that replaced this one meanwhile reads
+            // the zone instead.
             let readZone = self.readZoneOnNextPass
             self.readZoneOnNextPass = false
-            await engine.reconcile(sharingScope: scope, localChanges: changes)
-            guard !Task.isCancelled else {
-                // The pass that replaced this one reads the zone instead.
-                if readZone { self.readZoneOnNextPass = true }
-                return
-            }
             let previous = runningSync
             let pass = Task {
                 await previous?.value
