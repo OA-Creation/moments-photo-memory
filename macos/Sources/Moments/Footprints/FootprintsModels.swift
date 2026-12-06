@@ -45,6 +45,29 @@ enum FootprintsPlaceText {
         Locale(identifier: language).localizedString(forRegionCode: code) ?? code
     }
 
+    /// "On the way · maybe on a plane (Shanghai → Tokyo)", the ends by
+    /// whatever name their places have so far.
+    static func onTheWay(from: String?, to: String?) -> String {
+        guard let from, let to else { return String(localized: "On the way · maybe on a plane") }
+        return String(localized: "On the way · maybe on a plane (\(from) → \(to))")
+    }
+
+    /// A place's shortest name for the ends of a journey: its city, else
+    /// the built-in map's town, else its country.
+    static func shortName(
+        ofCluster id: String?,
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace],
+        language: String = FootprintsPlaceText.language
+    ) -> String? {
+        guard let id else { return nil }
+        if let result = geocoding[id] {
+            return result.cityName ?? result.countryName
+        }
+        guard let place = offline[id] else { return nil }
+        return place.town?.name(forLanguage: language) ?? place.countryCode.map { (code: String) in countryName(for: code, language: language) }
+    }
+
     static func unknownPlace(at point: GeoPoint) -> String {
         let latitude: String = abs(point.latitude).formatted(.number.precision(.fractionLength(2)))
         let longitude: String = abs(point.longitude).formatted(.number.precision(.fractionLength(2)))
@@ -285,6 +308,41 @@ struct FootprintsCitySummary: Identifiable, Equatable {
         }
         return towns + unknown.sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in lhs.id < rhs.id }
     }
+
+    /// The photos taken on the way (`FootprintsJourney`), one row per
+    /// journey in the order they happened, last in the list and not
+    /// counted: "On the way · maybe on a plane (Shanghai → Tokyo)".
+    static func journeys(
+        _ journeys: [FootprintsJourney],
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace]
+    ) -> [FootprintsCitySummary] {
+        journeys.map { (journey: FootprintsJourney) in
+            FootprintsCitySummary(
+                id: journey.cluster.id,
+                name: FootprintsPlaceText.onTheWay(
+                    from: FootprintsPlaceText.shortName(ofCluster: journey.fromClusterID, geocoding: geocoding, offline: offline),
+                    to: FootprintsPlaceText.shortName(ofCluster: journey.toClusterID, geocoding: geocoding, offline: offline)
+                ),
+                flag: "✈️",
+                photoCount: journey.cluster.stopIDs.count,
+                clusterIDs: [journey.cluster.id],
+                centers: journey.cluster.center.map { (center: GeoPoint) in [center] } ?? []
+            )
+        }
+    }
+}
+
+/// Photos taken on the way between two far-apart places, most likely out of
+/// a plane window (`InTransitPhotos`): left out of the visited countries
+/// and cities, listed after them.
+struct FootprintsJourney: Equatable {
+    /// The photos, as one cluster "transit-<first photo>" centred on the
+    /// first of them.
+    let cluster: PlaceCluster
+    /// The city clusters of the last photo before and the first after.
+    let fromClusterID: String?
+    let toClusterID: String?
 }
 
 struct FootprintsInput: Equatable, Sendable {
@@ -305,6 +363,8 @@ struct FootprintsSnapshot: Equatable {
     /// Where to ask the geocoder about each city cluster: at its photos, the
     /// one nearest the centre first (`PlaceProbes`).
     var probes: [String: [GeoPoint]] = [:]
+    /// The photos taken on the way, which no city cluster holds.
+    var journeys: [FootprintsJourney] = []
 
     static let empty = FootprintsSnapshot(
         cityClusters: [],
@@ -330,16 +390,41 @@ enum FootprintsCalculator {
 
     static func snapshot(for input: FootprintsInput) -> FootprintsSnapshot {
         let clusterer = PlaceClusterer()
-        let clusters = clusterer.clusters(for: input.stops, level: .city)
-        // Undated photos still count as visited cities but have no place in the route order.
+        // Photos on the way (out of a plane window) are no visit: the cities
+        // are clustered from the rest.
+        let onTheWay: [InTransitPhotos.Journey] = InTransitPhotos().journeys(in: input.stops)
+        let travelling: Set<String> = Set(onTheWay.flatMap(\.stopIDs))
+        let visits: [PhotoStop] = travelling.isEmpty ? input.stops : input.stops.filter { (stop: PhotoStop) in !travelling.contains(stop.id) }
+        let clusters = clusterer.clusters(for: visits, level: .city)
+        // Undated photos still count as visited cities but have no place in
+        // the route order. The route keeps the photos on the way.
         let routes = RouteBuilder(stops: input.stops.filter { $0.date != .distantPast }, clusterer: clusterer)
             .overview(level: .city)
         return FootprintsSnapshot(
             cityClusters: clusters,
             overviewSegments: routes,
             cameraTarget: cameraTarget(for: clusters),
-            probes: probes(for: clusters, stops: input.stops)
+            probes: probes(for: clusters, stops: visits),
+            journeys: journeys(onTheWay, stops: input.stops, clusters: clusters)
         )
+    }
+
+    static func journeys(_ onTheWay: [InTransitPhotos.Journey], stops: [PhotoStop], clusters: [PlaceCluster]) -> [FootprintsJourney] {
+        guard !onTheWay.isEmpty else { return [] }
+        var clusterOfStop: [String: String] = [:]
+        for cluster in clusters {
+            for stopID in cluster.stopIDs { clusterOfStop[stopID] = cluster.id }
+        }
+        var stopsByID: [String: PhotoStop] = [:]
+        for stop in stops { stopsByID[stop.id] = stop }
+        return onTheWay.compactMap { (journey: InTransitPhotos.Journey) -> FootprintsJourney? in
+            guard let first = journey.stopIDs.first.flatMap({ (id: String) in stopsByID[id] }) else { return nil }
+            return FootprintsJourney(
+                cluster: PlaceCluster(id: "transit-\(first.id)", level: .city, stopIDs: journey.stopIDs, center: first.coordinate, firstDate: first.date),
+                fromClusterID: clusterOfStop[journey.fromStopID],
+                toClusterID: clusterOfStop[journey.toStopID]
+            )
+        }
     }
 
     /// The photos to ask the geocoder at, for each cluster.

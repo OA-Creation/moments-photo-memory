@@ -750,8 +750,9 @@ struct MapScreen: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 6)
                 }
-                // The places Apple's lookup could not name come after the cities.
-                ForEach(world.citySummaries + world.unnamedPlaces) { city in
+                // The places Apple's lookup could not name come after the
+                // cities, and the photos taken on the way last.
+                ForEach(world.citySummaries + world.unnamedPlaces + world.journeys) { city in
                     HStack(spacing: 0) {
                         Button {
                             showingCities = false
@@ -1319,7 +1320,7 @@ struct MapScreen: View {
 
     private func itemIDs(clusterIDs: [String]) -> [String] {
         let ids = Set(clusterIDs)
-        return world.snapshot.cityClusters
+        return (world.snapshot.cityClusters + world.snapshot.journeys.map(\.cluster))
             .filter { ids.contains($0.id) }
             .flatMap(\.stopIDs)
     }
@@ -1368,6 +1369,11 @@ private struct MapWorldState {
     /// After the cities, not counted among them.
     var unnamedPlaces: [FootprintsCitySummary] {
         FootprintsCitySummary.unnamedPlaces(clusters: snapshot.cityClusters, nothingFound: nothingFound, offline: offline, geocoding: geocoding)
+    }
+
+    /// Last, not counted.
+    var journeys: [FootprintsCitySummary] {
+        FootprintsCitySummary.journeys(snapshot.journeys, geocoding: geocoding, offline: offline)
     }
 }
 

@@ -292,6 +292,54 @@ final class FootprintsTests: XCTestCase {
         XCTAssertEqual(countries.map(\.id), ["RU"])
     }
 
+    func testPhotosOnTheWayAreNoVisitAndAreListedLast() throws {
+        let hour: TimeInterval = 3_600
+        let stops: [PhotoStop] = [
+            PhotoStop(id: "home", date: origin, coordinate: GeoPoint(latitude: 31.2304, longitude: 121.4737)),
+            PhotoStop(id: "pudong", date: origin.addingTimeInterval(2 * hour), coordinate: GeoPoint(latitude: 31.1443, longitude: 121.8083)),
+            PhotoStop(id: "window", date: origin.addingTimeInterval(4 * hour), coordinate: GeoPoint(latitude: 32.20, longitude: 125.50)),
+            PhotoStop(id: "narita", date: origin.addingTimeInterval(7.5 * hour), coordinate: GeoPoint(latitude: 35.7720, longitude: 140.3929)),
+            PhotoStop(id: "hotel", date: origin.addingTimeInterval(9.5 * hour), coordinate: GeoPoint(latitude: 35.6812, longitude: 139.7671)),
+        ]
+        let snapshot = FootprintsCalculator.snapshot(for: FootprintsInput(stops: stops))
+        let visited: [String] = snapshot.cityClusters.flatMap(\.stopIDs)
+        XCTAssertEqual(Set(visited), ["home", "pudong", "narita", "hotel"], "The photo out of the window is no visit")
+        XCTAssertEqual(snapshot.journeys.count, 1)
+        let journey: FootprintsJourney = try XCTUnwrap(snapshot.journeys.first)
+        XCTAssertEqual(journey.cluster.id, "transit-window")
+        XCTAssertEqual(journey.cluster.stopIDs, ["window"])
+        XCTAssertNil(snapshot.probes[journey.cluster.id], "Never looked up")
+        let from: String = try XCTUnwrap(journey.fromClusterID)
+        let to: String = try XCTUnwrap(journey.toClusterID)
+        XCTAssertTrue(snapshot.cityClusters.first { $0.id == from }?.stopIDs.contains("pudong") == true)
+        XCTAssertTrue(snapshot.cityClusters.first { $0.id == to }?.stopIDs.contains("narita") == true)
+
+        var geocoding: [String: FootprintsGeocodeResult] = [:]
+        for cluster in snapshot.cityClusters {
+            let inChina: Bool = cluster.stopIDs.contains("home") || cluster.stopIDs.contains("pudong")
+            geocoding[cluster.id] = inChina
+                ? FootprintsGeocodeResult(countryCode: "CN", countryName: "China", cityName: "Shanghai")
+                : FootprintsGeocodeResult(countryCode: "JP", countryName: "Japan", cityName: "Tokyo")
+        }
+        let rows = FootprintsCitySummary.journeys(snapshot.journeys, geocoding: geocoding, offline: [:])
+        XCTAssertEqual(rows.map(\.name), [FootprintsPlaceText.onTheWay(from: "Shanghai", to: "Tokyo")])
+        XCTAssertTrue(rows.first?.name.contains("Shanghai") == true)
+        XCTAssertTrue(rows.first?.name.contains("Tokyo") == true)
+        XCTAssertEqual(rows.first?.flag, "✈️")
+        XCTAssertEqual(rows.first?.photoCount, 1)
+        XCTAssertEqual(rows.first?.clusterIDs, ["transit-window"])
+        XCTAssertEqual(rows.first?.firstCenter, stops[2].coordinate)
+
+        let statistics = FootprintsCalculator.statistics(for: snapshot, geocoding: geocoding)
+        XCTAssertEqual(statistics.countryCount, 2)
+        XCTAssertEqual(statistics.cityCount, 2, "Shanghai and Tokyo; nothing under the flight path")
+        let countries = FootprintsCountrySummary.build(clusters: snapshot.cityClusters, geocoding: geocoding)
+        XCTAssertEqual(countries.reduce(0) { $0 + $1.photoCount }, 4)
+
+        let unnamedEnds = FootprintsCitySummary.journeys(snapshot.journeys, geocoding: [:], offline: [:])
+        XCTAssertEqual(unnamedEnds.map(\.name), [FootprintsPlaceText.onTheWay(from: nil, to: nil)], "Before the ends have names")
+    }
+
     private func temporaryCacheURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("footprints-\(UUID().uuidString)", isDirectory: true)

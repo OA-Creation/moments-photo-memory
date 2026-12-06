@@ -33620,6 +33620,50 @@
           }
         }
       }
+    },
+    "On the way · maybe on a plane" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterwegs · vielleicht im Flugzeug"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the way · maybe on a plane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在路上 · 可能在飞机上"
+          }
+        }
+      }
+    },
+    "On the way · maybe on a plane (%@ → %@)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterwegs · vielleicht im Flugzeug (%1$@ → %2$@)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the way · maybe on a plane (%@ → %@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在路上 · 可能在飞机上（%1$@ → %2$@）"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
