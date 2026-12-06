@@ -3,27 +3,20 @@
  "rules": {
   "animation-literal": {
    "macos/Sources/Moments/Notes/PhotoNoteViews.swift": 1,
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1,
    "macos/Sources/Moments/Views.swift": 1
   },
   "catalog-json": {},
   "catalog-languages": {},
-  "color-literal": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
-  },
+  "color-literal": {},
   "copy-punctuation": {},
   "core-import": {},
-  "corner-radius": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 11
-  },
+  "corner-radius": {},
   "corner-style": {},
   "empty-state": {
-   "macos/Sources/Moments/MomentsApp.swift": 1,
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
+   "macos/Sources/Moments/MomentsApp.swift": 1
   },
   "font-size": {
-   "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1,
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 6
+   "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1
   },
   "glossary": {},
   "image-decode": {
@@ -45,28 +38,21 @@
   "raw-spinner": {
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
-   "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2,
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
+   "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2
   },
   "rounded-field": {},
-  "shadow": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
-  },
+  "shadow": {},
   "sheet-shell": {},
   "silent-save": {
    "macos/Sources/Moments/Import/FolderLocations.swift": 1,
    "macos/Sources/Moments/Import/ScreenImageSweep.swift": 1,
    "macos/Sources/Moments/Places/ManualLocationEditing.swift": 2
   },
-  "spacing-scale": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 8
-  },
+  "spacing-scale": {},
   "system-color": {
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1
   },
-  "text-style": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 5
-  },
+  "text-style": {},
   "ui-alert": {},
   "white-surface": {},
   "whole-table-query": {

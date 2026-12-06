@@ -219,6 +219,22 @@ struct MomentsApp: App {
             store.start(context: container.mainContext)
             #endif
             _libraryStore = State(initialValue: store)
+            #if DEBUG
+            // The sharing lab starts at launch, not when the window appears.
+            // In a test user's background session macOS sometimes restores
+            // the app with no window at all (it then also counts the app as
+            // idle), and the lab needs none: runs waited three minutes for
+            // an app that never opened its window. The window's own call
+            // later finds both already done.
+            if SharingLab.isEnabled {
+                let sharing = SharingController()
+                _sharing = State(initialValue: sharing)
+                Task { @MainActor in
+                    sharing.configure(container: container)
+                    SharingLabRemote.startIfRequested(sharing: sharing, container: container)
+                }
+            }
+            #endif
             storeError = nil
         } catch let error as MomentsStoreError {
             modelContainer = nil

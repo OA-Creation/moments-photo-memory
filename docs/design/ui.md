@@ -176,7 +176,7 @@
 
 ## 11. iPhone
 
-iPhone 版（macos/Sources/MomentsPhone/）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
+iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
 
 - **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值，深色取自定稿样稿的「夜里的纸」。Mac 锁定浅色，看到的永远是浅色那个值。颜色仍然只在 `Paper.swift` 里定义：iPhone 的 `Design/` 也不另加颜色。
 - **字号跟随系统设置。** iPhone 上用系统文字档和 `PaperType`，跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。iPhone 用哪几档：待设计底座线程按样稿定；定之前 `text-style` 规则按 Mac 的四档管 iPhone，定了由那个线程把规则和第 4 节一起改。

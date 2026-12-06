@@ -136,7 +136,12 @@ python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports f
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 `summary.md` (one line per step, with seconds; the first line is getting both
 users and apps ready), `report.json`, `transcript.json` (every command and
-answer), each app's log, and Moments' crash, hang and spin reports of the
+answer), each app's log, what macOS logged for each test user's Moments
+(`<role>-system.log`, read by the user that runs the lab, since a test user
+may not read the system log; that needs an administrator, otherwise the file
+says why), where an app's main thread was if it stopped
+answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes),
+and Moments' crash, hang and spin reports of the
 run from each test user (`<role>-crash-<name>`; only that user's helper can
 read them, and the summary's notes name them). When an app is no longer
 running, the step waiting on it fails within about 20 seconds and says so,
@@ -148,8 +153,16 @@ keep the Mac awake while they last (`caffeinate`), and the lab app keeps it
 awake and out of App Nap while it listens; a MacBook still has to be on
 power with its lid open.
 
-If a run stops at the first line because an app never started listening, a
-prompt may be waiting in that test user: switch to it once and look.
+The lab starts when the app launches, not when its window appears: in a
+test user's background session macOS sometimes restores Moments with no
+window at all (`<role>-system.log` then shows "has no restoredWindow").
+The lab needs no window, but what only the window starts (Apple Photos
+catch-up, import and photo-stack setup) then does not run; none of the
+scenario's steps uses it. `<role>-stuck.log` holds at most the first three
+stalls, and a slow launch in the background session can be one of them.
+If a run still stops at the first line because an app never started
+listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
+be waiting in that test user: switch to it once and look.
 
 `setup` (and each run) copies in the repository's helper, and a running
 helper restarts itself when it changes, so nobody pastes the install line

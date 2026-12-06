@@ -1,0 +1,267 @@
+name: iPhone
+
+# The iPhone app's build and tests on a simulator. Runs once a pull request
+# is ready for review (drafts get only the Linux checks), and only when it
+# touches something the iPhone app is built from (scripts/ios_ci.py
+# changed): a pull request that changes only Mac screens never takes a Mac.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      # Everything the iPhone app can be built from lives under macos/;
+      # the changes job below narrows it down to the files that matter.
+      - 'macos/**'
+      - 'demo/sample-data.json'
+      - 'scripts/ios_ci.py'
+      - 'scripts/ios_shared_sources.py'
+      - 'scripts/mac_pick.py'
+      - 'scripts/iphone_selfcheck_mac.swift'
+      - '.github/workflows/ios.yml'
+      - '.github/actions/**'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image (default: the owner''s Mac while it is reachable, else a GitHub Mac; always a GitHub Mac when maple set MAC_RUNNER to "hosted")'
+        required: false
+        default: ''
+
+# A new push to a pull request cancels its older run. Manual runs are never
+# cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # A few seconds on ubuntu: does this change touch the iPhone app at all,
+  # and is the generated list of shared sources up to date?
+  changes:
+    name: Does it touch the iPhone app
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      iphone: ${{ steps.changed.outputs.iphone }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The generated shared-source list matches ios-shared-sources.txt
+        run: python3 scripts/ios_shared_sources.py --check
+      - id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            iphone="$(python3 scripts/ios_ci.py changed "$BASE" "$HEAD")"
+          else
+            iphone=true
+          fi
+          echo "iPhone app touched: $iphone"
+          echo "iphone=$iphone" >> "$GITHUB_OUTPUT"
+
+  # maple's Mac (parallel lane: the simulator runs headless and no window
+  # opens) while it is reachable, a GitHub Mac while it is not; see
+  # scripts/mac_pick.py and AGENTS.md (CI).
+  pick:
+    name: Pick the Mac
+    needs: changes
+    if: needs.changes.outputs.iphone == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runs-on: ${{ steps.pick.outputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/mac_pick.py
+          sparse-checkout-cone-mode: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          MANUAL: ${{ inputs.runner }}
+          SWITCH: ${{ vars.MAC_RUNNER }}
+          ALLOW_IMAGE: 'true'
+        run: python3 scripts/mac_pick.py pick --lane build
+
+  iphone:
+    name: iPhone app
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
+    # On maple's Mac the wait in its queue counts toward this limit.
+    timeout-minutes: 120
+    env:
+      DERIVED: macos/.derivedData-ios
+    steps:
+      - name: Mark the start of the job
+        run: touch "$RUNNER_TEMP/job-start"
+      - uses: actions/checkout@v4
+        with:
+          # Full history so each file can get the time of its last commit.
+          fetch-depth: 0
+      # Xcode decides what to recompile from file times; giving each file
+      # the time of its last commit lets a restored build cache be reused
+      # (the same step as macos.yml).
+      - name: Restore file times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          def git(*args):
+              return subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=True).stdout
+          tracked = set(git("ls-files").splitlines())
+          seen, when = set(), None
+          for line in git("log", "--first-parent", "--diff-merges=first-parent", "--format=T%ct", "--name-only", "--no-renames", "HEAD").splitlines():
+              if line.startswith("T"):
+                  when = int(line[1:])
+              elif line in tracked and line not in seen:
+                  seen.add(line)
+                  os.utime(line, (when, when))
+          print(f"set the commit time on {len(seen)} of {len(tracked)} tracked files")
+          PY
+      # On the owner's Mac the build folder outlives the job, outside the
+      # checkout, and the Actions cache below is not used.
+      - name: Keep the build folder on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        run: |
+          keep="$HOME/ci/moments-photo-memory/DerivedData-ios"
+          mkdir -p "$keep"
+          ln -sfn "$keep" "$DERIVED"
+          echo "build folder kept in $keep"
+      - name: Let Xcode reuse restored build results
+        run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+      - name: Read the Xcode version
+        id: xcode
+        run: |
+          echo "version=$(xcodebuild -version | tr -s ' \n' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      # Build cache (GitHub's Macs): keyed by the Xcode version and the
+      # project's shape, restored by prefix. Saved by manual runs, and by a
+      # pull request's run when nothing at all was restored, so a pull
+      # request's second run reuses its first.
+      - name: Restore the build cache
+        id: build-cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4.2.4
+        with:
+          path: |
+            ${{ env.DERIVED }}/*
+            !${{ env.DERIVED }}/Logs
+            !${{ env.DERIVED }}/Index.noindex
+          key: ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml', 'macos/MomentsPhone-shared.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml', 'macos/MomentsPhone-shared.yml') }}-
+            ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Set up XcodeGen
+        id: xcodegen
+        uses: ./.github/actions/setup-xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec macos/project.yml
+      # Each runner gets a simulator of its own, named after the runner, so
+      # two jobs on maple's Mac never stop each other's tests.
+      - name: Make this job's simulator
+        id: simulator
+        run: echo "udid=$(python3 scripts/ios_ci.py simulator create "Moments iPhone CI $RUNNER_NAME")" >> "$GITHUB_OUTPUT"
+      # The test app, built for the simulator and signed to run locally
+      # (no team, no entitlements), then its unit tests on this job's
+      # simulator. Only summary lines, failures and errors go to the log.
+      - name: Build and test the iPhone app (Debug, simulator)
+        id: build
+        shell: bash
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme MomentsPhone \
+            -destination "id=$UDID" -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            build test 2>&1 | tee "$RUNNER_TEMP/iphone-build.log" \
+            | grep -E "^Test (Suite|Case) '.*' (passed|failed)|Executed [0-9]+ test|error:|failed \(|\*\* (BUILD|TEST)"
+      - name: Launch the app in three languages, light and dark
+        if: steps.build.outcome == 'success'
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+          SHOTS: ${{ runner.environment == 'github-hosted' && format('{0}/iphone-shots', runner.temp) || '' }}
+        run: |
+          app="$DERIVED/Build/Products/Debug-iphonesimulator/MomentsPhone.app"
+          id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+          echo "bundle identifier: $id"
+          python3 scripts/ios_ci.py smoke "$UDID" "$app" "$id" $SHOTS
+      - name: Upload the launch screenshots
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-launch-shots
+          path: ${{ runner.temp }}/iphone-shots
+          if-no-files-found: ignore
+      # The Mac half of the test app's self-check (scripts/iphone_selfcheck.sh
+      # runs it on the owner's Mac with the real Photos library): type-check
+      # only, it needs Photos access to run.
+      - name: Type-check the self-check's Mac helper
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: xcrun --sdk macosx swiftc -typecheck -target arm64-apple-macos15.0 scripts/iphone_selfcheck_mac.swift
+      # The Release build for a real iPhone (arm64), unsigned: what
+      # scripts/release_ios.sh signs and uploads.
+      - name: Build the iPhone app (Release, device)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme MomentsPhone \
+            -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/iphone-release.log" \
+            | grep -E "error:|\*\* BUILD"
+      - name: Errors from the build
+        if: failure()
+        run: |
+          for log in "$RUNNER_TEMP"/iphone-*.log; do
+            [ -f "$log" ] || continue
+            echo "== $log"
+            grep -E "error:|warning: .*(MomentsPhone|ios)" "$log" | head -60 || true
+          done
+      - name: Remove this job's simulator
+        if: always()
+        run: python3 scripts/ios_ci.py simulator delete "Moments iPhone CI $RUNNER_NAME"
+      - name: Save the build cache
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
+        uses: actions/cache/save@v4.2.4
+        with:
+          path: |
+            ${{ env.DERIVED }}/*
+            !${{ env.DERIVED }}/Logs
+            !${{ env.DERIVED }}/Index.noindex
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      - name: Cache report
+        if: ${{ !cancelled() }}
+        env:
+          BUILD_KEY: ${{ steps.build-cache.outputs.cache-matched-key }}
+          BUILD_HIT: ${{ steps.build-cache.outputs.cache-hit }}
+          XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
+        run: |
+          echo "CACHE iphone-build: $([ "$BUILD_HIT" = true ] && echo "hit ($BUILD_KEY)" || { [ -n "$BUILD_KEY" ] && echo "partial ($BUILD_KEY)" || echo miss; })"
+          echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
+          echo "job took $(( $(date +%s) - $(stat -f %m "$RUNNER_TEMP/job-start") )) s"
+
+  # The one result to wait for: green when the iPhone app built and passed,
+  # or when this change does not touch it at all (the Mac stays free then).
+  result:
+    name: iPhone result
+    needs: [changes, pick, iphone]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TOUCHED: ${{ needs.changes.outputs.iphone }}
+          CHANGES: ${{ needs.changes.result }}
+          IPHONE: ${{ needs.iphone.result }}
+        run: |
+          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE"
+          if [ "$CHANGES" != success ]; then exit 1; fi
+          if [ "$TOUCHED" != true ]; then echo "not touched: nothing to check"; exit 0; fi
+          [ "$IPHONE" = success ]

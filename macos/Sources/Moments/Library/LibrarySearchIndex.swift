@@ -1113,7 +1113,7 @@ enum LibrarySearchIndex {
         let groups: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == chapterKind }))) ?? []
         guard !groups.isEmpty else { return [:] }
         var keyByGroupID: [String: String] = [:]
-        for group in groups { keyByGroupID[group.id] = TripsScreen.chapterID(group) }
+        for group in groups { keyByGroupID[group.id] = group.chapterPageID }
         // Only the chapters' own rows: the photo stacks are groups too, with
         // a row for every photo in a burst, and a fetch of every row read
         // them all on each save that touched any group.

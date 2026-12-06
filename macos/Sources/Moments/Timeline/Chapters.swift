@@ -131,4 +131,8 @@ extension UserGroup {
     var chapterType: ChapterType { ChapterType(raw: chapterInfo.type) }
 
     var chapterSymbol: String { chapterInfo.symbol ?? chapterType.defaultSymbol }
+
+    /// The id of a chapter that is not a trip on the Chapters page, and the
+    /// key its memories are written under: "chapter.<group id>".
+    var chapterPageID: String { "chapter." + id }
 }

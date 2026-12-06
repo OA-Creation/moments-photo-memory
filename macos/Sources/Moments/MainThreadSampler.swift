@@ -604,7 +604,8 @@ enum MainThreadSampler {
 /// app was stuck. Without the argument, any UI-test launch
 /// (`-MomentsUITesting`) writes to `/tmp/moments-stuck-auto-<pid>.log`, which
 /// the UI-test workflow prints at the end, so a hang in any test leaves a
-/// stack. Outside UI tests it does nothing.
+/// stack. The sharing lab's helper passes the argument too. Otherwise it
+/// does nothing.
 enum StuckWatchdog {
     private nonisolated(unsafe) static var started = false
     private nonisolated(unsafe) static var lastAnswer: UInt64 = 0

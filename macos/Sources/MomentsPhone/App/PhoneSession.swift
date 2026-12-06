@@ -1,0 +1,293 @@
+import CloudKit
+import Foundation
+import MomentsCore
+import Observation
+import SwiftData
+
+/// Everything the iPhone's pages read, opened once per launch and wired the
+/// same way as on the Mac: the store and its models (`MomentsPersistence`),
+/// the decisions kept in it, the memory service, `LibraryStore` with its
+/// photo replica, sharing with its sync, and the chapters built from the
+/// replica (`ChapterShelf`). Pages get the products (the shelf, the status,
+/// the router), never the store.
+@MainActor
+final class PhoneSession {
+    let container: ModelContainer
+    let store: LibraryStore
+    let shelf: ChapterShelf
+    let notes: PhotoNoteService
+    let status: PhoneStatus
+    /// Sharing and sync; nil for an in-memory library, which never reaches
+    /// iCloud.
+    let sharing: SharingController?
+    #if DEBUG
+    /// What the demo seed made, for tests and links; nil for the person's
+    /// own library and the unit-test host.
+    let demo: DemoSeeder.SharedChapters?
+    #endif
+
+    private var library: PhoneLibrary?
+    private var network: NetworkWatch?
+    private var accountObserver: NSObjectProtocol?
+    private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
+    /// A question to iCloud is out.
+    private(set) var isAsking = false
+    /// Something asked again while a question was out, whose answer may
+    /// predate it (a sign-in in Settings): ask once more after that answer.
+    private var asksOnceMore = false
+
+    #if DEBUG
+    private init(container: ModelContainer, store: LibraryStore, notes: PhotoNoteService, status: PhoneStatus, sharing: SharingController?, demo: DemoSeeder.SharedChapters?) {
+        self.container = container
+        self.store = store
+        self.notes = notes
+        self.status = status
+        self.sharing = sharing
+        self.demo = demo
+        shelf = ChapterShelf(store: store)
+    }
+    #else
+    private init(container: ModelContainer, store: LibraryStore, notes: PhotoNoteService, status: PhoneStatus, sharing: SharingController?) {
+        self.container = container
+        self.store = store
+        self.notes = notes
+        self.status = status
+        self.sharing = sharing
+        shelf = ChapterShelf(store: store)
+    }
+    #endif
+
+    /// Opens what this launch asks for.
+    static func open(_ launch: PhoneLaunch) async throws -> PhoneSession {
+        switch launch.library {
+        case .own:
+            return try await openOwn(library: .live())
+        case .inMemory:
+            #if DEBUG
+            return try openInMemory(scenario: launch.scenario, startsStore: !launch.isUnitTestHost)
+            #else
+            return try await openOwn(library: .live())
+            #endif
+        }
+    }
+
+    // MARK: The person's own library
+
+    /// How long the first screen waits for iCloud to say who is signed in
+    /// before the library opens as it is.
+    static let accountWait: Duration = .seconds(1)
+    /// How much longer it waits when the last account seen is not the
+    /// library's (`LibraryOwnership.waitsLonger`).
+    static let switchWait: Duration = .seconds(8)
+
+    /// Opens the library on this phone. Before it opens, a library iCloud
+    /// says belongs to another account is moved aside and a new one starts;
+    /// without an answer in time it opens as it is. Sharing connects only
+    /// once iCloud confirms the library is the signed-in account's
+    /// (`LibraryOwnership`). `lookUp` stands in for iCloud in tests.
+    static func openOwn(
+        library: PhoneLibrary,
+        defaults: UserDefaults = .standard,
+        lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil
+    ) async throws -> PhoneSession {
+        try library.prepare()
+        let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
+        let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await ask() }
+        var answer: PhoneAccount.Check = await PhoneAccount.first(of: lookup, within: accountWait)
+        if answer == .unknown, LibraryOwnership.waitsLonger(owner: library.owner, lastSeen: PhoneAccount.lastSeen(in: defaults)) {
+            answer = await PhoneAccount.first(of: lookup, within: switchWait)
+        }
+        var account: String?
+        if case .signedIn(let mark) = answer { account = mark }
+        let decision: LibraryOwnership.Decision = LibraryOwnership.decide(owner: library.owner, account: account)
+        if try library.apply(decision) != nil {
+            MomentsLog.notice(.backup, "phone-library-moved-aside")
+        }
+        let container: ModelContainer = try library.open(notices: defaults)
+        // The phone's library starts empty: no decisions to bring over from
+        // settings, and no words saved before memories existed.
+        LibraryDecisions.shared.configure(container: container, importingFrom: nil)
+        let notes = PhotoNoteService()
+        notes.loadPlaceFixes(context: container.mainContext)
+        let store = LibraryStore()
+        store.start(context: container.mainContext)
+        let sharing = SharingController()
+        let network = NetworkWatch()
+        network.start()
+        let status = PhoneStatus(sharing: sharing, network: network)
+        status.accountHint = PhoneSession.hint(answer)
+        #if DEBUG
+        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, demo: nil)
+        #else
+        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing)
+        #endif
+        session.library = library
+        session.network = network
+        session.lookUp = ask
+        session.connectSharing(after: lookup)
+        return session
+    }
+
+    /// Connects sharing once the launch's question to iCloud is answered,
+    /// and asks again when the account or the network changes while it
+    /// could not connect (and when the app comes back to the front,
+    /// `askAgain`).
+    private func connectSharing(after lookup: Task<PhoneAccount.Check, Never>) {
+        isAsking = true
+        Task { @MainActor [weak self] in
+            let check: PhoneAccount.Check = await lookup.value
+            self?.answered(check)
+        }
+        accountObserver = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] (_: Notification) in
+            Task { @MainActor in self?.askAgain() }
+        }
+        network?.onReturn = { [weak self] in self?.askAgain() }
+    }
+
+    /// Asks iCloud again while sharing is not connected: the account
+    /// changing, the network returning, or the app coming back to the
+    /// front, where a sign-in made in Settings meanwhile may not have
+    /// reached it as `CKAccountChanged`.
+    func askAgain() {
+        guard sharing != nil, status.connection != .connected else { return }
+        guard !isAsking else {
+            asksOnceMore = true
+            return
+        }
+        isAsking = true
+        let ask: @MainActor () async -> PhoneAccount.Check = self.lookUp
+        Task { @MainActor [weak self] in
+            let check: PhoneAccount.Check = await ask()
+            self?.answered(check)
+        }
+    }
+
+    private func answered(_ check: PhoneAccount.Check) {
+        isAsking = false
+        settle(check)
+        if asksOnceMore {
+            asksOnceMore = false
+            askAgain()
+        }
+    }
+
+    /// Sharing connects once and stays: when the account changes later, the
+    /// sync engine stops on its own, and a launch that hears iCloud in time
+    /// moves the library aside. Signed out, it waits for a sign-in (the account changing asks
+    /// again), so the welcome gives way to the library without a relaunch.
+    func settle(_ check: PhoneAccount.Check) {
+        guard let sharing, let library, status.connection != .connected else { return }
+        // An answer that says nothing keeps what the last one said.
+        if check != .unknown { status.accountHint = Self.hint(check) }
+        switch check {
+        case .noICloudInThisBuild:
+            // Nothing can sync: sharing only says so.
+            status.connection = .connected
+            sharing.configure(container: container)
+        case .signedIn(let mark):
+            if library.owner == nil {
+                do {
+                    try library.mark(owner: mark)
+                } catch {
+                    MomentsLog.error(.backup, "phone-library-owner-not-marked", error: error)
+                    return
+                }
+            }
+            if LibraryOwnership.maySync(owner: library.owner, account: mark) {
+                status.connection = .connected
+                sharing.configure(container: container)
+            } else if status.connection != .otherAccount {
+                status.connection = .otherAccount
+                MomentsLog.notice(.sharing, "phone-library-of-another-account")
+            }
+        case .signedOut:
+            // Another account's library stays aside from sync either way
+            // until a launch moves it; signed out, the welcome shows.
+            if status.connection == .otherAccount { status.connection = .unknown }
+        case .unknown:
+            break
+        }
+    }
+
+    /// How the account shows while sharing has not read it: a phone iCloud
+    /// could not answer for shows its library.
+    static func hint(_ check: PhoneAccount.Check) -> SyncStatusFacts.Account {
+        switch check {
+        case .noICloudInThisBuild: .unavailableInThisBuild
+        case .signedOut: .signedOut
+        case .signedIn, .unknown: .signedIn
+        }
+    }
+
+    // MARK: Demo states and tests
+
+    #if DEBUG
+    /// An in-memory library: empty for the unit-test host, else seeded for
+    /// `scenario` from the synthetic demo data. Nothing here reaches iCloud
+    /// or the phone's own library.
+    static func openInMemory(scenario: DemoScenario?, startsStore: Bool = true) throws -> PhoneSession {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        LibraryDecisions.shared.configure(container: container, importingFrom: nil)
+        var demo: DemoSeeder.SharedChapters?
+        if let scenario, scenario.hasChapters {
+            demo = try DemoSeeder.seedSharedChapters(context: container.mainContext, unsent: scenario.unsentMemories)
+        }
+        // Demo memories never go to a model.
+        let notes = PhotoNoteService(makeOrganizers: { [] })
+        let store = LibraryStore()
+        if startsStore { store.start(context: container.mainContext) }
+        let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
+        let status = PhoneStatus(fixed: facts, unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []))
+        return PhoneSession(container: container, store: store, notes: notes, status: status, sharing: nil, demo: demo)
+    }
+    #endif
+}
+
+/// The app's state: opening, open, or the store could not open.
+@MainActor
+@Observable
+final class PhoneApp {
+    enum State {
+        case opening
+        case open(PhoneSession)
+        case failed
+    }
+
+    private(set) var state: State = .opening
+    let router = PhoneRouter()
+    @ObservationIgnored let launch: PhoneLaunch
+    @ObservationIgnored private var started = false
+
+    init(launch: PhoneLaunch) {
+        self.launch = launch
+        if let link = launch.link { router.hold(link) }
+    }
+
+    var session: PhoneSession? {
+        if case .open(let session) = state { return session }
+        return nil
+    }
+
+    /// Opens the session once. The unit-test host opens one too, empty and
+    /// in memory, so nothing in it waits on a library.
+    func start() async {
+        guard !started else { return }
+        started = true
+        do {
+            state = .open(try await PhoneSession.open(launch))
+        } catch {
+            MomentsLog.error(.app, "phone-store-unavailable", error: error)
+            state = .failed
+        }
+    }
+
+    /// Opens a link from a notification: now if the chapters hold it, else
+    /// once they do.
+    func open(_ link: PageLink) {
+        guard let session else {
+            router.hold(link)
+            return
+        }
+        router.open(link, in: session.shelf)
+    }
+}
