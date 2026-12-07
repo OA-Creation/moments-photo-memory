@@ -138,6 +138,9 @@ struct MomentsApp: App {
             }
         }
         #endif
+        // The AI key kept before keys were tied to a host stays with the
+        // address it was used with (12-05 review, item 25).
+        AISettings.tieKeptKey()
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
         // First of the probes, so a launch that hangs before the window
