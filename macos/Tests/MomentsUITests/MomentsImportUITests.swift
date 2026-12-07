@@ -362,7 +362,14 @@ final class MomentsImportUITests: XCTestCase {
         let later = element(in: app, identifier: "places.confirm.later")
         if later.waitForExistence(timeout: 20) {
             later.click()
-            XCTAssertTrue(waitForDisappearance(later, seconds: 5), "The question about the phone's home stayed")
+            // Right after the question the app answered UI queries slowly on
+            // the hosted Mac (one check took 4 s, 12-07), and a click while
+            // the sheet still slides in can go nowhere: wait long, and click
+            // once more only if it is still there.
+            if !waitForDisappearance(later, seconds: 30), later.exists {
+                later.click()
+            }
+            XCTAssertTrue(waitForDisappearance(later, seconds: 30), "The question about the phone's home stayed")
         }
         // The second trip's chapter, told apart by its count. Most of the
         // print behind lies under the one in front: the strip of it on the
@@ -390,7 +397,7 @@ final class MomentsImportUITests: XCTestCase {
         capture(app, named: "same-trip-02-offer-evidence")
         element(in: app, identifier: "trips.newPhotos.add.\(tripID)").click()
         XCTAssertTrue(waitForDisappearance(offer, seconds: timeout), "Move them here left the offer")
-        XCTAssertTrue(text(in: app, containing: "并进了 \(cameraCount) 张").waitForExistence(timeout: 5), "Nothing says the photos moved")
+        XCTAssertTrue(text(in: app, containing: "并进了 \(cameraCount) 张").waitForExistence(timeout: timeout), "Nothing says the photos moved")
         let grown = card.staticTexts.matching(says("\(secondTrip + cameraCount) 张")).firstMatch
         XCTAssertTrue(grown.waitForExistence(timeout: timeout), "The chapter does not hold the camera's photos")
         capture(app, named: "same-trip-03-moved-evidence")
