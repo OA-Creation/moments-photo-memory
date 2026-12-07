@@ -122,7 +122,7 @@ code goes:
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
 | What the owner approved in a mock-up, row by row | `docs/design/approved/` (one list per mock-up; how in its `README.md`) |
-| A stop in the release tour (a new page, sheet, menu or empty state) | `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; `scripts/preflight.py` runs it before a release and `scripts/contact_sheet.py` lays out its overview |
+| A stop in the release tour (a new page, sheet, menu or empty state) | Mac: `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; iPhone: the page's `<Page>TourUITests.swift` in macos/Tests/MomentsPhoneUITests/ (on `PhoneTourCase`); `scripts/preflight.py` runs both before a release and `scripts/contact_sheet.py` lays out their overviews |
 | A CI job | `.github/workflows/`, and the CI table in `AGENTS.md` |
 | A page probe phase or measurement | `macos/Sources/Moments/PageProbe.swift`, `scripts/page_probe_summary.py` |
 

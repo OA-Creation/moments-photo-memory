@@ -155,6 +155,12 @@ jobs:
           ln -sfn "$keep/DerivedData" macos/.derivedData
           ln -sfn "$keep/MomentsCore-build" macos/MomentsCore/.build
           echo "build folders kept in $keep"
+      # Test launches pile window-size keys into the app's defaults on the
+      # owner's Mac; past 4 MB macOS refuses every write there (12-06).
+      - name: Trim the app's saved window sizes on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        run: python3 -u scripts/trim_app_defaults.py
       # Restored files get new inodes; without this Xcode reruns every task.
       - name: Let Xcode reuse restored build results
         run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
