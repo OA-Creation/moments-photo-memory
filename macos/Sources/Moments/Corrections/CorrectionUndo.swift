@@ -130,7 +130,7 @@ private struct CorrectionUndoCapsule: View {
         }
         .onPreferenceChange(UndoFrameKey.self, perform: onUndoFrame)
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .background(
             Capsule()
                 .fill(Paper.raised)

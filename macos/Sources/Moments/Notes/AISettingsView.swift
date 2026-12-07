@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 
 /// AI organizing, in a few rows: on or off, which model, and for a custom
@@ -5,10 +6,10 @@ import SwiftUI
 /// a custom model is whatever service the person points it at. Only
 /// sections, so it can sit in any settings Form.
 struct AISettingsSections: View {
-    @AppStorage(AISettings.enabledKey) private var enabled = true
-    @AppStorage(AISettings.engineKey) private var engineRaw = AISettings.defaultEngine.rawValue
-    @AppStorage(AISettings.modelKey) private var model = ""
-    @AppStorage(AISettings.baseURLKey) private var baseURL = ""
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var enabled = true
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
+    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
     @State private var apiKey = ""
     /// Only a key the person typed is ever written, so a failed keychain read
     /// can't erase the stored key.
@@ -17,14 +18,19 @@ struct AISettingsSections: View {
     /// here, never just because Settings opened.
     @State private var fieldsEdited = false
     @State private var status: ConnectionStatus = .idle
+    @State private var showsDetails = false
 
     private enum ConnectionStatus: Equatable {
         case idle
         case incomplete
         case testing
         case connected
-        case failed(String)
+        case failed(AIFailure)
     }
+
+    /// Tests in a row for a failure that comes right by itself (no network,
+    /// too many requests, the service's own trouble): the first and two more.
+    private static let attempts = 3
 
     private var engine: AIEngine {
         AIEngine(rawValue: engineRaw) ?? .onDevice
@@ -75,6 +81,30 @@ struct AISettingsSections: View {
                     .accessibilityIdentifier("settings.ai-key")
                     LabeledContent(String(localized: "Status")) { statusView }
                         .font(.callout)
+                    if case .failed(let failure) = status, !failure.details.isEmpty {
+                        // The service's own words, for anyone helping. A
+                        // button rather than a DisclosureGroup, whose triangle
+                        // a grouped Form hangs outside the section's box,
+                        // where clicks on it went nowhere.
+                        Button {
+                            showsDetails.toggle()
+                        } label: {
+                            Label(String(localized: "Details"), systemImage: showsDetails ? "chevron.down" : "chevron.right")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.link)
+                        .font(.callout)
+                        .accessibilityIdentifier("settings.ai-details-toggle")
+                        if showsDetails {
+                            Text(failure.details)
+                                .font(.callout)
+                                .foregroundStyle(Paper.muted)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("settings.ai-details")
+                        }
+                    }
                 }
             }
         } footer: {
@@ -90,7 +120,7 @@ struct AISettingsSections: View {
     /// an old Anthropic setup could not be moved over yet.
     private func markEdited() {
         fieldsEdited = true
-        UserDefaults.standard.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
+        AISettings.store.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
     }
 
     private var footer: String {
@@ -112,15 +142,24 @@ struct AISettingsSections: View {
             EmptyView()
         case .incomplete:
             Text(String(localized: "Fill in the address, model name and API key.")).foregroundStyle(Paper.muted)
+                .accessibilityIdentifier("settings.ai-status")
         case .testing:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
                 Text(String(localized: "Testing…")).foregroundStyle(Paper.muted)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.ai-status")
         case .connected:
             PaperStatus(.done, String(localized: "Connected."))
-        case .failed(let message):
-            PaperStatus(.problem, message)
+                .accessibilityIdentifier("settings.ai-status")
+        case .failed(let failure):
+            // A clock when Moments tries again by itself, a triangle when
+            // the person has to change something.
+            PaperStatus(failure.fixesItself ? .waiting : .problem, failure.message)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.ai-status")
         }
     }
 
@@ -149,16 +188,44 @@ struct AISettingsSections: View {
             return
         }
         status = .testing
+        // A failure that comes right by itself is tested again after the
+        // wait the service asked for (or 20 seconds); any edit here starts over.
+        for attempt in 1...Self.attempts {
+            let failure = await testOnce()
+            guard !Task.isCancelled else { return }
+            guard var failure else {
+                status = .connected
+                return
+            }
+            MomentsLog.aiConnectionTestFailed(failure)
+            let pause = attempt < Self.attempts ? failure.pauseBeforeAskingAgain() : nil
+            // "Trying again in 20 seconds" only when this test does.
+            if pause == nil { failure.retryAfter = nil }
+            if status != .failed(failure) { showsDetails = false }
+            status = .failed(failure)
+            guard let pause else { return }
+            do { try await Task.sleep(for: .seconds(pause)) } catch { return }
+        }
+    }
+
+    /// Asks the custom model to organize a sample note, waiting half a
+    /// minute at most: nil when it answered, otherwise why not.
+    private func testOnce() async -> AIFailure? {
         var settings = AISettings.load()
         settings.provider = .openAICompatible
-        let organizer = NoteOrganizerFactory.cloudOrganizer(settings: settings, apiKey: AIKeychain.key(for:))
+        var organizer = NoteOrganizerFactory.cloudOrganizer(settings: settings, apiKey: AIKeychain.key(for:))
+        organizer.wait = AIConnection.testingWait
+        organizer.send = { request in try await AIConnection.testing.data(for: request) }
         do {
             _ = try await organizer.organize(NoteOrganizerContext(noteText: String(localized: "The café by the river was quiet in the afternoon.")))
-            guard !Task.isCancelled else { return }
-            status = .connected
+            return nil
         } catch {
-            guard !Task.isCancelled else { return }
-            status = .failed(error.localizedDescription)
+            do {
+                return try AIFailure.reading(error)
+            } catch {
+                // Cancelled by an edit: the caller sees that and says nothing.
+                return Task.isCancelled ? nil : AIFailure(.other)
+            }
         }
     }
 

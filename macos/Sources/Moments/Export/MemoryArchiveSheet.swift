@@ -46,8 +46,7 @@ struct MemoryArchiveSheet: View {
     var body: some View {
         PaperSheet(String(localized: "Save Memories as Text"), subtitle: String(localized: "Saves what you both wrote as one text file, without photos.")) {
             if input == nil, errorText == nil {
-                ProgressView()
-                    .controlSize(.small)
+                WaitingIndicator()
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 form

@@ -1,0 +1,47 @@
+name: Build on GitHub's macOS 15 image the way releases are built
+description: >-
+  GitHub's macos-15 image keeps Xcode 16.4 as its default, while the owner
+  builds releases with the newest Xcode. On that image this points the rest
+  of the job (DEVELOPER_DIR) at the newest Xcode the image has, leaving out
+  betas and release candidates, and leaves the app icon out of its builds
+  and the icon's tests out of its test runs (see below). On any other Mac,
+  the owner's included, it changes nothing.
+runs:
+  using: composite
+  steps:
+    - name: Use the newest Xcode on GitHub's macOS 15 image
+      shell: bash
+      run: |
+        set -euo pipefail
+        os="$(sw_vers -productVersion)"
+        if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "${os%%.*}" != 15 ]; then
+          echo "macOS $os on ${RUNNER_ENVIRONMENT:-an unknown runner}: Xcode stays as it is"
+          exit 0
+        fi
+        # XCODE_APPS: where the Xcodes are (tests point it at a folder of their own).
+        newest="$(ls -d "${XCODE_APPS:-/Applications}"/Xcode_*.app 2>/dev/null | grep -viE 'beta|_rc|release.?candidate' | sort -V | tail -1 || true)"
+        if [ -z "$newest" ]; then
+          echo "::warning::No Xcode_*.app on this image; keeping the default Xcode"
+          exit 0
+        fi
+        echo "DEVELOPER_DIR=$newest/Contents/Developer" >> "$GITHUB_ENV"
+        echo "macOS $os, GitHub's image: building with $newest"
+        DEVELOPER_DIR="$newest/Contents/Developer" xcodebuild -version
+        # Xcode 26's asset tool crashes on macOS 15 when it compiles the
+        # Icon Composer icon (AppIcon.icon: "AssetCatalogAgent-AssetRuntime"
+        # closes the connection; Apple's forums, thread 799820). Releases
+        # are built on a newer macOS, so builds here leave the icon out.
+        # Every xcodebuild in the job reads this file (XCODE_XCCONFIG_FILE).
+        settings="$RUNNER_TEMP/macos-15-build.xcconfig"
+        printf '%s\n' \
+          '// .github/actions/newest-xcode, on GitHub'"'"'s macOS 15 image only' \
+          'EXCLUDED_SOURCE_FILE_NAMES = $(inherited) AppIcon.icon' \
+          'ASSETCATALOG_COMPILER_APPICON_NAME =' > "$settings"
+        echo "XCODE_XCCONFIG_FILE=$settings" >> "$GITHUB_ENV"
+        echo "builds leave the app icon out:"
+        cat "$settings"
+        # Without the icon its two tests cannot pass, so the app's test run
+        # leaves them out here (macos.yml passes this to xcodebuild); every
+        # other Mac still runs them.
+        echo "SKIP_ICON_TESTS=-skip-testing:MomentsTests/AppIconTests" >> "$GITHUB_ENV"
+        echo "and its test run leaves out MomentsTests/AppIconTests"

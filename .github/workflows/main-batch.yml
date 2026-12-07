@@ -11,7 +11,11 @@ name: main batch
 # - starts the next one on main, one batch at a time, once 3 merges are
 #   waiting or the oldest has waited 3 hours: macos.yml and the whole UI
 #   suite (ui-tests.yml), each only when its own pull_request path filter
-#   matches a waiting merge.
+#   matches a waiting merge;
+# - about once a day, when it starts ui-tests.yml, also its daily check: the
+#   same workflow on GitHub's macOS 15 image (the oldest macOS the app
+#   supports) with daily_check, which the batch waits for too. macos.yml's
+#   daily check runs by hand until the gate's DAILY_STARTED lists it.
 # How a red batch is located: AGENTS.md, section CI.
 on:
   # GitHub's schedule can start late or skip runs (the first two hourly runs

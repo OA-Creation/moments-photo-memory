@@ -17,7 +17,7 @@ public final class PhotoNote {
     public var suggestionsData: Data?
     /// Which model organized the note, shown next to the suggestions.
     public var organizerLabel: String?
-    /// Why organizing did not happen or failed, in the person's language.
+    /// Why organizing failed: an `AIFailure` as JSON (see `PhotoNote.failure`).
     public var failureReason: String?
     /// A ``PhotoNoteUndoRecord`` describing every write made from this note.
     public var undoData: Data?

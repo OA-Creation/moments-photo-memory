@@ -37,6 +37,12 @@ enum Paper {
     static let partner = Color(red: 0.541, green: 0.353, blue: 0.549)
     /// The white border of a printed photo, the only near-white surface.
     static let printPaper = Color(red: 0.998, green: 0.996, blue: 0.992)
+
+    /// One of the colours above for drawing with Core Graphics (a PDF, a
+    /// postcard), so drawn pages use the same tones as the screen.
+    static func cgColor(_ color: Color, opacity: Double = 1) -> CGColor {
+        color.opacity(opacity).resolve(in: EnvironmentValues()).cgColor
+    }
 }
 
 // MARK: - Type
@@ -564,11 +570,15 @@ private struct InkRevealRenderer: TextRenderer, Animatable {
 
 /// A short line saying something went wrong or went right. A problem is
 /// told by the accent's warning triangle beside ink text, never by a red;
-/// done is sage with a tick.
+/// done is sage with a tick; waiting (something went wrong that comes right
+/// by itself, and Moments tries again) is a muted clock beside ink text.
 struct PaperStatus: View {
     enum Kind {
+        /// The person has to change something.
         case problem
         case done
+        /// Nothing to do: Moments tries again by itself.
+        case waiting
     }
 
     let kind: Kind
@@ -580,13 +590,28 @@ struct PaperStatus: View {
     }
 
     var body: some View {
-        let isProblem: Bool = kind == .problem
         Label {
             Text(text)
-                .foregroundStyle(isProblem ? Paper.ink : Paper.positive)
+                .foregroundStyle(kind == .done ? Paper.positive : Paper.ink)
         } icon: {
-            Image(systemName: isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isProblem ? Paper.accent : Paper.positive)
+            Image(systemName: symbol)
+                .foregroundStyle(iconColor)
+        }
+    }
+
+    private var symbol: String {
+        switch kind {
+        case .problem: return "exclamationmark.triangle.fill"
+        case .done: return "checkmark.circle.fill"
+        case .waiting: return "clock"
+        }
+    }
+
+    private var iconColor: Color {
+        switch kind {
+        case .problem: return Paper.accent
+        case .done: return Paper.positive
+        case .waiting: return Paper.muted
         }
     }
 }
@@ -695,11 +720,15 @@ struct PaperEmptyState<Actions: View>: View {
                 .foregroundStyle(Paper.ink)
                 .multilineTextAlignment(.center)
             if let message {
+                // Never narrower than 240: asked for its smallest size, a
+                // split view offers no width at all, and a line fixed to its
+                // full height then stood one letter per row, some 900 points
+                // high, pushing the sidebar's rows up under the toolbar.
                 Text(message)
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
+                    .frame(minWidth: 240, maxWidth: 320)
                     .fixedSize(horizontal: false, vertical: true)
             }
             actions

@@ -120,7 +120,7 @@ enum ScreenImageSweep {
         batchSize: Int = 25,
         checksSaveInterval: TimeInterval = 60,
         load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
-        classify: @Sendable (CGImage) -> Observations = { observations(for: $0) }
+        classify: @Sendable (CGImage) -> Observations? = { observations(for: $0) }
     ) async -> Outcome {
         // Photos hidden before the record existed are listed only in the
         // checks file; noting them again is harmless.
@@ -146,15 +146,23 @@ enum ScreenImageSweep {
                 lastChecksSave = Date()
             }
         }
+        var failuresNoted = false
         for photo in pending {
             if Task.isCancelled { break }
             // A photo whose picture is not on this Mac is tried again next time.
             guard let image = await load(photo.stackPhoto) else { continue }
-            batch[photo.id] = ScreenImageJudge.isScreenImage(classify(image), pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
+            if let observations = classify(image) {
+                batch[photo.id] = ScreenImageJudge.isScreenImage(observations, pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
+            } else {
+                // Vision returned an error: looked at again next time. Its
+                // last try (`ScanRetry`) records it as checked, and it stays.
+                failuresNoted = true
+                if checks.noteFailure(photo.id) { batch[photo.id] = false }
+            }
             if batch.count >= batchSize { flush() }
         }
         if !batch.isEmpty { flush() }
-        if outcome.checked > 0 { try? checks.save() }
+        if outcome.checked > 0 || failuresNoted { try? checks.save() }
         return outcome
     }
 
@@ -191,8 +199,9 @@ enum ScreenImageSweep {
         return hidden
     }
 
-    /// Runs Vision's on-device classifier and returns its labels.
-    nonisolated static func observations(for image: CGImage) -> Observations {
+    /// Runs Vision's on-device classifier and returns its labels, or nil
+    /// when Vision returned an error (which is not "no labels").
+    nonisolated static func observations(for image: CGImage) -> Observations? {
         let request = VNClassifyImageRequest()
         // The revision the checks are keyed by (`rulesKey`).
         request.revision = VNClassifyImageRequest.currentRevision
@@ -200,7 +209,7 @@ enum ScreenImageSweep {
         do {
             try handler.perform([request])
         } catch {
-            return []
+            return nil
         }
         return (request.results ?? []).map { (observation: VNClassificationObservation) -> (identifier: String, confidence: Float) in
             (identifier: observation.identifier, confidence: observation.confidence)
@@ -208,7 +217,8 @@ enum ScreenImageSweep {
     }
 }
 
-/// Which photos have been looked at, and which of them were hidden, in a
+/// Which photos have been looked at, which of them were hidden, and how
+/// many times Vision failed on a photo not checked yet (`ScanRetry`), in a
 /// small file next to the other caches. Recently Deleted reads the hidden
 /// photos from `ScreenImageRecordStore`, which takes this file's list over on
 /// the next pass. Checks made under older rules are dropped, so those photos
@@ -218,11 +228,14 @@ final class ScreenImageChecks: @unchecked Sendable {
         var rules: String
         var checked: [String]
         var hidden: [String]
+        /// Photos Vision failed on, with the failed tries so far.
+        var failed: [String: Int]?
     }
 
     private let lock = NSLock()
     private var checked: Set<String>
     private var hidden: Set<String>
+    private var failed: [String: Int]
     let fileURL: URL
 
     let rules: String
@@ -234,8 +247,10 @@ final class ScreenImageChecks: @unchecked Sendable {
         let stored = Self.read(from: fileURL)
         if let stored, stored.rules == rules {
             checked = Set(stored.checked)
+            failed = stored.failed ?? [:]
         } else {
             checked = []
+            failed = [:]
         }
         // Hidden photos stay listed whatever the rules version.
         hidden = Set(stored?.hidden ?? [])
@@ -257,12 +272,30 @@ final class ScreenImageChecks: @unchecked Sendable {
         lock.lock()
         checked.formUnion(ids)
         hidden.formUnion(newlyHidden)
+        for id in ids { failed[id] = nil }
         lock.unlock()
+    }
+
+    /// Notes that Vision failed on a photo. True when that was its last try
+    /// (`ScanRetry`): then it is to be recorded as checked like any other.
+    func noteFailure(_ id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let failures = ScanRetry.failuresToKeep(after: failed[id] ?? 0) else { return true }
+        failed[id] = failures
+        return false
+    }
+
+    /// The failed tries noted for a photo not checked yet.
+    func failedTries(of id: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return failed[id] ?? 0
     }
 
     func save() throws {
         lock.lock()
-        let stored = Stored(rules: rules, checked: checked.sorted(), hidden: hidden.sorted())
+        let stored = Stored(rules: rules, checked: checked.sorted(), hidden: hidden.sorted(), failed: failed.isEmpty ? nil : failed)
         lock.unlock()
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(stored).write(to: fileURL, options: .atomic)

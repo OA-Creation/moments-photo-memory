@@ -43,6 +43,11 @@ public struct SearchIndex: Sendable {
     /// chunks a batch of changes will fold.
     public func chunk(of id: String) -> Int? { chunkOf[id] }
 
+    /// `chunk(of:)` for every photo the index holds, shared rather than
+    /// copied: for a background task that orders many photos by chunk
+    /// without holding (and so making a change copy) the whole index.
+    public var chunksByID: [String: Int] { chunkOf }
+
     /// Every photo the index holds.
     public var ids: Dictionary<String, [String]>.Keys { texts.keys }
 

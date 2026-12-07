@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import Observation
 import SwiftData
 
@@ -167,6 +168,22 @@ final class PhotoNoteService {
         return written
     }
 
+    /// A model that isn't set up (no key, no address), can't run on this
+    /// Mac, or can't be reached is no model for this note: the next one is
+    /// tried. Any error of the system's network counts as not reached, as
+    /// before; the service's own answers are failures to keep. Cancelling is
+    /// treated the same way.
+    static func triesTheNextModel(after failure: AIFailure) -> Bool {
+        if failure.networkCode != nil { return true }
+        switch failure.kind {
+        case .notSetUp, .unavailable, .offline, .cannotConnect, .timedOut, .insecureAddress:
+            return true
+        case .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden, .modelNotFound, .addressNotFound,
+             .badRequest, .badAnswer, .refused, .rateLimited, .serverError, .overloaded, .other:
+            return false
+        }
+    }
+
     /// Expects the note to be marked running already; clears that mark when done.
     private func run(_ note: PhotoNote, item: MediaItem, context: ModelContext, organizers: [any NoteOrganizing]) async {
         // Read once: the note may be deleted below.
@@ -201,14 +218,11 @@ final class PhotoNoteService {
                 }
                 context.saveOrReport()
                 return
-            } catch NoteOrganizerError.unavailable {
-                continue
-            } catch NoteOrganizerError.missingKey {
-                // No key is a model that isn't set up, not a failure.
-                continue
             } catch {
+                guard let failure = try? AIFailure.reading(error), !Self.triesTheNextModel(after: failure) else { continue }
+                MomentsLog.error(.ai, "organize-failed", error: failure)
                 note.status = .failed
-                note.failureReason = error.localizedDescription
+                note.failure = failure
                 note.updatedAt = .now
                 context.saveOrReport()
                 return
@@ -218,5 +232,22 @@ final class PhotoNoteService {
         // already the memory, so the note is not kept as a dead copy.
         context.delete(note)
         context.saveOrReport()
+    }
+}
+
+extension PhotoNote {
+    /// Why organizing failed, kept as JSON in `failureReason`. A note that
+    /// failed before kept words there instead; they come back as `.other`.
+    var failure: AIFailure? {
+        get {
+            guard let reason = failureReason, !reason.isEmpty else { return nil }
+            if let failure = try? JSONDecoder().decode(AIFailure.self, from: Data(reason.utf8)) { return failure }
+            return AIFailure(.other, detail: reason)
+        }
+        set {
+            failureReason = newValue
+                .flatMap { try? JSONEncoder().encode($0) }
+                .flatMap { String(data: $0, encoding: .utf8) }
+        }
     }
 }

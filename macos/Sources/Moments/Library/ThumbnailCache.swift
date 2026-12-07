@@ -1,4 +1,12 @@
+#if os(macOS)
 import AppKit
+/// What a cached thumbnail is handed out as: `NSImage` on the Mac,
+/// `UIImage` on the iPhone.
+typealias ThumbnailImage = NSImage
+#else
+import UIKit
+typealias ThumbnailImage = UIImage
+#endif
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -124,8 +132,8 @@ final class ThumbnailCache {
 
     private let directory: URL?
     private let photos: (any PhotosAssetSource)?
-    private let cache: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
+    private let cache: NSCache<NSString, ThumbnailImage> = {
+        let cache = NSCache<NSString, ThumbnailImage>()
         cache.countLimit = 600
         // Decoded bitmaps are about 1 MB each at Library size.
         cache.totalCostLimit = 200 * 1024 * 1024
@@ -170,15 +178,15 @@ final class ThumbnailCache {
     }
 
     /// A thumbnail that is already in memory, for drawing it in the first frame.
-    func cachedImage(for id: String, width: Int, height: Int) -> NSImage? {
+    func cachedImage(for id: String, width: Int, height: Int) -> ThumbnailImage? {
         cache.object(forKey: key(id, width, height))
     }
 
-    func image(for item: MediaItem, width: Int, height: Int) async -> NSImage? {
+    func image(for item: MediaItem, width: Int, height: Int) async -> ThumbnailImage? {
         await image(for: ThumbnailSource(item: item), width: width, height: height)
     }
 
-    func image(for source: ThumbnailSource, width: Int, height: Int) async -> NSImage? {
+    func image(for source: ThumbnailSource, width: Int, height: Int) async -> ThumbnailImage? {
         let cacheKey = key(source.id, width, height)
         #if DEBUG
         ScrollProbe.count("thumbnail.request")
@@ -200,7 +208,11 @@ final class ThumbnailCache {
             work.cancel()
         }
         guard let result else { return nil }
+        #if os(macOS)
         let image = NSImage(cgImage: result.image, size: NSSize(width: result.image.width, height: result.image.height))
+        #else
+        let image = UIImage(cgImage: result.image)
+        #endif
         if result.isFinal { cache.setObject(image, forKey: cacheKey, cost: result.image.bytesPerRow * result.image.height) }
         return image
     }
@@ -349,7 +361,10 @@ final class ThumbnailCache {
         }
         guard !changed.isEmpty else { return }
         editions.bump(changed)
+        #if os(macOS)
+        // The Mac's photo viewer keeps its own few full-size copies.
         PhotoViewerImageCache.shared.forget(changed)
+        #endif
     }
 
     /// One read of the folder for the whole batch. Returns the photos whose
@@ -420,7 +435,7 @@ struct ThumbnailView: View {
     /// a delayed result into the next phase.
     let probeToken: UInt64?
 
-    @State private var image: NSImage?
+    @State private var image: ThumbnailImage?
 
     init(item: MediaItem, width: Int, height: Int, probeToken: UInt64? = nil) {
         self.init(source: ThumbnailSource(item: item), width: width, height: height, probeToken: probeToken)
@@ -441,18 +456,18 @@ struct ThumbnailView: View {
         // and make fast scrolling heavier. The image sits in an overlay so a
         // wide or tall photo fills the frame it is given instead of growing
         // the cell around it.
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
             .fill(.quaternary)
             .overlay {
                 if let shown {
-                    Image(nsImage: shown)
+                    shownImage(shown)
                         .resizable()
                         .scaledToFill()
                 }
             }
             .clipped()
             // Clipping hides the overflow but not its clicks.
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             .task(id: "\(source.id)#\(ThumbnailCache.shared.editions.count(of: source.id))-\(width)x\(height)") {
                 if let cached = ThumbnailCache.shared.cachedImage(for: source.id, width: width, height: height) {
                     image = cached
@@ -471,6 +486,15 @@ struct ThumbnailView: View {
                 #endif
             }
     }
+}
+
+/// A SwiftUI image of a cached thumbnail.
+private func shownImage(_ image: ThumbnailImage) -> Image {
+    #if os(macOS)
+    Image(nsImage: image)
+    #else
+    Image(uiImage: image)
+    #endif
 }
 
 /// The page probe's current phase (DEBUG builds with the probe on), so a page

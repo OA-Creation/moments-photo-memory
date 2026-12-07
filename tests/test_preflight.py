@@ -97,6 +97,21 @@ class ContactSheetTests(unittest.TestCase):
         self.assertGreater(height, 2 * 400)
         self.assertEqual(width, 2 * sheet.MARGIN + 3 * sheet.TILE_WIDTH + 2 * sheet.GAP)
 
+    def test_iphone_overviews_are_named_and_laid_out_for_tall_shots(self):
+        self.assertEqual(sheet.variant_name('zh-Hans'), '中文界面')
+        self.assertEqual(sheet.variant_name('iphone-zh-Hans-dark'), 'iPhone · 中文界面 · 深色')
+        self.assertEqual(sheet.variant_name('iphone-en-light'), 'iPhone · English 界面 · 浅色')
+        tour = sheet.Tour('iphone-en-light', [sheet.Shot(f'03-0{n}', '篇章', 't', 'ok', path=Path('x')) for n in range(1, 8)])
+        width, _, items = sheet.layout(tour, {f'03-0{n}': (1206, 2622) for n in range(1, 8)})
+        shots = [item for item in items if item[0] == 'shot']
+        self.assertEqual(len({item[3] for item in shots}), 2, 'seven phone shots take two rows of six')
+        self.assertTrue(all(item[4] == sheet.PHONE_TILE_WIDTH for item in shots))
+        self.assertEqual(width, 2 * sheet.MARGIN + sheet.PHONE_COLUMNS * sheet.PHONE_TILE_WIDTH + (sheet.PHONE_COLUMNS - 1) * sheet.GAP)
+        # The names the iPhone tour prints come back from a log.
+        for name in ('overview-iphone-zh-Hans-dark.jpg', 'shots/iphone-en-light/03-01.jpg'):
+            self.assertTrue(sheet.PRINTED_NAME.fullmatch(name), name)
+        self.assertEqual(sheet.attachment_base(f'tour.iphone-en-dark_0_{UUID}.03-01'), 'tour.iphone-en-dark.03-01')
+
     def test_printed_files_come_back_from_a_job_log(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -196,16 +211,67 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(watched['ui'].run_id, 7, 'a pull request run of the core list is not the whole suite')
         self.assertIsNone(watched['tour'].run_id, 'no tour ran on this commit yet')
 
+    def test_the_daily_check_is_not_the_mac_check(self):
+        # main's daily check on macOS 15 skips the Release build and the
+        # translations, so preflight starts the full Mac check instead.
+        daily = dict(run(9, 'macos.yml', created='2026-12-05T13:00:00Z'), display_title='Daily check on macos-15: macOS')
+        github = FakeGitHub(runs=[daily], jobs={9: [job('Pick the Mac'), job('native')]})
+        report = preflight.Report('c' * 40, 'main', echo=False)
+        watched = {w.key: w for w in preflight.collect_remote(report, github, options(no_tour=True), {})}
+        self.assertIsNone(watched['macos'].run_id)
+
     def test_an_earlier_tour_on_the_same_commit_is_read_again(self):
         runs = [run(8, 'ui-tests.yml')]
         github = FakeGitHub(runs=runs, jobs={8: [job(preflight.TOUR_JOB)]})
         watched = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True), {})
-        self.assertEqual([(w.key, w.run_id) for w in watched], [('tour', 8)])
+        self.assertEqual([(w.key, w.run_id) for w in watched], [('tour', 8), ('phone-tour', None)])
         fresh = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, fresh_tour=True), {})
         self.assertIsNone(fresh[0].run_id)
         # Also when the state file of an earlier preflight holds that tour.
         again = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, fresh_tour=True), {'tour': 8})
         self.assertIsNone(again[0].run_id)
+
+    def test_the_iphone_tour_is_found_and_started_beside_the_macs(self):
+        runs = [run(8, 'ui-tests.yml'), run(9, 'ios.yml', created='2026-12-05T09:00:00Z'), run(10, 'ios.yml')]
+        jobs = {8: [job(preflight.TOUR_JOB)], 9: [job(preflight.PHONE_TOUR_JOB)], 10: [job('iPhone app')]}
+        github = FakeGitHub(runs=runs, jobs=jobs)
+        watched = {w.key: w for w in preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True), {})}
+        self.assertEqual(watched['phone-tour'].run_id, 9, 'a pull request run of ios.yml is not the tour')
+        self.assertEqual((watched['phone-tour'].workflow, watched['phone-tour'].jobs), ('ios.yml', (preflight.PHONE_TOUR_JOB,)))
+        self.assertEqual(preflight.INPUTS['phone-tour'], {'suite': 'tour'})
+        self.assertEqual(preflight.part_of(watched['phone-tour']), '全部页面和弹窗巡检')
+        none = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, no_tour=True), {})
+        self.assertEqual(none, [])
+
+    def test_both_tours_land_in_one_summary(self):
+        log_mac = 'TOUR-SUMMARY-BEGIN\n' + json.dumps({'zh-Hans': {'shots': 1, 'captured': 1, 'missing': [], 'list': []}}) + '\nTOUR-SUMMARY-END\n'
+        log_phone = 'TOUR-SUMMARY-BEGIN\n' + json.dumps({'iphone-en-dark': {'shots': 2, 'captured': 2, 'missing': [], 'list': []}}) + '\nTOUR-SUMMARY-END\n'
+
+        class Logs(FakeGitHub):
+            def text(self, path):
+                return log_mac if '/1/' in path else log_phone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            preflight.save_tour(Logs(), {'id': 1}, out)
+            preflight.save_tour(Logs(), {'id': 2}, out)
+            saved = json.loads((out / 'tour-summary.json').read_text())
+        self.assertEqual(sorted(saved), ['iphone-en-dark', 'zh-Hans'])
+
+    def test_an_iphone_list_is_compared_with_the_iphone_shots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for variant in ('zh-Hans', 'iphone-zh-Hans-light', 'iphone-zh-Hans-dark'):
+                (out / 'shots' / variant).mkdir(parents=True)
+                (out / 'shots' / variant / '03-01 篇章.jpg').write_bytes(b'x')
+            rows = [{'id': 'P1', 'page': '篇章', 'approved': 'a', 'date': '12-03', 'mockup': 'nowhere.html', 'stops': ['03-01'], 'test': '', 'phone': True},
+                    {'id': 'M1', 'page': '时刻', 'approved': 'b', 'date': '12-03', 'mockup': 'nowhere.html', 'stops': ['03-01'], 'test': '', 'phone': False}]
+            preflight.compare_mockups(out, rows)
+            page = (out / 'mockups.md').read_text()
+        phone_part, mac_part = page.split('## M1')
+        self.assertIn('iphone-zh-Hans-light', phone_part)
+        self.assertIn('iphone-zh-Hans-dark', phone_part)
+        self.assertNotIn('iphone-', mac_part)
 
     def test_one_failed_call_while_waiting_keeps_waiting(self):
         class Flaky(FakeGitHub):
@@ -303,6 +369,24 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertIn('"tour.\\(language).manifest.\\(group)"', TOUR)
         self.assertIn('MOMENTS_TOUR_LANGUAGE', TOUR)
         self.assertIn('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE', UI)
+
+
+class PhoneTourTests(unittest.TestCase):
+    FOLDER = ROOT / 'macos/Tests/MomentsPhoneUITests'
+
+    def test_the_iphone_tour_names_its_shots_the_way_the_sheet_reads_them(self):
+        base = (self.FOLDER / 'PhoneTourCase.swift').read_text()
+        self.assertIn('"tour.\\(variant).\\(group)-\\(id)"', base)
+        self.assertIn('"tour.\\(variant).manifest.\\(group)"', base)
+        self.assertIn('"iphone-\\(language)-\\(appearance)"', base)
+        self.assertIn('MOMENTS_TOUR_LANGUAGE', base)
+        self.assertIn('MOMENTS_TOUR_APPEARANCE', base)
+
+    def test_one_group_per_page_file(self):
+        self.assertEqual(check_tour.phone_tour_groups(ROOT), [])
+        pages = {p.name for p in (ROOT / 'macos/Sources/MomentsPhone').iterdir() if p.is_dir()} - {'App', 'Design', 'Debug'}
+        tours = {p.name.split('Tour', 1)[0] for p in self.FOLDER.glob('*TourUITests.swift')}
+        self.assertEqual(pages - tours, set(), 'every iPhone page folder has its tour file')
 
 
 class CheckTourTests(unittest.TestCase):

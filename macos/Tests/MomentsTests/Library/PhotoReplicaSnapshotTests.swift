@@ -265,6 +265,9 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         XCTAssertEqual(next.replica.record(for: "photo-1")?.isFavorite, false)
     }
 
+    /// The save the snapshot was written at is gone from the history (as in
+    /// a store put back from an older backup): the snapshot is dropped,
+    /// whether reading the history after it throws (macOS 26) or not.
     func testDeletedHistoryDropsTheSnapshot() async throws {
         let storeURL: URL = storeURL(in: folder)
         let first: (replica: PhotoReplica, container: ModelContainer) = try await libraryWithSnapshot(at: storeURL)
@@ -272,12 +275,11 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let photo: MediaItem = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "photo-2" })).first)
         photo.title = "Synthetic title after the snapshot"
         try context.save()
-        // Every transaction but the newest goes, the one the snapshot was written at among them.
-        let all: [DefaultHistoryTransaction] = try context.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>())
-        let newest: DefaultHistoryToken = try XCTUnwrap(all.map(\.token).max())
-        var older = HistoryDescriptor<DefaultHistoryTransaction>()
-        older.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token < newest }
-        try context.deleteHistory(older)
+        // The whole history goes. A predicate comparing tokens with `<` deletes
+        // nothing on macOS 15 (PR #351), so none is used.
+        try context.deleteHistory(HistoryDescriptor<DefaultHistoryTransaction>())
+        let left: Int = try context.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>()).count
+        XCTAssertEqual(left, 0, "the history is deleted")
 
         let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
         let current: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }

@@ -475,6 +475,46 @@ enum PageProbe {
         jobSpans.append(JobSpan(name: key, start: start, end: end))
     }
 
+    /// SwiftUI's own account of why a page's body ran (`View._printChanges()`,
+    /// which prints to standard output: a property, `@self` for a new value
+    /// from the parent, `@dependencies` for the environment or an observed
+    /// object), caught here and counted per phase, and marked so the long
+    /// stalls list it. Only while a phase runs; `printChanges` is called on
+    /// the main thread, inside the body, as SwiftUI needs.
+    static func noteBodyChanges(_ printChanges: () -> Void) {
+        guard activePhaseName != nil, activePhaseStart != nil else { return }
+        fflush(stdout)
+        var ends: [Int32] = [0, 0]
+        guard pipe(&ends) == 0 else { return }
+        let saved: Int32 = dup(STDOUT_FILENO)
+        guard saved >= 0 else {
+            close(ends[0])
+            close(ends[1])
+            return
+        }
+        _ = fcntl(ends[0], F_SETFL, O_NONBLOCK)
+        _ = dup2(ends[1], STDOUT_FILENO)
+        printChanges()
+        fflush(stdout)
+        _ = dup2(saved, STDOUT_FILENO)
+        close(saved)
+        close(ends[1])
+        var bytes: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count: Int = read(ends[0], &buffer, buffer.count)
+            if count <= 0 { break }
+            bytes.append(contentsOf: buffer[0..<count])
+        }
+        close(ends[0])
+        let text = String(decoding: bytes, as: UTF8.self)
+        for line in text.split(separator: "\n") where !line.isEmpty {
+            let cause: String = String(line.prefix(160))
+            tally("body changes: " + cause)
+            event("body: " + cause)
+        }
+    }
+
     /// Called by a page task from its cancellation path. Projection saves do
     /// not count: they are source changes, not proof that page work stopped.
     static func cancellationObserved(token: UInt64?) {

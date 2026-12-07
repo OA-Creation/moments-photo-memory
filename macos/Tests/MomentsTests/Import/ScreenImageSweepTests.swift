@@ -143,6 +143,43 @@ final class ScreenImageSweepTests: XCTestCase {
         XCTAssertEqual(newRules.hiddenIDs, ["synthetic-order-page", "synthetic-zero-location-page"])
     }
 
+    /// Vision returning an error is not "no labels": the photo is looked at
+    /// again on the next pass, and its third try (`ScanRetry`) records it as
+    /// checked and leaves it shown. The tries so far survive a relaunch.
+    func testAPhotoVisionFailsOnIsTriedAgainThenKept() async throws {
+        _ = try makeLibrary()
+        let container = try XCTUnwrap(self.container)
+        let url = FileManager.default.temporaryDirectory.appending(path: "screen-images-\(UUID().uuidString).json")
+        checksURL = url
+        // Vision fails on every screen-like picture; the unsure one reads.
+        let classify: @Sendable (CGImage) -> ScreenImageSweep.Observations? = { (image: CGImage) -> ScreenImageSweep.Observations? in
+            image.width == Self.screenWidth ? nil : Self.fakeClassify(image)
+        }
+        let failing: [String] = ["synthetic-order-page", "synthetic-zero-location-page"]
+        for pass in 1...3 {
+            // Read from the file each pass, as after a relaunch.
+            let checks = ScreenImageChecks(fileURL: url, rules: "test-rules")
+            for id in failing { XCTAssertEqual(checks.failedTries(of: id), pass - 1, "\(id) before pass \(pass)") }
+            let outcome: ScreenImageSweep.Outcome = await ScreenImageSweep.run(
+                container: container,
+                checks: checks,
+                decisions: decisions,
+                load: { (photo: PhotoStackAnalyzer.PendingPhoto) -> CGImage? in await Self.fakeLoad(photo) },
+                classify: classify
+            )
+            XCTAssertEqual(outcome.hidden, [], "pass \(pass)")
+            XCTAssertEqual(outcome.checked, [1, 0, 2][pass - 1], "pass \(pass)")
+            for id in failing { XCTAssertEqual(checks.hasChecked(id), pass == 3, "\(id) after pass \(pass)") }
+        }
+        let reread = ScreenImageChecks(fileURL: url, rules: "test-rules")
+        for id in failing {
+            XCTAssertTrue(reread.hasChecked(id), id)
+            XCTAssertEqual(reread.failedTries(of: id), 0, id)
+        }
+        let flags: [String: Bool] = try screenshotFlags()
+        XCTAssertFalse(flags.values.contains(true), "nothing Vision could not read is hidden")
+    }
+
     func testAPageWrittenOnWhileItWasClassifiedStaysVisible() throws {
         let context = try makeLibrary()
         let container = try XCTUnwrap(self.container)
@@ -192,7 +229,7 @@ final class ScreenImageSweepTests: XCTestCase {
     /// of text, a few coloured buttons. Vision should call it a screen image.
     func testASyntheticOrderPageIsAScreenImage() throws {
         let page: CGImage = try XCTUnwrap(Self.syntheticOrderPage())
-        let observations: ScreenImageSweep.Observations = ScreenImageSweep.observations(for: page)
+        let observations: ScreenImageSweep.Observations = try XCTUnwrap(ScreenImageSweep.observations(for: page))
         let top: [String] = observations
             .sorted { (a: (identifier: String, confidence: Float), b: (identifier: String, confidence: Float)) -> Bool in a.confidence > b.confidence }
             .prefix(8)
@@ -204,7 +241,7 @@ final class ScreenImageSweepTests: XCTestCase {
     /// A synthetic outdoor picture: sky over grass with a little noise.
     func testASyntheticOutdoorPictureIsKept() throws {
         let picture: CGImage = try XCTUnwrap(Self.syntheticOutdoorPicture())
-        let observations: ScreenImageSweep.Observations = ScreenImageSweep.observations(for: picture)
+        let observations: ScreenImageSweep.Observations = try XCTUnwrap(ScreenImageSweep.observations(for: picture))
         let top: [String] = observations
             .sorted { (a: (identifier: String, confidence: Float), b: (identifier: String, confidence: Float)) -> Bool in a.confidence > b.confidence }
             .prefix(8)

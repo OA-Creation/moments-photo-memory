@@ -141,9 +141,9 @@ enum PostcardRenderer {
         band.addRect(trim)
         context.addPath(band)
         context.clip(using: .evenOdd)
-        context.setFillColor(CGColor(srgbRed: 0.984, green: 0.945, blue: 0.918, alpha: 0.55))
+        context.setFillColor(Paper.cgColor(Paper.canvas, opacity: 0.55))
         context.fill(page)
-        context.setStrokeColor(CGColor(srgbRed: 0.690, green: 0.290, blue: 0.184, alpha: 0.35))
+        context.setStrokeColor(Paper.cgColor(Paper.accent, opacity: 0.35))
         context.setLineWidth(0.35)
         var x = -page.height
         while x < page.width {
@@ -331,6 +331,7 @@ enum PostcardRenderer {
     private static func mm(_ points: Double) -> CGFloat { points / PostcardSpec.pointsPerMillimetre }
 
     private static func serif(_ points: Double) -> NSFont {
+        // design-allow: font-size 明信片按毫米排版的固定字号，不跟系统字号走
         let base = NSFont.systemFont(ofSize: mm(points))
         if let descriptor = base.fontDescriptor.withDesign(.serif), let font = NSFont(descriptor: descriptor, size: mm(points)) {
             return font
@@ -344,6 +345,7 @@ enum PostcardRenderer {
     /// until the download ends, which froze the sheet for minutes.
     private static func hand(_ points: Double) -> NSFont {
         let size = mm(points)
+        // design-allow: font-size 明信片按毫米排版的固定字号，不跟系统字号走
         guard installedFamilies.contains("Baskerville"), let base = NSFont(name: "Baskerville", size: size) else {
             return serif(points)
         }

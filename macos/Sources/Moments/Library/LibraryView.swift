@@ -19,6 +19,15 @@ private enum LibraryRegroupProbe {
     static var last: [String: Int] = [:]
     /// The parts of the last pass that started, finished or not.
     static var lastStarted: [String: Int] = [:]
+    /// Set by each body evaluation and cleared by a block queued on the main
+    /// queue at the same time: still set when the regroup task starts, the
+    /// task was started inside that update, before the queue ran again.
+    static var bodyUpdatePending = false
+
+    static func noteBody() {
+        bodyUpdatePending = true
+        DispatchQueue.main.async { bodyUpdatePending = false }
+    }
 }
 
 /// What the Library page's body read differently from its last evaluation,
@@ -39,6 +48,144 @@ private enum LibraryBodyProbe {
 }
 
 #endif
+
+/// Each trip's shown name by id (the first trip with an id wins, as before),
+/// and a key over every trip's id, name and own name, in id order.
+struct LibraryTripNames: Equatable {
+    let key: Int
+    let names: [String: String]
+
+    @MainActor
+    init(trips: [Trip]) {
+        var hasher = Hasher()
+        var names: [String: String] = [:]
+        names.reserveCapacity(trips.count)
+        for trip in trips {
+            hasher.combine(trip.id)
+            hasher.combine(trip.name)
+            hasher.combine(trip.overrideName)
+            if names[trip.id] == nil { names[trip.id] = trip.effectiveName }
+        }
+        key = hasher.finalize()
+        self.names = names
+    }
+
+    /// Every trip in id order, as `LibraryRowsWatcher`'s query holds them.
+    @MainActor
+    static func trips(in context: ModelContext) -> [Trip] {
+        (try? context.fetch(FetchDescriptor<Trip>(sortBy: [SortDescriptor(\Trip.id)]))) ?? []
+    }
+}
+
+/// Rows the Library reads, in its queries' order, with a key over the
+/// fields it reads from them. Two are equal when their keys are and they
+/// hold the same models: a row deleted and put back (an undo) is a new model
+/// with the same fields, and the deleted one must not be kept.
+struct LibraryKeyedRows<Row: PersistentModel>: Equatable {
+    let key: Int
+    let rows: [Row]
+
+    static func == (left: LibraryKeyedRows<Row>, right: LibraryKeyedRows<Row>) -> Bool {
+        left.key == right.key && left.rows.count == right.rows.count
+            && zip(left.rows, right.rows).allSatisfy { (pair: (Row, Row)) -> Bool in pair.0 === pair.1 }
+    }
+}
+
+extension LibraryKeyedRows where Row == CollectionMemory {
+    /// Day and trip memories: the ones each section shows are matched again
+    /// when one is added, removed, moved or edited.
+    @MainActor
+    init(sectionMemories memories: [CollectionMemory]) {
+        var hasher = Hasher()
+        hasher.combine(memories.count)
+        for memory in memories {
+            hasher.combine(memory.id)
+            hasher.combine(memory.scopeKey)
+            hasher.combine(memory.updatedAt)
+        }
+        self.init(key: hasher.finalize(), rows: memories)
+    }
+
+    /// Every day and trip memory, oldest first, as the watcher's query.
+    /// Memories written in the same instant may come in another order than
+    /// the query's; their key then moves once at the watcher's first write,
+    /// which only matches the sections' memories again.
+    @MainActor
+    static func sectionMemories(in context: ModelContext) -> LibraryKeyedRows<CollectionMemory> {
+        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(sortBy: [SortDescriptor(\CollectionMemory.createdAt)]))) ?? []
+        return LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
+    }
+}
+
+extension LibraryKeyedRows where Row == UserGroup {
+    /// What someone changed about bursts (covers, unstacked, photos taken
+    /// out): bursts fold again when one changes.
+    @MainActor
+    init(stackRecords records: [UserGroup]) {
+        var hasher = Hasher()
+        for record in records {
+            hasher.combine(record.id)
+            hasher.combine(record.rulesData)
+        }
+        self.init(key: hasher.finalize(), rows: records)
+    }
+
+    /// Every stack record, as the watcher's query.
+    @MainActor
+    static func stackRecords(in context: ModelContext) -> LibraryKeyedRows<UserGroup> {
+        let records: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sortBy: [SortDescriptor(\UserGroup.id)]))) ?? []
+        return LibraryKeyedRows<UserGroup>(stackRecords: records)
+    }
+}
+
+/// Keeps what the Library groups and labels its sections by in
+/// `LibraryViewState`: the trips' names, the day and trip memories and the
+/// stack records. It draws nothing. These queries are fetched again after
+/// almost every save (an import's, a face scan's) with nothing changed;
+/// reading them here rather than in the Library's body means such a refresh
+/// runs only this small body, and the Library's only when a key moved.
+struct LibraryRowsWatcher: View {
+    let state: LibraryViewState
+    @Query(sort: \Trip.id) private var trips: [Trip]
+    @Query(sort: \CollectionMemory.createdAt) private var memories: [CollectionMemory]
+    @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sort: \UserGroup.id) private var stackRecords: [UserGroup]
+
+    var body: some View {
+        let names = LibraryTripNames(trips: trips)
+        let sectionMemories = LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
+        let records = LibraryKeyedRows<UserGroup>(stackRecords: stackRecords)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: names, initial: true) { _, next in
+                if state.tripNames != next { state.tripNames = next }
+            }
+            .onChange(of: sectionMemories, initial: true) { _, rows in
+                if state.sectionMemories != rows { state.sectionMemories = rows }
+            }
+            .onChange(of: records, initial: true) { _, rows in
+                if state.stackRecords != rows { state.stackRecords = rows }
+            }
+            // The state outlives windows. While none is open nothing keeps
+            // these, and rows deleted meanwhile (by sync) must not be read
+            // when one opens again: the Library then fetches them itself
+            // until this watcher writes them.
+            .onAppear {
+                state.rowsWatcherCount += 1
+                // Put back what a window closing meanwhile dropped.
+                if state.tripNames == nil { state.tripNames = names }
+                if state.sectionMemories == nil { state.sectionMemories = sectionMemories }
+                if state.stackRecords == nil { state.stackRecords = records }
+            }
+            .onDisappear {
+                state.rowsWatcherCount = max(state.rowsWatcherCount - 1, 0)
+                guard state.rowsWatcherCount == 0 else { return }
+                state.tripNames = nil
+                state.sectionMemories = nil
+                state.stackRecords = nil
+            }
+    }
+}
 
 /// What a finished regroup pass needs from the store's photos, put together
 /// with the pass off the main thread: the grid's models by id and by section
@@ -127,8 +274,6 @@ struct LibraryView: View {
     // store, which fetches them once for every page.
     private var regularItems: [MediaItem] { store.regularItems }
     private var screenshotItems: [MediaItem] { store.screenshotItems }
-    @Query(sort: \Trip.id)
-    private var allTrips: [Trip]
     private var allPlaces: [Place] { store.places }
     /// Memories and place overrides, fetched again when the store's
     /// `libraryRowsRevision` moved: a fetch also refreshes rows another
@@ -137,13 +282,21 @@ struct LibraryView: View {
     private var memoryRecords: [Memory] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).memories }
     private var placeOverrides: [PlaceOverride] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).overrides }
     @Query(sort: \Person.name) private var people: [Person]
-    /// What someone changed about bursts: covers, unstacked, photos taken out.
-    @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }) private var stackRecords: [UserGroup]
+    /// What someone changed about bursts: covers, unstacked, photos taken
+    /// out; kept by `LibraryRowsWatcher`.
+    private var stackRecordRows: LibraryKeyedRows<UserGroup> {
+        state.stackRecords ?? LibraryKeyedRows<UserGroup>.stackRecords(in: modelContext)
+    }
+    private var stackRecords: [UserGroup] { stackRecordRows.rows }
     /// The place notes every section's photos show, queried once here
     /// instead of by each section on screen.
     @Query private var placeNotes: [PlaceNote]
-    /// Day and trip memories, shown under the sections that match them.
-    @Query(sort: \CollectionMemory.createdAt) private var collectionMemories: [CollectionMemory]
+    /// Day and trip memories, shown under the sections that match them; kept
+    /// by `LibraryRowsWatcher`.
+    private var sectionMemoryRows: LibraryKeyedRows<CollectionMemory> {
+        state.sectionMemories ?? LibraryKeyedRows<CollectionMemory>.sectionMemories(in: modelContext)
+    }
+    private var collectionMemories: [CollectionMemory] { sectionMemoryRows.rows }
 
     let state: LibraryViewState
     @Binding var firstLaunchCompleted: Bool
@@ -321,6 +474,15 @@ struct LibraryView: View {
         groupingKey(includingPhotos: true)
     }
 
+    /// The trips' shown names, as `LibraryRowsWatcher` keeps them; read
+    /// from the trips themselves only until a window's watcher first writes
+    /// them, which then finds the same. They are dropped when the last
+    /// window closes, so a window opened later starts from the trips too.
+    private var tripNames: LibraryTripNames {
+        if let names = state.tripNames { return names }
+        return LibraryTripNames(trips: LibraryTripNames.trips(in: modelContext))
+    }
+
     /// Without the photos, `groupingKey` minus `store.photoFaceRevision`:
     /// what decides whether a save that moved only some photos can be patched
     /// into the last regroup.
@@ -337,27 +499,21 @@ struct LibraryView: View {
         if includingPhotos { hasher.combine(store.photoFaceRevision) }
         // A place filter and a search read place names.
         if !query.isEmpty || !placeFilterID.isEmpty { hasher.combine(store.placeRevision) }
-        // A search also reads people's names and relations; a change of
-        // those alone regroups only then.
+        // A search also reads people's names and relations, and what was
+        // written anywhere (comments, notes, day, trip and place memories),
+        // which change without touching a photo; a change of those alone
+        // regroups only then. A person saved (renamed, hidden) moves
+        // `writtenTextRevision` too, so no person is read here: the body
+        // would then run again on every refresh of one.
         if !query.isEmpty {
-            for person in people {
-                hasher.combine(person.id)
-                hasher.combine(person.name)
-                hasher.combine(person.hidden)
-            }
             hasher.combine(store.relationRevision)
-            // And what was written anywhere: comments, notes, day, trip and
-            // place memories, which change without touching a photo.
             hasher.combine(store.writtenTextRevision)
             hasher.combine(store.groupSourcesRevision)
         }
-        // Trip names head sections; there are few, and keying on them (not
-        // on every trip save) lets moving a photo to a trip be patched in.
-        for trip in allTrips {
-            hasher.combine(trip.id)
-            hasher.combine(trip.name)
-            hasher.combine(trip.overrideName)
-        }
+        // Trip names head sections; keying on them (not on every trip save)
+        // lets moving a photo to a trip be patched in. Kept by
+        // `LibraryRowsWatcher`, not read from the trips here.
+        hasher.combine(tripNames.key)
         // Place overrides, and memories while the memory filter is on, as
         // the store's revisions of them (moved by every save that touched
         // one) instead of every row's fields read through its model on each
@@ -369,10 +525,7 @@ struct LibraryView: View {
         if Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) { hasher.combine(store.libraryRowsRevision) }
         // Bursts regroup when someone changes a stack or new analysis arrives.
         hasher.combine(stacks.generation)
-        for record in stackRecords {
-            hasher.combine(record.id)
-            hasher.combine(record.rulesData)
-        }
+        hasher.combine(stackRecordRows.key)
         return hasher.finalize()
     }
 
@@ -383,31 +536,26 @@ struct LibraryView: View {
         var filters = Hasher()
         combineFilters(into: &filters)
         filters.combine(selection.libraryScope?.itemIDs)
-        var trips = Hasher()
-        for trip in allTrips {
-            trips.combine(trip.id)
-            trips.combine(trip.name)
-            trips.combine(trip.overrideName)
-        }
-        var records = Hasher()
-        for record in stackRecords {
-            records.combine(record.id)
-            records.combine(record.rulesData)
-        }
         let readsPlaceNames: Bool = !query.isEmpty || !placeFilterID.isEmpty
-        var written = Hasher()
-        written.combine(store.writtenTextRevision)
-        written.combine(store.groupSourcesRevision)
+        // Only with a search, as `groupingKey`: reading the revisions here
+        // would make the body depend on them.
+        var writtenText: Int = -1
+        if !query.isEmpty {
+            var written = Hasher()
+            written.combine(store.writtenTextRevision)
+            written.combine(store.groupSourcesRevision)
+            writtenText = written.finalize()
+        }
         return [
             ("filters", filters.finalize()),
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
-            ("written text", query.isEmpty ? -1 : written.finalize()),
+            ("written text", writtenText),
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("store.libraryRowsRevision", Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) ? store.libraryRowsRevision : -1),
-            ("trips", trips.finalize()),
+            ("trips", tripNames.key),
             ("stacks.generation", stacks.generation),
-            ("stack records", records.finalize())
+            ("stack records", stackRecordRows.key)
         ]
     }
 
@@ -425,9 +573,9 @@ struct LibraryView: View {
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("stacks.generation", stacks.generation),
-            ("trips query", allTrips.count),
-            ("stack records query", stackRecords.count),
-            ("collection memories query", collectionMemories.count),
+            ("trip names", tripNames.key),
+            ("stack records", stackRecordRows.key),
+            ("collection memories", sectionMemoryRows.key),
             // A static counter, observed by nobody: every new grid moves it.
             ("grid generation", Self.gridGeneration)
         ]
@@ -438,26 +586,15 @@ struct LibraryView: View {
     /// keys are not hashed: `regroup()` does that match itself, in the same
     /// update as the sections, and hashing every section id here repeated that
     /// work on every body evaluation.
-    private var memoriesKey: Int {
-        #if DEBUG
-        let probeStarted: CFTimeInterval = CACurrentMediaTime()
-        defer { PageProbe.job("library: memories key", since: probeStarted) }
-        #endif
-        var hasher = Hasher()
-        hasher.combine(collectionMemories.count)
-        for memory in collectionMemories {
-            hasher.combine(memory.id)
-            hasher.combine(memory.scopeKey)
-            hasher.combine(memory.updatedAt)
-        }
-        return hasher.finalize()
-    }
+    private var memoriesKey: Int { sectionMemoryRows.key }
 
     var body: some View {
         #if DEBUG
         // How often SwiftUI asks for it, per probe phase, and what moved.
         let _ = PageProbe.tally("body: library page")
         let _ = LibraryBodyProbe.note(bodyProbeParts)
+        let _ = PageProbe.noteBodyChanges { () -> Void in Self._printChanges() }
+        let _ = LibraryRegroupProbe.noteBody()
         #endif
         Group {
             if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
@@ -486,12 +623,29 @@ struct LibraryView: View {
         .task(id: groupingKey) {
             #if DEBUG
             let probeToken = PageProbe.phaseToken
-            let parts: [(String, Int)] = groupingKeyParts
+            PageProbe.tally(LibraryRegroupProbe.bodyUpdatePending ? "library: regroup task started inside the update" : "library: regroup task started on its own turn")
             #endif
             // While someone types, a pass starts only once they pause: each
-            // letter cancels the wait of the one before.
+            // letter cancels the wait of the one before. Noted at once, so a
+            // pass cancelled before it runs still counts its letter.
             let waits: Bool = Self.waitsForTyping(query: query, previous: Self.lastSeenQuery)
             Self.lastSeenQuery = query
+            // SwiftUI may start this task inside the update that moved the
+            // key, and then what the pass reads before it first waits (people,
+            // trips through the search index, the stack model, the probe's
+            // own checks) counted as read by the body: a later refresh of any
+            // of them, after almost every save, ran the body and the whole
+            // grid again. After the first grid, the pass starts on the next
+            // turn of the main thread instead. The first grid is still built
+            // at once (see `regroup()`), and the reads of that pass go with
+            // the next body evaluation.
+            if hasGrouped {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+            }
+            #if DEBUG
+            let parts: [(String, Int)] = groupingKeyParts
+            #endif
             if waits {
                 try? await Task.sleep(for: Self.typingPause)
                 guard !Task.isCancelled else { return }
@@ -556,10 +710,10 @@ struct LibraryView: View {
                 LibraryScopeHeading(scope: scope, photoCount: cachedVisibleCount)
             }
             ImportStatusView()
-                .padding(.horizontal, 34)
+                .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 7)
             MissingFolderRows()
-                .padding(.horizontal, 34)
+                .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.bottom, 7)
             if !hasGrouped {
                 Spacer()
@@ -575,7 +729,7 @@ struct LibraryView: View {
         // Tests read the count here; people see it in the title bar.
         .background(alignment: .topLeading) {
             Text(String(cachedVisibleCount))
-                .font(.system(size: 1))
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                 .foregroundStyle(.clear)
                 .allowsHitTesting(false)
                 .accessibilityValue(String(cachedVisibleCount))
@@ -586,7 +740,7 @@ struct LibraryView: View {
         .background(alignment: .topTrailing) {
             // Never empty: an empty text has no accessibility element.
             Text(verbatim: "top")
-                .font(.system(size: 1))
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                 .foregroundStyle(.clear)
                 .allowsHitTesting(false)
                 .accessibilityValue(state.topSectionScrollID ?? "")
@@ -637,7 +791,7 @@ struct LibraryView: View {
                 }
                 .reportsLibraryGridColumns(to: state)
                 .scrollTargetLayout()
-                .padding(.horizontal, 34)
+                .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 24)
                 .libraryMarqueeSelection(state: state, selection: selection)
             }
@@ -711,32 +865,31 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         let isFiltered = criteria.isFiltered || selection.libraryScope != nil
-        return VStack(spacing: 13) {
-            ContentUnavailableView(
-                isFiltered ? String(localized: "No matching photos") : String(localized: "No photos yet"),
-                systemImage: isFiltered ? "magnifyingglass" : "photo.on.rectangle",
-                description: Text(
-                    !isFiltered ? String(localized: "Add a photo or import a folder to begin.")
-                        : hasChipFilters ? String(localized: "Try changing your filters.")
-                        : String(localized: "Try other words.")
-                )
-            )
+        return PaperEmptyState(
+            symbol: isFiltered ? "magnifyingglass" : "photo.on.rectangle",
+            title: isFiltered ? String(localized: "No matching photos") : String(localized: "No photos yet"),
+            message: !isFiltered ? String(localized: "Add a photo or import a folder to begin.")
+                : hasChipFilters ? String(localized: "Try changing your filters.")
+                : String(localized: "Try other words.")
+        ) {
             if !isFiltered {
-                Button {
-                    importController.chooseFolder()
-                } label: {
-                    Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                VStack(spacing: 12) {
+                    Button {
+                        importController.chooseFolder()
+                    } label: {
+                        Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(LibraryPalette.accent)
+                    .accessibilityIdentifier("library.importFolder")
+                    Button {
+                        NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+                    } label: {
+                        Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("library.importPhotos")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(LibraryPalette.accent)
-                .accessibilityIdentifier("library.importFolder")
-                Button {
-                    NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
-                } label: {
-                    Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("library.importPhotos")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1060,9 +1213,7 @@ struct LibraryView: View {
         searchMatches: Set<String>?,
         stackIndex: PhotoStackIndex
     ) -> LibraryRegroupEngine.Input {
-        var tripNames: [String: String] = [:]
-        tripNames.reserveCapacity(allTrips.count)
-        for trip in allTrips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
+        let tripNames: [String: String] = self.tripNames.names
         return LibraryRegroupEngine.Input(
             items: facts.regular,
             screenshots: facts.screenshots,
@@ -1572,13 +1723,13 @@ private struct FirstLaunchImportView: View {
     @Environment(SharingController.self) private var sharing: SharingController?
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 20) {
             if let sharing {
                 JoiningShareRow(sharing: sharing)
             }
             PaperPlaneMark()
             Text(String(localized: "Bring your photos into Moments"))
-                .font(.system(size: 30, weight: .medium, design: .serif))
+                .font(PaperType.hero)
                 .foregroundStyle(LibraryPalette.ink)
             Text(String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter."))
                 .multilineTextAlignment(.center)
@@ -1638,6 +1789,7 @@ private struct JoiningShareRow: View {
             .accessibilityIdentifier("library.joinShare.failed")
         } else if isWaiting {
             HStack(spacing: 8) {
+                // design-allow: raw-spinner 定稿样稿里的一行：转圈和说明并排，不是等待浮层
                 ProgressView().controlSize(.small)
                 Text(String(localized: "Joining the shared chapters. The photos appear here in a moment."))
                     .foregroundStyle(LibraryPalette.ink)
@@ -1686,7 +1838,7 @@ private struct LibrarySectionView: View {
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: library section")
         #endif
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // Like a moment title in Photos: click selects the section's
                 // photos, and the menu goes to the trip or the map. A trip's
@@ -1698,7 +1850,7 @@ private struct LibrarySectionView: View {
                     } else {
                         Button { selectSection() } label: {
                             Text(section.title)
-                                .font(.system(size: 21, weight: .medium, design: .serif))
+                                .font(PaperType.title)
                                 .foregroundStyle(LibraryPalette.ink)
                         }
                         .buttonStyle(.plain)
@@ -1743,7 +1895,7 @@ private struct LibrarySectionView: View {
 
             CollectionMemoryLines(memories: memories)
         }
-        .padding(.bottom, 13)
+        .padding(.bottom, 12)
         .id(LibraryScrollTarget.section(section.id))
         #if DEBUG
         .modifier(ResizeProbeGridWidth(columns: columnCount))
@@ -1802,7 +1954,7 @@ private struct LibraryPhotoCell: View {
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: photo cell")
         #endif
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .topLeading) {
                 Button {
                     click()
@@ -1811,8 +1963,8 @@ private struct LibraryPhotoCell: View {
                         ThumbnailView(item: item, width: 280, height: 280, probeToken: probeToken)
                             .aspectRatio(1, contentMode: .fit)
                             .viewerZoomSource(item.id)
-                            .stackedPaper(stackCount, isCompact: true, cornerRadius: 10)
-                            .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: 10) }
+                            .stackedPaper(stackCount, isCompact: true, cornerRadius: PaperRadius.photo)
+                            .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: PaperRadius.photo) }
                     } else {
                         ThumbnailView(item: item, width: 560, height: 420, probeToken: probeToken)
                             .aspectRatio(1.33, contentMode: .fit)
@@ -1822,12 +1974,13 @@ private struct LibraryPhotoCell: View {
                             // The mat casts it, not the photo: a shadow over the
                             // whole cell is redrawn offscreen while the grid scrolls.
                             .background(
-                                Color.white
+                                Paper.printPaper
                                     .shadow(.drop(color: Paper.shadow.opacity(0.08), radius: 1, y: 1))
                                     .shadow(.drop(color: Paper.shadow.opacity(0.10), radius: 8, y: 5))
                             )
                             .stackedPaper(stackCount, isCompact: false)
                             // Selected photos get an accent frame, like Photos.
+                            // design-allow: corner-radius 冲印的白边是直角
                             .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: 0) }
                     }
                 }
@@ -2284,9 +2437,8 @@ struct MemoryEditor: View {
                     .padding(.horizontal, Self.cardInset.width)
                     .padding(.vertical, Self.cardInset.height)
                     .background {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                             .fill(Paper.raised)
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Paper.line))
                             .shadow(color: Paper.shadow.opacity(0.18), radius: 8, y: 3)
                             .background { cardPlacement }
                     }

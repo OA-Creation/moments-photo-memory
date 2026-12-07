@@ -12,14 +12,14 @@ enum MemoryBookPDF {
 
     // MARK: Look
 
-    static let ink = CGColor(srgbRed: 0.227, green: 0.165, blue: 0.141, alpha: 1)
-    static let muted = CGColor(srgbRed: 0.478, green: 0.365, blue: 0.314, alpha: 1)
+    static let ink = Paper.cgColor(Paper.ink)
+    static let muted = Paper.cgColor(Paper.muted)
     /// The person on this Mac: the app's accent.
-    static let ownColor = CGColor(srgbRed: 0.690, green: 0.290, blue: 0.184, alpha: 1)
+    static let ownColor = Paper.cgColor(Paper.accent)
     /// The other person: the app's partner colour.
-    static let partnerColor = CGColor(srgbRed: 0.541, green: 0.353, blue: 0.549, alpha: 1)
-    static let rule = CGColor(srgbRed: 0.902, green: 0.804, blue: 0.741, alpha: 1)
-    static let placeholder = CGColor(srgbRed: 0.961, green: 0.918, blue: 0.886, alpha: 1)
+    static let partnerColor = Paper.cgColor(Paper.partner)
+    static let rule = Paper.cgColor(Paper.rule)
+    static let placeholder = Paper.cgColor(Paper.well)
 
     private static func font(_ style: MemoryBookTextStyle) -> NSFont {
         switch style {
@@ -51,6 +51,7 @@ enum MemoryBookPDF {
     }
 
     private static func serif(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        // design-allow: font-size 画进 A4 PDF 的固定字号，不跟系统字号走
         let base = NSFont.systemFont(ofSize: size, weight: weight)
         if let descriptor = base.fontDescriptor.withDesign(.serif), let font = NSFont(descriptor: descriptor, size: size) {
             return font
@@ -215,19 +216,9 @@ enum MemoryBookPDF {
 }
 
 /// Reading photos for an export and writing them out again without any of
-/// the original file's metadata.
-enum MemoryBookImages {
-    /// Where one photo can be read from, gathered on the store's context.
-    struct Source: Sendable {
-        let id: String
-        let original: PeopleMediaDescriptor
-        /// The other person's photo, when only its shared preview is here.
-        let sharedPreview: URL?
-        let thumbnail: ThumbnailSource
-        /// Width over height, from the library; 4:3 when unknown.
-        let aspectRatio: Double?
-    }
-
+/// the original file's metadata (`MemoryBookImages.Source` is in
+/// MemoryBookImageSource.swift, shared with the iPhone).
+extension MemoryBookImages {
     enum Quality: Equatable, Sendable {
         case original
         case sharedPreview

@@ -5,12 +5,16 @@ import XCTest
 // A model of the planned iPhone app's sync (iOS plan, sections 5.3 and 5.4):
 // two people, each with a Mac and an iPhone, and three zones. The shared
 // zone holds the trips he chose to share, as today. Each person also gets
-// an own zone that only their own devices use, holding their whole library.
-// Every device keeps one local library and syncs it with every zone it
-// can reach, one coordinator per zone.
+// an own zone that only their own devices use, holding their own library
+// as ``OwnZoneScope`` decides it: whatever rests on a photo goes where the
+// photo goes, so the other person's photos and everything on them reach a
+// device only through the shared zone. Every device keeps one local library
+// and syncs it with every zone it can reach, one coordinator per zone.
 //
-// The Macs work as the app does today (fetch, scope, reconcile, send). The
-// phones follow the rule the plan sets for them: they only push. A phone
+// The Macs work as the app does today (fetch, scope, reconcile, send); for
+// the own zone they reconcile only the own-zone view of the library (see
+// ``ModelDevice/macSync()``). The phones follow the rule the plan sets for
+// them: they only push. A phone
 // sends only words and choices of its own person (memories, comments,
 // favorites, personal place names), sends them to the shared zone only when
 // what they rest on is already there, deletes only what its person deleted
@@ -26,6 +30,10 @@ final class ZoneLink {
     let server: InMemorySyncServer
     /// This person's own zone, as opposed to the shared one.
     let isOwnZone: Bool
+    /// The library as this zone sees it (``ZoneSharedLocalStore``): a
+    /// record this zone drops stays on the device while the device's other
+    /// zone holds it, and this zone does not get it back meanwhile.
+    let library: ZoneSharedLocalStore
     private let folder: URL
 
     init(
@@ -41,10 +49,12 @@ final class ZoneLink {
         let folder: URL = SyncFixtures.temporaryFolder()
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
-        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, local: local)
+        let library = ZoneSharedLocalStore(library: local)
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, local: library)
         self.folder = folder
         self.server = server
         self.isOwnZone = isOwnZone
+        self.library = library
         self.coordinator = coordinator
         self.driver = InMemorySyncDriver(
             coordinator: coordinator,
@@ -97,10 +107,21 @@ final class ModelDevice {
             local: local, account: account, partner: partner, server: ownZone,
             database: .privateDatabase, isOwnZone: true, transport: transport?(ownZone), receive: receive
         )
+        let shared: ZoneLink = self.shared
+        let own: ZoneLink = self.own
+        shared.library.otherZonesHold = { [unowned own] (key: SyncRecordKey) -> Bool in own.coordinator.isInZone(key) }
+        own.library.otherZonesHold = { [unowned shared] (key: SyncRecordKey) -> Bool in shared.coordinator.isInZone(key) }
+        if kind == .mac {
+            // The coordinator has no hold of its own yet (package M2 adds
+            // one); its push filter does the job here.
+            for link in [shared, own] {
+                link.coordinator.pushOnly = { [unowned link] (record: SyncRecord) -> Bool in !link.library.isHeldBack(record.key) }
+            }
+        }
         if kind == .phone {
             for link in links {
-                link.coordinator.pushOnly = { [unowned link] (record: SyncRecord) -> Bool in
-                    ModelDevice.phoneMaySend(record, to: link)
+                link.coordinator.pushOnly = { [unowned self, unowned link] (record: SyncRecord) -> Bool in
+                    self.phoneMaySend(record, to: link)
                 }
             }
         }
@@ -112,16 +133,83 @@ final class ModelDevice {
 
     /// What the Mac app does after a change or a push: fetch every zone,
     /// work out the shared scope, compare the library with each zone and
-    /// send. The own zone has no scope: it mirrors the whole library.
+    /// send.
     func macSync() {
         precondition(kind == .mac)
-        for link in links { link.driver.fetch() }
-        shared.coordinator.updateSharedKeys(sharedScope())
-        let records: [SyncRecord] = Array(local.records.values)
-        for link in links {
-            link.coordinator.reconcile(localRecords: records)
-            link.driver.send()
+        for link in links { fetch(link) }
+        syncSharedZone()
+        syncOwnZone()
+    }
+
+    /// Fetches one zone, then decides what it dropped while the other zone
+    /// still holds it: on a Mac, the other person's deletion of a link on
+    /// this person's photo is a deletion; everything else stays and is held
+    /// back from that zone (``ZoneSharedLocalStore``).
+    func fetch(_ link: ZoneLink) {
+        link.driver.fetch()
+        let isMac: Bool = kind == .mac
+        link.library.settleDropped { [unowned link] (record: SyncRecord) -> Bool in
+            isMac && !link.isOwnZone && ZoneSharedLocalStore.linkWasDeleted(record, zoneHolds: link.coordinator.isInZone)
         }
+    }
+
+    /// The same, one zone at a time: the zones are fetched separately (on
+    /// her side they are in two databases, so two engines), and a pass may
+    /// run between them.
+    func macSyncZoneByZone(ownFirst: Bool) {
+        precondition(kind == .mac)
+        let steps: [() -> Void] = [
+            { [unowned self] () -> Void in self.fetch(self.shared); self.syncSharedZone() },
+            { [unowned self] () -> Void in self.fetch(self.own); self.syncOwnZone() }
+        ]
+        for step in ownFirst ? steps.reversed() : steps { step() }
+    }
+
+    /// The shared zone's part of ``macSync()``, without fetching.
+    func syncSharedZone(sending: Bool = true) {
+        precondition(kind == .mac)
+        let keys: Set<SyncRecordKey> = sharedScope()
+        shared.library.release(outside: keys)
+        // A scope update uploads what enters the scope without asking the
+        // push filter, so what this zone dropped and the device kept stays
+        // out of the scope the coordinator sees.
+        shared.coordinator.updateSharedKeys(keys.subtracting(shared.library.heldKeys))
+        shared.coordinator.reconcile(localRecords: Array(local.records.values))
+        if sending { shared.driver.send() }
+    }
+
+    /// The own zone's part of ``macSync()``, without fetching. The own zone
+    /// gets its scope from ``OwnZoneScope``, and reconcile sees only the
+    /// records in it: given the whole library, the coordinator would let the
+    /// other person's photo in because its trip is in the zone (see
+    /// ``FourDeviceSyncModelTests/testTheOwnZoneMustReconcileOnlyItsOwnView()``).
+    func syncOwnZone() {
+        precondition(kind == .mac)
+        let scope: Set<SyncRecordKey> = ownZoneScope().includedKeys(records: Array(local.records.values))
+        own.library.release(outside: scope)
+        let keys: Set<SyncRecordKey> = scope.subtracting(own.library.heldKeys)
+        own.coordinator.updateSharedKeys(keys)
+        own.coordinator.reconcile(localRecords: ownView(keys))
+        own.driver.send()
+    }
+
+    /// The rule for this device's person. On his devices every trip is his;
+    /// on hers the trips that came from the shared zone, or that hold his
+    /// photos, are his.
+    func ownZoneScope() -> OwnZoneScope {
+        var others = Set<String>()
+        if !isOwner {
+            others = OwnZoneScope.receivedTrips(records: Array(local.records.values), accounts: own.coordinator.accounts)
+            let fromZone = local.records.keys.filter { (key: SyncRecordKey) -> Bool in
+                key.type == .trip && shared.coordinator.isInZone(key)
+            }
+            others.formUnion(fromZone.map(\.id))
+        }
+        return OwnZoneScope(accounts: own.coordinator.accounts, othersTrips: others)
+    }
+
+    func ownView(_ keys: Set<SyncRecordKey>) -> [SyncRecord] {
+        local.records.values.filter { (record: SyncRecord) -> Bool in keys.contains(record.key) }
     }
 
     /// His Mac shares the trips he chose; her Mac the trips that came from
@@ -153,7 +241,7 @@ final class ModelDevice {
     func phoneSync() {
         precondition(kind == .phone)
         for link in links {
-            link.driver.fetch()
+            fetch(link)
             link.driver.send()
         }
     }
@@ -180,16 +268,36 @@ final class ModelDevice {
     }
 
     /// The phone's rule: only its own person's words and choices (and the
-    /// words of theirs a conflict kept); into the shared zone only when the
-    /// record is there already or rests on something that is.
-    static func phoneMaySend(_ record: SyncRecord, to link: ZoneLink) -> Bool {
-        guard isOwnWords(record, on: link) else { return false }
-        if link.isOwnZone { return true }
+    /// words of theirs a conflict kept); to a zone that already holds the
+    /// record, always (so a deletion reaches every zone that has it, even
+    /// when the photo is not on this phone); otherwise into the own zone
+    /// only what ``OwnZoneScope`` says belongs there (not their words on the
+    /// other person's photo, and nothing whose photo is not on this phone),
+    /// and into the shared zone only what rests on something already there.
+    func phoneMaySend(_ record: SyncRecord, to link: ZoneLink) -> Bool {
+        guard Self.isOwnWords(record, on: link) else { return false }
         if link.coordinator.isInZone(record.key) { return true }
+        if link.isOwnZone {
+            let lookup = { [unowned self] (key: SyncRecordKey) -> SyncRecord? in self.local.record(for: key) }
+            return phoneScope().verdict(for: record, lookup: lookup) == .belongs
+        }
         return record.type.spec.references.contains { (field: SyncFieldSpec) -> Bool in
             guard let target = field.target, let id = record.fields[field.name]?.stringValue else { return false }
             return link.coordinator.isInZone(SyncRecordKey(target, id))
         }
+    }
+
+    /// The phone never sends trips or photos, so the trips it counts as the
+    /// other person's matter only for chapters' rows, which it does not send
+    /// either. On her phone they are the ones from the shared zone.
+    private func phoneScope() -> OwnZoneScope {
+        var others = Set<String>()
+        if !isOwner {
+            for key in local.records.keys where key.type == .trip && shared.coordinator.isInZone(key) {
+                others.insert(key.id)
+            }
+        }
+        return OwnZoneScope(accounts: own.coordinator.accounts, othersTrips: others)
     }
 
     static func isOwnWords(_ record: SyncRecord, on link: ZoneLink) -> Bool {
@@ -307,9 +415,17 @@ final class FourDeviceSyncModelTests: XCTestCase {
         // The shared zone holds the shared trip only.
         XCTAssertEqual(zoneIDs(sharedZone, .trip, ["t1", "t2", "tb"]), ["t1"])
         XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem1", "mem2", "memb"]), ["mem1"])
-        // Each own zone holds its person's library.
+        // Each own zone holds its person's library, and nothing of the
+        // other person's: not his shared trip, photo or the places only his
+        // photos use.
         XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem1", "mem2", "memb"]), ["mem1", "mem2"])
         XCTAssertEqual(zoneIDs(herZone, .memory, ["mem1", "mem2", "memb"]), ["memb"])
+        XCTAssertEqual(zoneIDs(hisZone, .trip, ["t1", "t2", "tb"]), ["t1", "t2"])
+        XCTAssertEqual(zoneIDs(herZone, .trip, ["t1", "t2", "tb"]), ["tb"])
+        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1", "m2", "mb"]), ["mb"])
+        XCTAssertEqual(zoneIDs(hisZone, .place, ["p-city", "p-spot"]), ["p-city", "p-spot"])
+        XCTAssertEqual(zoneIDs(herZone, .place, ["p-city", "p-spot"]), [])
+        XCTAssertEqual(zoneIDs(hisZone, .favorite, ["m1:" + SyncFixtures.ownerAccount]), ["m1:" + SyncFixtures.ownerAccount])
         // Who wrote what reads the same on every device.
         let onHerPhone: SyncRecord? = herPhone.local.record(for: SyncRecordKey(.memory, "mem1"))
         XCTAssertEqual(herPhone.shared.coordinator.accounts.role(of: onHerPhone?["authorAccountID"]?.stringValue), .partner)
@@ -317,13 +433,30 @@ final class FourDeviceSyncModelTests: XCTestCase {
         XCTAssertEqual(hisPhone.shared.coordinator.accounts.role(of: onHisPhone?["authorAccountID"]?.stringValue), .me)
     }
 
-    func testHerWordsNeverEnterHisOwnZone() {
+    func testWordsOnTheOtherPersonsPhotoEnterNeitherOwnZone() {
         herPhone.phoneWrite(SyncFixtures.memory("her-on-m1", media: "m1", text: "her words on his photo", at: 10))
+        XCTAssertTrue(herPhone.own.coordinator.pending.isEmpty, "her phone keeps her words on his photo out of her zone")
         settle()
         XCTAssertEqual(hisMac.text(of: "her-on-m1"), "her words on his photo")
         XCTAssertEqual(hisPhone.text(of: "her-on-m1"), "her words on his photo", "his phone reads her words from the shared zone")
+        XCTAssertEqual(herMac.text(of: "her-on-m1"), "her words on his photo")
         XCTAssertEqual(zoneIDs(hisZone, .memory, ["her-on-m1"]), [], "only his own writing goes into his zone")
-        XCTAssertEqual(zoneIDs(herZone, .memory, ["her-on-m1"]), ["her-on-m1"], "her own zone keeps a copy of her words")
+        XCTAssertEqual(zoneIDs(herZone, .memory, ["her-on-m1"]), [], "her words go where his photo goes: the shared zone only")
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["her-on-m1"]), ["her-on-m1"])
+    }
+
+    /// His reply to her comment rests on her comment, so it stays out of
+    /// his zone like her comment does; his comment on his own memory goes in.
+    func testAReplyToTheOtherPersonsCommentStaysOutOfTheOwnZone() {
+        herPhone.phoneWrite(SyncFixtures.comment("her-c", memory: "mem1", text: "her comment", author: SyncFixtures.partnerAccount, at: 10))
+        settle()
+        hisPhone.phoneWrite(SyncFixtures.comment("his-reply", memory: "mem1", parent: "her-c", text: "his reply", at: 11))
+        hisPhone.phoneWrite(SyncFixtures.comment("his-c", memory: "mem1", text: "his own comment", at: 12))
+        settle()
+        XCTAssertEqual(zoneIDs(hisZone, .comment, ["her-c", "his-reply", "his-c"]), ["his-c"])
+        XCTAssertEqual(zoneIDs(herZone, .comment, ["her-c", "his-reply", "his-c"]), [])
+        XCTAssertEqual(zoneIDs(sharedZone, .comment, ["her-c", "his-reply", "his-c"]), ["her-c", "his-reply", "his-c"])
+        XCTAssertTrue(herMac.has(.comment, "his-reply"))
     }
 
     // MARK: One library, two zones
@@ -434,8 +567,7 @@ final class FourDeviceSyncModelTests: XCTestCase {
         hisMac.macEdit(his)
         // His Mac reaches only his own zone this time.
         hisMac.own.driver.fetch()
-        hisMac.own.coordinator.reconcile(localRecords: Array(hisMac.local.records.values))
-        hisMac.own.driver.send()
+        hisMac.syncOwnZone()
 
         var merges: [SyncMergeResult] = []
         // In either order: the zone fetched second brings a name that
@@ -455,22 +587,24 @@ final class FourDeviceSyncModelTests: XCTestCase {
         }
     }
 
-    // Known gaps stage 2 has to close, recorded here so they cannot be
-    // missed. In this model each Mac mirrors everything in its library that
-    // its person may edit into their own zone, the other person's shared
-    // photos (and, in the app, their previews) included. Plan section 5.2
-    // wants the own zone to hold only the person's own library. Once it
-    // does (or the own zone gets its own rule for the other person's
-    // photos), turn these assertions round.
+    // What left the share is gone from every device, new ones included.
+    // These were the two known gaps of the first model (PR #286), where
+    // each Mac mirrored its whole library into its own zone, the other
+    // person's shared photos included; plan section 5.4 closes them with
+    // ``OwnZoneScope``.
 
-    /// She takes a photo back out of his shared trip: the rule that only
-    /// she takes her photos out of a zone keeps his Mac from deleting it
-    /// from his own zone, and a new phone of his shows it.
-    func testKnownGapHerPhotoThatLeftTheShareStaysInHisOwnZone() throws {
+    /// She takes a photo back out of his shared trip: it was never in his
+    /// zone, so it leaves his Mac, his phone and any new phone of his.
+    func testHerPhotoThatLeftTheShareIsGoneFromHisNewPhone() throws {
         var hers: SyncRecord = SyncFixtures.media("hp", trip: "t1")
         herMac.macEdit(hers)
+        herMac.macEdit(SyncFixtures.memory("hpm", media: "hp", text: "her words on her photo", at: 4))
         settle()
-        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["hp"]), ["hp"], "her photo in his shared trip is mirrored into his zone")
+        XCTAssertTrue(hisPhone.has(.mediaItem, "hp"), "his phone sees her photo through the shared zone")
+        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["hp"]), [], "her photo in his shared trip never enters his zone")
+        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["hp"]), ["hp"], "her photo in his trip is still hers")
+        XCTAssertEqual(zoneIDs(herZone, .memory, ["hpm"]), ["hpm"])
+        XCTAssertEqual(zoneIDs(herZone, .trip, ["t1"]), [], "his trip stays out of her zone")
 
         hers = herMac.local.record(for: SyncRecordKey(.mediaItem, "hp"))!
         hers["tripID"] = .reference("tb")
@@ -480,30 +614,107 @@ final class FourDeviceSyncModelTests: XCTestCase {
         XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["hp"]), [])
         XCTAssertFalse(hisMac.has(.mediaItem, "hp"))
         XCTAssertFalse(hisPhone.has(.mediaItem, "hp"), "his phone saw the shared zone's deletion")
+        XCTAssertNil(hisPhone.text(of: "hpm"))
 
-        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["hp"]), ["hp"], "known gap: still in his zone")
+        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["hp"]), [])
         let newPhone = try ModelDevice(kind: .phone, isOwner: true, sharedZone: sharedZone, ownZone: hisZone)
         newPhone.phoneSync()
-        XCTAssertTrue(newPhone.has(.mediaItem, "hp"), "known gap: a new phone of his shows it")
+        XCTAssertFalse(newPhone.has(.mediaItem, "hp"), "a new phone of his does not show it")
+        XCTAssertNil(newPhone.text(of: "hpm"))
+        XCTAssertTrue(newPhone.has(.mediaItem, "m1"), "his own photos are there")
+        XCTAssertEqual(newPhone.text(of: "mem2"), "his private words")
+        // Her phone keeps her photo: it left the shared zone, not her zone.
+        XCTAssertEqual(herPhone.local.record(for: SyncRecordKey(.mediaItem, "hp"))?["tripID"], .reference("tb"))
+        XCTAssertEqual(herPhone.text(of: "hpm"), "her words on her photo")
+        // Her new phone has them too, from her zone.
+        let herNewPhone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: sharedZone, ownZone: herZone)
+        herNewPhone.phoneSync()
+        XCTAssertEqual(herNewPhone.local.record(for: SyncRecordKey(.mediaItem, "hp"))?["tripID"], .reference("tb"))
+        XCTAssertEqual(herNewPhone.text(of: "hpm"), "her words on her photo")
     }
 
     /// He stops sharing a trip: his photo leaves the shared zone and her
-    /// devices, but stays in her own zone, and a new phone of hers shows
-    /// it. His words do not (she may not edit them, so her Mac never
-    /// mirrors them).
-    func testKnownGapHisPhotoStaysInHerOwnZoneAfterHeUnshares() throws {
-        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1"]), ["m1"], "his shared photo is mirrored into her zone")
+    /// devices, and was never in her zone, so a new phone of hers does not
+    /// show it either.
+    func testHisPhotoIsGoneFromHerNewPhoneAfterHeUnshares() throws {
+        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1"]), [], "his shared photo never enters her zone")
         hisMac.sharedTrips = []
         settle()
         XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), [])
         XCTAssertFalse(herMac.has(.mediaItem, "m1"))
         XCTAssertFalse(herPhone.has(.mediaItem, "m1"))
 
-        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1"]), ["m1"], "known gap: still in her zone")
+        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1"]), [])
         XCTAssertEqual(zoneIDs(herZone, .memory, ["mem1"]), [], "his words were never in her zone")
         let newPhone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: sharedZone, ownZone: herZone)
         newPhone.phoneSync()
-        XCTAssertTrue(newPhone.has(.mediaItem, "m1"), "known gap: a new phone of hers shows it")
+        XCTAssertFalse(newPhone.has(.mediaItem, "m1"), "a new phone of hers does not show it")
+        XCTAssertFalse(newPhone.has(.trip, "t1"))
+        XCTAssertEqual(newPhone.text(of: "memb"), "her private words")
+        XCTAssertTrue(hisPhone.has(.mediaItem, "m1"), "his phone keeps his photo: it left the shared zone, not his zone")
+        XCTAssertTrue(hisPhone.has(.trip, "t1"))
+        XCTAssertEqual(hisPhone.text(of: "mem1"), "his words")
+    }
+
+    /// Deleted for good on his Mac: it leaves both zones, and so his phone.
+    func testAPhotoDeletedOnHisMacLeavesHisPhoneThroughBothZones() {
+        hisMac.local.remove(SyncRecordKey(.memory, "mem1"))
+        hisMac.local.remove(SyncRecordKey(.favorite, "m1:" + SyncAccountMap.localAlias))
+        hisMac.local.remove(SyncRecordKey(.mediaItem, "m1"))
+        settle()
+        for zone in [sharedZone!, hisZone!] {
+            XCTAssertEqual(zoneIDs(zone, .mediaItem, ["m1"]), [])
+        }
+        for device in [hisPhone!, herMac!, herPhone!] {
+            XCTAssertFalse(device.has(.mediaItem, "m1"))
+            XCTAssertNil(device.text(of: "mem1"))
+        }
+    }
+
+    /// A photo of his that turns out to be hers (two copies of one file met
+    /// on the server and kept her as the owner) leaves his zone with what
+    /// rests on it. His Mac keeps them; only the zone lets go.
+    func testAPhotoThatStopsBeingHisLeavesHisZoneButNotHisMac() {
+        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["m2"]), ["m2"])
+        var photo: SyncRecord = hisMac.local.record(for: SyncRecordKey(.mediaItem, "m2"))!
+        photo["ownerAccountID"] = .string(SyncFixtures.partnerAccount)
+        hisMac.macEdit(photo)
+        settle()
+        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["m2"]), [])
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem2"]), [], "his words on it went with it")
+        XCTAssertTrue(hisMac.has(.mediaItem, "m2"), "the zone let go, not his Mac")
+        XCTAssertEqual(hisMac.text(of: "mem2"), "his private words")
+    }
+
+    /// Why ``ModelDevice/syncOwnZone()`` hands reconcile only the own-zone
+    /// view: given the whole library, the coordinator adds a changed record
+    /// to its zone when what it rests on is there (right for the shared
+    /// zone), and her photo rests on his trip, which is in his zone.
+    func testTheOwnZoneMustReconcileOnlyItsOwnView() {
+        herMac.macEdit(SyncFixtures.media("hp", trip: "t1"))
+        settle()
+        XCTAssertTrue(hisMac.has(.mediaItem, "hp"))
+        hisMac.own.coordinator.reconcile(localRecords: Array(hisMac.local.records.values))
+        let queued: [SyncRecordKey] = hisMac.own.coordinator.pending.nextBatch().map(\.key)
+        XCTAssertTrue(queued.contains(SyncRecordKey(.mediaItem, "hp")), "the whole library would let her photo in")
+    }
+
+    /// The same for single edits: an edit of her photo's time zone on his
+    /// Mac, reported to his own zone's coordinator, would take her photo
+    /// in. So the own zone admits a changed record by ``OwnZoneScope``
+    /// first (the scale test does it with the coordinator's filter).
+    func testTheOwnZoneMustAdmitSingleEditsByTheRule() {
+        herMac.macEdit(SyncFixtures.media("hp", trip: "t1"))
+        settle()
+        var hers: SyncRecord = hisMac.local.record(for: SyncRecordKey(.mediaItem, "hp"))!
+        hers["timeZoneIdentifier"] = .string("Etc/GMT-2")
+        hers["updatedAt"] = .date(SyncFixtures.at(30))
+        hisMac.local.write(hers)
+        hisMac.own.coordinator.localRecordChanged(hers.key)
+        let queued: [SyncRecordKey] = hisMac.own.coordinator.pending.nextBatch().map(\.key)
+        XCTAssertEqual(queued, [SyncRecordKey(.mediaItem, "hp")], "without the rule her photo would go in")
+        let verdict: OwnZoneVerdict = hisMac.ownZoneScope().verdict(for: hers) { (key: SyncRecordKey) -> SyncRecord? in hisMac.local.record(for: key) }
+        XCTAssertEqual(verdict, .excluded)
     }
 
     // MARK: The phone only pushes
@@ -526,7 +737,10 @@ final class FourDeviceSyncModelTests: XCTestCase {
         herPhone.phoneSync()
 
         XCTAssertEqual(sharedZone.recordCount, sharedBefore + 2, "only the two new records were added")
-        XCTAssertEqual(hisZone.recordCount, hisBefore + 1)
+        // His phone no longer has the photo the comment rests on, so it
+        // cannot tell whether the comment belongs in his zone and leaves
+        // it to his Mac, which puts it there once it arrives.
+        XCTAssertEqual(hisZone.recordCount, hisBefore)
 
         // Meanwhile his Mac renames the shared trip and writes more.
         var trip: SyncRecord = hisMac.local.record(for: SyncRecordKey(.trip, "t1"))!
@@ -537,6 +751,7 @@ final class FourDeviceSyncModelTests: XCTestCase {
         settle()
         XCTAssertEqual(sharedZone.recordCount, sharedBefore + 3)
         XCTAssertEqual(hisZone.recordCount, hisBefore + 2)
+        XCTAssertEqual(zoneIDs(hisZone, .comment, ["c1"]), ["c1"], "his Mac put his comment in his zone")
         XCTAssertEqual(hisPhone.text(of: "mem3"), "more from his Mac")
         XCTAssertEqual(herPhone.text(of: "mem3"), "more from his Mac")
         XCTAssertEqual(hisPhone.local.record(for: SyncRecordKey(.trip, "t1"))?["name"], .string("Renamed while the phones were partial"))
@@ -602,6 +817,245 @@ final class FourDeviceSyncModelTests: XCTestCase {
         XCTAssertTrue(hisMac.has(.mediaItem, "m1"), "the photo stays")
     }
 
+    /// His phone no longer has the photo (cleared to save space) when he
+    /// deletes his memory on it. It cannot tell whether the memory belongs
+    /// in his zone, but his zone holds it, so the deletion goes there as
+    /// well as to the shared zone. Sent to the shared zone alone, his Mac
+    /// would keep the memory (his zone still has it) and send it back.
+    func testAMemoryDeletedOnAPhoneWithoutItsPhotoLeavesEveryDevice() {
+        hisPhone.local.remove(SyncRecordKey(.mediaItem, "m1"))
+        hisPhone.phoneDelete(SyncRecordKey(.memory, "mem1"))
+        settle()
+        for device in [hisMac!, hisPhone!, herMac!, herPhone!] {
+            XCTAssertNil(device.text(of: "mem1"))
+        }
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem1"]), [])
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem1"]), [])
+        XCTAssertTrue(hisMac.has(.mediaItem, "m1"), "the photo stays")
+    }
+
+    /// The same on a photo that is not shared: his zone is the only place
+    /// the memory is, so only the phone's deletion there takes it away.
+    func testAMemoryOnAPrivatePhotoDeletedOnAPhoneWithoutThePhotoLeavesHisMac() {
+        hisPhone.local.remove(SyncRecordKey(.mediaItem, "m2"))
+        hisPhone.phoneDelete(SyncRecordKey(.memory, "mem2"))
+        settle()
+        XCTAssertNil(hisMac.text(of: "mem2"))
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem2"]), [])
+        XCTAssertTrue(hisMac.has(.mediaItem, "m2"), "the photo stays")
+    }
+
+    /// A Mac fetches one zone and runs its pass before it fetches the other
+    /// (on her side the two zones are in two databases, with an engine
+    /// each). A deletion that reached both zones must not come back from
+    /// the pass in between, on either side, in either order.
+    func testADeletionStaysDeletedWhenAMacSyncsOneZoneAtATime() throws {
+        for ownFirst in [false, true] {
+            try build()
+            herMac.macEdit(SyncFixtures.media("hp", trip: "t1"))
+            herMac.macEdit(SyncFixtures.memory("hpm", media: "hp", text: "her words on her photo", at: 4))
+            settle()
+            XCTAssertEqual(zoneIDs(herZone, .memory, ["hpm"]), ["hpm"])
+            XCTAssertEqual(zoneIDs(sharedZone, .memory, ["hpm"]), ["hpm"])
+
+            hisPhone.phoneDelete(SyncRecordKey(.memory, "mem1"))
+            herPhone.phoneDelete(SyncRecordKey(.memory, "hpm"))
+            hisPhone.phoneSync()
+            herPhone.phoneSync()
+            for mac in [hisMac!, herMac!] {
+                mac.macSyncZoneByZone(ownFirst: ownFirst)
+                mac.macSyncZoneByZone(ownFirst: ownFirst)
+            }
+            XCTAssertNil(hisMac.text(of: "mem1"), "own zone first: \(ownFirst)")
+            XCTAssertNil(herMac.text(of: "hpm"), "own zone first: \(ownFirst)")
+            settle()
+            for device in [hisMac!, hisPhone!, herMac!, herPhone!] {
+                XCTAssertNil(device.text(of: "mem1"), "own zone first: \(ownFirst)")
+                XCTAssertNil(device.text(of: "hpm"), "own zone first: \(ownFirst)")
+            }
+            for zone in [sharedZone!, hisZone!, herZone!] {
+                XCTAssertEqual(zoneIDs(zone, .memory, ["mem1", "hpm"]), [], "own zone first: \(ownFirst)")
+            }
+            XCTAssertTrue(herPhone.has(.mediaItem, "hp"), "her photo stays")
+        }
+    }
+
+    /// Her deletion of something both may change (a tag on his photo)
+    /// reaches only the shared zone. His Mac sees the shared zone drop the
+    /// tag while it still holds the photo, so the tag was deleted, not
+    /// taken out of the share: his Mac deletes it and takes it out of his
+    /// zone too; his phone, which kept it while his zone still held it,
+    /// follows. Nothing sends it back.
+    func testHerDeletingATagOnHisPhotoLeavesHisZoneToo() {
+        let tagOnM1: SyncRecord = SyncFixtures.mediaTag(media: "m1", tag: "tag-x")
+        hisMac.macEdit(SyncFixtures.tag("tag-x", name: "synthetic tag"))
+        hisMac.macEdit(tagOnM1)
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaTag, [tagOnM1.id]), [tagOnM1.id])
+        XCTAssertEqual(zoneIDs(hisZone, .mediaTag, [tagOnM1.id]), [tagOnM1.id])
+        XCTAssertTrue(herMac.has(.mediaTag, tagOnM1.id))
+
+        herMac.local.remove(tagOnM1.key)
+        herMac.macSync()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaTag, [tagOnM1.id]), [])
+        hisPhone.phoneSync()
+        XCTAssertTrue(hisPhone.has(.mediaTag, tagOnM1.id), "his zone still holds it until his Mac has seen the deletion")
+        settle()
+        for device in [hisMac!, hisPhone!, herMac!, herPhone!] {
+            XCTAssertFalse(device.has(.mediaTag, tagOnM1.id))
+        }
+        for zone in [sharedZone!, hisZone!] {
+            XCTAssertEqual(zoneIDs(zone, .mediaTag, [tagOnM1.id]), [])
+        }
+        XCTAssertTrue(hisPhone.has(.mediaItem, "m1"))
+    }
+
+    /// Right after he stops sharing a trip, her photo is still in it on his
+    /// Mac for a moment. The trip is still his: it stays in his zone and on
+    /// his phone.
+    func testHisTripStaysHisRightAfterHeStopsSharingIt() {
+        herMac.macEdit(SyncFixtures.media("hp", trip: "t1"))
+        settle()
+        XCTAssertTrue(hisMac.has(.mediaItem, "hp"))
+        XCTAssertEqual(zoneIDs(hisZone, .trip, ["t1"]), ["t1"], "his trip holding her photo is his")
+        hisMac.sharedTrips = []
+        // His own zone's pass first, while her photo is still in the trip.
+        hisMac.macSyncZoneByZone(ownFirst: true)
+        XCTAssertEqual(zoneIDs(hisZone, .trip, ["t1"]), ["t1"], "his trip stays in his zone")
+        hisPhone.phoneSync()
+        XCTAssertTrue(hisPhone.has(.trip, "t1"))
+        settle()
+        XCTAssertEqual(zoneIDs(hisZone, .trip, ["t1"]), ["t1"])
+        XCTAssertTrue(hisPhone.has(.trip, "t1"))
+        XCTAssertEqual(hisPhone.text(of: "mem1"), "his words")
+    }
+
+    /// His second Mac (the own zone keeps one person's Macs alike) sees his
+    /// trip, photo and words leave the shared zone after he stops sharing
+    /// the trip, before it knows he did. It must keep them, on every device
+    /// of his, and must not share them again.
+    func testHisOtherMacKeepsWhatLeftTheShareAndDoesNotShareItAgain() throws {
+        let hisOtherMac = try ModelDevice(kind: .mac, isOwner: true, sharedZone: sharedZone, ownZone: hisZone)
+        hisOtherMac.sharedTrips = ["t1"]
+        for _ in 0..<3 { hisOtherMac.macSync() }
+        XCTAssertEqual(hisOtherMac.text(of: "mem1"), "his words")
+
+        hisMac.sharedTrips = []
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), [])
+        // His other Mac still thinks t1 is shared.
+        for _ in 0..<3 { hisOtherMac.macSync() }
+        settle()
+        for device in [hisMac!, hisOtherMac, hisPhone!] {
+            XCTAssertTrue(device.has(.trip, "t1"))
+            XCTAssertTrue(device.has(.mediaItem, "m1"))
+            XCTAssertEqual(device.text(of: "mem1"), "his words")
+        }
+        XCTAssertEqual(zoneIDs(hisZone, .mediaItem, ["m1"]), ["m1"])
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem1"]), ["mem1"])
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), [], "not shared again")
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem1"]), [])
+        XCTAssertFalse(herMac.has(.mediaItem, "m1"))
+    }
+
+    /// A tag both use: he takes it off his shared photo, so no shared photo
+    /// uses it and his Mac takes it out of the shared zone. Her photo still
+    /// carries it, so it stays with her.
+    func testATagBothUseStaysWithHerWhenItLeavesTheShare() {
+        let onHis: SyncRecord = SyncFixtures.mediaTag(media: "m1", tag: "tag-x")
+        let onHers: SyncRecord = SyncFixtures.mediaTag(media: "mb", tag: "tag-x")
+        hisMac.macEdit(SyncFixtures.tag("tag-x", name: "synthetic tag"))
+        hisMac.macEdit(onHis)
+        settle()
+        herMac.macEdit(onHers)
+        settle()
+        XCTAssertEqual(zoneIDs(herZone, .tag, ["tag-x"]), ["tag-x"])
+
+        hisMac.local.remove(onHis.key)
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .tag, ["tag-x"]), [])
+        for device in [herMac!, herPhone!] {
+            XCTAssertTrue(device.has(.tag, "tag-x"))
+            XCTAssertTrue(device.has(.mediaTag, onHers.id))
+            XCTAssertFalse(device.has(.mediaTag, onHis.id))
+        }
+        XCTAssertEqual(zoneIDs(herZone, .tag, ["tag-x"]), ["tag-x"])
+    }
+
+    /// Her photo in his trip, with a place and a tag only it uses: when he
+    /// stops sharing the trip, they leave the shared zone, and stay with her.
+    func testHerPlaceAndTagStayWithHerWhenHeStopsSharing() {
+        herMac.macEdit(SyncFixtures.place("p-her", name: "Synthetic place of hers"))
+        herMac.macEdit(SyncFixtures.media("hp", trip: "t1", place: "p-her"))
+        herMac.macEdit(SyncFixtures.tag("tag-her", name: "synthetic tag of hers"))
+        herMac.macEdit(SyncFixtures.mediaTag(media: "hp", tag: "tag-her"))
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .place, ["p-her"]), ["p-her"])
+        XCTAssertEqual(zoneIDs(herZone, .place, ["p-her"]), ["p-her"])
+
+        hisMac.sharedTrips = []
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .place, ["p-her"]), [])
+        XCTAssertEqual(zoneIDs(sharedZone, .tag, ["tag-her"]), [])
+        for device in [herMac!, herPhone!] {
+            XCTAssertTrue(device.has(.mediaItem, "hp"))
+            XCTAssertTrue(device.has(.place, "p-her"))
+            XCTAssertTrue(device.has(.tag, "tag-her"))
+        }
+        XCTAssertEqual(zoneIDs(herZone, .place, ["p-her"]), ["p-her"])
+        XCTAssertEqual(zoneIDs(herZone, .tag, ["tag-her"]), ["tag-her"])
+    }
+
+    /// His Mac fetches both zones while a memory his phone wrote is in
+    /// both, before any pass; then his phone deletes it and his Mac fetches
+    /// only his zone. The memory is held back from his zone, and the pass
+    /// that follows (whose scope still holds the memory) must not upload it
+    /// again: a scope update does not ask the push filter.
+    func testARecordHeldBackFromAZoneStaysOutOfItWhenItsScopeStillHoldsIt() {
+        let key = SyncRecordKey(.memory, "mem4")
+        hisPhone.phoneWrite(SyncFixtures.memory("mem4", media: "m1", text: "phone words", at: 60))
+        hisPhone.phoneSync()
+        hisMac.fetch(hisMac.shared)
+        hisMac.fetch(hisMac.own)
+        hisPhone.phoneDelete(key)
+        hisPhone.phoneSync()
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem4"]), [])
+        hisMac.fetch(hisMac.own)
+        XCTAssertTrue(hisMac.own.library.isHeldBack(key))
+        hisMac.syncSharedZone()
+        hisMac.syncOwnZone()
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem4"]), [], "held back from his zone")
+        settle()
+        for zone in [sharedZone!, hisZone!] {
+            XCTAssertEqual(zoneIDs(zone, .memory, ["mem4"]), [])
+        }
+        for device in [hisMac!, hisPhone!, herMac!, herPhone!] {
+            XCTAssertNil(device.text(of: "mem4"))
+        }
+    }
+
+    /// He stops sharing a trip and shares it again before his Mac has
+    /// fetched its own deletions. What his Mac deleted from the shared zone
+    /// comes back from the fetch as deletions; they are his own, so they
+    /// must not hold anything back: the trip reaches her again. (M2's fix
+    /// for deletions of records a device never saw in a zone must keep this
+    /// passing: section 3.7 of the design note.)
+    func testATripSharedAgainBeforeHisMacFetchedItsOwnDeletionsReachesHerAgain() {
+        hisMac.sharedTrips = []
+        hisMac.macSync()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), [])
+        hisMac.sharedTrips = ["t1"]
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), ["m1"])
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem1"]), ["mem1"])
+        for device in [herMac!, herPhone!] {
+            XCTAssertTrue(device.has(.mediaItem, "m1"))
+            XCTAssertEqual(device.text(of: "mem1"), "his words")
+        }
+        XCTAssertTrue(hisMac.shared.library.heldKeys.isEmpty, "nothing held back")
+        XCTAssertTrue(hisMac.own.library.heldKeys.isEmpty, "nothing held back")
+    }
+
     func testHerPhoneDeletingHerCommentKeepsHisWords() {
         herPhone.phoneWrite(SyncFixtures.comment("hc", memory: "mem1", text: "her comment", at: 50))
         settle()
@@ -612,6 +1066,170 @@ final class FourDeviceSyncModelTests: XCTestCase {
             XCTAssertFalse(device.has(.comment, "hc"))
             XCTAssertEqual(device.text(of: "mem1"), "his words")
         }
+    }
+
+    // MARK: Known gaps package M2 has to close
+
+    // Found by independent review of the rules in ``ZoneSharedLocalStore``:
+    // races between the two zones that the model's store cannot close, as
+    // they need the sync engine itself (package M2; the own-zone design
+    // note, section 3.7, says what M2 builds). Each test asserts what
+    // happens today, with "known gap" in its messages, so the gap cannot be
+    // missed; M2 turns each into a must-pass test with the opposite result.
+    // Three undo a deletion, or lose a link, on one person's own devices;
+    // the fourth brings deleted words back to the other person's devices too.
+
+    /// His phone writes a memory on his shared photo, and deletes it while
+    /// his Mac is between the two zones: his Mac fetched the memory from the
+    /// shared zone, but fetches his zone only after the deletion. Its own
+    /// zone never had the memory, so today the deletion there is ignored
+    /// and the Mac's pass uploads the memory again. M2: a fetched deletion
+    /// of a record this device has, but never saw in that zone, goes the
+    /// same way as any other (dropped and held back while the other zone
+    /// holds it).
+    func testKnownGapWordsHisPhoneDeletesWhileHisMacIsBetweenTheZonesComeBack() {
+        hisPhone.phoneWrite(SyncFixtures.memory("mem5", media: "m1", text: "phone words", at: 61))
+        hisPhone.phoneSync()
+        hisMac.fetch(hisMac.shared)
+        hisMac.syncSharedZone()
+        hisPhone.phoneDelete(SyncRecordKey(.memory, "mem5"))
+        hisPhone.phoneSync()
+        hisMac.fetch(hisMac.own)
+        hisMac.syncOwnZone()
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem5"]), [])
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem5"]), ["mem5"], "known gap: back in his zone")
+        for device in [hisMac!, hisPhone!] {
+            XCTAssertEqual(device.text(of: "mem5"), "phone words", "known gap: back on his devices")
+        }
+        for device in [herMac!, herPhone!] {
+            XCTAssertNil(device.text(of: "mem5"))
+        }
+    }
+
+    /// His phone has fetched the shared zone but not yet his zone when he
+    /// deletes a memory his Mac wrote. The phone only deletes what it has
+    /// seen in a zone, so today the deletion reaches the shared zone only,
+    /// and his Mac keeps the memory as one that left the share. M2: a
+    /// phone sends a deletion by hand to every zone whose rule may hold the
+    /// record, seen there or not.
+    func testKnownGapHisPhoneDeletingBeforeItFetchedHisZoneLeavesTheWordsWithHim() {
+        hisMac.macEdit(SyncFixtures.memory("mem6", media: "m1", text: "mac words", at: 70))
+        hisMac.macSync()
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem6"]), ["mem6"])
+        hisPhone.fetch(hisPhone.shared)
+        XCTAssertTrue(hisPhone.has(.memory, "mem6"))
+        hisPhone.phoneDelete(SyncRecordKey(.memory, "mem6"))
+        hisPhone.shared.driver.send()
+        hisPhone.own.driver.send()
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem6"]), [])
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem6"]), ["mem6"], "known gap: still in his zone")
+        for device in [hisMac!, hisPhone!] {
+            XCTAssertEqual(device.text(of: "mem6"), "mac words", "known gap: back on his devices")
+        }
+        for device in [herMac!, herPhone!] {
+            XCTAssertNil(device.text(of: "mem6"))
+        }
+    }
+
+    /// He stops sharing a trip. His Mac takes his photo and the tag on it
+    /// out of the shared zone in separate batches, the tag first. His other
+    /// Mac fetches between the two: the tag is gone while his photo is still
+    /// there, which is how the other person deleting it looks, so today it
+    /// deletes his tag, from his zone too. M2: a photo leaves a zone in one
+    /// batch with every link on it, or the two cases are told apart some
+    /// other way.
+    func testKnownGapHisOtherMacFetchingBetweenTwoBatchesLosesHisTag() throws {
+        let tagOnM1: SyncRecord = SyncFixtures.mediaTag(media: "m1", tag: "tag-x")
+        hisMac.macEdit(SyncFixtures.tag("tag-x", name: "synthetic tag"))
+        hisMac.macEdit(tagOnM1)
+        settle()
+        let hisOtherMac = try ModelDevice(kind: .mac, isOwner: true, sharedZone: sharedZone, ownZone: hisZone)
+        hisOtherMac.sharedTrips = ["t1"]
+        for _ in 0..<3 { hisOtherMac.macSync() }
+        XCTAssertTrue(hisOtherMac.has(.mediaTag, tagOnM1.id))
+
+        hisMac.sharedTrips = []
+        hisMac.fetch(hisMac.shared)
+        hisMac.fetch(hisMac.own)
+        hisMac.syncSharedZone(sending: false)
+        // The engine's own batches, made small, until the tag has left:
+        // links go before photos. Once M2 sends a photo's links with it,
+        // the photo leaves in the same batch.
+        while zoneIDs(sharedZone, .mediaTag, [tagOnM1.id]) == [tagOnM1.id] {
+            if !sendOneBatch(of: hisMac.shared.coordinator, to: sharedZone, limit: 1) { break }
+        }
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaTag, [tagOnM1.id]), [])
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), ["m1"])
+        hisOtherMac.macSync()
+        hisMac.shared.driver.send()
+        hisMac.syncOwnZone()
+        for _ in 0..<3 { hisOtherMac.macSync() }
+        settle()
+        XCTAssertEqual(zoneIDs(hisZone, .mediaTag, [tagOnM1.id]), [], "known gap: his tag left his zone")
+        for device in [hisMac!, hisOtherMac, hisPhone!] {
+            XCTAssertFalse(device.has(.mediaTag, tagOnM1.id), "known gap: his tag is gone")
+            XCTAssertTrue(device.has(.mediaItem, "m1"))
+            XCTAssertEqual(device.text(of: "mem1"), "his words")
+        }
+    }
+
+    /// His phone writes a memory on his shared photo, so it goes to both
+    /// zones. His Mac has fetched only the shared zone when he deletes the
+    /// memory by hand on the Mac, and its shared pass takes it out of the
+    /// shared zone, so it leaves her devices. Today the Mac finds deletions
+    /// by comparing with each zone; his zone's copy has not reached it, so
+    /// nothing is deleted there, the next fetch of his zone brings the
+    /// memory back, and his Mac shares it again: back on her devices too.
+    /// M2: what a person deletes by hand stays deleted on that device (a
+    /// mark, kept across a relaunch, that wins over the same record fetched
+    /// from a zone this device had not seen it in) until the deletion has
+    /// gone to every zone whose rule may hold it. The Mac app does not tell
+    /// the engine about a single deletion today, so the mark needs a new
+    /// call for a deletion by hand, which this test's deletion then uses.
+    func testKnownGapWordsHisMacDeletesBeforeItFetchedHisZoneComeBackForBoth() {
+        hisPhone.phoneWrite(SyncFixtures.memory("mem7", media: "m1", text: "phone words", at: 80))
+        hisPhone.phoneSync()
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem7"]), ["mem7"])
+        hisMac.fetch(hisMac.shared)
+        hisMac.syncSharedZone()
+        XCTAssertEqual(hisMac.text(of: "mem7"), "phone words")
+        hisMac.local.remove(SyncRecordKey(.memory, "mem7"))
+        hisMac.syncSharedZone()
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem7"]), [])
+        herMac.macSync()
+        herPhone.phoneSync()
+        for device in [herMac!, herPhone!] {
+            XCTAssertNil(device.text(of: "mem7"), "gone from her devices first")
+        }
+        settle()
+        for zone in [sharedZone!, hisZone!] {
+            XCTAssertEqual(zoneIDs(zone, .memory, ["mem7"]), ["mem7"], "known gap: back in the zone")
+        }
+        for device in [hisMac!, hisPhone!, herMac!, herPhone!] {
+            XCTAssertEqual(device.text(of: "mem7"), "phone words", "known gap: back on every device")
+        }
+    }
+
+    /// Sends one batch the engine picks for a zone, of at most `limit`
+    /// records, as the driver does. False when nothing is left to send.
+    private func sendOneBatch(of coordinator: SyncCoordinator, to zone: InMemorySyncServer, limit: Int) -> Bool {
+        let batch: [SyncOutgoing] = coordinator.outgoingBatch(limit: limit)
+        for outgoing in batch {
+            switch outgoing {
+            case .save(let record, let name, let fields, let change):
+                guard case .saved(let stored, let systemFields)? = zone.save(record, recordName: name, systemFields: fields) else {
+                    XCTFail("the save of \(record.key) did not go through")
+                    return false
+                }
+                coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
+            case .delete(let type, let name, let change):
+                XCTAssertTrue(zone.delete(type, recordName: name))
+                coordinator.didDelete(change)
+            }
+        }
+        return !batch.isEmpty
     }
 
     // MARK: Old and new versions side by side

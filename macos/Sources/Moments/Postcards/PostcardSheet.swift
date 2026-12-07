@@ -31,7 +31,7 @@ struct PostcardSheet: View {
 
     var body: some View {
         PaperSheet(String(localized: "Make Postcard"), subtitle: subtitle) {
-            HStack(alignment: .top, spacing: 22) {
+            HStack(alignment: .top, spacing: 24) {
                 previewColumn
                 controls
                     .frame(width: 246)
@@ -83,8 +83,7 @@ struct PostcardSheet: View {
                         .gesture(dragToCrop, including: side == .front ? .all : .none)
                         .accessibilityIdentifier("postcard.preview")
                 } else {
-                    ProgressView()
-                        .controlSize(.small)
+                    WaitingIndicator()
                 }
             }
             .frame(width: Self.previewWidth, height: previewHeight)
@@ -214,7 +213,7 @@ struct PostcardSheet: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Paper.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Paper.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("postcard.lowResolution")
             }
@@ -256,8 +255,8 @@ struct PostcardSheet: View {
             .padding(6)
             .frame(maxWidth: .infinity)
             .foregroundStyle(selected ? Paper.accent : Paper.ink)
-            .background(selected ? Paper.accent.opacity(0.10) : Paper.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
+            .background(selected ? Paper.accent.opacity(0.10) : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous).strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -390,12 +389,13 @@ private struct TemplateThumbnail: View {
             let sx = size.width / page.width
             let sy = size.height / page.height
             ZStack(alignment: .topLeading) {
-                Rectangle().fill(Color(red: 0.992, green: 0.980, blue: 0.965))
+                Rectangle().fill(Paper.printPaper)
+                // design-allow: color-literal 缩略图里代表「一张照片」的示意色，不是界面颜色
                 LinearGradient(colors: [Color(red: 0.95, green: 0.79, blue: 0.64), Color(red: 0.37, green: 0.59, blue: 0.65)], startPoint: .top, endPoint: .bottom)
                     .frame(width: photo.width * sx, height: photo.height * sy)
                     .offset(x: photo.minX * sx, y: photo.minY * sy)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 2))
+            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
         }
         .aspectRatio(154.0 / 106.0, contentMode: .fit)
         .accessibilityHidden(true)

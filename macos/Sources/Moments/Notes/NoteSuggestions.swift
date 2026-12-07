@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 
 public enum PhotoNoteStatus: String, Codable, Sendable {
     /// Saved, the model is working on it.
@@ -126,6 +127,17 @@ public enum NotePrompt {
         return lines.joined(separator: "\n")
     }
 
+    /// The question for one note: the instructions, the note with its date
+    /// and place, and the answer's JSON shape, waiting `wait` seconds.
+    public static func question(for context: NoteOrganizerContext, wait: Double) -> AIQuestion {
+        AIQuestion(system: instructions, user: message(for: context), schemaJSON: jsonSchemaText, maxTokens: 8_000, timeout: wait)
+    }
+
+    static var jsonSchemaText: String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: jsonSchema, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     /// The JSON schema for providers that support structured output.
     public static var jsonSchema: [String: Any] {
         [
@@ -144,12 +156,12 @@ public enum NotePrompt {
 
 public enum NoteOrganizerParser {
     /// Reads the first JSON object in a model's reply, tolerating code fences
-    /// or a sentence around it.
+    /// or a sentence around it. A reply without one is `.badAnswer`.
     public static func parse(_ reply: String) throws -> NoteOrganizerResult {
         guard let start = reply.firstIndex(of: "{"), let end = reply.lastIndex(of: "}"), start < end,
               let data = String(reply[start...end]).data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NoteOrganizerError.badResponse
+            throw AIFailure.badAnswer("The answer has no JSON object with the note's fields", answer: reply)
         }
         func field(_ name: String) -> String? {
             guard let value = object[name] as? String else { return nil }
@@ -199,29 +211,5 @@ public enum NoteSuggestionBuilder {
             suggestions.append(NoteSuggestion(id: makeID(), kind: .memory, text: memory, scope: scope))
         }
         return suggestions
-    }
-}
-
-public enum NoteOrganizerError: LocalizedError, Equatable {
-    /// No model can run right now; the note waits.
-    case unavailable(String)
-    case missingKey
-    case badResponse
-    case refused
-    case http(Int, String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .unavailable(let reason):
-            return reason
-        case .missingKey:
-            return String(localized: "Add an API key in Settings.")
-        case .badResponse:
-            return String(localized: "The model's answer could not be read.")
-        case .refused:
-            return String(localized: "The model declined to organize this note.")
-        case .http(let status, let message):
-            return message.isEmpty ? String(localized: "The cloud model returned an error (\(status)).") : "\(status): \(message)"
-        }
     }
 }

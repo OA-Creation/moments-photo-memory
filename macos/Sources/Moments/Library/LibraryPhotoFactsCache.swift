@@ -61,10 +61,20 @@ final class LibraryPhotoFactsCache {
     private var editMark: LibraryStore.PhotoEditMark?
     private var memoryStamps: [String: Int] = [:]
     private var overrideStamps: [String: Int] = [:]
+    /// The same for place-wide renames (an override with no photo), by place
+    /// id, and the places whose rename changed since the last place pass.
+    private var placeOverrideStamps: [String: Int] = [:]
+    private var placesRenamed: Set<String> = []
     private var favoriteRevision: Int?
     private var placeRevision: Int?
     private var timeZoneID: String?
     private(set) var places: [String: LibraryPlaceFacts] = [:]
+    /// What `places` was read from, by persistent id: the hash of each
+    /// place's read (`LibraryStore.PlaceRead`, which the store's
+    /// `placeHashes` are too) and its string id. Empty when the table has to
+    /// be read whole again.
+    private var placeHashes: [PersistentIdentifier: Int] = [:]
+    private var placeIDs: [PersistentIdentifier: String] = [:]
     /// Made again on a reset, so a new time zone is the one it writes in.
     private var monthFormatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
 
@@ -72,6 +82,15 @@ final class LibraryPhotoFactsCache {
     /// them from the photo replica's records; for tests and the page probe.
     private(set) var readCount = 0
     private(set) var readFromRecordsCount = 0
+    /// How many places were read into `places`; for tests and the page probe.
+    private(set) var placeReadCount = 0
+
+    #if DEBUG
+    /// Tests: each table of places updated in part is checked against one
+    /// read whole, and one that differs is counted (and the whole one kept).
+    static var checksPlaceUpdates: Bool = UnitTestHostDelegate.isUnitTestHost
+    private(set) var placeUpdateMismatches = 0
+    #endif
 
     /// Photos read between two yields: a few milliseconds of main-thread time.
     /// Tests make it small.
@@ -95,10 +114,14 @@ final class LibraryPhotoFactsCache {
         editMark = nil
         memoryStamps = [:]
         overrideStamps = [:]
+        placeOverrideStamps = [:]
+        placesRenamed = []
         favoriteRevision = nil
         placeRevision = nil
         timeZoneID = nil
         places = [:]
+        placeHashes = [:]
+        placeIDs = [:]
         monthFormatter = LibraryRegroupEngine.makeMonthFormatter()
     }
 
@@ -200,9 +223,22 @@ final class LibraryPhotoFactsCache {
         memoryStamps = newMemoryStamps
 
         // A place corrected on one photo.
-        let newOverrideStamps: [String: Int] = Self.stamps(overrides)
-        forgetChanged(old: overrideStamps, new: newOverrideStamps)
-        overrideStamps = newOverrideStamps
+        let newOverrideStamps: (photos: [String: Int], places: [String: Int]) = Self.stamps(overrides)
+        forgetChanged(old: overrideStamps, new: newOverrideStamps.photos)
+        overrideStamps = newOverrideStamps.photos
+
+        // A place renamed, or its rename moved to another place or removed:
+        // both places are read again at the next place pass, whether or not
+        // the store's hash of them moved.
+        if newOverrideStamps.places != placeOverrideStamps {
+            for (placeID, stamp) in newOverrideStamps.places where placeOverrideStamps[placeID] != stamp {
+                placesRenamed.insert(placeID)
+            }
+            for placeID in placeOverrideStamps.keys where newOverrideStamps.places[placeID] == nil {
+                placesRenamed.insert(placeID)
+            }
+            placeOverrideStamps = newOverrideStamps.places
+        }
 
         // A favorite always touches its photo too, which the store lists;
         // when the Favorites filter is on, a favorite saved without its photo
@@ -214,13 +250,131 @@ final class LibraryPhotoFactsCache {
             favoriteRevision = store.favoriteRevision
         }
 
-        if placeRevision != store.placeRevision {
-            var table: [String: LibraryPlaceFacts] = [:]
-            table.reserveCapacity(store.places.count)
-            for place in store.places { table[place.id] = LibraryPlaceFacts(place: place) }
-            places = table
+        if placeRevision != store.placeRevision || !placesRenamed.isEmpty {
+            if !readChangedPlaces(store: store) { readAllPlaces(store: store) }
             placeRevision = store.placeRevision
+            placesRenamed = []
         }
+    }
+
+    /// Reads every place into `places`.
+    private func readAllPlaces(store: LibraryStore) {
+        let listed: [Place] = store.places
+        var table: [String: LibraryPlaceFacts] = [:]
+        table.reserveCapacity(listed.count)
+        var ids: [PersistentIdentifier: String] = [:]
+        ids.reserveCapacity(listed.count)
+        var hashes: [PersistentIdentifier: Int] = [:]
+        hashes.reserveCapacity(listed.count)
+        for place in listed {
+            let read = LibraryStore.PlaceRead(place)
+            let pid: PersistentIdentifier = place.persistentModelID
+            table[read.id] = read.facts
+            ids[pid] = read.id
+            hashes[pid] = read.hash
+        }
+        places = table
+        placeReadCount += listed.count
+        #if DEBUG
+        PageProbe.tally("photo facts: every place read")
+        #endif
+        // Two places with one id: which one the table keeps depends on the
+        // list's order, so every change reads them all again.
+        if table.count == ids.count {
+            placeIDs = ids
+            placeHashes = hashes
+        } else {
+            placeIDs = [:]
+            placeHashes = [:]
+        }
+    }
+
+    /// Reads again only the places that may have changed, and drops the ones
+    /// the store no longer lists: a batch that adds a few places reads those,
+    /// not all of them (2,000 places were about 45 ms of the main thread).
+    /// Read again: a place whose hash in the store
+    /// (`LibraryStore.placeHashes`) differs from the hash of what was read for
+    /// it (a new place too), a place whose parent left, and a place whose
+    /// rename changed (`placesRenamed`). Like the photos' facts, a place
+    /// follows the saves the store has applied: one that a fetch brought in
+    /// ahead of its save is read when that save is applied, and one read
+    /// ahead of the store is read again at each place pass until the two
+    /// agree. False when this would not give what a whole read gives
+    /// (nothing read yet, an edit not saved, a place listed but not hashed
+    /// yet, a place whose id changed, two places with one id): the caller
+    /// reads them all.
+    private func readChangedPlaces(store: LibraryStore) -> Bool {
+        guard !placeHashes.isEmpty, !store.hasUnsavedEdits else { return false }
+        let hashes: [PersistentIdentifier: Int] = store.placeHashes
+        guard hashes.count == store.places.count else { return false }
+        var stale: [PersistentIdentifier] = []
+        var added = 0
+        for (pid, hash) in hashes where placeHashes[pid] != hash {
+            if placeIDs[pid] == nil { added += 1 }
+            stale.append(pid)
+        }
+        var named: Set<PersistentIdentifier> = Set(stale)
+        if !placesRenamed.isEmpty {
+            for (pid, id) in placeIDs where placesRenamed.contains(id) && hashes[pid] != nil && !named.contains(pid) {
+                stale.append(pid)
+                named.insert(pid)
+            }
+        }
+        // Every listed place is known once the new ones are in; any more
+        // known ones are places the store no longer lists.
+        var gone: [PersistentIdentifier] = []
+        if placeHashes.count + added != hashes.count {
+            for pid in placeHashes.keys where hashes[pid] == nil { gone.append(pid) }
+        }
+        // A place whose parent left has lost it, named by a save or not.
+        if !gone.isEmpty {
+            var goneIDs: Set<String> = []
+            for pid in gone {
+                if let id = placeIDs[pid] { goneIDs.insert(id) }
+            }
+            for (pid, id) in placeIDs where hashes[pid] != nil && !named.contains(pid) {
+                guard let parentID = places[id]?.parentID, goneIDs.contains(parentID) else { continue }
+                stale.append(pid)
+                named.insert(pid)
+            }
+        }
+        // Read before anything changes, so a false leaves the table as it was.
+        var reads: [(pid: PersistentIdentifier, read: LibraryStore.PlaceRead)] = []
+        reads.reserveCapacity(stale.count)
+        var newIDs: Set<String> = []
+        for pid in stale {
+            guard let place = store.place(for: pid) else { return false }
+            let read = LibraryStore.PlaceRead(place)
+            if let known = placeIDs[pid] {
+                guard known == read.id else { return false }
+            } else {
+                // A new place whose id another place already has.
+                guard places[read.id] == nil, newIDs.insert(read.id).inserted else { return false }
+            }
+            reads.append((pid: pid, read: read))
+        }
+        for pid in gone {
+            placeHashes[pid] = nil
+            if let id = placeIDs.removeValue(forKey: pid) { places[id] = nil }
+        }
+        for entry in reads {
+            places[entry.read.id] = entry.read.facts
+            placeIDs[entry.pid] = entry.read.id
+            placeHashes[entry.pid] = entry.read.hash
+        }
+        placeReadCount += reads.count
+        #if DEBUG
+        PageProbe.tally("photo facts: changed places read")
+        if Self.checksPlaceUpdates {
+            var whole: [String: LibraryPlaceFacts] = [:]
+            for place in store.places { whole[place.id] = LibraryPlaceFacts(place: place) }
+            if whole != places {
+                placeUpdateMismatches += 1
+                return false
+            }
+        }
+        #endif
+        return true
     }
 
     private func forgetChanged(old: [String: Int], new: [String: Int]) {
@@ -380,17 +534,23 @@ final class LibraryPhotoFactsCache {
         return result
     }
 
-    private static func stamps(_ overrides: [PlaceOverride]) -> [String: Int] {
-        var result: [String: Int] = [:]
+    /// One number per photo for the corrections on it, and one per place for
+    /// the place-wide renames of it (an override with no photo).
+    private static func stamps(_ overrides: [PlaceOverride]) -> (photos: [String: Int], places: [String: Int]) {
+        var photos: [String: Int] = [:]
+        var places: [String: Int] = [:]
         for override in overrides {
-            guard let mediaID = override.mediaID else { continue }
             var hasher = Hasher()
             hasher.combine(override.id)
             hasher.combine(override.accountID)
             hasher.combine(override.nameOverride)
             hasher.combine(override.updatedAt)
-            result[mediaID, default: 0] &+= hasher.finalize()
+            if let mediaID = override.mediaID {
+                photos[mediaID, default: 0] &+= hasher.finalize()
+            } else if let placeID = override.placeID ?? override.place?.id {
+                places[placeID, default: 0] &+= hasher.finalize()
+            }
         }
-        return result
+        return (photos: photos, places: places)
     }
 }

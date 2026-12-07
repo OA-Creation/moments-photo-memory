@@ -57,7 +57,7 @@ COLUMNS = ['编号', '页面 · 状态', '样稿上有的', '定稿', '样稿', 
 MARKER = re.compile(r'<!--\s*approved:\s*(.*?)\s*-->', re.S)
 ROW_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+')
 DATE = re.compile(r'20\d\d-\d\d-\d\d')
-TOUR_ID = re.compile(r'\d\d-\d\d')
+TOUR_ID = re.compile(r'\d\d[a-z]?-\d\d')
 TEST_ID = re.compile(r'`?(\w+)/(\w+)/(test\w*)`?')
 DONE, UNTOUCHED, CHANGED, NOT_DONE = '做了', '没碰', '改了', '没做'
 RESULTS = {DONE, UNTOUCHED, CHANGED, NOT_DONE, 'done', 'untouched', 'changed', 'not done'}
@@ -158,7 +158,7 @@ def tour_stops(root: Path, files: list[str] | None = None, phone: bool = False) 
 def stops_in(text: str) -> set[str]:
     stops, group = set(), None
     for line in text.split('\n'):
-        begun = re.search(r'\bbegin\(\s*"(\d\d)"', line)
+        begun = re.search(r'\bbegin\(\s*"(\d\d[a-z]?)"', line)
         if begun:
             group = begun.group(1)
         shot = re.search(r'\bshot\(\s*"(\d\d)"', line)

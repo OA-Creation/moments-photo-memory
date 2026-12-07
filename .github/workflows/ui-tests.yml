@@ -25,6 +25,13 @@ name: macOS UI tests
 # hand, suite "tour", usually from scripts/preflight.py before a release. It
 # always runs on a GitHub Mac, lays the shots out on one overview image per
 # language (scripts/contact_sheet.py) and prints them in its log.
+#
+# Once a day a batch also runs the core list on GitHub's macOS 15 image with
+# `daily_check` (main-batch.yml), with the app keeping the Release build's
+# defaults: main as the two people's Macs run it, on the oldest macOS the app
+# supports. Its runs carry their own title, so the batch and a reader of the
+# run list tell them from the regular runs.
+run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}"
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -47,6 +54,7 @@ on:
       - 'scripts/check_ui_core_tests.py'
       - 'scripts/mac_pick.py'
       - 'scripts/ui_screen_watch.py'
+      - 'scripts/already_passed.py'
       - '.github/workflows/ui-tests.yml'
       - '.github/actions/**'
   # main runs the whole suite in batches of a few merges, started by
@@ -54,7 +62,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac while it is reachable, else to a GitHub Mac, and always to a GitHub Mac when maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the UI suite goes to the owner''s Mac while it is reachable, else to a GitHub Mac, and always to a GitHub Mac when maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -90,6 +98,10 @@ on:
         description: 'Page probe: camera-sized synthetic photo files for "folder import" (a real folder import, then faces); 0 leaves it out'
         required: false
         default: '2000'
+      daily_check:
+        description: 'Smoke suite: main''s daily check (main-batch.yml starts it with runner macos-15): the core list (scripts/ui_core_tests.txt), with the app keeping the Release build''s defaults (the photo replica off) instead of Debug''s; to tell which of the two a failure comes from, run it again with runner "hosted" (newest macOS, Release defaults), or with only_testing on macos-15 (Debug defaults)'
+        type: boolean
+        default: false
 
 # A new push to a pull request cancels that pull request's older run, so
 # superseded runs never hold one of the few hosted Macs. Manual runs (main's
@@ -119,28 +131,54 @@ jobs:
       mode: ${{ steps.pick.outputs.mode }}
       parts: ${{ steps.pick.outputs.parts }}
       runs-on: ${{ steps.mac.outputs.runs-on }}
+      skip: ${{ steps.same.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # A pull request that only took in main, or changed files this
+      # workflow does not use, since its Mac checks passed is not checked
+      # again on a Mac (scripts/already_passed.py; 12-06: most re-runs
+      # came from settling conflicts in AGENTS.md and docs).
+      - name: Did this change already pass
+        id: same
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 scripts/already_passed.py ui-tests.yml
       # maple's Mac (window lane) while it is reachable (its heartbeat,
       # mac-heartbeat.yml), GitHub's Macs while it is not (maple, 12-05).
       # Also a GitHub Mac for a fork's pull request, a manual run asking for
       # "hosted", or MAC_UI_RUNNER set to "hosted" by maple.
       - name: Pick the Mac
         id: mac
+        if: steps.same.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           MANUAL: ${{ inputs.runner }}
           SWITCH: ${{ vars.MAC_UI_RUNNER }}
+          # A manual run may name a GitHub image (the daily check: macos-15).
+          ALLOW_IMAGE: 'true'
         run: python3 scripts/mac_pick.py pick --lane window
+      # The daily check changes the app's saved settings on the Mac it runs
+      # on (see "Keep the Release build's defaults"), so it never runs on the
+      # owner's Mac, where another run would find them changed.
+      - name: Keep the daily check on GitHub's Macs
+        if: inputs.daily_check && steps.mac.outputs.self == 'true'
+        run: |
+          echo "::error::The daily check changes the app's saved settings on its Mac, so it runs only on GitHub's Macs: run it with runner macos-15 (as main's batch does) or hosted."
+          exit 1
       - name: Choose the UI tests
         id: pick
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ONLY_TESTING: ${{ inputs.only_testing }}
+          DAILY_CHECK: ${{ inputs.daily_check }}
         run: |
           set -f
           mode=full
@@ -148,6 +186,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$ONLY_TESTING" ]; then
             mode=only
             reason="workflow_dispatch set only_testing"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DAILY_CHECK" = true ]; then
+            mode=core
+            reason="the daily check runs the core list"
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
@@ -196,7 +237,8 @@ jobs:
     name: ${{ matrix.part == 'all' && 'UI smoke suite' || format('UI suite, part {0} of 2', matrix.part) }}
     needs: plan
     if: >-
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      needs.plan.outputs.skip != 'true'
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite == 'smoke' || inputs.suite == 'both')
     # maple's Mac, window lane (one window job on the whole Mac at a time),
     # or a GitHub Mac: see "Pick the Mac" in plan.
@@ -212,6 +254,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Use the newest Xcode on GitHub's macOS 15 image
+        uses: ./.github/actions/newest-xcode
       # On the owner's Mac the build folder outlives the job (outside the
       # checkout, which is cleaned every run). Files get the time of their
       # last commit so Xcode rebuilds only what changed, as in macos.yml.
@@ -309,8 +353,32 @@ jobs:
         with:
           path: ${{ runner.temp }}/import-line
           key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+      # Test launches pile window-size keys into the app's defaults on the
+      # owner's Mac; past 4 MB macOS refuses every write there (12-06).
+      - name: Trim the app's saved window sizes on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        run: python3 -u scripts/trim_app_defaults.py
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
+      # Debug and Release builds differ in one default: the photo replica is
+      # on in Debug and off in Release (PhotoReplica.isEnabled) until the
+      # performance plan's checkpoint. The daily check runs the app the way
+      # a Release build does: the app reads this stored default as it would
+      # the launch argument -MomentsPhotoReplica NO, and it is taken out
+      # again after the tests. tests/test_main_batch.py fails when the
+      # Release default changes and this step does not.
+      - name: Keep the Release build's defaults (daily check)
+        if: inputs.daily_check
+        run: |
+          defaults write com.momentsphotomemory.Moments MomentsPhotoReplica -bool NO
+          echo "the app runs with the photo replica off, as a Release build does"
+      - name: Show the runner account's login session
+        # The runner account is not the owner's: its session sits in the
+        # background, and UI tests only run in a session that is logged in
+        # and unlocked. Printed so a silent run says which it was.
+        if: runner.environment == 'self-hosted'
+        run: python3 scripts/mac_session_state.py
       - name: Run UI smoke suite and import check
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
@@ -319,6 +387,9 @@ jobs:
           TEST_RUNNER_MOMENTS_SCROLL_DIR: ${{ runner.temp }}/scroll
           TEST_RUNNER_MOMENTS_RESIZE_DIR: ${{ runner.temp }}/resize
           TEST_RUNNER_MOMENTS_MARQUEE_DIR: ${{ runner.temp }}/marquee
+          # A run of a few named tests may also keep the frames of motions (they
+          # are attached as evidence); a full or core run does not.
+          TEST_RUNNER_MOMENTS_MOTION_FRAMES: ${{ needs.plan.outputs.mode == 'only' && '1' || '' }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           TEST_MODE: ${{ needs.plan.outputs.mode }}
           PART: ${{ matrix.part }}
@@ -348,8 +419,22 @@ jobs:
           fi
           log="$RUNNER_TEMP/ui-test-output.log"
           : > "$log"
+          # The owner's Mac does not always empty the runner's temp folder
+          # between jobs: a result bundle left there stopped xcodebuild at once
+          # (exit 64), and a marker left there read as a silent session (12-06).
+          rm -rf "$RUNNER_TEMP/MomentsUITests.xcresult" "$RUNNER_TEMP/screen-silent"
+          # On the owner's Mac the first keystroke or click of a run often
+          # waits 30 s and fails ("Timed out while synthesizing event",
+          # "...setting keyboard modifier flags"), while every later test
+          # passes (12-06, #371). Xcode's own retry runs a failed test once
+          # more there; "Print test failures" says when the run passed so.
+          retry=()
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            retry=(-retry-tests-on-failure -test-iterations 2)
+          fi
           # Ad-hoc signing is enough for the test runner on the hosted Mac.
           xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
+            ${retry[@]+"${retry[@]}"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -361,8 +446,8 @@ jobs:
             -skip-testing:MomentsUITests/MomentsVisualTourUITests \
             test > >(tee -a "$log") 2>&1 &
           pid=$!
-          # On the owner's Mac, stop early when its screen does not answer
-          # (locked or asleep), instead of failing every test after minutes.
+          # On the owner's Mac, stop early when the runner account's session
+          # does not answer UI tests, instead of failing every test after minutes.
           watch=""
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
             python3 scripts/ui_screen_watch.py "$log" "$pid" "$RUNNER_TEMP/screen-silent" &
@@ -378,10 +463,14 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           if [ -f "$RUNNER_TEMP/screen-silent" ]; then
-            echo "::error::The Mac's screen did not answer UI tests; the next UI runs go to GitHub's Macs for two hours."
+            echo "::error::The runner account's session on the owner's Mac did not answer UI tests (not the owner's own screen); the next UI runs go to GitHub's Macs for two hours."
+            python3 scripts/mac_session_state.py
             exit 1
           fi
           echo "no sign of a silent screen"
+      - name: Put the app's defaults back (daily check)
+        if: always() && inputs.daily_check
+        run: defaults delete com.momentsphotomemory.Moments MomentsPhotoReplica 2>/dev/null || true
       - name: Print hang stacks
         if: always()
         run: |
@@ -496,6 +585,8 @@ jobs:
           for failure in failures:
               print(f"{failure.get('testIdentifierString') or failure.get('testName')}: {failure.get('failureText')}")
           print("FAILURES-END")
+          if failures and summary.get("result") == "Passed":
+              print("The run passed: each test above failed once and passed when Xcode ran it again (owner's Mac).")
           PY
 
   page-probe:
@@ -613,6 +704,7 @@ jobs:
           TEST_RUNNER_MOMENTS_PAGE_APP_ARGS: ${{ inputs.app_arguments }}
           FOLDER_IMPORT_COUNT: ${{ inputs.folder_import_count }}
         run: |
+          rm -rf "$RUNNER_TEMP/PageProbe.xcresult"  # left from an earlier job on the owner's Mac (12-06)
           if [ "$FOLDER_IMPORT_COUNT" != "0" ] && [ -d "$RUNNER_TEMP/synthetic-photo-folder" ]; then
             export TEST_RUNNER_MOMENTS_PAGE_IMPORT_FOLDER="$RUNNER_TEMP/synthetic-photo-folder"
             echo "CACHE probe photos: $(ls "$RUNNER_TEMP/synthetic-photo-folder" | wc -l | tr -d ' ') files"
@@ -749,6 +841,7 @@ jobs:
           status=0
           for language in zh-Hans en; do
             echo "TOUR-LANGUAGE $language"
+            rm -rf "$RUNNER_TEMP/tour-$language.xcresult"
             # The variable reaches the tests without its TEST_RUNNER_ prefix.
             TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" xcodebuild \
               -project macos/Moments.xcodeproj \

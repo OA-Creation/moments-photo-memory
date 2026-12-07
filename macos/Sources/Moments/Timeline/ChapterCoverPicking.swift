@@ -68,69 +68,89 @@ enum ChapterCoverAI {
         /// The setup turned the request down for good: a refused key, a
         /// model that takes no pictures, an address that is not there.
         case refused
-        /// Offline, busy or a passing fault: try again on a later pass.
+        /// Offline, busy, a passing fault or a spent balance: try again on
+        /// a later pass.
         case later
     }
 
     static func asker(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> Asker? {
         guard settings.enabled, settings.engine == .cloud,
-              let call = CloudModelCall.make(settings: settings, apiKey: apiKey) else { return nil }
-        return Asker(setup: setup(of: call)) { (prompt: CoverPrompt, jpegs: [Data]) async throws -> String in
-            try await send(prompt, jpegs: jpegs, call: call)
+              let endpoint = try? NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: apiKey).get() else { return nil }
+        return Asker(setup: setup(of: endpoint)) { (prompt: CoverPrompt, jpegs: [Data]) async throws -> String in
+            try await send(prompt, jpegs: jpegs, to: endpoint)
         }
     }
 
     /// Tells setups apart, so a new key, model or address is asked again
     /// after an old one was refused. Holds a one-way hash of the key, never
     /// the key.
-    static func setup(of call: CloudModelCall) -> String {
-        let key: String = SHA256.hash(data: Data(call.apiKey.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        return ChapterCoverBook.digest(of: [call.isAnthropic ? "anthropic" : "openai", call.url.absoluteString, call.model, key])
+    static func setup(of endpoint: AIEndpoint) -> String {
+        let key: String = SHA256.hash(data: Data(endpoint.apiKey.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return ChapterCoverBook.digest(of: [endpoint.style == .anthropic ? "anthropic" : "openai", endpoint.url.absoluteString, endpoint.model, key])
     }
 
-    /// The request for `call`, carrying the prompt and the thumbnails.
-    static func request(_ prompt: CoverPrompt, jpegs: [Data], call: CloudModelCall) throws -> URLRequest {
-        var request = URLRequest(url: call.url)
+    /// The request for `endpoint`, carrying the prompt and the thumbnails.
+    static func request(_ prompt: CoverPrompt, jpegs: [Data], endpoint: AIEndpoint) throws -> URLRequest {
+        var request = URLRequest(url: endpoint.url)
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         let body: [String: Any]
-        if call.isAnthropic {
-            let known: ClaudeModel? = ClaudeModel(rawValue: call.model)
+        switch endpoint.style {
+        case .anthropic:
+            let known: ClaudeModel? = ClaudeModel(rawValue: endpoint.model)
             let fallbacks: Bool = known?.supportsServerFallback == true
             request.setValue("application/json", forHTTPHeaderField: "content-type")
-            request.setValue(call.apiKey, forHTTPHeaderField: "x-api-key")
-            request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
-            if fallbacks { request.setValue(ClaudeOrganizer.fallbackBeta, forHTTPHeaderField: "anthropic-beta") }
-            body = prompt.anthropicBody(model: call.model, jpegs: jpegs, effortLow: known != nil, fallbacks: fallbacks)
-        } else {
+            request.setValue(endpoint.apiKey, forHTTPHeaderField: "x-api-key")
+            request.setValue(AIService.anthropicVersion, forHTTPHeaderField: "anthropic-version")
+            if fallbacks { request.setValue(AIService.fallbackBeta, forHTTPHeaderField: "anthropic-beta") }
+            body = prompt.anthropicBody(model: endpoint.model, jpegs: jpegs, effortLow: known != nil, fallbacks: fallbacks)
+        case .openAICompatible:
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(call.apiKey)", forHTTPHeaderField: "Authorization")
-            body = prompt.openAIBody(model: call.model, jpegs: jpegs)
+            request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
+            body = prompt.openAIBody(model: endpoint.model, jpegs: jpegs)
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
 
-    static func send(_ prompt: CoverPrompt, jpegs: [Data], call: CloudModelCall) async throws -> String {
-        let object: [String: Any]
+    /// The model's text, read the way every question's answer is
+    /// (`AIService`). An answer without a choice in it comes back empty,
+    /// so the chapter keeps the device's pick.
+    static func send(_ prompt: CoverPrompt, jpegs: [Data], to endpoint: AIEndpoint) async throws -> String {
         do {
-            object = try await CloudHTTP.send(try request(prompt, jpegs: jpegs, call: call), session: .shared)
-        } catch let error as NoteOrganizerError {
-            throw failure(error)
+            return try await AIService.answer(to: try request(prompt, jpegs: jpegs, endpoint: endpoint), of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
+                try await URLSession.shared.data(for: request)
+            }
+        } catch let error as AIFailure {
+            guard let meaning = failure(error) else { return "" }
+            throw meaning
         }
-        if call.isAnthropic {
-            let blocks = object["content"] as? [[String: Any]] ?? []
-            return blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
-        }
-        let choices = object["choices"] as? [[String: Any]] ?? []
-        return (choices.first?["message"] as? [String: Any])?["content"] as? String ?? ""
     }
 
-    /// A status that will not change by asking again turns the setup down;
-    /// anything else waits for a later pass.
-    static func failure(_ error: NoteOrganizerError) -> Failure {
-        if case let .http(status, _) = error, [400, 401, 403, 404, 413, 415, 422].contains(status) { return .refused }
-        return .later
+    /// What a failure means here. Nil when the model did answer, with no
+    /// choice in it: it declined, or its answer had no text. Asking the same
+    /// setup again gets the same no to a wrong key, model or address, a
+    /// region, a request not accepted (a model that takes no pictures) or an
+    /// http:// address; anything else, a spent balance or a gateway's
+    /// passing 5xx about the model too, waits for a later pass.
+    static func failure(_ error: AIFailure) -> Failure? {
+        switch error.kind {
+        case .refused:
+            return nil
+        case .badAnswer:
+            // The system's own trouble reading the answer passes.
+            return error.networkCode == nil ? nil : .later
+        case .modelNotFound:
+            // A gateway also says so with a 5xx while its channels for the
+            // model are down for a while: that passes.
+            return (error.status ?? 0) >= 500 ? .later : .refused
+        case .notSetUp, .unavailable, .badKey, .forbidden, .regionNotServed, .addressNotFound, .badRequest,
+             .insecureAddress:
+            return .refused
+        case .noBalance, .quotaUsedUp, .cannotConnect, .offline, .timedOut, .rateLimited, .serverError,
+             .overloaded, .other:
+            return .later
+        }
     }
 }
 

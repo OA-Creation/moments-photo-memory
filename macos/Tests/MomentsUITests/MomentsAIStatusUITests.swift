@@ -1,0 +1,391 @@
+import Network
+import XCTest
+
+/// Settings → AI → Status says what to do for each kind of failure a custom
+/// model's service answers with: a fake OpenAI-compatible service on this
+/// Mac answers by model name the way OpenAI, DeepSeek and Anthropic
+/// document their errors (status, headers and words). No real key is used,
+/// keys stay in memory under UI testing, and nothing is sent anywhere else:
+/// the one http:// address to a domain is stopped by macOS before it goes.
+final class MomentsAIStatusUITests: XCTestCase {
+    private let timeout: TimeInterval = 20
+    private var app = XCUIApplication()
+    private var service: FakeAIService?
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        continueAfterFailure = false
+        let service = try FakeAIService()
+        try service.start()
+        self.service = service
+    }
+
+    override func tearDown() {
+        service?.stop()
+        app.terminate()
+        super.tearDown()
+    }
+
+    func testStatusSaysWhatToDoForEachFailure() throws {
+        let port = try XCTUnwrap(service?.port)
+        openSettings()
+        let address = try XCTUnwrap(find("settings.ai-address"), "Settings has no AI address field")
+        replace(address, with: "http://127.0.0.1:\(port)/v1")
+        let model = try XCTUnwrap(find("settings.ai-model"), "Settings has no model name field")
+        replace(model, with: "ok")
+        let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
+        reveal(key)
+        key.click()
+        key.typeText("test-key-0000")
+        expectStatus("Connected.", "ok")
+        keepShot("connected")
+
+        // Neighbours never say the same, so each line is the new answer's.
+        let cases: [(model: String, says: String)] = [
+            ("e401", "The API key is wrong or no longer valid. Copy it again from the service's website."),
+            ("e402", "This account is out of credit. Moments carries on by itself after you top it up."),
+            ("e429q", "This account's quota is used up. Moments carries on by itself after you top it up or use another key."),
+            ("e429r", "Too many requests too quickly. Trying again in 20 seconds."),
+            ("e403", "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service."),
+            ("e404", "This service has no model called “e404”. Check the model name."),
+            ("e500", "Something went wrong at the service's end. Moments tries again later."),
+            ("e503", "The service is too busy right now. Moments tries again later."),
+            ("e502html", "Something went wrong at the service's end. Moments tries again later."),
+            ("badjson", "The model answered, but not in the form needed. Try another model."),
+        ]
+        for (name, says) in cases {
+            replace(model, with: name)
+            expectStatus(says, name)
+            if name == "e401" { expectDetails(["HTTP 401", "Incorrect API key provided: sk-•••."], hiding: "revie") }
+            keepShot(name)
+        }
+
+        // A service that takes the question and never answers is told within
+        // half a minute, with how long it really waited.
+        replace(model, with: "slow")
+        expectStatus("No answer from the service after 30 seconds", "slow", timeout: 50)
+        keepShot("slow")
+
+        // Nothing listening at the address.
+        replace(model, with: "ok")
+        expectStatus("Connected.", "ok again")
+        replace(address, with: "http://127.0.0.1:1/v1")
+        expectStatus("Can't reach this address. Check the address and the network.", "no service")
+        keepShot("no-service")
+        // macOS stops http:// to a domain: say that, not "check the network".
+        replace(address, with: "http://example.com/v1")
+        expectStatus("Use an address that starts with https:// (macOS allows http:// only to this Mac).", "http to a domain")
+
+        keepShot("http")
+    }
+
+    /// The Settings window as it reads now, kept with the results (and, on a
+    /// GitHub Mac, printed in the log): each failure's line, for comparing
+    /// with the approved after-image row by row.
+    private func keepShot(_ name: String) {
+        showAISection()
+        let window = app.windows.containing(.any, identifier: "settings.page").firstMatch
+        let attachment = XCTAttachment(screenshot: window.exists ? window.screenshot() : app.screenshot())
+        attachment.name = "ai-status-\(name)-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    // MARK: Reading the status
+
+    private func expectStatus(_ expected: String, _ name: String, timeout wait: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(wait)
+        var seen: [String] = []
+        while Date() < deadline {
+            seen = texts(of: "settings.ai-status")
+            if seen.contains(where: { (text: String) -> Bool in text.contains(expected) }) { return }
+            // The words themselves, in case this macOS hangs the identifier
+            // on an element that doesn't carry them.
+            if showsText(expected) { return }
+            settle(0.5)
+        }
+        XCTFail("\(name): the status never said “\(expected)”; it says \(seen)", file: file, line: line)
+    }
+
+    /// Opens "Details" and checks the service's own words, without the key.
+    private func expectDetails(_ parts: [String], hiding secret: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard let first = parts.first else { return }
+        showAISection()
+        guard let toggle = find("settings.ai-details-toggle") else {
+            XCTFail("No Details under the status", file: file, line: line)
+            return
+        }
+        // The words are looked for in every kind of element, in case the
+        // identifier doesn't reach the text that shows them. A second click
+        // only when the first showed nothing (a click that just made the
+        // window key); what the section held goes to the log each time.
+        var words: [String] = []
+        for attempt in 1...2 {
+            reveal(toggle)
+            toggle.click()
+            words = settingsTexts(containing: first, timeout: 3)
+            if !words.isEmpty { break }
+            print("AI-SECTION-BEGIN after click \(attempt)\n\(aiSectionTree())\nAI-SECTION-END")
+        }
+        guard !words.isEmpty else {
+            XCTFail("Details did not open", file: file, line: line)
+            return
+        }
+        let joined: String = words.joined(separator: " | ")
+        for part in parts {
+            XCTAssertTrue(joined.contains(part), "Details lack “\(part)”: \(joined)", file: file, line: line)
+        }
+        XCTAssertFalse(joined.contains(secret), "Details show part of the key: \(joined)", file: file, line: line)
+    }
+
+    /// Every text in the Settings window that contains `text`, whatever kind
+    /// of element carries it, read from one snapshot of the window at a time.
+    private func settingsTexts(containing text: String, timeout wait: TimeInterval) -> [String] {
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            let found: [String] = settingsSnapshots()
+                .flatMap { (node: XCUIElementSnapshot) -> [String] in [node.label, node.title, node.value as? String ?? ""] }
+                .filter { (words: String) -> Bool in words.contains(text) }
+            if !found.isEmpty { return found }
+            settle(0.5)
+        } while Date() < deadline
+        return []
+    }
+
+    private func settingsSnapshots() -> [XCUIElementSnapshot] {
+        let window: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+        guard let root = try? window.snapshot() else { return [] }
+        var nodes: [XCUIElementSnapshot] = []
+        var stack: [XCUIElementSnapshot] = [root]
+        while let node = stack.popLast() {
+            nodes.append(node)
+            stack.append(contentsOf: node.children)
+        }
+        return nodes
+    }
+
+    /// The AI section's elements, one per line, for the log when Details
+    /// can't be read: what kind each is, where, and what it says.
+    private func aiSectionTree() -> String {
+        let nodes: [XCUIElementSnapshot] = settingsSnapshots()
+        let top: CGFloat = nodes.first(where: { (node: XCUIElementSnapshot) -> Bool in node.identifier == "settings.ai-enabled" })?.frame.minY ?? 0
+        let lines: [String] = nodes
+            .filter { (node: XCUIElementSnapshot) -> Bool in node.frame.minY >= top - 4 }
+            .sorted { (a: XCUIElementSnapshot, b: XCUIElementSnapshot) -> Bool in a.frame.minY < b.frame.minY }
+            .prefix(150)
+            .map { (node: XCUIElementSnapshot) -> String in
+                let value: String = node.value.map { (value: Any) -> String in String(describing: value) } ?? ""
+                return "type=\(node.elementType.rawValue) id=\(node.identifier) label=\(node.label) value=\(value.prefix(120)) frame=\(node.frame)"
+            }
+        return lines.joined(separator: "\n")
+    }
+
+    private func showsText(_ text: String) -> Bool {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
+    }
+
+    private func texts(of identifier: String) -> [String] {
+        let element: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        guard element.exists else { return [] }
+        let parts: [XCUIElement] = [element] + element.descendants(matching: .any).allElementsBoundByIndex
+        return parts.flatMap { (part: XCUIElement) -> [String] in [part.label, part.title, part.value as? String ?? ""] }
+            .filter { (text: String) -> Bool in !text.isEmpty }
+    }
+
+    // MARK: Moving around
+
+    private func openSettings() {
+        app = XCUIApplication()
+        app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(en)", "-AppleLocale", "en", "-moments.ai.engine", "cloud"]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments opened no window")
+        app.openSettings()
+        XCTAssertNotNil(find("settings.page"), "Settings did not open")
+    }
+
+    private func find(_ identifier: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
+        let element: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        return element.waitForExistence(timeout: wait ?? timeout) ? element : nil
+    }
+
+    /// Scrolls until the AI section starts near the top of the page, so its
+    /// status and Details are on the screen as well: a GitHub Mac's screen is
+    /// shorter than the Settings window, and its Dock covers the bottom.
+    private func showAISection() {
+        guard let page = find("settings.page", timeout: 5), let toggle = find("settings.ai-enabled", timeout: 5) else { return }
+        for _ in 0..<14 {
+            app.assertForeground()
+            let offset: CGFloat = toggle.frame.minY - page.frame.minY
+            if offset >= 0 && offset <= 160 { return }
+            page.scroll(byDeltaX: 0, deltaY: offset < 0 ? 120 : -120)
+            settle(0.3)
+        }
+    }
+
+    /// Scrolls the Settings page, up or down, until the control can be clicked.
+    private func reveal(_ element: XCUIElement) {
+        guard let page = find("settings.page", timeout: 5) else { return }
+        for _ in 0..<14 {
+            app.assertForeground()
+            if element.exists && element.isHittable { return }
+            let above: Bool = element.exists && element.frame.midY < page.frame.midY
+            page.scroll(byDeltaX: 0, deltaY: above ? 250 : -250)
+            settle(0.4)
+        }
+    }
+
+    private func replace(_ field: XCUIElement, with text: String) {
+        reveal(field)
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText(text)
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+}
+
+/// An OpenAI-compatible chat service on this Mac's loopback address only.
+/// The model name picks the answer: "ok" organizes the note, "slow" takes
+/// the question and never answers, the others answer with one error as the
+/// services' own documentation shows it.
+final class FakeAIService: @unchecked Sendable {
+    enum Failure: Error { case notListening }
+
+    private struct Reply {
+        var status: Int
+        var reason: String
+        var type = "application/json"
+        var headers: [String: String] = [:]
+        var body: Data
+    }
+
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "moments.fake-ai")
+    /// Questions "slow" took and never answers, kept open until the end.
+    private var held: [NWConnection] = []
+    private(set) var port: UInt16 = 0
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    func start() throws {
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { (state: NWListener.State) in
+            switch state {
+            case .ready, .failed, .cancelled: ready.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] (connection: NWConnection) in self?.accept(connection) }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 10)
+        guard let port = listener.port?.rawValue, port != 0 else { throw Failure.notListening }
+        self.port = port
+    }
+
+    func stop() {
+        queue.sync {
+            for connection in held { connection.cancel() }
+            held = []
+        }
+        listener.cancel()
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        read(connection, Data())
+    }
+
+    private func read(_ connection: NWConnection, _ buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [weak self] (data: Data?, _: NWConnection.ContentContext?, isComplete: Bool, error: NWError?) in
+            guard let self else { return }
+            var buffer: Data = buffer
+            if let data { buffer.append(data) }
+            if let question = Self.question(in: buffer) {
+                self.answer(question, on: connection)
+            } else if isComplete || error != nil {
+                connection.cancel()
+            } else {
+                self.read(connection, buffer)
+            }
+        }
+    }
+
+    /// The JSON body of a whole request, once all of it has come.
+    private static func question(in buffer: Data) -> [String: Any]? {
+        guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
+        var length = 0
+        for line in head.components(separatedBy: "\r\n") {
+            let parts: [String] = line.components(separatedBy: ":")
+            if parts.count >= 2, parts[0].lowercased() == "content-length" {
+                length = Int(parts[1].trimmingCharacters(in: .whitespaces)) ?? 0
+            }
+        }
+        let body = Data(buffer[end.upperBound...])
+        guard body.count >= length else { return nil }
+        return ((try? JSONSerialization.jsonObject(with: body.prefix(length))) as? [String: Any]) ?? [:]
+    }
+
+    private func answer(_ question: [String: Any], on connection: NWConnection) {
+        let model: String = question["model"] as? String ?? ""
+        guard let reply = Self.reply(for: model) else {
+            held.append(connection)
+            return
+        }
+        var head = "HTTP/1.1 \(reply.status) \(reply.reason)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n"
+        for (name, value) in reply.headers { head += "\(name): \(value)\r\n" }
+        head += "\r\n"
+        connection.send(content: Data(head.utf8) + reply.body, completion: .contentProcessed { (_: NWError?) in connection.cancel() })
+    }
+
+    private static func reply(for model: String) -> Reply? {
+        func json(_ object: [String: Any]) -> Data {
+            (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+        }
+        func error(_ status: Int, _ reason: String, _ message: String, type: String, code: String?, headers: [String: String] = [:]) -> Reply {
+            let error: [String: Any] = ["message": message, "type": type, "param": NSNull(), "code": code ?? NSNull()]
+            return Reply(status: status, reason: reason, headers: headers, body: json(["error": error]))
+        }
+        func chat(_ content: String) -> Reply {
+            let message: [String: Any] = ["role": "assistant", "content": content]
+            let choice: [String: Any] = ["index": 0, "message": message, "finish_reason": "stop"]
+            return Reply(status: 200, reason: "OK", body: json(["id": "chatcmpl-fake", "object": "chat.completion", "model": model, "choices": [choice]]))
+        }
+        switch model {
+        case "slow":
+            return nil
+        case "e401":
+            return error(401, "Unauthorized", "Incorrect API key provided: sk-revie************0000. You can find your API key at https://platform.openai.com/account/api-keys.", type: "invalid_request_error", code: "invalid_api_key")
+        case "e402":
+            // DeepSeek's words for a spent balance.
+            return error(402, "Payment Required", "Insufficient Balance", type: "unknown_error", code: "invalid_request_error")
+        case "e403":
+            return error(403, "Forbidden", "Country, region, or territory not supported", type: "request_forbidden", code: "unsupported_country_region_territory")
+        case "e404":
+            return error(404, "Not Found", "The model `e404` does not exist or you do not have access to it.", type: "invalid_request_error", code: "model_not_found")
+        case "e429q":
+            return error(429, "Too Many Requests", "You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.", type: "insufficient_quota", code: "insufficient_quota")
+        case "e429r":
+            return error(429, "Too Many Requests", "Rate limit reached for e429r in organization org-fake on requests per min (RPM): Limit 3, Used 3, Requested 1. Please try again in 20s.", type: "requests", code: "rate_limit_exceeded", headers: ["Retry-After": "20"])
+        case "e500":
+            return error(500, "Internal Server Error", "The server had an error while processing your request. Sorry about that!", type: "server_error", code: nil)
+        case "e502html":
+            let page = "<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>"
+            return Reply(status: 502, reason: "Bad Gateway", type: "text/html", body: Data(page.utf8))
+        case "e503":
+            return error(503, "Service Unavailable", "The server is overloaded or not ready yet.", type: "server_error", code: nil, headers: ["Retry-After": "5"])
+        case "badjson":
+            return chat("Sure! Your note is about a quiet afternoon by the river.")
+        default:
+            return chat(#"{"placeName":"","placeDescription":"","memory":"A quiet afternoon.","memoryScope":"photo"}"#)
+        }
+    }
+}

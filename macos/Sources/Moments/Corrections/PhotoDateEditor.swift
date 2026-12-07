@@ -9,6 +9,9 @@ struct PhotoDateEditor: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(SelectionModel.self) private var selection
     let items: [MediaItem]
+    /// Shown as its own sheet (many photos from the Library) rather than in
+    /// a popover: the title and buttons go in the shared sheet shell.
+    var inSheet = false
     let dismiss: () -> Void
 
     @State private var draftDate = Date.now
@@ -36,19 +39,50 @@ struct PhotoDateEditor: View {
             : String(localized: "Every photo moves \(amount) earlier.")
     }
 
+    private var title: String {
+        isBatch
+            ? String(localized: "Adjust date and time of \(items.count) photos")
+            : String(localized: "Adjust date and time")
+    }
+
+    private var batchHint: String {
+        String(localized: "Set the time of the earliest photo; the others move by the same amount.")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(isBatch
-                 ? String(localized: "Adjust date and time of \(items.count) photos")
-                 : String(localized: "Adjust date and time"))
-                .font(.headline)
-                .foregroundStyle(LibraryPalette.ink)
-            if isBatch {
-                Text(String(localized: "Set the time of the earliest photo; the others move by the same amount."))
-                    .font(.caption)
-                    .foregroundStyle(LibraryPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+        if inSheet {
+            PaperSheet(title, subtitle: isBatch ? batchHint : nil) {
+                fields
+            } footer: {
+                buttons
             }
+            .frame(width: 340)
+            .onAppear(perform: load)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(LibraryPalette.ink)
+                if isBatch {
+                    Text(batchHint)
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                fields
+                HStack {
+                    buttons
+                }
+                .controlSize(.small)
+            }
+            .padding(16)
+            .frame(width: 300)
+            .onAppear(perform: load)
+        }
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 12) {
             Group {
                 DatePicker("", selection: $draftDate, displayedComponents: .date)
                     .datePickerStyle(.graphical)
@@ -77,24 +111,25 @@ struct PhotoDateEditor: View {
             }
             .font(.caption)
             .foregroundStyle(LibraryPalette.muted)
-            HStack {
-                if correctedCount > 0, items.contains(where: { $0.captureDate != nil }) {
-                    Button(isBatch ? String(localized: "Use original times") : String(localized: "Use original")) {
-                        revert()
-                    }
-                }
-                Spacer()
-                Button(String(localized: "Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(isBatch ? String(localized: "Adjust") : String(localized: "Done")) { apply() }
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("viewer.date.done")
-            }
-            .controlSize(.small)
         }
-        .padding(16)
-        .frame(width: 300)
-        .onAppear(perform: load)
+    }
+
+    /// "Use original" (on the left in the popover), then Cancel and the main button.
+    @ViewBuilder
+    private var buttons: some View {
+        if correctedCount > 0, items.contains(where: { $0.captureDate != nil }) {
+            Button(isBatch ? String(localized: "Use original times") : String(localized: "Use original")) {
+                revert()
+            }
+        }
+        if !inSheet {
+            Spacer()
+        }
+        Button(String(localized: "Cancel")) { dismiss() }
+            .keyboardShortcut(.cancelAction)
+        Button(isBatch ? String(localized: "Adjust") : String(localized: "Done")) { apply() }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("viewer.date.done")
     }
 
     private var calendar: Calendar {
@@ -176,8 +211,7 @@ struct DateAdjustmentSheet: View {
     }
 
     var body: some View {
-        PhotoDateEditor(items: items) { selection.dateAdjustmentItemIDs = nil }
-            .background(Paper.raised)
+        PhotoDateEditor(items: items, inSheet: true) { selection.dateAdjustmentItemIDs = nil }
     }
 }
 

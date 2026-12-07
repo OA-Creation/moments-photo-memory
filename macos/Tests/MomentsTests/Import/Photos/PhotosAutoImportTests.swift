@@ -438,6 +438,75 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-off"))
     }
 
+    /// The count of photos no longer in Photos is worked out off the main
+    /// thread. It still lands after an import, and a notice closed before
+    /// shows again at the next deletion once the count went down.
+    func testTheMissingCountFollowsAnImportThatFindsAPhotoAgain() async throws {
+        let defaults = try makeDefaults()
+        let kept = [asset("synthetic-count-back"), asset("synthetic-count-other", offset: 60)]
+        let source = AutoPhotosSource(assets: kept)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        // Only marked, not followed into Recently Deleted.
+        controller.addsNewPhotosAutomatically = false
+
+        source.assets = [kept[1]]
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-count-back"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        XCTAssertTrue(controller.showsMissingNotice)
+        controller.dismissMissingNotice()
+        XCTAssertFalse(controller.showsMissingNotice)
+
+        // Found again (as the launch comparison does), then an import: the
+        // count after it, no longer waited for, still lands.
+        let context = ModelContext(container)
+        let marked = try XCTUnwrap(item("synthetic-count-back", in: context))
+        marked.photosAssetMissing = false
+        try context.save()
+        source.assets = kept
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        try await wait(controller) { $0.missingAssetCount == 0 }
+        XCTAssertFalse(controller.showsMissingNotice)
+
+        // Gone again: the notice closed at one shows again.
+        source.assets = [kept[1]]
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-count-back"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        XCTAssertTrue(controller.showsMissingNotice, "the count went to zero and back")
+    }
+
+    /// A photo only marked as no longer in Photos (following turned off,
+    /// or someone wrote under it) loses the mark once Photos has it again.
+    func testAMarkedPhotoRestoredInPhotosIsNoLongerMarked() async throws {
+        let defaults = try makeDefaults()
+        let kept = [asset("synthetic-mark-back")]
+        let source = AutoPhotosSource(assets: kept)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        controller.addsNewPhotosAutomatically = false
+
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-mark-back"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+
+        // Restored from Photos' own Recently Deleted.
+        source.assets = kept
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-mark-back"]))
+        try await wait(controller) { $0.missingAssetCount == 0 }
+        let back = try XCTUnwrap(item("synthetic-mark-back", in: ModelContext(container)))
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertNil(back.deletedAt)
+        XCTAssertFalse(controller.showsMissingNotice)
+        // Already in the library: not offered as a new photo.
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertTrue(controller.pendingNewAssetIdentifiers.isEmpty)
+    }
+
     /// With access to only some photos, a photo taken out of that selection
     /// looks deleted: it is only marked.
     func testWithAccessToSomePhotosADeletedPhotoIsOnlyMarked() async throws {

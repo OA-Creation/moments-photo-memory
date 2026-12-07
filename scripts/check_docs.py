@@ -397,6 +397,7 @@ def check_tables(repo: Repo) -> list[Problem]:
             if key in expected and not any(cells):
                 problems.append(Problem(ARCHITECTURE, line, f'`{key}` 这一行还没写它管什么。'))
     for needed in (('directories', 'macos/Sources/Moments'),
+                   ('directories', 'macos/Sources/MomentsPhone'),
                    ('directories', 'macos/MomentsCore/Sources/MomentsCore'),
                    ('directories', '.'), ('checks', 'scripts/check_*')):
         if needed not in seen:

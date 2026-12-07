@@ -558,11 +558,11 @@ struct ChapterJudgeSettingsSection: View {
     @State private var book = ChapterJudgeStore.book()
     /// Read when Settings shows, and again when the AI choice changes.
     @State private var engine = ChapterJudgeEngine.current()
-    @AppStorage(AISettings.enabledKey) private var aiEnabled = true
-    @AppStorage(AISettings.engineKey) private var aiEngine = AISettings.defaultEngine.rawValue
-    @AppStorage(AISettings.modelKey) private var aiModel = ""
-    @AppStorage(AISettings.providerKey) private var aiProvider = ""
-    @AppStorage(AISettings.baseURLKey) private var aiBaseURL = ""
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngine = AISettings.defaultEngine.rawValue
+    @AppStorage(AISettings.modelKey, store: AISettings.store) private var aiModel = ""
+    @AppStorage(AISettings.providerKey, store: AISettings.store) private var aiProvider = ""
+    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var aiBaseURL = ""
 
     private var modelStatus: String {
         switch engine {

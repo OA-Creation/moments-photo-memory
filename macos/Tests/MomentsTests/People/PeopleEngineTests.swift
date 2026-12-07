@@ -190,6 +190,125 @@ final class PeopleEngineTests: XCTestCase {
         XCTAssertTrue(PhotoViewerImageCache.isFullSize(width: 800, height: 600, photoPixels: 800))
     }
 
+    /// A plain synthetic picture of this size.
+    nonisolated private static func syntheticImage(width: Int, height: Int) -> CGImage? {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.setFillColor(red: 0.6, green: 0.5, blue: 0.4, alpha: 1)
+        context?.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context?.makeImage()
+    }
+
+    /// Vision failing on a photo is not "no faces": the photo is marked
+    /// failed, so it is tried again instead of being recorded as faceless.
+    func testAPhotoVisionFailsOnIsMarkedFailed() async throws {
+        struct Working: FaceEmbedder {
+            let isAvailable = true
+            func embedding(for crop: CGImage) throws -> [Float] { [1, 0] }
+        }
+        struct VisionFailure: Error {}
+        let pipeline = PeopleScanPipeline(embedder: Working(), detect: { (_: CGImage) throws -> [FaceCandidate] in throw VisionFailure() })
+        let image: CGImage = try XCTUnwrap(Self.syntheticImage(width: 64, height: 64))
+        let results: [PeopleScanResult] = await pipeline.scanDetailed([PeopleScanItem(id: "synthetic-unreadable", image: image)])
+        XCTAssertEqual(results.map(\.mediaID), ["synthetic-unreadable"])
+        XCTAssertEqual(results.first?.failed, true)
+        XCTAssertEqual(results.first?.faces.count, 0)
+    }
+
+    /// The face model failing on one face keeps the other face found, and
+    /// marks the photo failed so it is tried again.
+    func testAFaceTheModelFailsOnMarksThePhotoFailed() async throws {
+        final class Calls: @unchecked Sendable { var count = 0 }
+        struct FailsFirst: FaceEmbedder {
+            let calls: Calls
+            let isAvailable = true
+            func embedding(for crop: CGImage) throws -> [Float] {
+                calls.count += 1
+                if calls.count == 1 { throw FaceEmbedderError.invalidOutput }
+                return [0, 1]
+            }
+        }
+        // Two faces whose eyes, nose and mouth sit where the alignment
+        // template puts them, so both crop.
+        let face = FaceCandidate(rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.2), quality: 0.9, points: FaceAlignment.template)
+        let pipeline = PeopleScanPipeline(embedder: FailsFirst(calls: Calls()), detect: { (_: CGImage) throws -> [FaceCandidate] in [face, face] })
+        let image: CGImage = try XCTUnwrap(Self.syntheticImage(width: 400, height: 800))
+        let results: [PeopleScanResult] = await pipeline.scanDetailed([PeopleScanItem(id: "synthetic-half-read", image: image)])
+        XCTAssertEqual(results.first?.failed, true)
+        XCTAssertEqual(results.first?.faces.count, 1)
+    }
+
+    /// A photo whose scan failed stays to be scanned for two more tries
+    /// (`ScanRetry`); the third failed try records it as scanned with what
+    /// it found, so it is not tried for ever.
+    func testAFailedScanIsTriedThreeTimes() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        container.mainContext.insert(MediaItem(id: "synthetic-flaky"))
+        try container.mainContext.save()
+        let draft = FaceObservationDraft(rect: (0.1, 0.1, 0.2, 0.2), quality: 0.8, embedding: embedding([1, 0]), cropData: Data([1]))
+        let failed = PeopleScanResult(mediaID: "synthetic-flaky", faces: [draft], failed: true)
+        for attempt in 1...3 {
+            // A store per pass, as each scan makes its own.
+            let before: [PeopleMediaDescriptor] = try await PeopleScanStore(modelContainer: container).pendingDescriptors()
+            XCTAssertEqual(before.map(\.id), ["synthetic-flaky"], "to scan before try \(attempt)")
+            try await PeopleScanStore(modelContainer: container).save(results: [failed], scannedIDs: [], failedIDs: ["synthetic-flaky"], version: 1)
+            let faces: Int = try ModelContext(container).fetchCount(FetchDescriptor<FaceObservation>())
+            XCTAssertEqual(faces, attempt == 3 ? 1 : 0, "what a failed try found is kept only from its last try")
+        }
+        let after: [PeopleMediaDescriptor] = try await PeopleScanStore(modelContainer: container).pendingDescriptors()
+        XCTAssertEqual(after.map(\.id), [])
+        let records: [FaceScanRecord] = try ModelContext(container).fetch(FetchDescriptor<FaceScanRecord>())
+        XCTAssertEqual(records.map(\.version), [1])
+    }
+
+    func testAPhotoReadAfterAFailedTryIsScanned() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        container.mainContext.insert(MediaItem(id: "synthetic-second-try"))
+        try container.mainContext.save()
+        try await PeopleScanStore(modelContainer: container).save(
+            results: [PeopleScanResult(mediaID: "synthetic-second-try", faces: [], failed: true)],
+            scannedIDs: [],
+            failedIDs: ["synthetic-second-try"],
+            version: 1
+        )
+        try await PeopleScanStore(modelContainer: container).save(
+            results: [PeopleScanResult(mediaID: "synthetic-second-try", faces: [])],
+            scannedIDs: ["synthetic-second-try"],
+            version: 1
+        )
+        let records: [FaceScanRecord] = try ModelContext(container).fetch(FetchDescriptor<FaceScanRecord>())
+        XCTAssertEqual(records.map(\.id), ["synthetic-second-try"])
+        XCTAssertEqual(records.map(\.version), [1])
+        // A failure reported later does not undo the scan.
+        try await PeopleScanStore(modelContainer: container).save(results: [], scannedIDs: [], failedIDs: ["synthetic-second-try"], version: 1)
+        let pending: [PeopleMediaDescriptor] = try await PeopleScanStore(modelContainer: container).pendingDescriptors()
+        XCTAssertEqual(pending.map(\.id), [])
+    }
+
+    /// The partner's photos come here without an original or an Apple Photos
+    /// reference, so there is nothing to scan: they are no scan work, or
+    /// every pass would try them in vain and People would always have work.
+    func testThePartnersPhotosAreNoScanWork() async throws {
+        let suiteName = "moments-grouping-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(PeopleScanStore.groupingVersion, forKey: PeopleScanStore.groupingVersionKey)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let theirs = MediaItem(id: "synthetic-partner-photo")
+        theirs.ownerAccountID = "synthetic-partner-account"
+        context.insert(theirs)
+        context.insert(MediaItem(id: "synthetic-own-photo"))
+        try context.save()
+
+        let pending: [PeopleMediaDescriptor] = try await PeopleScanStore(modelContainer: container).pendingDescriptors()
+        XCTAssertEqual(pending.map(\.id), ["synthetic-own-photo"])
+        context.insert(FaceScanRecord(id: "synthetic-own-photo", scannedAt: .now, version: 1))
+        try context.save()
+        let hasWork: Bool = try await PeopleScanStore(modelContainer: container).hasWork(defaults: defaults)
+        XCTAssertFalse(hasWork, "only the partner's photo is unscanned")
+    }
+
     func testUnavailableMediaIsLeftUnscanned() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let store = PeopleScanStore(modelContainer: container)

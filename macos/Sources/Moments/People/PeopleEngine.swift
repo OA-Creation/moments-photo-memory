@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import CoreImage
 import CoreML
 import Foundation
@@ -395,17 +399,30 @@ public struct FaceObservationDraft: Sendable {
 public struct PeopleScanResult: Sendable {
     public let mediaID: String
     public let faces: [FaceObservationDraft]
+    /// Vision or the face model returned an error on this photo, so `faces`
+    /// may be missing some: the photo is tried again (`ScanRetry`) rather
+    /// than recorded as scanned.
+    public let failed: Bool
 
-    public init(mediaID: String, faces: [FaceObservationDraft]) {
+    public init(mediaID: String, faces: [FaceObservationDraft], failed: Bool = false) {
         self.mediaID = mediaID
         self.faces = faces
+        self.failed = failed
     }
 }
 
 public actor PeopleScanPipeline {
     private let embedder: any FaceEmbedder
+    private let detect: @Sendable (CGImage) throws -> [FaceCandidate]
     private var cancelled = false
-    public init(embedder: any FaceEmbedder) { self.embedder = embedder }
+    /// `detect` is swapped out by tests.
+    public init(
+        embedder: any FaceEmbedder,
+        detect: @escaping @Sendable (CGImage) throws -> [FaceCandidate] = { (image: CGImage) throws -> [FaceCandidate] in try FaceDetector.detect(in: image) }
+    ) {
+        self.embedder = embedder
+        self.detect = detect
+    }
     public func cancel() { cancelled = true }
     public func scan(_ items: [PeopleScanItem], onProgress: @Sendable (PeopleScanProgress) -> Void = { _ in }) async -> [String: [Float]] {
         let detailed = await scanDetailed(items, onProgress: onProgress)
@@ -430,26 +447,41 @@ public actor PeopleScanPipeline {
                 if cancelled || Task.isCancelled { break }
             }
             if cancelled || Task.isCancelled { break }
-            let drafts: [FaceObservationDraft] = autoreleasepool {
-                var drafts: [FaceObservationDraft] = []
-                if let faces = try? FaceDetector.detect(in: item.image) {
-                    for face in faces {
-                        guard let crop = FaceAlignment.alignedCrop(item.image, points: face.points),
-                              let vector = try? embedder.embedding(for: crop),
-                              let cropData = Self.jpegData(crop) else { continue }
-                        var embedding = Data(capacity: vector.count * MemoryLayout<Float>.size)
-                        vector.withUnsafeBytes { embedding.append(contentsOf: $0) }
-                        drafts.append(FaceObservationDraft(
-                            rect: (Double(face.rect.minX), Double(face.rect.minY), Double(face.rect.width), Double(face.rect.height)),
-                            quality: face.quality,
-                            embedding: embedding,
-                            cropData: cropData
-                        ))
-                    }
+            let detect = self.detect
+            let embedder = self.embedder
+            let result: PeopleScanResult = autoreleasepool {
+                // An error is not "no faces": the photo is marked failed and
+                // tried again, instead of being recorded as having none.
+                let faces: [FaceCandidate]
+                do {
+                    faces = try detect(item.image)
+                } catch {
+                    return PeopleScanResult(mediaID: item.id, faces: [], failed: true)
                 }
-                return drafts
+                var drafts: [FaceObservationDraft] = []
+                var failed = false
+                for face in faces {
+                    guard let crop = FaceAlignment.alignedCrop(item.image, points: face.points) else { continue }
+                    let vector: [Float]
+                    do {
+                        vector = try embedder.embedding(for: crop)
+                    } catch {
+                        failed = true
+                        continue
+                    }
+                    guard let cropData = Self.jpegData(crop) else { continue }
+                    var embedding = Data(capacity: vector.count * MemoryLayout<Float>.size)
+                    vector.withUnsafeBytes { embedding.append(contentsOf: $0) }
+                    drafts.append(FaceObservationDraft(
+                        rect: (Double(face.rect.minX), Double(face.rect.minY), Double(face.rect.width), Double(face.rect.height)),
+                        quality: face.quality,
+                        embedding: embedding,
+                        cropData: cropData
+                    ))
+                }
+                return PeopleScanResult(mediaID: item.id, faces: drafts, failed: failed)
             }
-            values.append(PeopleScanResult(mediaID: item.id, faces: drafts))
+            values.append(result)
             onProgress(PeopleScanProgress(completed: index + 1, total: items.count, isPaused: false))
             await Task.yield()
         }
@@ -459,7 +491,11 @@ public actor PeopleScanPipeline {
     private static var shouldPause: Bool { FaceClustering.isPowerPaused }
 
     private static func jpegData(_ image: CGImage) -> Data? {
+        #if os(macOS)
         NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.86])
+        #else
+        UIImage(cgImage: image).jpegData(compressionQuality: 0.86)
+        #endif
     }
 
     private static func decodeEmbedding(_ data: Data) -> [Float] {

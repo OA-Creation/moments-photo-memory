@@ -166,6 +166,8 @@ public final class PhotosImportController {
     /// Counts imports only (not counts), so the result of one is hidden
     /// only while it is still the last import.
     private var importRun = 0
+    /// Counts missing-photo counts, so an older one that ends late is dropped.
+    private var missingCountRun = 0
     /// The launch catch-up is working out what is new; nothing is added
     /// by itself until it knows.
     private var isCatchingUp = false
@@ -311,16 +313,22 @@ public final class PhotosImportController {
         let restoring = !event.insertedLocalIdentifiers.isEmpty
             ? Set(event.insertedLocalIdentifiers).intersection(PhotosDeletedWithPhotos.identifiers())
             : []
-        queueInsertedIdentifiers(event.insertedLocalIdentifiers.filter { !restoring.contains($0) })
-        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty else { return }
+        let added = event.insertedLocalIdentifiers.filter { !restoring.contains($0) }
+        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty || !added.isEmpty else {
+            queueInsertedIdentifiers(added)
+            return
+        }
         let deleted = event.deletedLocalIdentifiers
         let restored = Array(restoring)
         let trashes = follows && importer.source.authorizationStatus == .authorized
         // Off the main thread: the store has 50,000 photos to look through.
-        await Task.detached(priority: .utility) {
-            Self.followPhotos(deleted: deleted, restored: restored, trashing: trashes, in: container)
+        let followed = await Task.detached(priority: .utility) {
+            Self.followPhotos(deleted: deleted, restored: restored, foundAgain: added, trashing: trashes, in: container)
         }.value
-        refreshMissingCount()
+        // A marked photo Photos has again is already here, not a new one.
+        queueInsertedIdentifiers(added.filter { !followed.foundAgain.contains($0) })
+        // Not waited for: the next change from Photos goes on meanwhile.
+        if followed.marksChanged { Task { await self.refreshMissingCount() } }
     }
 
     public func requestAccess() async {
@@ -489,7 +497,8 @@ public final class PhotosImportController {
                     statusResult = .finished(importedCount: value.importedCount, skippedCount: value.skippedCount)
                 }
                 saveChangeTokenIfCaughtUp()
-                refreshMissingCount()
+                // Counted while the import's own work goes on.
+                Task { await self.refreshMissingCount() }
                 // Photos that arrived while this import ran.
                 scheduleAutomaticImport()
                 // The albums as they are now, so photos added to them later
@@ -971,9 +980,14 @@ public final class PhotosImportController {
     /// was given; this never asks for it. Runs off the main thread.
     public func catchUpAtLaunch() async {
         guard let container else { return }
-        refreshMissingCount()
         let source = importer.source
-        guard lastImportSelection != nil, source.authorizationStatus.canRead else { return }
+        guard lastImportSelection != nil, source.authorizationStatus.canRead else {
+            await refreshMissingCount()
+            return
+        }
+        // The notice from last time shows while Photos is read; counted
+        // again once the catch-up has marked what it found.
+        Task { await self.refreshMissingCount() }
         authorizationStatus = source.authorizationStatus
         isCatchingUp = true
         defer {
@@ -1057,11 +1071,12 @@ public final class PhotosImportController {
                 queueEdits(edited, maybeNewLook: edited, whileOpen: false)
             }
             let restored = Array(Set(net.inserted).intersection(PhotosDeletedWithPhotos.identifiers()))
-            if !net.deleted.isEmpty || !restored.isEmpty {
+            let added = net.inserted.filter { !restored.contains($0) }
+            if !net.deleted.isEmpty || !restored.isEmpty || !added.isEmpty {
                 let gone = net.deleted
                 let trashes = follows && source.authorizationStatus == .authorized
                 _ = await Task.detached(priority: .utility) {
-                    Self.followPhotos(deleted: gone, restored: restored, trashing: trashes, in: container)
+                    Self.followPhotos(deleted: gone, restored: restored, foundAgain: added, trashing: trashes, in: container)
                 }.value
             }
         }
@@ -1072,7 +1087,7 @@ public final class PhotosImportController {
             deleted: deleted,
             alreadyImported: known
         )
-        refreshMissingCount()
+        await refreshMissingCount()
         if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, followsWaiting == 0, editedIdentifiers.isEmpty, canMoveToken {
             // Everything up to now is in the library: next time, look from here.
             if let token = history?.token ?? source.currentChangeToken() {
@@ -1082,12 +1097,22 @@ public final class PhotosImportController {
         noteAlbumsMayHaveChanged(whileOpen: false)
     }
 
+    /// What `followPhotos` did.
+    struct FollowResult: Sendable {
+        /// A mark may have changed: the missing count is redone.
+        var marksChanged: Bool
+        /// Marked photos found again, which are not new photos.
+        var foundAgain: Set<String>
+    }
+
     /// What Moments does when photos were deleted or restored in Apple
     /// Photos: follows the deletions into Recently Deleted, or (turned off,
     /// or with access to only some photos, where a photo taken out of the
     /// selection looks deleted) only marks them. Photos restored there
-    /// always come back.
-    nonisolated private static func followPhotos(deleted: [String], restored: [String], trashing: Bool, in container: ModelContainer) {
+    /// always come back, and photos Photos has again that were only marked
+    /// (restored there, or back in a limited selection) lose the mark.
+    @discardableResult
+    nonisolated private static func followPhotos(deleted: [String], restored: [String], foundAgain: [String], trashing: Bool, in container: ModelContainer) -> FollowResult {
         if !deleted.isEmpty {
             if trashing {
                 _ = try? PhotosLibraryStore.followDeletions(localIdentifiers: deleted, in: container)
@@ -1098,6 +1123,9 @@ public final class PhotosImportController {
         if !restored.isEmpty {
             _ = try? PhotosLibraryStore.followRestores(localIdentifiers: restored, in: container)
         }
+        // Restored ones too: one Moments could not bring back keeps no mark.
+        let cleared = (try? PhotosLibraryStore.clearMissing(localIdentifiers: restored + foundAgain, in: container)) ?? []
+        return FollowResult(marksChanged: !deleted.isEmpty || !restored.isEmpty || !cleared.isEmpty, foundAgain: cleared)
     }
 
     /// The change token marks the point up to which every new photo is in
@@ -1118,9 +1146,20 @@ public final class PhotosImportController {
         userDefaults.set(Date.now, forKey: Self.changeTokenDateDefaultsKey)
     }
 
-    private func refreshMissingCount() {
+    /// Counts the photos no longer in Apple Photos off the main thread:
+    /// with 50,000 photos the count took tens of milliseconds on it, right
+    /// as an import ended. Only the newest count is kept. It reads the
+    /// saved store in a context of its own, so whatever marks photos as
+    /// missing or found again saves before asking for a count.
+    private func refreshMissingCount() async {
         guard let container else { return }
-        missingAssetCount = PhotosLibraryStore.missingCount(in: container.mainContext)
+        missingCountRun += 1
+        let run = missingCountRun
+        let count = await Task.detached(priority: .utility) {
+            PhotosLibraryStore.missingCount(in: ModelContext(container))
+        }.value
+        guard run == missingCountRun else { return }
+        missingAssetCount = count
         // Photos found again or removed: a later deletion shows the note again.
         if dismissedMissingCount > missingAssetCount { setDismissedMissingCount(missingAssetCount) }
     }

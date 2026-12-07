@@ -137,8 +137,7 @@ struct MemoryBookSheet: View {
     var body: some View {
         PaperSheet(String(localized: "Make a Memory Book"), subtitle: subtitle) {
             if model.book == nil, model.phase == .loading {
-                ProgressView()
-                    .controlSize(.small)
+                WaitingIndicator()
                     .frame(maxWidth: .infinity, minHeight: 160)
             } else {
                 form
@@ -220,7 +219,7 @@ struct MemoryBookSheet: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Paper.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Paper.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("memoryBook.notice")
             }
@@ -249,8 +248,8 @@ struct MemoryBookSheet: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .foregroundStyle(selected ? Paper.accent : Paper.ink)
-            .background(selected ? Paper.accent.opacity(0.10) : Paper.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
+            .background(selected ? Paper.accent.opacity(0.10) : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous).strokeBorder(Paper.accent.opacity(selected ? 0.35 : 0), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

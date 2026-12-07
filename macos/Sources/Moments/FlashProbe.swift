@@ -24,6 +24,9 @@ enum FlashProbe {
     private static var session: (label: String, start: TimeInterval, before: [Int: Frame], frames: [Int: [Frame]],
                                  controlsBefore: [String: CGRect], controls: [String: [CGRect]])?
     private static var sessionCount = 0
+    /// `-MomentsUITestFlashKeepFrames`: every changed frame is written too,
+    /// to look at a motion frame by frame.
+    private static let keepsFrames = ProcessInfo.processInfo.arguments.contains("-MomentsUITestFlashKeepFrames")
     private static var report = ""
     private static let clock = CACurrentMediaTime()
 
@@ -75,6 +78,9 @@ enum FlashProbe {
             // Keep only frames that changed, so a session holds a few images, not 90.
             if let last = session?.frames[number]?.last, changedShare(frame.luma, last.luma) == 0 { continue }
             session?.frames[number, default: []].append(frame)
+            if keepsFrames, let start = session?.start {
+                write(frame.image, name: String(format: "frame-%02d-w%d-%04d", sessionCount + 1, number, Int((frame.time - start) * 1000)))
+            }
         }
         for (key, rect) in controlFrames() where session?.controls[key]?.last != rect {
             session?.controls[key, default: []].append(rect)

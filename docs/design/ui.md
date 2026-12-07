@@ -45,7 +45,8 @@
 <!-- end ui -->
 
 - **白色（`.white`）**只用在压在照片或强调色上的字和图标；不当底色。
-- **出错和成功**用 `PaperStatus`：出错是强调色的警示三角 + 墨色字，成功是鼠尾草绿加勾（maple 12-05 定）。不用系统的红、绿。等待中的状态用 `WaitingIndicator`。
+- **出错和成功**用 `PaperStatus`：出错是强调色的警示三角 + 墨色字，成功是鼠尾草绿加勾（maple 12-05 定）。出了错但不用你做什么、软件过一会儿自己再试的（断网、请求太快、服务商那边出错），用浅棕的钟 + 墨色字（`.waiting`，12-05 审查第 6 条）。不用系统的红、绿。等待中的状态用 `WaitingIndicator`。
+- 用 Core Graphics 画的东西（回忆册 PDF、明信片）用 `Paper.cgColor(_:opacity:)` 取同一组颜色，不另写色值。
 - 浅一点的同色用 `.opacity(…)`：选中的底用强调色 0.07–0.10，压在照片上的细描边用阴影色 0.06–0.12，更淡的字用 `Paper.muted`（不要再调透明度）。
 
 ## 4. 字
@@ -121,7 +122,7 @@
 | 页面顶上的提示条 | `PaperBanner` | 强调色图标、一句话和说明、回答按钮、可选的关闭（`.closable`） |
 | 空页面 | `PaperEmptyState` | 淡棕图标、衬线标题、一句说明、需要时带按钮。不用系统的 `ContentUnavailableView` |
 | 等待 | `WaitingIndicator` | 0.4 秒内不显示，之后是居中的小圆底转圈，2 秒后说明在等什么（动效规范）。带进度的用进度条 `ProgressView(value:)` |
-| 出错、成功的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` | 见第 3 节 |
+| 出错、成功的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` / `PaperStatus(.waiting, …)` | 见第 3 节：要你动手是三角，会自己再试是钟 |
 | 一闪而过的确认 | `TransientCheckmark` | 小勾轻弹一下，2.5 秒后自己消失 |
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
 | 人脸头像 | `FaceCropView`（在 `People/PeopleScreen.swift`） | 同一个人在所有地方用同一张脸 |
@@ -174,7 +175,7 @@
 
 ## 11. iPhone
 
-iPhone 版（macos/Sources/MomentsPhone/）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
+iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
 
 - **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值，深色取自定稿样稿的「夜里的纸」。Mac 锁定浅色，看到的永远是浅色那个值。颜色仍然只在 `Paper.swift` 里定义：iPhone 的 `Design/` 也不另加颜色。
 - **字号跟随系统设置。** iPhone 上用系统文字档和 `PaperType`，跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。iPhone 用哪几档：待设计底座线程按样稿定；定之前 `text-style` 规则按 Mac 的四档管 iPhone，定了由那个线程把规则和第 4 节一起改。

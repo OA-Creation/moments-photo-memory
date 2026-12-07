@@ -304,13 +304,16 @@ struct PersonRelationMenu: View {
                 .foregroundStyle(relation == nil ? Paper.muted : Paper.ink)
                 .lineLimit(1)
             Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
+                .font(.caption2.weight(.semibold))
+                .imageScale(.small)
                 .foregroundStyle(Paper.muted)
         }
         .font(.caption)
-        .padding(.horizontal, 9)
+        // Lower than paperChip: the chip sits on the name's baseline in the
+        // person's header, and a taller one pushes the name down.
+        .padding(.horizontal, 10)
         .padding(.vertical, 3)
-        .background(Capsule().fill(Paper.well))
+        .background(Paper.well, in: Capsule())
         .contentShape(Capsule())
     }
 

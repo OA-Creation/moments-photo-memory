@@ -76,8 +76,33 @@ class ReleaseConfigurationTests(unittest.TestCase):
         ):
             self.assertIn(setting, app_block)
         self.assertRegex(app_block, r'MARKETING_VERSION: "\d+\.\d+\.\d+"')
-        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 1)
+        # Each app carries its own entitlements. The UI test runner has its
+        # own, which may only let it listen (a fake AI service on 127.0.0.1).
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_ENTITLEMENTS)"), 1)
+        phone_block = project.split("  MomentsPhone:\n", 1)[1].split("\n  MomentsPhoneTests:\n", 1)[0]
+        self.assertIn("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)", phone_block)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 3)
+        ui_tests_block = project.split("\n  MomentsUITests:\n", 1)[1].split("\nschemes:\n", 1)[0]
+        self.assertIn("CODE_SIGN_ENTITLEMENTS: Tests/MomentsUITests/MomentsUITests.entitlements", ui_tests_block)
+        with open(MACOS / "Tests/MomentsUITests/MomentsUITests.entitlements", "rb") as handle:
+            self.assertEqual(plistlib.load(handle), {"com.apple.security.network.server": True})
         self.assertIn("ARCHS: arm64", project)
+
+    def test_iphone_test_app_never_names_icloud_or_the_real_identity(self):
+        config = (MACOS / "Config/MomentsPhone.xcconfig").read_text(encoding="utf-8")
+        settings = dict(
+            line.split("=", 1) for line in config.splitlines()
+            if "=" in line and not line.lstrip().startswith(("//", "#"))
+        )
+        settings = {key.strip(): value.strip() for key, value in settings.items()}
+        self.assertEqual(settings["MOMENTS_PHONE_BUNDLE_ID"], "com.momentsphotomemory.Moments.dev")
+        self.assertEqual(settings["MOMENTS_PHONE_ICLOUD_CONTAINER"], "")
+        self.assertEqual(settings["MOMENTS_PHONE_ENTITLEMENTS"], "")
+        self.assertEqual(settings["MOMENTS_PHONE_ICLOUD_ENVIRONMENT"], "Development")
+        self.assertIn("#include? \"LocalPhone.xcconfig\"", config)
+        info = (MACOS / "Config/MomentsPhone-Info.plist").read_text(encoding="utf-8")
+        self.assertIn("<string>$(MOMENTS_PHONE_ICLOUD_CONTAINER)</string>", info)
+        self.assertIn("<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>", info)
 
     def test_app_icon_is_one_icon_composer_bundle_with_light_and_dark_artwork(self):
         import json

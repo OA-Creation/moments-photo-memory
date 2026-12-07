@@ -27,21 +27,18 @@ struct SendDiagnosticsSheet: View {
                 case .sent(let number):
                     sentView(number)
                 case .failed(let failure):
-                    Text(failureText(failure))
-                        .foregroundStyle(Paper.accent)
+                    PaperStatus(.problem, failureText(failure))
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Paper.accent.opacity(0.10)))
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("diagnostics.send-failed")
                     reportText
                 case .preview, .sending:
                     reportText
                 }
                 if saveProblem {
-                    Text(String(localized: "Couldn't save the file."))
+                    PaperStatus(.problem, String(localized: "Couldn't save the file."))
                         .font(.callout)
-                        .foregroundStyle(Paper.accent)
                 }
             }
         } footer: {
@@ -65,28 +62,29 @@ struct SendDiagnosticsSheet: View {
     private var reportText: some View {
         ScrollView {
             Text(report.text)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(.callout, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(10)
                 .accessibilityIdentifier("diagnostics.preview")
         }
-        .background(RoundedRectangle(cornerRadius: 10).fill(Paper.well))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
     }
 
     private func sentView(_ number: String) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 40))
+                .font(.title)
+                .imageScale(.large)
                 .foregroundStyle(Paper.positive)
             Text(String(localized: "Sent"))
-                .font(.title3.weight(.semibold))
+                .font(PaperType.title)
             Text(number)
                 .font(.system(.body, design: .monospaced).weight(.semibold))
                 .textSelection(.enabled)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Paper.well))
+                .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .accessibilityIdentifier("diagnostics.reference")
             Text(String(localized: "If needed, pass this number on so these diagnostics can be found."))
                 .foregroundStyle(Paper.muted)

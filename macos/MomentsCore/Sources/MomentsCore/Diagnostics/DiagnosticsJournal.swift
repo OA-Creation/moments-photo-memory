@@ -11,6 +11,8 @@ public enum LogCategory: String, CaseIterable, Sendable {
     case importing
     case people
     case sharing
+    /// Asking an AI model: organizing memories, judging chapters, testing the connection.
+    case ai
 }
 
 /// One thing worth logging, made only of parts that cannot carry anything
@@ -18,6 +20,9 @@ public enum LogCategory: String, CaseIterable, Sendable {
 /// happened, an error's domain and code, the first characters of an ID and
 /// a count. Never a memory, a place, a coordinate, a path or a name: there
 /// is no field for them, and every field is cut down to safe characters.
+/// The one field of words is `said`, only on the event of a failed AI
+/// connection test, whose question is a fixed sample: the plain words and
+/// small numbers of what the service said (`AIFailure.diagnosticWords`).
 public struct DiagnosticEvent: Equatable, Sendable {
     public var date: Date
     public var category: LogCategory
@@ -27,6 +32,8 @@ public struct DiagnosticEvent: Equatable, Sendable {
     public var errorCode: Int?
     public var idPrefix: String?
     public var count: Int?
+    /// What an AI service said, for the diagnostics file.
+    public private(set) var said: String?
 
     /// `name` is a string literal in the code (a `StaticString`), so no value
     /// read at run time can become the event's name.
@@ -52,8 +59,31 @@ public struct DiagnosticEvent: Equatable, Sendable {
         self.count = count
     }
 
-    /// "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=2"
+    /// A failed AI connection test (Settings → AI), whose question is a
+    /// fixed sample: its code like any error's, and the plain words of what
+    /// the service said (`AIFailure.diagnosticWords`). Every other AI
+    /// failure logs its code only (`init(_:_:site:error:…)`), since a
+    /// question with a memory in it can come back quoted in the service's
+    /// error.
+    public static func aiConnectionTestFailed(_ failure: AIFailure, site: String? = nil, date: Date = Date()) -> DiagnosticEvent {
+        var event = DiagnosticEvent(.ai, "connection-test-failed", site: site, error: failure, date: date)
+        event.said = failure.diagnosticWords()
+        return event
+    }
+
+    /// "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=2";
+    /// a failed connection test's line ends with the plain words of what the
+    /// service said, its quotes escaped:
+    /// `said="Incorrect API key provided: … You can find your API key at …"`.
     public var line: String {
+        guard let said else { return codeLine }
+        let quoted = said.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return codeLine + " said=\"\(quoted)\""
+    }
+
+    /// The line without what a service said, for the system log, which
+    /// keeps its lines on disk for days.
+    public var codeLine: String {
         var parts = [category.rawValue, name]
         if let site { parts.append("site=\(site)") }
         if let errorDomain, let errorCode { parts.append("error=\(errorDomain)/\(errorCode)") }

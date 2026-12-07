@@ -188,7 +188,7 @@ struct RecentlyDeletedScreen: View {
                 .opacity(0.86)
                 .overlay {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
                             .strokeBorder(Paper.accent, lineWidth: 3)
                     }
                 }
@@ -317,7 +317,7 @@ struct RecentlyDeletedScreen: View {
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
                     if isSelected {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
                             .strokeBorder(Paper.accent, lineWidth: 3)
                     }
                 }

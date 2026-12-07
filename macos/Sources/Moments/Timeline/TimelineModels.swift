@@ -117,7 +117,8 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
                 id: "\(itemID)-memory-\(index)",
                 text: line.text,
                 authorRaw: line.authorRaw,
-                isOwn: line.isOwn
+                isOwn: line.isOwn,
+                memoryID: line.id
             )
         }
     }
@@ -152,11 +153,14 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
 }
 
 struct TimelineMemorySnippet: Identifiable, Equatable, Sendable {
+    /// The line's place under its photo (`<photo>-memory-<n>`).
     let id: String
     let text: String
     let authorRaw: String
     /// Written by the person using this Mac (see `Memory.isOwn`).
     var isOwn = true
+    /// The memory's own id, for marks and links that name one memory.
+    var memoryID = ""
 }
 
 struct TimelineSourceTrip: Identifiable, Equatable, Sendable {
@@ -295,6 +299,30 @@ struct TimelineDay: Identifiable, Sendable {
             if case let .place(place) = event { return place }
             return nil
         }
+    }
+}
+
+extension TimelineDay {
+    /// The day with only the photos in `ids`, or `nil` when none are.
+    func passing(_ ids: Set<String>) -> TimelineDay? {
+        var kept: [TimelineEvent] = []
+        var hasPhotos = false
+        for event in events {
+            switch event {
+            case let .place(place):
+                let items: [TimelineItemSnapshot] = place.items.filter { ids.contains($0.id) }
+                guard !items.isEmpty else { continue }
+                hasPhotos = true
+                kept.append(.place(TimelinePlace(id: place.id, date: place.date, name: place.name, cityName: place.cityName, items: items)))
+            case .travel:
+                kept.append(event)
+            }
+        }
+        guard hasPhotos else { return nil }
+        // A journey shows only between places that are left.
+        while case .some(.travel) = kept.first { kept.removeFirst() }
+        while case .some(.travel) = kept.last { kept.removeLast() }
+        return TimelineDay(id: id, date: date, events: kept, memoryKey: memoryKey)
     }
 }
 

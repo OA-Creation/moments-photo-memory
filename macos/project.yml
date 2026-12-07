@@ -1,8 +1,14 @@
 name: Moments
 
+# The iPhone app's shared sources, generated from ios-shared-sources.txt by
+# scripts/ios_shared_sources.py (the list stays the only list).
+include:
+  - MomentsPhone-shared.yml
+
 options:
   deploymentTarget:
     macOS: "15.0"
+    iOS: "26.0"
   createIntermediateGroups: true
   groupSortPosition: top
 
@@ -93,6 +99,94 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsUITests
+        CODE_SIGN_ENTITLEMENTS: Tests/MomentsUITests/MomentsUITests.entitlements
+
+  # The iPhone app: its own screens in Sources/MomentsPhone, everything
+  # below them shared with the Mac app (the sources listed in
+  # ios-shared-sources.txt arrive through MomentsPhone-shared.yml). iPhone
+  # only, portrait, iOS 26 and later. Committed builds are the unsigned test
+  # app (Config/MomentsPhone.xcconfig); scripts/release_ios.sh signs the real
+  # one.
+  MomentsPhone:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: Config/MomentsPhone.xcconfig
+      Release: Config/MomentsPhone.xcconfig
+    sources:
+      - path: Sources/MomentsPhone
+        excludes:
+          - App/PrivacyInfo.xcprivacy
+      - path: Sources/MomentsPhone/App/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      # The same icon, accent colour and paper plane as the Mac app.
+      - path: Sources/Moments/AppIcon.icon
+      - path: Sources/Moments/Assets.xcassets
+      - path: Sources/Moments/Resources/Localizable.xcstrings
+      - path: Sources/Moments/Resources/PhotosLocalizable.xcstrings
+      - path: Sources/Moments/Resources/WorldOutline.bin
+        buildPhase: resources
+    dependencies:
+      - package: MomentsCore
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        INFOPLIST_KEY_CFBundleDisplayName: $(MOMENTS_PHONE_DISPLAY_NAME)
+        # One version for both apps (AGENTS.md, Releases): keep equal to the
+        # Mac app's MARKETING_VERSION above.
+        MARKETING_VERSION: "0.10.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Config/MomentsPhone-Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
+        # The Mac app's words; translated in App/InfoPlist.xcstrings.
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Moments reads your photos to bring them in. Your originals stay in Photos."
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+    # The synthetic demo seed, for the demo states and tests of the test
+    # app (`DemoScenario`); Release builds carry no seed.
+    postBuildScripts:
+      - name: Copy synthetic demo seed
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "${CONFIGURATION}" = "Debug" ]; then
+            mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+            cp "${SRCROOT}/../demo/sample-data.json" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/sample-data.json"
+          fi
+    scheme:
+      testTargets:
+        - MomentsPhoneTests
+        - MomentsPhoneUITests
+  MomentsPhoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/MomentsPhoneTests
+    dependencies:
+      - target: MomentsPhone
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneTests
+  # The iPhone UI tests and the iPhone release tour (one file per page; see
+  # PhoneTourCase.swift). They open the test app on synthetic data only.
+  MomentsPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/MomentsPhoneUITests
+    dependencies:
+      - target: MomentsPhone
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneUITests
 
 schemes:
   Moments:

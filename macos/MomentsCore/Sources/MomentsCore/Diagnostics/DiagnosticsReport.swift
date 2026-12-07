@@ -5,7 +5,9 @@ import Foundation
 /// and syncing stand, how big the library is, and the recent error codes and
 /// log events. Nothing else goes in: every value is a number, a version, a
 /// state or an already safe log event, so no memory, name, place,
-/// coordinate, path or account can end up in it.
+/// coordinate, path or account can end up in it. The only words are the
+/// plain words of what an AI service said to the connection test's fixed
+/// question (`DiagnosticEvent.said`).
 public struct DiagnosticsReport: Sendable {
     public var appVersion: String
     public var buildNumber: String

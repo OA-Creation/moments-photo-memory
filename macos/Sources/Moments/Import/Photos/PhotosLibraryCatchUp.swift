@@ -76,6 +76,32 @@ enum PhotosLibraryStore {
         return count
     }
 
+    /// Clears the "no longer in Apple Photos" mark of photos Photos has
+    /// again (restored from its own Recently Deleted, or shown again).
+    /// Only marked photos are read, so it costs little with 50,000 photos.
+    /// Like `markMissing`, any owner: a `.photos` item's local identifier
+    /// always points into this Mac's Photos library (a partner's photos come
+    /// in as shared items). Returns the local identifiers cleared.
+    @discardableResult
+    static func clearMissing(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> Set<String> {
+        guard !localIdentifiers.isEmpty else { return [] }
+        let ids = Set(localIdentifiers)
+        let context = ModelContext(container)
+        let photos = MediaSource.photos.rawValue
+        let missing: Bool? = true
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.photosAssetMissing == missing })
+        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosAssetMissing]
+        var cleared = Set<String>()
+        for item in try context.fetch(descriptor) {
+            guard let local = item.photosLocalIdentifier, ids.contains(local) else { continue }
+            item.photosAssetMissing = false
+            item.updatedAt = now
+            cleared.insert(local)
+        }
+        if !cleared.isEmpty { try context.save() }
+        return cleared
+    }
+
     /// Follows photos deleted in Apple Photos: a photo nobody wrote anything
     /// under (no memory, comment or note, by either person) goes to Recently
     /// Deleted, as if deleted here, and is remembered as deleted with Photos,

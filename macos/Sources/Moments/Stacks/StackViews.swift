@@ -115,9 +115,9 @@ struct ViewerStackStrip: View {
         } label: {
             ThumbnailView(item: item, width: 120, height: 120)
                 .frame(width: 50, height: 50)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
                         .strokeBorder(isCurrent ? LibraryPalette.accent : Paper.shadow.opacity(0.06), lineWidth: isCurrent ? 2.5 : 1)
                 }
                 .overlay(alignment: .bottomTrailing) {

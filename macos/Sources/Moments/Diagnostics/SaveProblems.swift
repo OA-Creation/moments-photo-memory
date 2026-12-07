@@ -112,6 +112,7 @@ final class SaveProblems {
     }
 
     static func askToQuitAnyway() -> Bool {
+        // design-allow: ns-alert 退出前要同步回答「退不退」，SwiftUI 的 .alert 挡不住退出
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Some changes aren't saved")

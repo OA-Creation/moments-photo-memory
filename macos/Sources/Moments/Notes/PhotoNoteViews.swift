@@ -14,9 +14,9 @@ struct MemoryFieldChrome: ViewModifier {
             content
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                .background(LibraryPalette.well.opacity(isFocused ? 0.55 : 0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(LibraryPalette.well.opacity(isFocused ? 0.55 : 0.8), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                         .strokeBorder(isFocused ? LibraryPalette.muted.opacity(0.45) : LibraryPalette.rule.opacity(0.6))
                 )
                 .shadow(color: Paper.shadow.opacity(isFocused ? 0.08 : 0), radius: 6, y: 1)

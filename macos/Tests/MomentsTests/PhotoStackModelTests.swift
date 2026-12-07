@@ -166,6 +166,7 @@ final class PhotoStackModelTests: XCTestCase {
         let analysis = PhotoStackAnalysis(featurePrint: [0.25, -1, 3.5], quality: StackQuality(sharpness: 12, faceCount: 1, faceQuality: 0.6, eyesOpen: 1))
         store.merge(["a": analysis])
         XCTAssertEqual(store.revision, 1)
+        store.recordFailures(["b": PhotoStackAnalysis(featurePrint: nil, quality: nil)])
         store.finish()
 
         // Written in the background, then read back the same way at launch.
@@ -179,6 +180,35 @@ final class PhotoStackModelTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
         XCTAssertEqual(reread.entries["a"], analysis)
+        XCTAssertEqual(reread.entries["b"]?.failedTries, 1, "a failed measurement is still to be tried again after a relaunch")
+        XCTAssertEqual(reread.measuredIDs, ["a"])
+    }
+
+    /// A photo Vision returned an error on is measured again, up to three
+    /// tries (`ScanRetry`); the last try keeps what it measured.
+    func testAFailedMeasurementIsTriedThreeTimes() {
+        let store = PhotoStackAnalysisStore(fileURL: nil)
+        let partial = PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 3))
+        store.recordFailures(["synthetic-blur": partial])
+        XCTAssertEqual(store.entries["synthetic-blur"]?.failedTries, 1)
+        XCTAssertFalse(store.measuredIDs.contains("synthetic-blur"))
+        XCTAssertEqual(store.revision, 0, "nothing new to show, so the stacks are not detected again")
+        store.recordFailures(["synthetic-blur": partial])
+        XCTAssertEqual(store.entries["synthetic-blur"]?.failedTries, 2)
+        XCTAssertFalse(store.measuredIDs.contains("synthetic-blur"))
+        store.recordFailures(["synthetic-blur": partial])
+        XCTAssertEqual(store.entries["synthetic-blur"], partial)
+        XCTAssertTrue(store.measuredIDs.contains("synthetic-blur"))
+        XCTAssertEqual(store.revision, 1)
+    }
+
+    func testAMeasurementAfterAFailedTryReplacesIt() {
+        let store = PhotoStackAnalysisStore(fileURL: nil)
+        store.recordFailures(["synthetic-photo": PhotoStackAnalysis(featurePrint: nil, quality: nil)])
+        let measured = PhotoStackAnalysis(featurePrint: [1, 2], quality: StackQuality(sharpness: 5))
+        store.merge(["synthetic-photo": measured])
+        XCTAssertEqual(store.entries["synthetic-photo"], measured)
+        XCTAssertEqual(store.measuredIDs, ["synthetic-photo"])
     }
 
     func testFinishDropsResultsForDeletedPhotos() {

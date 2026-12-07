@@ -455,6 +455,35 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertEqual(relaunched.missingAssetCount, 0)
     }
 
+    /// A photo only marked as no longer in Photos, restored in Photos while
+    /// Moments was closed, loses the mark at launch.
+    func testAMarkedPhotoRestoredWhileClosedIsNoLongerMarkedAtLaunch() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [asset("synthetic-launch-mark-back", album: nil)])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t1"), "the history is read, not the whole library")
+        XCTAssertEqual(try PhotosLibraryStore.markMissing(localIdentifiers: ["synthetic-launch-mark-back"], in: container), 1)
+
+        source.historyResult = PhotosHistory(
+            batches: [PhotosChangeBatch(inserted: ["synthetic-launch-mark-back"])],
+            token: token("t2")
+        )
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(source.historyTokens, [token("t1")])
+        XCTAssertTrue(source.cloudLookups.isEmpty)
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let back = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-mark-back" })
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertEqual(relaunched.missingAssetCount, 0)
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty, "a photo found again is not a new one")
+    }
+
     /// Edited in Photos while Moments was closed: the new time comes in at
     /// launch, an edited photo's thumbnails saved before the edit are made
     /// again, and the token waits until the edits are followed.

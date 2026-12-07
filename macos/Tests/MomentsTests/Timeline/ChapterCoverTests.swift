@@ -413,22 +413,56 @@ final class ChapterCoverTests: XCTestCase {
     func testTheRequestCarriesTheThumbnailsAndNoKeyInTheBody() throws {
         let prompt = CoverPrompt.make(photoCount: 2, memories: [])
         let jpegs: [Data] = [Data([1, 2, 3]), Data([4, 5, 6])]
-        let anthropic = CloudModelCall(isAnthropic: true, apiKey: "secret-key", model: ClaudeModel.haiku.rawValue, url: ClaudeOrganizer.endpoint)
-        let request = try ChapterCoverAI.request(prompt, jpegs: jpegs, call: anthropic)
+        let anthropic = AIEndpoint.anthropic(apiKey: "secret-key", model: ClaudeModel.haiku.rawValue)
+        let request = try ChapterCoverAI.request(prompt, jpegs: jpegs, endpoint: anthropic)
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), "secret-key")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "anthropic-version"), "2026-10-21")
+        XCTAssertNil(request.value(forHTTPHeaderField: "anthropic-beta"))
+        XCTAssertEqual(request.timeoutInterval, 90)
         let body = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
         XCTAssertFalse(body.contains("secret-key"))
         XCTAssertTrue(body.contains(jpegs[1].base64EncodedString()))
-        let other = CloudModelCall(isAnthropic: false, apiKey: "k", model: "vision-model", url: URL(string: "https://example.invalid/v1/chat/completions")!)
-        let openAI = try ChapterCoverAI.request(prompt, jpegs: jpegs, call: other)
+        let opus = try ChapterCoverAI.request(prompt, jpegs: jpegs, endpoint: AIEndpoint.anthropic(apiKey: "secret-key", model: ClaudeModel.opus.rawValue))
+        XCTAssertEqual(opus.value(forHTTPHeaderField: "anthropic-beta"), "server-side-fallback-2026-07-01")
+        let other = AIEndpoint(style: .openAICompatible, url: URL(string: "https://example.invalid/v1/chat/completions")!, apiKey: "k", model: "vision-model")
+        let openAI = try ChapterCoverAI.request(prompt, jpegs: jpegs, endpoint: other)
         XCTAssertEqual(openAI.value(forHTTPHeaderField: "Authorization"), "Bearer k")
         // A new key is a new setup; the key itself is never in it.
-        let renewed = CloudModelCall(isAnthropic: true, apiKey: "new-key", model: ClaudeModel.haiku.rawValue, url: ClaudeOrganizer.endpoint)
+        let renewed = AIEndpoint.anthropic(apiKey: "new-key", model: ClaudeModel.haiku.rawValue)
         XCTAssertNotEqual(ChapterCoverAI.setup(of: anthropic), ChapterCoverAI.setup(of: renewed))
         XCTAssertFalse(ChapterCoverAI.setup(of: anthropic).contains("secret"))
-        XCTAssertEqual(ChapterCoverAI.failure(.http(400, "")), .refused)
-        XCTAssertEqual(ChapterCoverAI.failure(.http(429, "")), .later)
-        XCTAssertEqual(ChapterCoverAI.failure(.unavailable("offline")), .later)
+    }
+
+    func testWhatEachFailureMeansForTheCover() {
+        func failure(_ status: Int, _ body: String = "") -> ChapterCoverAI.Failure? {
+            ChapterCoverAI.failure(AIFailure.http(status: status, body: Data(body.utf8)))
+        }
+        // The same setup gets the same no: not asked again until it changes.
+        XCTAssertEqual(failure(400, #"{"error":{"message":"This model does not support image input."}}"#), .refused)
+        XCTAssertEqual(failure(401), .refused)
+        XCTAssertEqual(failure(403), .refused)
+        XCTAssertEqual(failure(404, #"{"error":{"message":"The model `vision` does not exist","code":"model_not_found"}}"#), .refused)
+        XCTAssertEqual(failure(413), .refused)
+        XCTAssertEqual(failure(415), .refused)
+        XCTAssertEqual(failure(422), .refused)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure.network(code: -1022)), .refused)
+        // Comes right by itself, or after a top-up: a later pass.
+        XCTAssertEqual(failure(402), .later)
+        XCTAssertEqual(failure(400, #"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#), .later)
+        XCTAssertEqual(failure(403, #"{"error":{"message":"用户额度不足","type":"new_api_error","code":"insufficient_user_quota"}}"#), .later)
+        XCTAssertEqual(failure(503, #"{"error":{"message":"当前分组 default 下对于模型 vision 无可用渠道","type":"new_api_error","code":"model_not_found"}}"#), .later)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure(.overloaded, status: 200, detail: "The answer was empty")), .later)
+        XCTAssertEqual(failure(429, #"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#), .later)
+        XCTAssertEqual(failure(429), .later)
+        XCTAssertEqual(failure(500), .later)
+        XCTAssertEqual(failure(529), .later)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure.network(code: -1009)), .later)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure.network(code: -1001, waited: 90)), .later)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure.network(code: -1004)), .later)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure.network(code: -1017)), .later)
+        // The model answered without a choice: the device's pick stays.
+        XCTAssertNil(ChapterCoverAI.failure(AIFailure(.refused, status: 200)))
+        XCTAssertNil(ChapterCoverAI.failure(AIFailure.badAnswer("No text in the answer", answer: "{}", status: 200)))
     }
 
     func testOnlyACloudModelIsAsked() {

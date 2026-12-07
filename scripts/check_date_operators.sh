@@ -35,9 +35,19 @@ fi
 dump="$(mktemp)"
 trap 'rm -f "$dump"' EXIT
 # Swift writes the dump to stdout or stderr depending on the version.
-if ! swiftc -dump-ast -parse-as-library -module-name "$module" "$@" "${files[@]}" >"$dump" 2>&1; then
-  grep -E 'error:' "$dump" | head -40 >&2 || true
-  echo "date operator check: swiftc -dump-ast failed for $module" >&2
+status=0
+swiftc -dump-ast -parse-as-library -module-name "$module" "$@" "${files[@]}" >"$dump" 2>&1 || status=$?
+if [[ $status -ne 0 ]]; then
+  # A compiler error starts with the file and its position; the dump itself
+  # is full of "error:" argument labels, which say nothing.
+  errors="$(grep -E '^[^ (]+\.swift:[0-9]+:[0-9]+: error: ' "$dump" | head -40 || true)"
+  if [[ -n "$errors" ]]; then
+    echo "$errors" >&2
+  else
+    echo "date operator check: swiftc printed no error; the end of its output:" >&2
+    tail -n 40 "$dump" >&2
+  fi
+  echo "date operator check: swiftc -dump-ast failed for $module (exit $status)" >&2
   exit 1
 fi
 python3 "$here/check_date_operators.py" "$dump"

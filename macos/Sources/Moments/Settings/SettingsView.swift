@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings is one page: sharing with your partner, your places, AI
-/// organizing, backups, and which version this is. What the two of you are
+/// organizing, chapter films, backups, and which version this is. What the two of you are
 /// called comes from your names in the photos (the people marked "Me" and
 /// "Sweetheart"), so it is not set here. Everything else the app decides on
 /// its own (the language follows the Mac, photos are organized after every
@@ -15,6 +15,7 @@ struct SettingsView: View {
             SharingSettingsSections(hasStore: hasStore)
             if hasStore { KnownPlacesSettingsSection() }
             AISettingsSections()
+            if hasStore { FilmSettingsSection() }
             if hasStore { ChapterJudgeSettingsSection() }
             if hasStore { BackupSettingsSection() }
             AboutSettingsSection(hasStore: hasStore)
@@ -32,6 +33,7 @@ struct SettingsView: View {
 enum SettingsLayout {
     static let width: CGFloat = 600
     /// Tall enough for the whole page with sharing unavailable and AI on
-    /// with a custom model's fields, its longest form. A longer page scrolls.
+    /// with a custom model's fields and a one-line status. A longer page
+    /// (a failure's two-line status, its Details opened) scrolls.
     static let height: CGFloat = 750
 }

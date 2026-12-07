@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import Foundation
 import ImageIO
 import MomentsCore
@@ -11,12 +15,17 @@ import Vision
 struct PhotoStackAnalysis: Codable, Equatable, Sendable {
     var featurePrint: [Float]?
     var quality: StackQuality?
+    /// Set while Vision keeps returning an error on this photo: the failed
+    /// tries so far. Such an entry holds no measurement, and the photo is
+    /// measured again (`ScanRetry`).
+    var failedTries: Int?
 
-    private enum CodingKeys: String, CodingKey { case featurePrint, quality }
+    private enum CodingKeys: String, CodingKey { case featurePrint, quality, failedTries }
 
-    init(featurePrint: [Float]?, quality: StackQuality?) {
+    init(featurePrint: [Float]?, quality: StackQuality?, failedTries: Int? = nil) {
         self.featurePrint = featurePrint
         self.quality = quality
+        self.failedTries = failedTries
     }
 
     // The print is kept as raw bytes: a few KB a photo instead of a list of numbers.
@@ -27,6 +36,7 @@ struct PhotoStackAnalysis: Codable, Equatable, Sendable {
             bytes.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
         }
         quality = try container.decodeIfPresent(StackQuality.self, forKey: .quality)
+        failedTries = try container.decodeIfPresent(Int.self, forKey: .failedTries)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -35,6 +45,7 @@ struct PhotoStackAnalysis: Codable, Equatable, Sendable {
             try container.encode(featurePrint.withUnsafeBufferPointer { Data(buffer: $0) }, forKey: .featurePrint)
         }
         try container.encodeIfPresent(quality, forKey: .quality)
+        try container.encodeIfPresent(failedTries, forKey: .failedTries)
     }
 }
 
@@ -96,6 +107,32 @@ final class PhotoStackAnalysisStore {
         return MomentsPersistence.appDataFolder
             .appending(path: "Analysis", directoryHint: .isDirectory)
             .appending(path: "photo-stacks-v1.plist")
+    }
+
+    /// Photos measured, so a run does not measure them again: every entry
+    /// except those of photos whose measurement failed and is to be tried
+    /// again.
+    var measuredIDs: Set<String> {
+        Set(entries.compactMap { (id: String, entry: PhotoStackAnalysis) -> String? in entry.failedTries == nil ? id : nil })
+    }
+
+    /// Notes photos whose measurement failed, with what that try measured
+    /// (Vision returned an error). A photo is measured again on later runs;
+    /// its last try (`ScanRetry`) keeps what was measured, as a photo
+    /// without a feature print.
+    func recordFailures(_ failed: [String: PhotoStackAnalysis], interval: TimeInterval = 0) {
+        guard !failed.isEmpty else { return }
+        var kept: [String: PhotoStackAnalysis] = [:]
+        for (id, measured) in failed {
+            if let failures = ScanRetry.failuresToKeep(after: entries[id]?.failedTries ?? 0) {
+                // Nothing to show yet, so the stacks are not detected again.
+                entries[id] = PhotoStackAnalysis(featurePrint: nil, quality: nil, failedTries: failures)
+                hasUnsaved = true
+            } else {
+                kept[id] = PhotoStackAnalysis(featurePrint: measured.featurePrint, quality: measured.quality)
+            }
+        }
+        merge(kept, interval: interval)
     }
 
     /// Adds results. During a long run they are shown at most every
@@ -208,27 +245,34 @@ final class PhotoStackAnalyzer {
         let gap = maximumGap
         task = Task { @MainActor [weak self] in
             await store.loaded()
-            let known = Set(store.entries.keys)
+            let known = store.measuredIDs
             let (pending, allIDs) = await Task.detached(priority: .utility) {
                 Self.pendingPhotos(container: container, known: known, maximumGap: gap)
             }.value
             for batch in stride(from: 0, to: pending.count, by: 12) {
                 guard !Task.isCancelled else { break }
                 let slice = Array(pending[batch..<min(batch + 12, pending.count)])
-                let results = await Task.detached(priority: .utility) {
+                let (results, failed) = await Task.detached(priority: .utility) { () async -> ([String: PhotoStackAnalysis], [String: PhotoStackAnalysis]) in
                     var results: [String: PhotoStackAnalysis] = [:]
+                    var failed: [String: PhotoStackAnalysis] = [:]
                     for photo in slice {
                         guard !Task.isCancelled else { break }
                         if let image = await Self.loadImage(photo) {
-                            results[photo.id] = Self.analyse(image)
+                            let measured = Self.measure(image)
+                            if measured.failed {
+                                failed[photo.id] = measured.analysis
+                            } else {
+                                results[photo.id] = measured.analysis
+                            }
                         }
                     }
-                    return results
+                    return (results, failed)
                 }.value
                 // A `forgetAll` while this batch ran means its results are
                 // exactly what was thrown away; the fresh pass measures them.
                 guard !Task.isCancelled else { break }
                 store.merge(results, interval: 30)
+                store.recordFailures(failed, interval: 30)
             }
             store.finish(keeping: Task.isCancelled ? nil : allIDs)
             guard let self else { return }
@@ -306,12 +350,20 @@ final class PhotoStackAnalyzer {
         ] as CFDictionary)
     }
 
-    /// Feature print, faces (capture quality, eyes) and sharpness.
-    nonisolated static func analyse(_ image: CGImage) -> PhotoStackAnalysis {
+    /// Feature print, faces (capture quality, eyes) and sharpness, and
+    /// whether Vision returned an error: then the measurement lacks what
+    /// Vision would have added, and the photo is measured again
+    /// (`PhotoStackAnalysisStore.recordFailures`).
+    nonisolated static func measure(_ image: CGImage) -> (analysis: PhotoStackAnalysis, failed: Bool) {
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         let printRequest = VNGenerateImageFeaturePrintRequest()
         let faceRequest = VNDetectFaceLandmarksRequest()
-        try? handler.perform([printRequest, faceRequest])
+        var failed = false
+        do {
+            try handler.perform([printRequest, faceRequest])
+        } catch {
+            failed = true
+        }
 
         var featurePrint: [Float]?
         if let observation = printRequest.results?.first {
@@ -325,14 +377,18 @@ final class PhotoStackAnalyzer {
         if !faces.isEmpty {
             let qualityRequest = VNDetectFaceCaptureQualityRequest()
             qualityRequest.inputFaceObservations = faces
-            try? handler.perform([qualityRequest])
+            do {
+                try handler.perform([qualityRequest])
+            } catch {
+                failed = true
+            }
             let scores = (qualityRequest.results ?? []).compactMap { $0.faceCaptureQuality.map(Double.init) }
             faceQuality = scores.isEmpty ? 0 : scores.reduce(0, +) / Double(scores.count)
             let open = faces.filter(hasOpenEyes).count
             eyesOpen = Double(open) / Double(faces.count)
         }
         let quality = StackQuality(sharpness: sharpness(of: image), faceCount: faces.count, faceQuality: faceQuality, eyesOpen: eyesOpen)
-        return PhotoStackAnalysis(featurePrint: featurePrint, quality: quality)
+        return (PhotoStackAnalysis(featurePrint: featurePrint, quality: quality), failed)
     }
 
     nonisolated private static func floats(of observation: VNFeaturePrintObservation) -> [Float]? {

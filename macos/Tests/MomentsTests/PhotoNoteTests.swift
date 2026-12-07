@@ -1,11 +1,12 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
 
 private struct StubOrganizer: NoteOrganizing {
     var label = "Stub"
-    var outcome: Result<NoteOrganizerResult, NoteOrganizerError>
+    var outcome: Result<NoteOrganizerResult, AIFailure>
 
     func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
         try outcome.get()
@@ -23,33 +24,13 @@ private final class CapturingOrganizer: NoteOrganizing, @unchecked Sendable {
     }
 }
 
-/// Answers URLSession requests without touching the network.
-private final class StubURLProtocol: URLProtocol {
-    static var status = 200
-    static var body = Data()
-    static var failure: URLError?
-
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [StubURLProtocol.self]
-        return URLSession(configuration: configuration)
+/// A service's answer, without touching the network: its status and JSON body.
+private func answering(_ status: Int, _ body: [String: Any]) -> @Sendable (URLRequest) async throws -> (Data, URLResponse) {
+    let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+    return { request in
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["content-type": "application/json"])!
+        return (data, response)
     }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        if let failure = Self.failure {
-            client?.urlProtocol(self, didFailWithError: failure)
-            return
-        }
-        let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: ["content-type": "application/json"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Self.body)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }
 
 @MainActor
@@ -517,22 +498,28 @@ final class PhotoNoteTests: XCTestCase {
         let context = try makeContext()
         let item = insertItem("a", in: context)
 
-        let offline = PhotoNoteService(makeOrganizers: {
-            [StubOrganizer(outcome: .failure(.unavailable("Apple Intelligence is off")))]
+        let unavailable = PhotoNoteService(makeOrganizers: {
+            [StubOrganizer(outcome: .failure(AIFailure(.unavailable, detail: "Apple Intelligence is off")))]
         })
-        let waiting = try XCTUnwrap(offline.organize("Lovely", for: item, context: context))
-        await waitUntilDone(waiting, offline)
+        let waiting = try XCTUnwrap(unavailable.organize("Lovely", for: item, context: context))
+        await waitUntilDone(waiting, unavailable)
         // No key is a model that isn't set up, not a failure.
-        let keyless = PhotoNoteService(makeOrganizers: { [ClaudeOrganizer(apiKey: nil, model: "claude-opus-5-5")] })
+        let keyless = PhotoNoteService(makeOrganizers: {
+            [NoteOrganizerFactory.cloudOrganizer(settings: AISettings(), apiKey: { _ in nil })]
+        })
         let noKey = try XCTUnwrap(keyless.organize("Lovely", for: item, context: context))
         await waitUntilDone(noKey, keyless)
+        // No way to reach the model is no model for now.
+        let offline = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(AIFailure.network(code: -1009)))] })
+        let unsent = try XCTUnwrap(offline.organize("Lovely", for: item, context: context))
+        await waitUntilDone(unsent, offline)
         // Nothing would retry them and the words are the memory already:
         // no dead copies are kept.
         XCTAssertTrue(try context.fetch(FetchDescriptor<PhotoNote>()).isEmpty)
 
         let fallback = PhotoNoteService(makeOrganizers: {
             [
-                StubOrganizer(outcome: .failure(.unavailable("off"))),
+                StubOrganizer(outcome: .failure(AIFailure(.unavailable, detail: "off"))),
                 StubOrganizer(label: "Cloud", outcome: .success(NoteOrganizerResult()))
             ]
         })
@@ -541,11 +528,55 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(found.status, .nothingFound)
         XCTAssertEqual(found.organizerLabel, "Cloud")
 
-        let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(.badResponse))] })
+        let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(AIFailure(.badAnswer)))] })
         let failed = try XCTUnwrap(failing.organize("Lovely", for: item, context: context))
         await waitUntilDone(failed, failing)
         XCTAssertEqual(failed.status, .failed)
         XCTAssertEqual(failed.text, "Lovely")
+        XCTAssertEqual(failed.failure?.kind, .badAnswer)
+
+        // A key the service refuses is kept as that, to say so.
+        let refusing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(AIFailure.http(status: 401)))] })
+        let refused = try XCTUnwrap(refusing.organize("Lovely", for: item, context: context))
+        await waitUntilDone(refused, refusing)
+        XCTAssertEqual(refused.status, .failed)
+        XCTAssertEqual(refused.failure, AIFailure(.badKey, status: 401, detail: "HTTP 401"))
+    }
+
+    func testAFailedOrganizingReachesTheDiagnosticsFileAsACodeOnly() async throws {
+        let context = try makeContext()
+        let lake = Place(name: "Lakeside ZZPLACE")
+        context.insert(lake)
+        let item = insertItem("a", place: lake, in: context)
+        // A service that quotes the question back in its error.
+        let words = "Dinner by the lake with ZZNOTE"
+        let failure = AIFailure(.badRequest, status: 400, detail: "Flagged: “ZZNOTE” at Lakeside ZZPLACE")
+        let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(failure))] })
+        let note = try XCTUnwrap(failing.organize(words, for: item, context: context))
+        await waitUntilDone(note, failing)
+        XCTAssertEqual(note.status, .failed)
+
+        // The app's own journal, as Send Diagnostics reads it.
+        let text = DiagnosticsExport.report(context: nil).text
+        let line = try XCTUnwrap(text.split(separator: "\n").last { $0.contains("ai organize-failed") }, text)
+        XCTAssertTrue(line.hasSuffix("error=AI/400"), String(line))
+        XCTAssertFalse(text.contains("ZZNOTE"), text)
+        XCTAssertFalse(text.contains("ZZPLACE"), text)
+    }
+
+    func testAFailureIsKeptWithTheNoteAndOlderWordsStillRead() throws {
+        let context = try makeContext()
+        let note = PhotoNote(mediaID: "a", text: "Lovely")
+        context.insert(note)
+        XCTAssertNil(note.failure)
+        let failure = AIFailure(.rateLimited, status: 429, retryAfter: 20, model: "m", detail: "Rate limit reached")
+        note.failure = failure
+        XCTAssertEqual(note.failure, failure)
+        // A note that failed before kept the words themselves.
+        note.failureReason = "401: invalid x-api-key"
+        XCTAssertEqual(note.failure, AIFailure(.other, detail: "401: invalid x-api-key"))
+        note.failure = nil
+        XCTAssertNil(note.failureReason)
     }
 
     func testAddedWordsAreOnlyWhatIsNew() {
@@ -671,34 +702,51 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(asked, [.openAICompatible])
         settings.baseURL = "https://api.anthropic.com/v1"
         XCTAssertEqual(NoteOrganizerFactory.organizers(settings: settings, apiKey: { _ in "k" }).map(\.label), ["Anthropic"])
-        XCTAssertFalse(NoteOrganizerFactory.isAnthropic("https://anthropic.com.example.org/v1"))
+        XCTAssertFalse(AIService.isAnthropic("https://anthropic.com.example.org/v1"))
     }
 
-    func testOpenAICompatibleEndpoint() {
-        XCTAssertEqual(OpenAICompatibleOrganizer.endpoint(from: "https://example.com/v1/")?.absoluteString, "https://example.com/v1/chat/completions")
-        XCTAssertEqual(OpenAICompatibleOrganizer.endpoint(from: "https://example.com/v1/chat/completions")?.absoluteString, "https://example.com/v1/chat/completions")
-        XCTAssertNil(OpenAICompatibleOrganizer.endpoint(from: "  "))
+    /// Organizing a memory and judging a chapter ask the same custom model.
+    func testTheCustomModelIsOneEndpointForEveryQuestion() throws {
+        var settings = AISettings()
+        settings.provider = .openAICompatible
+        settings.baseURL = "https://example.com/v1/"
+        settings.model = "some-model"
+        let endpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get()
+        XCTAssertEqual(endpoint, AIEndpoint(style: .openAICompatible, url: try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions")), apiKey: "k", model: "some-model"))
+        settings.model = " "
+        XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }), .failure(AIFailure(.notSetUp, detail: "no model")))
+        settings.provider = .claude
+        XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().model, ClaudeModel.haiku.rawValue)
+        XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in nil }), .failure(AIFailure(.notSetUp, detail: "no key")))
     }
 
     func testMissingKeyIsReportedBeforeAnyRequest() async {
-        let organizer = ClaudeOrganizer(apiKey: nil, model: "claude-opus-5-5")
+        var organizer = NoteOrganizerFactory.cloudOrganizer(settings: AISettings(), apiKey: { _ in nil })
+        organizer.send = { _ in
+            XCTFail("Nothing is sent without a key")
+            throw URLError(.badURL)
+        }
         do {
             _ = try await organizer.organize(NoteOrganizerContext(noteText: "x"))
-            XCTFail("Expected missingKey")
+            XCTFail("Expected notSetUp")
         } catch {
-            XCTAssertEqual(error as? NoteOrganizerError, .missingKey)
+            XCTAssertEqual((error as? AIFailure)?.kind, .notSetUp)
         }
     }
 
     func testClaudeRequestUsesLowEffortAndServerFallback() throws {
         let context = NoteOrganizerContext(noteText: "Quiet café by the river.")
-        let opus = try ClaudeOrganizer(apiKey: "k", model: ClaudeModel.opus.rawValue).makeRequest(context, apiKey: "k")
+        let question = NotePrompt.question(for: context, wait: AIConnection.organizingWait)
+        let opus = AIService.request(question, for: .anthropic(apiKey: "k", model: ClaudeModel.opus.rawValue))
+        XCTAssertEqual(opus.timeoutInterval, 120)
         XCTAssertEqual(opus.url?.absoluteString, "https://api.anthropic.com/v1/messages")
         XCTAssertEqual(opus.value(forHTTPHeaderField: "x-api-key"), "k")
         XCTAssertEqual(opus.value(forHTTPHeaderField: "anthropic-version"), "2026-10-21")
         XCTAssertEqual(opus.value(forHTTPHeaderField: "anthropic-beta"), "server-side-fallback-2026-07-01")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(opus.httpBody)) as? [String: Any])
         XCTAssertEqual(body["model"] as? String, "claude-opus-5-5")
+        XCTAssertEqual(body["max_tokens"] as? Int, 8_000)
+        XCTAssertEqual(body["system"] as? String, NotePrompt.instructions)
         XCTAssertEqual(body["fallbacks"] as? String, "default")
         XCTAssertNil(body["thinking"], "Opus 5.5 rejects disabled thinking; effort is the only control")
         let output = try XCTUnwrap(body["output_config"] as? [String: Any])
@@ -706,58 +754,127 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual((output["format"] as? [String: Any])?["type"] as? String, "json_schema")
 
         // Haiku has no server-side fallback: no header, no parameter.
-        let haiku = try ClaudeOrganizer(apiKey: "k", model: ClaudeModel.haiku.rawValue).makeRequest(context, apiKey: "k")
+        let haiku = AIService.request(question, for: .anthropic(apiKey: "k", model: ClaudeModel.haiku.rawValue))
         XCTAssertNil(haiku.value(forHTTPHeaderField: "anthropic-beta"))
-        let haikuBody = ClaudeOrganizer.requestBody(model: ClaudeModel.haiku.rawValue, context: context)
+        let haikuBody = AIService.body(question, for: .anthropic(apiKey: "k", model: ClaudeModel.haiku.rawValue))
         XCTAssertNil(haikuBody["fallbacks"])
         XCTAssertEqual((haikuBody["output_config"] as? [String: Any])?["effort"] as? String, "low")
 
         // A model typed by hand gets only the plain request.
-        let custom = ClaudeOrganizer.requestBody(model: "claude-haiku-4-5", context: context)
+        let custom = AIService.body(question, for: .anthropic(apiKey: "k", model: "claude-haiku-4-5"))
         XCTAssertNil(custom["fallbacks"])
         XCTAssertNil((custom["output_config"] as? [String: Any])?["effort"])
+        XCTAssertNotNil((custom["output_config"] as? [String: Any])?["format"], "Any Claude model gets the answer's shape")
         XCTAssertEqual(CloudProvider.claude.defaultModel, ClaudeModel.haiku.rawValue)
     }
 
     func testClaudeReadsTextAfterThinkingBlocks() async throws {
-        StubURLProtocol.failure = nil
-        StubURLProtocol.status = 200
         let note = #"{"placeName":"","placeDescription":"Quiet in the afternoon.","memory":"We sat by the river.","memoryScope":"photo"}"#
-        StubURLProtocol.body = try JSONSerialization.data(withJSONObject: [
+        var organizer = CloudOrganizer(endpoint: .success(.anthropic(apiKey: "k", model: ClaudeModel.opus.rawValue)))
+        organizer.send = answering(200, [
             "content": [["type": "thinking", "thinking": ""], ["type": "text", "text": note]],
             "stop_reason": "end_turn"
         ])
-        let organizer = ClaudeOrganizer(apiKey: "k", model: ClaudeModel.opus.rawValue, session: StubURLProtocol.session())
         let result = try await organizer.organize(NoteOrganizerContext(noteText: "x"))
         XCTAssertEqual(result, NoteOrganizerResult(placeName: nil, placeDescription: "Quiet in the afternoon.", memory: "We sat by the river.", memoryScope: "photo"))
     }
 
-    func testClaudeExplainsKeyRegionAndNetworkFailures() async throws {
-        let organizer = ClaudeOrganizer(apiKey: "k", model: ClaudeModel.opus.rawValue, session: StubURLProtocol.session())
-        func failure() async -> NoteOrganizerError? {
+    /// Each failure says what to do, the same for every service.
+    func testFailuresSayWhatToDo() async throws {
+        func failure(_ send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) async -> AIFailure? {
+            var organizer = CloudOrganizer(endpoint: .success(.anthropic(apiKey: "k", model: ClaudeModel.opus.rawValue)))
+            organizer.send = send
             do {
                 _ = try await organizer.organize(NoteOrganizerContext(noteText: "x"))
                 return nil
             } catch {
-                return error as? NoteOrganizerError
+                return error as? AIFailure
             }
         }
-        StubURLProtocol.failure = nil
-        StubURLProtocol.status = 403
-        StubURLProtocol.body = try JSONSerialization.data(withJSONObject: ["type": "error", "error": ["type": "forbidden", "message": "Request not allowed"]])
-        guard case .http(403, let regionMessage)? = await failure() else { return XCTFail("Expected a 403") }
-        XCTAssertTrue(regionMessage.contains("proxy"), regionMessage)
-        XCTAssertTrue(regionMessage.contains("Request not allowed"), regionMessage)
+        let regionAnswer = await failure(answering(403, ["type": "error", "error": ["type": "forbidden", "message": "Request not allowed"]]))
+        let region = try XCTUnwrap(regionAnswer)
+        XCTAssertEqual(region.kind, .regionNotServed)
+        // Compared through the app's own strings, so the test reads the same in any language.
+        XCTAssertEqual(region.message, String(localized: "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service."))
+        XCTAssertEqual(region.details, "HTTP 403 · Request not allowed")
 
-        StubURLProtocol.status = 401
-        StubURLProtocol.body = try JSONSerialization.data(withJSONObject: ["type": "error", "error": ["type": "authentication_error", "message": "invalid x-api-key"]])
-        guard case .http(401, let keyMessage)? = await failure() else { return XCTFail("Expected a 401") }
-        XCTAssertTrue(keyMessage.contains("Settings"), keyMessage)
+        let keyAnswer = await failure(answering(401, ["type": "error", "error": ["type": "authentication_error", "message": "invalid x-api-key"]]))
+        let key = try XCTUnwrap(keyAnswer)
+        XCTAssertEqual(key.kind, .badKey)
+        XCTAssertEqual(key.message, String(localized: "The API key is wrong or no longer valid. Copy it again from the service's website."))
+        XCTAssertFalse(key.fixesItself)
 
-        // Offline: the note waits instead of failing.
-        StubURLProtocol.failure = URLError(.notConnectedToInternet)
-        guard case .unavailable? = await failure() else { return XCTFail("Expected unavailable") }
-        StubURLProtocol.failure = nil
+        let busyAnswer = await failure(answering(429, ["type": "error", "error": ["type": "rate_limit_error", "message": "Please try again in 20s."]]))
+        let busy = try XCTUnwrap(busyAnswer)
+        XCTAssertEqual(busy.kind, .rateLimited)
+        XCTAssertEqual(busy.secondsToWait, 20)
+        XCTAssertEqual(busy.message, String(localized: "Too many requests too quickly. Trying again in \(20) seconds."))
+        XCTAssertTrue(busy.fixesItself)
+
+        let missingAnswer = await failure(answering(404, ["type": "error", "error": ["type": "not_found_error", "message": "model: claude-opus-5-5"]]))
+        let missing = try XCTUnwrap(missingAnswer)
+        XCTAssertEqual(missing.message, String(localized: "This service has no model called “\("claude-opus-5-5")”. Check the model name."))
+
+        // Offline: the note waits for the next model instead of failing.
+        let offlineAnswer = await failure { _ in throw URLError(.notConnectedToInternet) }
+        let offline = try XCTUnwrap(offlineAnswer)
+        XCTAssertEqual(offline.kind, .offline)
+        XCTAssertTrue(PhotoNoteService.triesTheNextModel(after: offline))
+        XCTAssertTrue(offline.details.hasPrefix("NSURLErrorDomain -1009"), offline.details)
+
+        // An http:// address to a domain says so, not "check the network".
+        let insecureAnswer = await failure { _ in throw URLError(.appTransportSecurityRequiresSecureConnection) }
+        let insecure = try XCTUnwrap(insecureAnswer)
+        XCTAssertEqual(insecure.message, String(localized: "Use an address that starts with https:// (macOS allows http:// only to this Mac)."))
+
+        // A time-out says how long it really waited.
+        let stuckAnswer = await failure { _ in throw URLError(.timedOut) }
+        let stuck = try XCTUnwrap(stuckAnswer)
+        XCTAssertEqual(stuck.kind, .timedOut)
+        XCTAssertEqual(stuck.message, String(localized: "The service took too long to answer. Moments tries again later."), "Under a second is no wait worth naming")
+        XCTAssertEqual(AIFailure(.timedOut, waited: 120).message, String(localized: "No answer from the service after \(120) seconds; it may be stuck. Moments tries again later."))
+        // Waits too long to show, and no wait named, promise no countdown.
+        XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 3_600).message, String(localized: "Too many requests too quickly. Moments tries again later."))
+        XCTAssertEqual(AIFailure(.rateLimited).message, String(localized: "Too many requests too quickly. Moments tries again later."))
+    }
+
+    func testOnlyNoModelOrNoNetworkTriesTheNextModel() {
+        let nextModel: Set<AIFailure.Kind> = [.notSetUp, .unavailable, .offline, .cannotConnect, .timedOut, .insecureAddress]
+        for kind in AIFailure.Kind.allCases {
+            XCTAssertEqual(PhotoNoteService.triesTheNextModel(after: AIFailure(kind, status: 400)), nextModel.contains(kind), "\(kind)")
+        }
+        // Any error of the system's network is no answer from the service,
+        // whatever it is read as: the next model is tried, as before.
+        for code in [-1011, -1012, -1013, -1015, -1016, -1017, -1103] {
+            XCTAssertTrue(PhotoNoteService.triesTheNextModel(after: AIFailure.network(code: code)), "\(code)")
+        }
+        // The service's own answer is kept as a failure.
+        XCTAssertFalse(PhotoNoteService.triesTheNextModel(after: AIFailure.http(status: 500)))
+        XCTAssertFalse(PhotoNoteService.triesTheNextModel(after: AIFailure.http(status: 429)))
+    }
+
+    func testTheQuestionsCarryTheirAnswersShape() throws {
+        // A note: its JSON shape as text that reads back the same.
+        let schemaText = try XCTUnwrap(NotePrompt.jsonSchemaText)
+        let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(schemaText.utf8)) as? NSDictionary)
+        XCTAssertEqual(schema, NotePrompt.jsonSchema as NSDictionary)
+        let note = NotePrompt.question(for: NoteOrganizerContext(noteText: "x"), wait: AIConnection.organizingWait)
+        XCTAssertEqual(note.schemaJSON, schemaText)
+        XCTAssertEqual(note.maxTokens, 8_000)
+        XCTAssertEqual(note.timeout, 120)
+
+        // A chapter: the verdict's shape, a short answer, a minute without a byte.
+        let prompt = JudgePrompt(system: "Judge the trip.", user: "Facts.", allowedKeys: ["trip", "outing"])
+        let chapter = ChapterJudgeModel.question(for: prompt)
+        XCTAssertEqual(chapter.system, "Judge the trip.")
+        XCTAssertEqual(chapter.user, "Facts.")
+        XCTAssertEqual(chapter.schemaJSON, prompt.responseSchemaJSON)
+        XCTAssertEqual(chapter.maxTokens, 1_000)
+        XCTAssertEqual(chapter.timeout, 60)
+        let request = AIService.request(chapter, for: .anthropic(apiKey: "k", model: ClaudeModel.haiku.rawValue))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["max_tokens"] as? Int, 1_000)
+        XCTAssertEqual(request.timeoutInterval, 60)
     }
 
     // MARK: Migration

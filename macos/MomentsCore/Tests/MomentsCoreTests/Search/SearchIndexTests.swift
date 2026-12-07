@@ -38,7 +38,8 @@ final class SearchIndexTests: XCTestCase {
     }
 
     /// Each photo says which chunk it is in, so a caller can take changes
-    /// chunk by chunk; a removed or unknown photo is in none.
+    /// chunk by chunk; a removed or unknown photo is in none. The map of
+    /// them all says the same.
     func testEachPhotoSaysItsChunk() {
         var index = SearchIndex(textsByID: ["a": ["one"], "b": ["two"], "c": ["three"]], chunkSize: 2)
         XCTAssertEqual(index.chunk(of: "a"), 0)
@@ -50,6 +51,7 @@ final class SearchIndexTests: XCTestCase {
         XCTAssertEqual(index.chunk(of: "d"), 1)
         index.update(["a": ["changed"]])
         XCTAssertEqual(index.chunk(of: "a"), 0, "a changed text keeps its chunk")
+        XCTAssertEqual(index.chunksByID, ["a": 0, "c": 1, "d": 1], "the whole map says the same")
     }
 
     /// Many random edits leave the index matching a corpus built from the

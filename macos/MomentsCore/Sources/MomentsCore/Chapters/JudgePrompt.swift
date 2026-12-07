@@ -12,6 +12,12 @@ public struct JudgePrompt: Equatable, Sendable {
     /// The kinds the answer may name, as keys.
     public var allowedKeys: [String]
 
+    public init(system: String, user: String, allowedKeys: [String]) {
+        self.system = system
+        self.user = user
+        self.allowedKeys = allowedKeys
+    }
+
     /// - Parameters:
     ///   - language: the language the reason is written in, such as "Chinese".
     ///   - privateNames: the names of the person's own places; a place name

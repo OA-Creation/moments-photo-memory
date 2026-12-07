@@ -1689,6 +1689,24 @@ extension PhotoReplica {
         var transactionsSince = 0
         do {
             let token: DefaultHistoryToken = file.token
+            // The save it was written at must still be in the history. A store
+            // put back from an older backup, or one whose history was deleted,
+            // may not hold it, and then saves made since may be missing from
+            // what is read below. macOS 26 throws `historyTokenExpired` for
+            // such a read, but nothing says every system does, so the save is
+            // looked up by itself. Only predicates compare the tokens: on macOS
+            // 15 an in-memory `>` between a decoded token and a live one was
+            // wrong in 60 of 60 tries, while `==`, `>` and `>=` predicates were
+            // right every time (PR #351). A doubtful answer here can only drop
+            // a good snapshot (a full read follows), never keep a stale one.
+            var itsSave = HistoryDescriptor<DefaultHistoryTransaction>()
+            itsSave.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in
+                transaction.token == token
+            }
+            let found: Bool = try context.fetchHistory(itsSave).contains { (transaction: DefaultHistoryTransaction) -> Bool in
+                transaction.token == token
+            }
+            guard found else { return .drop("its history position is gone") }
             var since = HistoryDescriptor<DefaultHistoryTransaction>()
             since.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in
                 transaction.token > token

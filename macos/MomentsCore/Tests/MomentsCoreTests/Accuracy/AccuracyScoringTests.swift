@@ -157,21 +157,63 @@ final class AccuracyScoringTests: XCTestCase {
 
     // MARK: - Speed
 
+    /// Scoring 50,000 items counts pairs through group sizes, not pair by
+    /// pair (1.25 billion pairs would take minutes). The time limit is
+    /// relative to the machine running the test: a Mac scores in well under
+    /// a second, the iPhone simulator took 1.7 to 2.5 s, so the limit is
+    /// whichever is larger of 1 s and `slowestRatio` times what putting the
+    /// same ids into a set and a dictionary once takes there. Scoring is
+    /// timed twice and the faster try counts, so a moment of contention on a
+    /// shared machine does not fail it.
     func testPairwiseAndAdjustedRandIndexScoreFiftyThousandItemsQuickly() {
         var rng = SplitMix64(seed: 99)
         let ids = (0..<50_000).map { "item-\($0)" }
         let truth = randomPartition(of: ids, into: 1_000, using: &rng)
         let predicted = randomPartition(of: ids, into: 1_000, using: &rng)
 
-        let start = Date()
-        let score = AccuracyScoring.pairwise(predicted: predicted, truth: truth, universe: ids)
-        let ari = AccuracyScoring.adjustedRandIndex(predicted: predicted, truth: truth, universe: ids)
-        let elapsed = Date().timeIntervalSince(start)
+        let hashing = hashingTime(of: ids)
+        var elapsed = TimeInterval.infinity
+        var scores: [(pairs: PairwiseScore, ari: Double)] = []
+        for _ in 0..<2 {
+            let start = ProcessInfo.processInfo.systemUptime
+            let pairs: PairwiseScore = AccuracyScoring.pairwise(predicted: predicted, truth: truth, universe: ids)
+            let ari: Double = AccuracyScoring.adjustedRandIndex(predicted: predicted, truth: truth, universe: ids)
+            elapsed = min(elapsed, ProcessInfo.processInfo.systemUptime - start)
+            scores.append((pairs: pairs, ari: ari))
+        }
+        let score: PairwiseScore = scores[0].pairs
+        let ari: Double = scores[0].ari
+        XCTAssertEqual(scores[1].pairs, score)
 
-        XCTAssertLessThan(elapsed, 1.0)
+        let limit = max(1.0, Self.slowestRatio * hashing)
+        print("SCORING-SPEED 50000 items: \(elapsed) s, hashing them once \(hashing) s, limit \(limit) s")
+        XCTAssertLessThan(elapsed, limit, "scoring took \(elapsed) s; putting the ids into a set and a dictionary once took \(hashing) s")
         XCTAssertEqual(score.truePairs, pairsInside(groups: truth))
         XCTAssertEqual(score.predictedPairs, pairsInside(groups: predicted))
         XCTAssertTrue(ari.isFinite)
+    }
+
+    /// Both scores together hash every id a few dozen times: measured, they
+    /// take about 6 times one pass of `hashingTime` (Linux, debug build).
+    /// Counting pair by pair would take thousands of times longer.
+    private static let slowestRatio = 50.0
+
+    /// Seconds this machine takes to put `ids` into a set and a dictionary
+    /// once: the middle of three tries.
+    private func hashingTime(of ids: [String]) -> TimeInterval {
+        var times: [TimeInterval] = []
+        for _ in 0..<3 {
+            let start = ProcessInfo.processInfo.systemUptime
+            var seen = Set<String>()
+            var groupOfID: [String: Int] = [:]
+            for (index, id) in ids.enumerated() {
+                seen.insert(id)
+                groupOfID[id] = index % 1_000
+            }
+            times.append(ProcessInfo.processInfo.systemUptime - start)
+            XCTAssertEqual(seen.count + groupOfID.count, 2 * ids.count)
+        }
+        return times.sorted()[1]
     }
 
     // MARK: - Helpers

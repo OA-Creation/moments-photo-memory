@@ -3404,7 +3404,8 @@ public final class FaceObservation {
 
 /// Marker for a media item that has completed face scanning, including a scan
 /// that found zero faces. The marker keeps scans resumable without changing the
-/// frozen MediaItem schema.
+/// frozen MediaItem schema. A negative `version` marks a photo whose scan
+/// failed that many times and is still to be scanned (`ScanRetry`).
 @Model
 public final class FaceScanRecord {
     @Attribute(.unique) public var id: String

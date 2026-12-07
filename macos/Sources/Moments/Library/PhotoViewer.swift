@@ -144,8 +144,8 @@ struct PhotoViewer: View {
                 }
             }
             .background(Paper.canvas)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
+            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
             .shadow(color: Paper.shadow.opacity(0.22), radius: 24, y: 8)
             // Undo for a person changed in the column, over the card.
             .overlay(alignment: .bottom) { CorrectionUndoBar() }
@@ -291,7 +291,7 @@ struct PhotoViewer: View {
             headerButton("xmark", label: String(localized: "Close"), identifier: "viewer.close") { close() }
                 .help(String(localized: "Close (Esc)"))
         }
-        .padding(.leading, 18)
+        .padding(.leading, 20)
         .padding(.trailing, 10)
         .frame(height: 46)
     }
@@ -402,8 +402,8 @@ struct PhotoViewer: View {
                 .keyboardShortcut("=", modifiers: .command)
         }
         .padding(4)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
+        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
         .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
     }
 
@@ -421,9 +421,12 @@ struct PhotoViewer: View {
     }
 
  
+    /// Room around the photo or video inside the viewer.
+    private static let photoInset: CGFloat = 32
+
     private var fittedSize: CGSize {
         guard let image else { return .zero }
-        return Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 56, height: areaSize.height - 56))
+        return Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 2 * Self.photoInset, height: areaSize.height - 2 * Self.photoInset))
     }
 
     private var areaCenter: CGPoint {
@@ -681,7 +684,7 @@ struct PhotoViewer: View {
     @ViewBuilder
     private func neighbour(_ image: NSImage?) -> some View {
         if let image {
-            let size = Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 56, height: areaSize.height - 56))
+            let size = Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 2 * Self.photoInset, height: areaSize.height - 2 * Self.photoInset))
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
@@ -699,8 +702,8 @@ struct PhotoViewer: View {
     private var current: some View {
         if let player {
             VideoPlayerView(player: player)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .padding(28)
+                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                .padding(Self.photoInset)
                 // Neither a SwiftUI nor an AppKit identifier on the player view
                 // itself reaches the accessibility tree, so a SwiftUI container
                 // around it carries one.
