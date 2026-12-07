@@ -16,6 +16,10 @@ public enum AIPriority: Sendable {
 ///
 /// - 20 lanes to start. Background work uses all but two, which stay free for
 ///   what a person is waiting on; a person's request never waits.
+/// - Until the service has answered once (first asked, set up anew, or after
+///   a failure only the person can put right, or no way to it), background
+///   requests go one at a time: a wrong key costs one request, not one for
+///   each lane.
 /// - Every background lane busy for a minute, with no slow-down that minute: a
 ///   quarter more (at least one, once a minute), up to 64. A service the work
 ///   doesn't fill is never sent more.
@@ -49,6 +53,10 @@ public struct AILanes: Equatable, Sendable {
 
     /// Lanes for this service now.
     public private(set) var lanes: Int
+    /// The service answered since it was first asked, set up anew, or last
+    /// failed in a way only the person can put right; until then background
+    /// requests go one at a time.
+    public private(set) var proven = false
     /// When `lanes` was learned; nil while it is the start.
     public private(set) var learnedAt: Date?
     /// Requests out now.
@@ -76,6 +84,9 @@ public struct AILanes: Equatable, Sendable {
     private var changedAt: Date = .distantPast
     /// The last slow-down.
     private var slowedAt: Date?
+    /// When the setup last changed: what comes back for a request sent
+    /// before then says nothing of the setup now.
+    private var setupSince: Date = .distantPast
 
     /// A service first asked: the lanes learned for it within a day, or the
     /// start.
@@ -90,6 +101,9 @@ public struct AILanes: Equatable, Sendable {
 
     /// Lanes background work may use: all but two, at least one.
     public var backgroundLanes: Int { max(1, lanes - Self.forPeople) }
+
+    /// Lanes background work may use now: one until the service is proven.
+    public var openLanes: Int { proven ? backgroundLanes : 1 }
 
     public func isPaused(now: Date) -> Bool { pausedUntil.map { $0 > now } ?? false }
 
@@ -119,7 +133,7 @@ public struct AILanes: Equatable, Sendable {
     }
 
     /// The requests that go now, oldest first: as many as there are free
-    /// background lanes, none while paused.
+    /// open lanes, none while paused.
     public mutating func serve(now: Date) -> Served {
         var served = Served()
         if let pausedUntil {
@@ -127,13 +141,13 @@ public struct AILanes: Equatable, Sendable {
             self.pausedUntil = nil
             served.spread = min(Self.longestSpread, lastPause / 5)
         }
-        while background < backgroundLanes, !again.isEmpty || !fresh.isEmpty {
+        while background < openLanes, !again.isEmpty || !fresh.isEmpty {
             served.tickets.append(again.isEmpty ? fresh.removeFirst() : again.removeFirst())
             background += 1
         }
         // Busy since: kept while a lane given back went straight to the next
         // in line, lost once one stays free.
-        if background >= backgroundLanes {
+        if proven, background >= backgroundLanes {
             if fullSince == nil { fullSince = now }
         } else {
             fullSince = nil
@@ -154,23 +168,37 @@ public struct AILanes: Equatable, Sendable {
         /// The service asked to slow down (too many requests, too busy),
         /// naming how long to wait, or not.
         case slowDown(wait: TimeInterval?)
+        /// What only the person can put right (a key, a balance, a model, an
+        /// address), or no way to the service: background requests go one
+        /// at a time again until one is answered.
+        case setupTrouble
         /// Anything else: a failure that says nothing of the pace, or a
         /// request that never went.
         case other
     }
 
     /// A request came back, or went nowhere. Returns the wait a slow-down
-    /// asks of background requests.
+    /// asks of background requests. A request sent before the setup changed
+    /// proves nothing and changes no lanes; a slow-down still pauses.
     @discardableResult
     public mutating func ended(_ priority: AIPriority, sentAt: Date, outcome: Outcome, now: Date) -> TimeInterval? {
         switch priority {
         case .person: person = max(0, person - 1)
         case .background: background = max(0, background - 1)
         }
+        let current = sentAt >= setupSince
         switch outcome {
         case .other:
             return nil
+        case .setupTrouble:
+            if current {
+                proven = false
+                fullSince = nil
+            }
+            return nil
         case .answered:
+            guard current else { return nil }
+            proven = true
             slowDowns = 0
             refusedAtOneLane = false
             grow(now: now)
@@ -178,8 +206,10 @@ public struct AILanes: Equatable, Sendable {
         case .slowDown(let named):
             slowedAt = now
             fullSince = nil
-            // Requests sent before the last change were counted in it.
-            if sentAt >= changedAt {
+            // It took the setup; only the pace was wrong. Requests sent
+            // before the last change were counted in it.
+            if current { proven = true }
+            if current, sentAt >= changedAt {
                 if lanes == 1 { refusedAtOneLane = true }
                 slowDowns += 1
                 lanes = max(1, lanes / 2)
@@ -211,9 +241,11 @@ public struct AILanes: Equatable, Sendable {
     }
 
     /// The person changed the address, the model or the key: back to the
-    /// start, with no pause. What is out stays counted.
-    public mutating func startOver() {
+    /// start, with no pause, to be proven again. What is out stays counted.
+    public mutating func startOver(now: Date) {
         lanes = Self.start
+        proven = false
+        setupSince = now
         learnedAt = nil
         pausedUntil = nil
         lastPause = 0
@@ -227,7 +259,7 @@ public struct AILanes: Equatable, Sendable {
     private mutating func startOverIfOld(now: Date) {
         guard let learnedAt, now.timeIntervalSince(learnedAt) >= Self.kept,
               background == 0, person == 0, !isPaused(now: now) else { return }
-        startOver()
+        startOver(now: now)
     }
 
     /// A quarter more, once every background lane has been busy for a

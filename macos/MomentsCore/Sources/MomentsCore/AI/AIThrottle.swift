@@ -24,8 +24,10 @@ public struct AIThrottleStatus: Equatable, Sendable {
 /// goes again as it was, which is no failure; after trouble at the service's
 /// end (an error, no answer in time, an answer in the wrong form) it goes
 /// again after 2, 4 and 8 seconds. Anything else is its caller's to handle:
-/// what only the person can put right, a refusal, the network. A person's
-/// request goes at once, and only teaches the lanes what the service said.
+/// what only the person can put right, a refusal, the network. A service
+/// that hasn't answered yet gets one background request at a time
+/// (`AILanes.proven`). A person's request goes at once, and only teaches the
+/// lanes what the service said.
 ///
 /// A service is its address and its model. Its key is never kept: a new key
 /// (told apart by its hash, in memory only) starts the service over, as
@@ -152,7 +154,7 @@ public actor AIThrottle {
     public func forget() {
         held = [:]
         for id in services.keys {
-            services[id]?.startOver()
+            services[id]?.startOver(now: now())
             serve(id)
         }
         memory?.forgetAll()
@@ -181,7 +183,7 @@ public actor AIThrottle {
             let learned = memory?.load(id)
             services[id] = AILanes(now: now(), learned: learned?.lanes, learnedAt: learned?.at)
         } else if let known = keys[id], known != key {
-            services[id]?.startOver()
+            services[id]?.startOver(now: now())
             held[id] = nil
         }
         keys[id] = key
@@ -223,6 +225,8 @@ public actor AIThrottle {
             }
             let sentAt = now()
             do {
+                // A batch that stopped sends nothing more (`AIBatch`).
+                try AIBatchPermit.current?.use()
                 let answer = try await send()
                 finish(id, .background, sentAt: sentAt, outcome: .answered)
                 return answer
@@ -252,12 +256,18 @@ public actor AIThrottle {
         }
     }
 
-    /// What the lanes learn from a failure: a slow-down, or nothing.
+    /// What the lanes learn from a failure: a slow-down, trouble with the
+    /// setup or the way to the service, or nothing.
     static func outcome(of error: any Error) -> AILanes.Outcome {
         guard let failure = error as? AIFailure else { return .other }
         switch failure.kind {
-        case .rateLimited, .overloaded: return .slowDown(wait: failure.retryAfter)
-        default: return .other
+        case .rateLimited, .overloaded:
+            return .slowDown(wait: failure.retryAfter)
+        case .notSetUp, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden, .modelNotFound,
+             .addressNotFound, .insecureAddress, .cannotConnect, .offline:
+            return .setupTrouble
+        case .unavailable, .badRequest, .badAnswer, .refused, .timedOut, .serverError, .other:
+            return .other
         }
     }
 
@@ -307,7 +317,8 @@ public actor AIThrottle {
                 await self.woke(id)
             }
         }
-        publish(id)
+        // Told as of the moment it served.
+        publish(id, at: current)
     }
 
     private func woke(_ id: String) {
@@ -327,14 +338,14 @@ public actor AIThrottle {
         return wait
     }
 
-    private func status(_ id: String) -> AIThrottleStatus {
+    private func status(_ id: String, at time: Date? = nil) -> AIThrottleStatus {
         guard let lanes = services[id] else { return AIThrottleStatus() }
-        return AIThrottleStatus(waitingUntil: lanes.waitingUntil(now: now()), refusedAtOneLane: lanes.refusedAtOneLane)
+        return AIThrottleStatus(waitingUntil: lanes.waitingUntil(now: time ?? now()), refusedAtOneLane: lanes.refusedAtOneLane)
     }
 
-    private func publish(_ id: String) {
+    private func publish(_ id: String, at time: Date? = nil) {
         guard let observer else { return }
-        let current = status(id)
+        let current = status(id, at: time)
         guard told[id] != current else { return }
         told[id] = current
         observer(id, current)

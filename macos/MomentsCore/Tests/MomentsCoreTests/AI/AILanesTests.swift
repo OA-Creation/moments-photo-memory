@@ -17,8 +17,50 @@ final class AILanesTests: XCTestCase {
         return going
     }
 
-    func testTwentyLanesToStartAndTwoOfThemLeftForAPerson() {
+    /// A service that has answered once: its lanes are open.
+    private func proven(_ lanes: AILanes) -> AILanes {
+        var lanes = lanes
+        lanes.enter(0, now: start)
+        XCTAssertEqual(lanes.serve(now: start).tickets, [0])
+        lanes.ended(.background, sentAt: start, outcome: .answered, now: start)
+        return lanes
+    }
+
+    func testUntilTheServiceAnswersOnceOneRequestGoesAtATime() {
         var lanes = AILanes(now: start)
+        XCTAssertFalse(lanes.proven)
+        XCTAssertEqual(line(&lanes, 30), [1], "one request tries the service first")
+        // A wrong key: the next goes alone too, so a wrong key costs one request at a time.
+        lanes.ended(.background, sentAt: start, outcome: .setupTrouble, now: at(1))
+        XCTAssertEqual(lanes.serve(now: at(1)).tickets, [2])
+        // Trouble at the service's end proves nothing either.
+        lanes.ended(.background, sentAt: at(1), outcome: .other, now: at(2))
+        XCTAssertEqual(lanes.serve(now: at(2)).tickets, [3])
+        // An answer opens the lanes.
+        lanes.ended(.background, sentAt: at(2), outcome: .answered, now: at(3))
+        XCTAssertTrue(lanes.proven)
+        XCTAssertEqual(lanes.serve(now: at(3)).tickets, Array(4...21))
+        // A key that stops working (revoked, the balance gone): what is out
+        // comes back, and then one at a time again.
+        lanes.ended(.background, sentAt: at(3), outcome: .setupTrouble, now: at(4))
+        XCTAssertFalse(lanes.proven)
+        XCTAssertEqual(lanes.serve(now: at(4)).tickets, [], "seventeen still out")
+        for _ in 0..<17 { lanes.ended(.background, sentAt: at(3), outcome: .setupTrouble, now: at(5)) }
+        XCTAssertEqual(lanes.serve(now: at(5)).tickets, [22])
+        XCTAssertEqual(lanes.lanes, 20, "the setup's trouble says nothing of the pace")
+        // A slow-down proves the setup: only the pace was wrong.
+        lanes.ended(.background, sentAt: at(5), outcome: .slowDown(wait: 1), now: at(6))
+        XCTAssertTrue(lanes.proven)
+        XCTAssertEqual(lanes.serve(now: at(7)).tickets.count, 8, "half the lanes, all open")
+        // A person's request proves it too.
+        var other = AILanes(now: start)
+        other.personStarted(now: start)
+        other.ended(.person, sentAt: start, outcome: .answered, now: at(1))
+        XCTAssertTrue(other.proven)
+    }
+
+    func testTwentyLanesToStartAndTwoOfThemLeftForAPerson() {
+        var lanes = proven(AILanes(now: start))
         XCTAssertEqual(lanes.lanes, 20)
         XCTAssertEqual(lanes.backgroundLanes, 18)
         XCTAssertEqual(line(&lanes, 30), Array(1...18))
@@ -40,7 +82,7 @@ final class AILanesTests: XCTestCase {
     }
 
     func testASlowDownHalvesTheLanesOnceForTheRequestsOutTogether() {
-        var lanes = AILanes(now: start)
+        var lanes = proven(AILanes(now: start))
         _ = line(&lanes, 30)
         // All 18 come back refused, naming no wait.
         for _ in 0..<18 {
@@ -66,7 +108,7 @@ final class AILanesTests: XCTestCase {
     }
 
     func testDownToOneLaneAndRefusedAgainSaysSoUntilAnAnswer() {
-        var lanes = AILanes(now: start, learned: 2, learnedAt: start)
+        var lanes = proven(AILanes(now: start, learned: 2, learnedAt: start))
         XCTAssertEqual(lanes.backgroundLanes, 1, "never no lane for background work")
         _ = line(&lanes, 3)
         lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 1), now: at(1))
@@ -83,7 +125,7 @@ final class AILanesTests: XCTestCase {
     }
 
     func testTheWaitTheServiceNamesIsKeptAndAPauseNeverShortens() {
-        var lanes = AILanes(now: start)
+        var lanes = proven(AILanes(now: start))
         _ = line(&lanes, 3)
         XCTAssertEqual(lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 20), now: at(1)), 20)
         XCTAssertEqual(lanes.pausedUntil, at(21))
@@ -106,7 +148,7 @@ final class AILanesTests: XCTestCase {
     }
 
     func testMoreLanesOnlyAfterEveryLaneWasBusyForAMinute() {
-        var lanes = AILanes(now: start)
+        var lanes = proven(AILanes(now: start))
         var next: AILanes.Ticket = 1
         func refill(at time: TimeInterval) {
             // Work keeps coming: someone always waits in line.
@@ -144,7 +186,7 @@ final class AILanesTests: XCTestCase {
     }
 
     func testNoMoreLanesWhenTheWorkDoesNotFillThem() {
-        var lanes = AILanes(now: start)
+        var lanes = proven(AILanes(now: start))
         _ = line(&lanes, 10)
         for second in stride(from: 10.0, through: 300, by: 10) {
             lanes.ended(.background, sentAt: at(second - 5), outcome: .answered, now: at(second))
@@ -156,7 +198,7 @@ final class AILanesTests: XCTestCase {
 
     func testAQuarterMoreAtLeastOneUpToSixtyFour() {
         func steps(from first: Int) -> [Int] {
-            var lanes = AILanes(now: start, learned: first, learnedAt: start)
+            var lanes = proven(AILanes(now: start, learned: first, learnedAt: start))
             var seen = [lanes.lanes]
             var time: TimeInterval = 0
             var next: AILanes.Ticket = 1
@@ -199,19 +241,31 @@ final class AILanesTests: XCTestCase {
     }
 
     func testStartingOverKeepsWhatIsOutAndDropsThePause() {
-        var lanes = AILanes(now: start)
+        var lanes = proven(AILanes(now: start))
         _ = line(&lanes, 20)
         lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 600), now: at(1))
         XCTAssertEqual(lanes.lanes, 10)
-        lanes.startOver()
+        lanes.startOver(now: at(2))
         XCTAssertEqual(lanes.lanes, 20)
         XCTAssertNil(lanes.pausedUntil)
         XCTAssertEqual(lanes.background, 17)
-        XCTAssertEqual(lanes.serve(now: at(2)).tickets, [19], "one free lane of eighteen")
+        XCTAssertFalse(lanes.proven)
+        XCTAssertEqual(lanes.serve(now: at(2)).tickets, [], "the new setup is tried alone")
+        // What was sent before says nothing of the new setup: an answer
+        // doesn't prove it, a slow-down halves nothing (but still pauses).
+        for _ in 0..<16 { lanes.ended(.background, sentAt: start, outcome: .answered, now: at(3)) }
+        XCTAssertFalse(lanes.proven)
+        lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 1), now: at(3))
+        XCTAssertEqual(lanes.lanes, 20)
+        XCTAssertEqual(lanes.pausedUntil, at(4))
+        XCTAssertEqual(lanes.serve(now: at(4)).tickets, [19], "one request tries the new setup")
+        lanes.ended(.background, sentAt: at(4), outcome: .answered, now: at(5))
+        XCTAssertTrue(lanes.proven)
+        XCTAssertEqual(lanes.serve(now: at(5)).tickets, [20])
     }
 
     func testTheChaptersPageHearsOfAWaitOnlyWhenEverythingWaitsTenSecondsOrMore() {
-        var lanes = AILanes(now: start)
+        var lanes = proven(AILanes(now: start))
         _ = line(&lanes, 2)
         lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 20), now: at(1))
         XCTAssertNil(lanes.waitingUntil(now: at(1)), "one request is still out")

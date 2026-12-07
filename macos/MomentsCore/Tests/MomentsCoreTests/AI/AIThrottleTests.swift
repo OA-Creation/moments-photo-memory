@@ -128,6 +128,12 @@ final class AIThrottleTests: XCTestCase {
         XCTFail("never: \(what)")
     }
 
+    /// The service answers once, so its lanes are open.
+    private func prove(_ throttle: AIThrottle) async throws {
+        let answer = try await throttle.ask(endpoint, .background) { "proven" }
+        XCTAssertEqual(answer, "proven")
+    }
+
     private func limited(_ headers: [String: String] = [:]) -> AIFailure {
         AIFailure.http(status: 429, headers: headers, body: Data(#"{"error":{"message":"Too fast","code":"rate_limit_exceeded"}}"#.utf8))
     }
@@ -135,6 +141,7 @@ final class AIThrottleTests: XCTestCase {
     func testBackgroundWorkHasEighteenOutAtMostAndAPersonNeverWaits() async throws {
         let time = FakeTime(start)
         let throttle = throttle(time)
+        try await prove(throttle)
         let endpoint = endpoint
         let tally = Tally()
         let gate = Gate()
@@ -168,6 +175,66 @@ final class AIThrottleTests: XCTestCase {
         let lanes = await throttle.lanes(of: endpoint)
         XCTAssertEqual(lanes?.background, 0)
         XCTAssertEqual(lanes?.line, [])
+    }
+
+    func testAWrongKeyCostsOneRequestAtATimeAndANewOneIsTriedAloneFirst() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let wrong = endpoint
+        let tally = Tally()
+        let refusals = await withTaskGroup(of: AIFailure.Kind?.self) { group -> [AIFailure.Kind?] in
+            for _ in 0..<30 {
+                group.addTask {
+                    do {
+                        _ = try await throttle.ask(wrong, .background) {
+                            tally.arrive()
+                            defer { tally.leave() }
+                            await Task.yield()
+                            throw AIFailure.http(status: 401, body: Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8))
+                        }
+                        return nil
+                    } catch {
+                        return (error as? AIFailure)?.kind
+                    }
+                }
+            }
+            var all: [AIFailure.Kind?] = []
+            for await kind in group { all.append(kind) }
+            return all
+        }
+        XCTAssertEqual(refusals, Array(repeating: .badKey, count: 30), "each caller hears it; stopping is the caller's")
+        XCTAssertEqual(tally.most, 1, "never more than one out with a key that never worked")
+        // A new key: tried alone, then the lanes open.
+        var right = endpoint
+        right.apiKey = "test-key-2"
+        let fixed = right
+        let first = Gate()
+        let rest = Gate()
+        let after = Tally()
+        let answers = try await withThrowingTaskGroup(of: String.self) { group -> [String] in
+            for number in 0..<30 {
+                group.addTask {
+                    try await throttle.ask(fixed, .background) {
+                        let arrival = after.arrive()
+                        await (arrival == 1 ? first : rest).pass()
+                        after.leave()
+                        return "answer \(number)"
+                    }
+                }
+            }
+            await eventually("one out, the rest in line") {
+                let line = await throttle.lanes(of: fixed)?.line.count
+                return after.out == 1 && line == 29
+            }
+            await first.open()
+            await eventually("eighteen out once it answered") { after.out == 18 }
+            await rest.open()
+            var all: [String] = []
+            for try await answer in group { all.append(answer) }
+            return all
+        }
+        XCTAssertEqual(answers.count, 30)
+        XCTAssertEqual(after.most, 18)
     }
 
     func testASlowDownIsWaitedOutAndTheRequestGoesAgainAsItWas() async throws {
@@ -320,6 +387,7 @@ final class AIThrottleTests: XCTestCase {
     func testCancelledWorkSendsNothingMoreAndNothingIsAnsweredTwice() async throws {
         let time = FakeTime(start)
         let throttle = throttle(time)
+        try await prove(throttle)
         let endpoint = endpoint
         let tally = Tally()
         let gate = Gate()
