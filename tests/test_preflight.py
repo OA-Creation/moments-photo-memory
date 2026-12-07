@@ -423,6 +423,10 @@ class CheckTourTests(unittest.TestCase):
             self.assertIsNone(check_tour.override_reason('main', 'Tour-not-needed: <原因>', root))
             self.assertEqual(check_tour.override_reason('main', 'text\nTour-not-needed: 换了写法', root), '换了写法')
             git('commit', '-q', '--allow-empty', '-m', 'x\n\nTour-not-needed: same sheet')
+            self.assertIsNone(check_tour.override_reason('main', '', root), 'a branch with no change of its own')
+            screen = root / check_tour.APP / 'Screen.swift'
+            screen.write_text(screen.read_text() + '.sheet(isPresented: $c) { C() }\n')
+            git('commit', '-qam', 'swap the sheet\n\nTour-not-needed: same sheet')
             self.assertEqual(check_tour.override_reason('main', '', root), 'same sheet')
 
     def test_counts_and_groups(self):

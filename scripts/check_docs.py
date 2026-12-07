@@ -23,7 +23,8 @@ ui           the checked tables in docs/design/ui.md hold Paper.swift's
 doc-coupling with --base, on a pull request: a change to code that a
              document describes changes that document too, unless the pull
              request says why not with a line "Docs-not-needed: <reason>"
-             in its description or in one of its commit messages.
+             in its description or in a commit message whose change is
+             still in the pull request (pr_commits.py).
 
 Usage: check_docs.py [--base REF] [--pr-body-file FILE]
 The pull request's description may also come in the PR_BODY variable.
@@ -39,6 +40,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_commits  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ARCHITECTURE = 'docs/architecture.md'
@@ -1228,9 +1232,7 @@ def changed_files(root: Path, base: str) -> list[str]:
 
 
 def override_reason(root: Path, base: str, body: str) -> str | None:
-    messages = subprocess.run(['git', 'log', '--format=%B', f'{base}..HEAD'],
-                              cwd=root, capture_output=True, text=True, check=True).stdout
-    for text in (body, messages):
+    for text in (body, pr_commits.own_messages(root, base)):
         for match in OVERRIDE.finditer(text or ''):
             reason = match.group(1).strip()
             if not reason.strip('"\'“”「」`').startswith('<'):
