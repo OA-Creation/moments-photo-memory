@@ -525,6 +525,13 @@ class HighRiskPullRequests(unittest.TestCase):
         self.assertEqual(choose(['macos/Sources/Moments/Library/A.swift'], event='merge_group'), 'core')
         self.assertEqual(choose(['scripts/ui_core_tests.txt'], event='merge_group'), 'full')
 
+    def test_a_high_risk_file_in_a_merge_queue_group_runs_the_whole_suite(self):
+        # As on a pull request: the step asks scripts/check_high_risk.py
+        # about what the group changes.
+        path = 'macos/Sources/Moments/Models.swift'
+        real = (ROOT / path).read_text()
+        self.assertEqual(choose([path], {path: real + '\n'}, {path: real}, event='merge_group'), 'full')
+
     def test_high_risk_files_run_the_whole_suite(self):
         # Each kind of file the repository marks, with its real contents, so
         # a mark the step cannot read fails here.
