@@ -586,16 +586,10 @@ final class SharingController {
     /// together.
     private func observeSaves() {
         guard saveObserver == nil else { return }
-        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] note in
-            // Faces, scan records and the like never leave this Mac.
-            guard SyncSaveFilter.touchesSyncedRecords(note.userInfo) else { return }
-            let changes = SyncSaveFilter.changes(in: note.userInfo)
-            let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
-            Task { @MainActor [weak self] in
-                guard let self, source == nil || source != self.engineContextID else { return }
-                self.unsyncedChanges.merge(changes)
-                self.scheduleSync(after: 2)
-            }
+        saveObserver = SyncSaveFilter.observeSaves { [weak self] changes, source in
+            guard let self, source == nil || source != self.engineContextID else { return }
+            self.unsyncedChanges.merge(changes)
+            self.scheduleSync(after: 2)
         }
     }
 
