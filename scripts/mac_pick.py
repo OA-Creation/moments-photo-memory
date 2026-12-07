@@ -321,6 +321,11 @@ def pick(lane, env, hub, out, sleep=time.sleep):
     manual, switch = env.get('MANUAL', ''), env.get('SWITCH', '')
     if env.get('FORK') == 'true':
         return choose(HOSTED, False, "a fork's pull request never goes to the owner's Mac")
+    if env.get('GITHUB_EVENT_NAME') == 'merge_group':
+        # A failure in the queue throws the pull request out of it, so the
+        # queue's checks run where nothing of the owner's Mac can fail them
+        # (12-07: two PRs thrown out by a test runner that hung on the Mac).
+        return choose(HOSTED, False, "merge-queue checks run on GitHub's Macs, never the owner's Mac")
     if manual == 'self':
         return choose(labels(lane), True, 'the manual run asked for it')
     if manual == 'hosted':

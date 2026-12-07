@@ -441,6 +441,19 @@ class ApiBudget(unittest.TestCase):
                                    '(POST actions/workflows/mac-heartbeat.yml/dispatches)')
 
 
+class MergeQueue(unittest.TestCase):
+    def test_merge_queue_checks_never_go_to_the_mac(self):
+        for lane in ('build', 'window'):
+            out = io.StringIO()
+            mp.pick(lane, {'GITHUB_EVENT_NAME': 'merge_group'}, FakeHub([beat(1)]), out, **NO_SLEEP)
+            self.assertIn('runs-on="macos-latest"', out.getvalue())
+
+    def test_pull_requests_still_use_the_mac(self):
+        out = io.StringIO()
+        mp.pick('build', {'GITHUB_EVENT_NAME': 'pull_request'}, FakeHub([beat(1)]), out, **NO_SLEEP)
+        self.assertIn('mac-build', out.getvalue())
+
+
 class MovedRun(unittest.TestCase):
     def pick(self, hub, attempt, lane='window'):
         out = io.StringIO()

@@ -171,6 +171,7 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   The lasting fix is the runner's own action cache on the Mac (`ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE`), which is Lantern's to set up.
   It scans at most every 5 minutes, and the pick and rescue read only runs of the Mac workflows: the workflows' token may make 1,000 API calls an hour for the whole repository, and on 12-06 a rescue on every event used them all up.
   GitHub's Macs also for a fork's pull request (enforced in the end by the guard on the Mac, since a fork can edit workflows), a manual run with `runner: hosted` (or a GitHub image), or when maple sets `MAC_RUNNER` (App checks) or `MAC_UI_RUNNER` (UI suite) to `hosted`; threads cannot change those variables.
+  Merge-queue groups always run their Mac checks on GitHub's Macs: a failure in the queue throws the pull request out of it, and on 12-07 two were thrown out by a test runner that hung on the owner's Mac; pull requests keep using the Mac.
   The page probe stays on GitHub's Macs unless a manual run asks for `self`, because earlier probe results were measured there.
   UI tests run there since Lantern's install command granted `macci` UI automation (12-04; a single test passed).
   There the first keystroke or click of a run often waits 30 seconds and fails ("Timed out while synthesizing event"), while every later test passes (12-06), so the UI suite runs there with Xcode's `-retry-tests-on-failure -test-iterations 2`; "Print test failures" says when a run passed that way.
