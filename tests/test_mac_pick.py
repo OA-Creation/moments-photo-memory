@@ -425,6 +425,14 @@ class ApiBudget(unittest.TestCase):
         self.assertTrue(err.out_of_budget)
         self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
 
+    def test_an_api_refusal_names_the_call(self):
+        import email.message, urllib.error
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', email.message.Message(),
+                                   io.BytesIO(b'{"message": "Resource not accessible by integration"}'))
+        err = mp.ApiError(e, 'POST actions/workflows/mac-heartbeat.yml/dispatches')
+        self.assertEqual(str(err), 'HTTP 403 Resource not accessible by integration '
+                                   '(POST actions/workflows/mac-heartbeat.yml/dispatches)')
+
 
 class MovedRun(unittest.TestCase):
     def pick(self, hub, attempt, lane='window'):
