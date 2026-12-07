@@ -14,28 +14,13 @@ run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.ru
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: &paths
-      # Only what this workflow builds or checks: everything under macos/
-      # (even a .md there can land in a bundle), the demo seed bundled into
-      # the app, and the scripts and checks it runs. A change elsewhere (web
-      # prototype, probe tools, Linux or UI-test workflow, docs) cannot
-      # change its result.
-      - 'macos/**'
-      - 'demo/sample-data.json'
-      - 'scripts/check_date_symbols.sh'
-      - 'scripts/check_date_operators.sh'
-      - 'scripts/check_date_operators.py'
-      - 'scripts/check_app_archs.sh'
-      - 'scripts/mac_pick.py'
-      - 'scripts/already_passed.py'
-      - 'scripts/check_localization.py'
-      - 'scripts/check_ios_shared.sh'
-      - 'scripts/apple_photos_bridge.swift'
-      - 'scripts/apple_photos_host.swift'
-      - 'tests/check-apple-host.py'
-      - 'tests/check-apple-bridge.py'
-      - '.github/workflows/macos.yml'
-      - '.github/actions/**'
+    # No paths filter: the required checks must report on every pull request.
+    # The files this workflow uses are listed in .github/ci-paths/macos.txt, and
+    # a change that touches none of them skips the Mac jobs (see pick/plan).
+  # The merge queue (main is protected by it since the move to OA-Creation)
+  # checks each group of pull requests on top of main before it merges.
+  merge_group:
+    types: [checks_requested]
   # main runs in batches: main-batch.yml starts a manual run on main once a
   # few merges are waiting, not on every push.
   workflow_dispatch:
@@ -93,6 +78,7 @@ jobs:
             scripts/mac_pick.py
             scripts/already_passed.py
             .github/workflows/macos.yml
+            .github/ci-paths/macos.txt
           sparse-checkout-cone-mode: false
       # A pull request that only took in main, or changed files this
       # workflow does not use, since its Mac checks passed is not checked
@@ -100,11 +86,11 @@ jobs:
       # came from settling conflicts in AGENTS.md and docs).
       - name: Did this change already pass
         id: same
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: python3 scripts/already_passed.py macos.yml
       - id: pick
@@ -317,9 +303,10 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           base=""
-          if [ "$EVENT" = pull_request ]; then base="$(git rev-parse HEAD^1)"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; fi
+          if [ "$EVENT" = pull_request ]; then base="$(git rev-parse HEAD^1)"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; elif [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; fi
           changed=true
           if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
             && git diff --quiet "$base" HEAD -- macos/MomentsCore .github/workflows/macos.yml; then
@@ -481,3 +468,27 @@ jobs:
           echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
           echo "CACHE deriveddata: $([ -n "$BUILD_KEY" ] && echo "hit ($BUILD_KEY)" || echo miss)"
           echo "CACHE momentscore: $([ "$CORE_HIT" = true ] && echo "hit ($CORE_KEY)" || { [ -n "$CORE_KEY" ] && echo "partial ($CORE_KEY)" || echo miss; })"
+
+  # The check the merge queue requires (OA-Creation's ruleset on main): it
+  # always reports, also when the jobs above were skipped (a change
+  # that touches none of .github/ci-paths/macos.txt, or one that already
+  # passed), and fails when any of them failed or was cancelled. Its name is
+  # what the ruleset lists, so keep it.
+  passed:
+    name: Mac checks passed
+    needs: [pick, native]
+    # Not on a draft: a draft's run must not count as an earlier pass
+    # (scripts/already_passed.py reads successful pull_request runs).
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every job above passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::A required job failed or was cancelled"; exit 1 ;;
+          esac
