@@ -161,6 +161,12 @@ jobs:
         if: runner.environment == 'self-hosted'
         timeout-minutes: 5
         run: python3 -u scripts/trim_app_defaults.py
+      # A copy of the app left running for hours by a killed or hung job
+      # can keep the next test host from connecting (12-07).
+      - name: Stop copies of the app left running on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 2
+        run: python3 -u scripts/stop_stale_app.py
       # Restored files get new inodes; without this Xcode reruns every task.
       - name: Let Xcode reuse restored build results
         run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES

@@ -69,6 +69,8 @@ SCREEN_STEP = "Check that the Mac's screen answered UI tests"
 SCREEN_PAUSE_MINUTES = 120
 SUITE_STEP = 'Run UI smoke suite and import check'
 SCREEN_RUNS_READ = 20
+# After a queue run's job fails on the Mac, the queue uses GitHub's Macs this long.
+QUEUE_PAUSE_MINUTES = 60
 # A job on the Mac that failed in "Set up job" could not download its
 # actions (12-06 evening: codeload.github.com timed out after 100 s three
 # times on both lanes, so every job sent there failed before a test ran).
@@ -192,10 +194,9 @@ def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
     return False, reason
 
 
-def screen_silent(hub, now=None):
-    """A reason when the newest UI job on the Mac found the runner account's
-    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
-    else None. After two hours UI tests try the Mac again.
+def newest_ui_verdict(hub, now=None):
+    """(completed_at, 'success' or 'failure') for the newest UI job on the
+    Mac in the last two hours that says whether its session answered, or None.
 
     Reads the UI runs that changed in those two hours, newest change first,
     not the newest few by creation: a re-run of an older run (12-06 night:
@@ -230,6 +231,15 @@ def screen_silent(hub, now=None):
                 continue
             if newest is None or job['completed_at'] > newest[0]:
                 newest = (job['completed_at'], verdict)
+    return newest
+
+
+def screen_silent(hub, now=None):
+    """A reason when the newest UI job on the Mac found the runner account's
+    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again."""
+    now = now or datetime.now(timezone.utc)
+    newest = newest_ui_verdict(hub, now)
     if newest and newest[1] == 'failure':
         age = minutes_since(newest[0], now)
         if age < SCREEN_PAUSE_MINUTES:
@@ -290,6 +300,29 @@ def setup_failed(hub, now=None):
     return f'a job on the Mac could not download its actions {age:.0f} minutes ago'
 
 
+def queue_trouble(hub, lane, now=None):
+    """A reason to keep a merge-queue run off the Mac: a queue run's job
+    failed on the Mac in the last QUEUE_PAUSE_MINUTES, or (window lane) the
+    newest UI job there did not pass."""
+    now = now or datetime.now(timezone.utc)
+    read = 0
+    for run in hub.get('actions/runs?event=merge_group&status=failure&per_page=10').get('workflow_runs', []):
+        if not mac_workflow(run) or minutes_since(run['updated_at'], now) > QUEUE_PAUSE_MINUTES:
+            continue
+        if read >= 3:
+            break
+        read += 1
+        for job in hub.get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100").get('jobs', []):
+            if (lane_of_runner(job.get('runner_name')) and job.get('conclusion') == 'failure'
+                    and minutes_since(job.get('completed_at') or run['updated_at'], now) <= QUEUE_PAUSE_MINUTES):
+                return f"a queue run's {job.get('name')} failed on the Mac lately"
+    if lane == 'window':
+        newest = newest_ui_verdict(hub, now)
+        if not newest or newest[1] != 'success':
+            return "no UI job has passed on the Mac in the last two hours"
+    return None
+
+
 def moved_off_mac(hub, env):
     """A reason when this run is a re-run of a try that was stopped (a rescue
     cancels a waiting run and runs it again, and by then the queue it waited
@@ -321,11 +354,18 @@ def pick(lane, env, hub, out, sleep=time.sleep):
     manual, switch = env.get('MANUAL', ''), env.get('SWITCH', '')
     if env.get('FORK') == 'true':
         return choose(HOSTED, False, "a fork's pull request never goes to the owner's Mac")
-    if env.get('GITHUB_EVENT_NAME') == 'merge_group':
-        # A failure in the queue throws the pull request out of it, so the
-        # queue's checks run where nothing of the owner's Mac can fail them
-        # (12-07: two PRs thrown out by a test runner that hung on the Mac).
-        return choose(HOSTED, False, "merge-queue checks run on GitHub's Macs, never the owner's Mac")
+    queue = env.get('GITHUB_EVENT_NAME') == 'merge_group'
+    if queue:
+        # A failure in the queue throws the pull request out of it (12-07: two
+        # PRs thrown out by a test runner that hung on the Mac), so the queue
+        # uses the Mac only while it is known to work, and GitHub's Macs
+        # otherwise. maple prefers the Mac: GitHub's took 40 to 60 minutes a PR.
+        try:
+            trouble = queue_trouble(hub, lane)
+        except Exception as e:
+            trouble = f'the queue could not check the Mac ({e})'
+        if trouble:
+            return choose(HOSTED, False, f'merge queue: {trouble}')
     if manual == 'self':
         return choose(labels(lane), True, 'the manual run asked for it')
     if manual == 'hosted':

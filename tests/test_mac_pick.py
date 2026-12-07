@@ -39,6 +39,9 @@ class FakeHub:
             return {'workflow_runs': self.ui_runs}
         if path.startswith('actions/workflows/mac-rescue.yml/runs'):
             return {'workflow_runs': getattr(self, 'rescues', [])}
+        if path.startswith('actions/runs?event=merge_group&status=failure'):
+            return {'workflow_runs': [r for r in self.runs if r.get('event') == 'merge_group'
+                                      and r.get('conclusion') == 'failure']}
         if path.startswith('actions/runs?per_page='):
             return {'workflow_runs': self.runs}
         if path.startswith('actions/runs?status='):
@@ -442,16 +445,41 @@ class ApiBudget(unittest.TestCase):
 
 
 class MergeQueue(unittest.TestCase):
-    def test_merge_queue_checks_never_go_to_the_mac(self):
-        for lane in ('build', 'window'):
-            out = io.StringIO()
-            mp.pick(lane, {'GITHUB_EVENT_NAME': 'merge_group'}, FakeHub([beat(1)]), out, **NO_SLEEP)
-            self.assertIn('runs-on="macos-latest"', out.getvalue())
+    """12-07: the queue prefers the owner's Mac, and GitHub's Macs whenever the
+    Mac is not known to work, since a failure throws the PR out of the queue."""
 
-    def test_pull_requests_still_use_the_mac(self):
+    def pick(self, hub, lane):
         out = io.StringIO()
-        mp.pick('build', {'GITHUB_EVENT_NAME': 'pull_request'}, FakeHub([beat(1)]), out, **NO_SLEEP)
-        self.assertIn('mac-build', out.getvalue())
+        mp.pick(lane, {'GITHUB_EVENT_NAME': 'merge_group'}, hub, out, **NO_SLEEP)
+        return out.getvalue()
+
+    def test_a_healthy_build_lane_takes_queue_runs(self):
+        self.assertIn('mac-build', self.pick(FakeHub([beat(1)]), 'build'))
+
+    def test_a_queue_run_that_failed_on_the_mac_sends_the_queue_to_github_for_an_hour(self):
+        failed = dict(run(5, status='completed'), conclusion='failure', event='merge_group', updated_at=ago(20))
+        job = dict(status='completed', conclusion='failure', name='native', completed_at=ago(20),
+                   runner_name='OAMacBook-Pro-moments-photo-memory-build', steps=[])
+        hub = FakeHub([beat(1)], runs=[failed], jobs={5: [job]})
+        self.assertIn('macos-latest', self.pick(hub, 'build'))
+        job['completed_at'] = failed['updated_at'] = ago(70)
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+
+    def test_a_queue_failure_on_a_github_mac_does_not_count(self):
+        failed = dict(run(5, status='completed'), conclusion='failure', event='merge_group', updated_at=ago(20))
+        job = dict(status='completed', conclusion='failure', name='native', completed_at=ago(20),
+                   runner_name='GitHub Actions 1000', steps=[])
+        self.assertIn('mac-build', self.pick(FakeHub([beat(1)], runs=[failed], jobs={5: [job]}), 'build'))
+
+    def test_the_window_lane_takes_queue_runs_only_after_a_ui_job_passed_there(self):
+        self.assertIn('macos-latest', self.pick(FakeHub([beat(1)]), 'window'))
+        passed = FakeHub([beat(1)], ui_runs=[run(20, status='completed')], jobs={20: [ui_job('success', 30)]})
+        self.assertIn('mac-window', self.pick(passed, 'window'))
+        silent = FakeHub([beat(1)], ui_runs=[run(20, status='completed')], jobs={20: [ui_job('failure', 30)]})
+        self.assertIn('macos-latest', self.pick(silent, 'window'))
+
+    def test_a_down_mac_still_sends_queue_runs_to_github(self):
+        self.assertIn('macos-latest', self.pick(FakeHub([beat(1, minutes=200)]), 'build'))
 
 
 class MovedRun(unittest.TestCase):
