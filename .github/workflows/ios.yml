@@ -1,23 +1,18 @@
 name: iPhone
 
 # The iPhone app's build and tests on a simulator. Runs once a pull request
-# is ready for review (drafts get only the Linux checks), and only when it
-# touches something the iPhone app is built from (scripts/ios_ci.py
-# changed): a pull request that changes only Mac screens never takes a Mac.
+# is ready for review (drafts get only the Linux checks), in each merge-queue
+# group, and on main in batches of a few merges (main-batch.yml), but takes
+# a Mac only when the change touches something the iPhone app is built from
+# (scripts/ios_ci.py changed): a change to Mac screens alone never does.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      # Everything the iPhone app can be built from lives under macos/;
-      # the changes job below narrows it down to the files that matter.
-      - 'macos/**'
-      - 'demo/sample-data.json'
-      - 'scripts/ios_ci.py'
-      - 'scripts/ios_shared_sources.py'
-      - 'scripts/mac_pick.py'
-      - 'scripts/iphone_selfcheck_mac.swift'
-      - '.github/workflows/ios.yml'
-      - '.github/actions/**'
+    # No paths filter: the required "iPhone result" must report on every
+    # pull request and merge-queue group; the changes job below decides
+    # whether a Mac is needed. Main's batch reads .github/ci-paths/ios.txt.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       suite:
@@ -59,10 +54,10 @@ jobs:
       - id: changed
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
+          if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
             iphone="$(python3 scripts/ios_ci.py changed "$BASE" "$HEAD")"
           else
             iphone=true

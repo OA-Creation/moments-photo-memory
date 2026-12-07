@@ -112,7 +112,7 @@ class GateDecision(unittest.TestCase):
             runs.append(dict(status='completed', conclusion='failure', name=name, display_title=name))
             title = f'Daily check on macos-15: {name}'
             runs.append(dict(status='completed', conclusion='failure', name=title, display_title=title))
-        state, desc = gate.batch_result(runs, list(gate.WORKFLOWS))
+        state, desc = gate.batch_result(runs, ['macos.yml', 'ui-tests.yml'])
         self.assertEqual(state, 'failure')
         self.assertLessEqual(len(desc), 140, desc)
         self.assertTrue(desc.endswith(', macOS UI tests on macos-15 failure'), desc)
@@ -190,7 +190,7 @@ class GateRun(unittest.TestCase):
         hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
                        dict(sha='c0', files=[APP], status='success')])
         self.assertEqual(self.run_gate(hub), 0)
-        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml')])
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml')])
 
     def test_two_recent_merges_wait(self):
         hub = FakeHub([dict(sha='c2', files=[APP], date='2099-01-01T00:00:00Z'),
@@ -260,7 +260,7 @@ class GateRun(unittest.TestCase):
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
         self.assertEqual(self.run_gate(hub), 0)
         # macos.yml's daily check is not started yet (DAILY_STARTED).
-        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml'),
                                      ('dispatch', 'ui-tests.yml', 'daily')])
         self.assertIn('; daily check on macos-15: ui-tests.yml', hub.descriptions[0])
 
@@ -269,7 +269,7 @@ class GateRun(unittest.TestCase):
                        dict(sha='c0', files=[APP], status='success')])
         hub.daily_due = lambda workflow: FakeHub.daily_due(hub, 'unreadable')
         self.assertEqual(self.run_gate(hub), 0)
-        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml')])
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml')])
         self.assertNotIn('daily check', hub.descriptions[0])
 
     def test_each_workflow_in_daily_started_gets_its_daily_check(self):
@@ -277,7 +277,7 @@ class GateRun(unittest.TestCase):
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
         with mock.patch.object(gate, 'DAILY_STARTED', list(gate.WORKFLOWS)):
             self.assertEqual(self.run_gate(hub), 0)
-        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml'),
                                      ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
 
     def test_the_daily_check_follows_the_workflows_the_batch_starts(self):
@@ -327,7 +327,7 @@ class GateRun(unittest.TestCase):
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'],
                       fail_daily='ui-tests.yml')
         self.assertEqual(self.run_gate(hub), 0)
-        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'), ('dispatch', 'ios.yml'),
                                      ('dispatch', 'ui-tests.yml', 'daily')])
 
     def test_a_red_daily_run_rerun_green_turns_the_batch_green(self):
@@ -351,7 +351,7 @@ class GateRun(unittest.TestCase):
         description = hub.descriptions[0]
         self.assertLessEqual(len(description), 140, description)
         self.assertEqual(gate.started_workflows(description), list(gate.WORKFLOWS))
-        self.assertEqual(gate.daily_workflows(description), list(gate.WORKFLOWS))
+        self.assertEqual(gate.daily_workflows(description), list(gate.DAILY))
 
     def test_batch_runs_reads_the_newest_regular_and_daily_run_of_each_workflow(self):
         class Hub(gate.GitHub):

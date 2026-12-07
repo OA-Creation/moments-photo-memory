@@ -1,0 +1,23 @@
+# Files ios.yml uses, for main's batch (scripts/main_batch_gate.py): a batch
+# starts ios.yml only when a waiting merge touches one of them. One glob per
+# line; "dir/**" is everything under dir. Pull requests and merge-queue
+# groups decide more finely in the workflow itself (scripts/ios_ci.py
+# changed: the shared files are only those in macos/ios-shared-sources.txt);
+# tests/test_ios_ci.py keeps this list covering everything that script counts.
+.github/ci-paths/ios.txt
+macos/Sources/MomentsPhone/**
+macos/Tests/MomentsPhoneTests/**
+macos/Tests/MomentsPhoneUITests/**
+macos/MomentsCore/**
+macos/project.yml
+macos/MomentsPhone-shared.yml
+macos/ios-shared-sources.txt
+macos/Config/**
+macos/Sources/Moments/**
+demo/sample-data.json
+scripts/ios_ci.py
+scripts/ios_shared_sources.py
+scripts/mac_pick.py
+scripts/iphone_selfcheck_mac.swift
+.github/workflows/ios.yml
+.github/actions/**
