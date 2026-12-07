@@ -162,6 +162,11 @@ class TourJobTests(unittest.TestCase):
         self.assertNotIn('MOMENTS_TOUR', self.job('iphone'))
         self.assertEqual(self.WORKFLOW.count('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE'), 1)
 
+    def test_each_runner_on_the_owners_mac_keeps_its_own_build_folder(self):
+        # Two jobs on the parallel lane sharing one DerivedData lock its
+        # build database (12-06).
+        self.assertIn('keep="$HOME/ci/moments-photo-memory/$RUNNER_NAME/DerivedData-ios"', self.job('iphone'))
+
     def test_the_tour_fails_without_all_four_overviews(self):
         self.assertIn('[ "$made" = 4 ]', self.job('tour'))
 

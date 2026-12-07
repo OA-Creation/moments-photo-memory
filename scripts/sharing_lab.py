@@ -357,10 +357,10 @@ class Scenario:
         self.partner_account = partner_account
         self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.wait_timeout = wait_timeout
-        # A change from the other Mac arrives when a push makes the sync
-        # engine fetch; the engine's own fetch (asked for by Sync now) does
-        # not reach iCloud without one, and pushes to the test users took
-        # from 3 s to over 15 minutes (12-06). With `push_wait` above 0 a
+        # Left to itself the sync engine fetches a change from the other Mac
+        # when a push comes, and pushes to the test users took from 3 s to
+        # over 15 minutes (12-06); `sync` (Sync now) reads the zone itself,
+        # so the lab does not wait for them. With `push_wait` above 0 a
         # step reopens the app that should have the change after that long
         # (see `wait_for`). Off by default: in the third 12-06 run neither
         # reopened app's engine fetched anything at launch (a test user's
