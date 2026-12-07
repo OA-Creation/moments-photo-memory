@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- high-risk: what the app may use: iCloud, push and the Photos library -->
 	<!-- CloudKit, for sharing chosen trips between two people. -->
 	<key>com.apple.developer.icloud-services</key>
 	<array>

@@ -1,3 +1,4 @@
+// high-risk: sharing: the local store as the sync layer reads and writes it
 import Foundation
 import MomentsCore
 import SwiftData

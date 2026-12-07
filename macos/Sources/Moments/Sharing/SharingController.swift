@@ -1,3 +1,4 @@
+// high-risk: sharing: invitations, which trips are shared, joining and stopping
 #if os(macOS)
 import AppKit
 #endif

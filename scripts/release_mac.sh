@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# high-risk: signs, packages and notarizes the release build
 set -euo pipefail
 
 # Builds Moments for installing on another Mac: a Release archive for Apple

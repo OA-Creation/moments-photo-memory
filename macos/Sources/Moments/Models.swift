@@ -1,3 +1,4 @@
+// high-risk: the stored data model, every older schema version and the migrations between them
 import Foundation
 import SQLite3
 import SwiftData

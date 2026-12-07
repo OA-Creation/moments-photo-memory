@@ -1,3 +1,4 @@
+// high-risk: sharing: the settings that invite the other person and choose what is shared
 import AppKit
 import CloudKit
 import SwiftData

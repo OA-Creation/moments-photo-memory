@@ -1,3 +1,4 @@
+// high-risk: sharing: which saves can change what sharing sends
 import Foundation
 import SwiftData
 

@@ -1,3 +1,4 @@
+// high-risk: the app's identity and code signing
 // Code signing and identity for the Moments app target.
 //
 // Committed defaults build unsigned (CI and fresh clones). To sign locally,

@@ -1,3 +1,4 @@
+// high-risk: sharing: the local records as the sync layer sees them, and what is sent
 import Foundation
 
 /// The app's local database as the sync layer sees it. Records are in their

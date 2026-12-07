@@ -1,3 +1,4 @@
+// high-risk: sharing: writes the records that arrived from the other person into the store
 import Foundation
 import MomentsCore
 import SwiftData

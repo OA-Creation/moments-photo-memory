@@ -1,3 +1,4 @@
+// high-risk: sharing: the stand-in CloudKit zone the sync tests and the synthetic library run against
 import Foundation
 
 /// A stand-in for one CloudKit zone, for tests and for the app's synthetic

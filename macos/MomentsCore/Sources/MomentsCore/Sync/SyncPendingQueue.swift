@@ -1,3 +1,4 @@
+// high-risk: sharing: local changes waiting to be sent
 import Foundation
 
 /// A local change waiting to be sent.

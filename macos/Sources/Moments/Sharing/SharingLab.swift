@@ -1,3 +1,4 @@
+// high-risk: sharing: the sharing lab's hooks, which drive the whole sharing flow in a debug build
 #if DEBUG
 import CloudKit
 import CoreGraphics
