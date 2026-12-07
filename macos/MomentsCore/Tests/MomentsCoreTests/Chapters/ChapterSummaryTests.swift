@@ -249,7 +249,8 @@ final class ChapterSummaryTests: XCTestCase {
         XCTAssertEqual(ChapterDateRange.spacedChinese("1999年12月30日至2000年1月2日"), "1999 年 12 月 30 日至 2000 年 1 月 2 日")
         XCTAssertEqual(ChapterDateRange.spacedChinese("2000 年 2 月"), "2000 年 2 月", "never a second space")
         // As the approved after-image writes it, on a Mac and on Linux (the
-        // long style wrote 「2000/2/1 – 2000/2/7」 on both).
+        // long style wrote 「2000/2/1 – 2000/2/7」 on both, and the month in
+        // full 「2000 年二月 1 日 – 7 日」 on a Mac).
         for identifier in ["zh-Hans", "zh_CN", "zh-Hans_CN"] {
             let locale = Locale(identifier: identifier)
             let range: (Date, Date) -> String = { (first: Date, last: Date) -> String in
@@ -271,7 +272,7 @@ final class ChapterSummaryTests: XCTestCase {
         XCTAssertFalse(touching, chinese)
         let english: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Self.english, calendar: Self.calendar)
         XCTAssertFalse(english.contains("  "), english)
-        // English and German keep the month in full, as their long style.
+        // English and German keep their long style, the month in full.
         XCTAssertTrue(english.hasPrefix("February 1") && english.hasSuffix("7, 2000"), english)
         let german: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Locale(identifier: "de_DE"), calendar: Self.calendar)
         XCTAssertTrue(german.hasSuffix("7. Februar 2000"), german)

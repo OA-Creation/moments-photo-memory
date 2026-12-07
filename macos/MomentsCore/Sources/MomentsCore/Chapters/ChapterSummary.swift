@@ -177,9 +177,8 @@ public struct ChapterSummary: Equatable, Sendable {
 }
 
 /// The one way every page writes a run of days, the system's date interval
-/// with the month in full, in the reader's language: "February 1 – 7, 2000",
-/// 「2000 年 2 月 1 日至 7 日」, "1.–7. Februar 2000". A single day is written
-/// as that day.
+/// in the reader's language: "February 1 – 7, 2000", 「2000 年 2 月 1 日至
+/// 7 日」, "1.–7. Februar 2000". A single day is written as that day.
 public enum ChapterDateRange {
     public static func text(from first: Date, to last: Date, locale: Locale, calendar: Calendar) -> String {
         let text: String = Formatters.shared.text(from: min(first, last), to: max(first, last), locale: locale, calendar: calendar)
@@ -237,11 +236,18 @@ public enum ChapterDateRange {
                 formatter.locale = locale
                 formatter.calendar = calendar
                 formatter.timeZone = calendar.timeZone
-                // Year, month in full and day, not the long style: Chinese's
-                // long date (「y年M月d日」) has only numbers in it, so its
-                // ranges came out as "2000/2/1 – 2000/2/7", on a Mac and on
-                // Linux. English and German read as their long style does.
-                formatter.dateTemplate = "yMMMMd"
+                if locale.identifier.hasPrefix("zh") {
+                    // Chinese's long date (「y年M月d日」) has only numbers in
+                    // it, so its ranges came out as 「2000/2/1 – 2000/2/7」,
+                    // and with the month in full a Mac writes 「2000年二月1日
+                    // – 7日」. Year, month and day as Chinese abbreviates the
+                    // month is the range the after-image writes:
+                    // 「2000年2月1日至7日」.
+                    formatter.dateTemplate = "yMMMd"
+                } else {
+                    formatter.dateStyle = .long
+                    formatter.timeStyle = .none
+                }
                 byKey[key] = formatter
             }
             return formatter.string(from: first, to: last)
