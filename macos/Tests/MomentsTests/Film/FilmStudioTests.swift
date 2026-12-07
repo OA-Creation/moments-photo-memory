@@ -1,0 +1,149 @@
+import Foundation
+import MomentsCore
+import XCTest
+@testable import Moments
+
+/// This Mac's link to a film relay, against the in-memory relay.
+@MainActor
+final class FilmStudioTests: XCTestCase {
+    func testJoiningKeepsTheLinkAndAKeyThatSigns() async throws {
+        let relay = FilmRelayStandIn()
+        let store = FilmStandInStore(relay: relay)
+        let studio = FilmStudio(store: store)
+        XCTAssertNil(studio.link)
+        try await studio.join(relay.invite(owner: true))
+        let link = try XCTUnwrap(studio.link)
+        XCTAssertTrue(link.isOwner)
+        XCTAssertEqual(store.loadLink(), link)
+        XCTAssertEqual(store.privateKey()?.count, 32)
+        XCTAssertEqual(studio.status?.paused, false)
+        XCTAssertEqual(studio.devices.map(\.id), [link.deviceID])
+        // The key really signs, and the relay is given only the public half.
+        let key = try FilmDeviceKey(deviceID: link.deviceID, privateKeyData: XCTUnwrap(store.privateKey()))
+        XCTAssertEqual(try key.signature(for: Data("x".utf8)).count, 64)
+    }
+
+    func testAUsedInviteLeavesThisMacAsItWas() async throws {
+        let relay = FilmRelayStandIn()
+        let studio = FilmStudio(store: FilmStandInStore(relay: relay))
+        let invite = relay.invite(owner: false)
+        try await studio.join(invite)
+        let first = studio.link
+        do {
+            try await studio.join(invite)
+            XCTFail("an invite works once")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "bad-invite"))
+        }
+        XCTAssertEqual(studio.link, first)
+        XCTAssertEqual(FilmStudio.message(for: .refused(status: 403, code: "bad-invite")), String(localized: "This invite was already used or has expired. Ask for a new one."))
+    }
+
+    func testTheOwnerWritesAnInviteFileThePartnerCanJoinWith() async throws {
+        let relay = FilmRelayStandIn()
+        let owner = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await owner.join(relay.invite(owner: true))
+        let file = try await owner.makeInviteFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        XCTAssertEqual(file.pathExtension, "json")
+        let invite = try FilmInvite.parse(Data(contentsOf: file)).get()
+        let partner = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await partner.join(invite)
+        XCTAssertEqual(partner.link?.isOwner, false)
+        await owner.refresh()
+        XCTAssertEqual(owner.devices.count, 2)
+        let theirs = try XCTUnwrap(owner.devices.first { !$0.isOwner })
+        await owner.remove(theirs)
+        XCTAssertEqual(owner.devices.count, 1)
+        await partner.refresh()
+        XCTAssertEqual(partner.problem, .refused(status: 401, code: "unknown-device"))
+    }
+
+    func testDisconnectingForgetsTheRelayAndTheKey() async throws {
+        let relay = FilmRelayStandIn()
+        let store = FilmStandInStore(relay: relay)
+        let studio = FilmStudio(store: store)
+        try await studio.join(relay.invite(owner: true))
+        studio.disconnect()
+        XCTAssertNil(studio.link)
+        XCTAssertNil(store.loadLink())
+        XCTAssertNil(store.privateKey())
+        XCTAssertNil(studio.client())
+    }
+}
+
+/// The owner's Mac and a film the partner asked for.
+@MainActor
+final class FilmPartnerAskTests: XCTestCase {
+    private struct Key: FilmRelaySigner {
+        let deviceID: String
+        func signature(for message: Data) throws -> Data { Data() }
+    }
+
+    private func setUp(autoConfirm: Bool = false) async throws -> (director: FilmDirector, relay: FilmRelayStandIn, partner: FilmRelayClient) {
+        let relay = FilmRelayStandIn()
+        let store = FilmStandInStore(relay: relay)
+        let studio = FilmStudio(store: store)
+        try await studio.join(relay.invite(owner: true))
+        let partnerDevice = relay.addDevice(name: "her Mac", owner: false)
+        if autoConfirm, let owner = studio.client() { try await owner.setAutoConfirm(device: partnerDevice.id, true) }
+        let partner = FilmRelayClient(base: relay.address, signer: Key(deviceID: partnerDevice.id), transport: relay.transport)
+        let folder = FilmFolder(root: FileManager.default.temporaryDirectory.appending(path: "FilmAsk \(UUID().uuidString)", directoryHint: .isDirectory))
+        return (FilmDirector(studio: studio, folder: folder, pollInterval: .milliseconds(10)), relay, partner)
+    }
+
+    func testTheOwnerSeesTheAskOnItsChapterAndConfirms() async throws {
+        let (director, relay, partner) = try await setUp()
+        let job = try await partner.createJob(.init(kind: .script, title: "Rain", style: "water", chapter: "c1"))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        XCTAssertEqual(director.asks["c1"]?.id, job.id)
+        await director.confirm(job: job.id)
+        XCTAssertNil(director.asks["c1"])
+        XCTAssertEqual(relay.status(of: job.id), .running)
+    }
+
+    func testCancellingReadsLikeAnOrdinaryFailureToThePartner() async throws {
+        let (director, _, partner) = try await setUp()
+        let job = try await partner.createJob(.init(kind: .script, chapter: "c1"))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        await director.decline(job: job.id)
+        XCTAssertTrue(director.asks.isEmpty)
+        let seen = try await partner.job(job.id)
+        XCTAssertEqual(seen.status, .failed)
+        XCTAssertEqual(seen.error, "try-again")
+    }
+
+    func testAnAutoConfirmedFilmIsNotAnAsk() async throws {
+        let (director, relay, partner) = try await setUp(autoConfirm: true)
+        let job = try await partner.createJob(.init(kind: .script, chapter: "c1"))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        XCTAssertTrue(director.asks.isEmpty)
+        XCTAssertEqual(relay.status(of: job.id), .running)
+    }
+
+    func testASharedChaptersFilmFromThePartnerIsFollowedHereToo() async throws {
+        let (director, relay, partner) = try await setUp(autoConfirm: true)
+        relay.outputs[.script] = ["script.json": Data(FilmStandInSamples.script.utf8)]
+        let job = try await partner.createJob(.init(kind: .script, title: "Rain", style: "water", chapter: "c1", share: true))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        XCTAssertEqual(director.records["c1"]?.jobID, job.id)
+        XCTAssertEqual(director.records["c1"]?.byPartner, true)
+        for _ in 0..<10 where director.records["c1"]?.scriptReady != true { await director.check() }
+        XCTAssertEqual(director.records["c1"]?.scriptReady, true, "the partner's script reaches this Mac too")
+        XCTAssertNotNil(director.folder.script("c1"))
+        await director.lookForPartnersFilms()
+        XCTAssertNil(director.records["c1"]?.jobID, "a collected run is not taken up again")
+    }
+
+    func testAnUnsharedChaptersFilmStaysOnThePartnersMac() async throws {
+        let (director, _, partner) = try await setUp(autoConfirm: true)
+        let job = try await partner.createJob(.init(kind: .script, chapter: "c2"))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        XCTAssertNil(director.records["c2"])
+    }
+}
