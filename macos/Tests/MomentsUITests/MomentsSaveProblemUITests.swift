@@ -104,7 +104,7 @@ final class MomentsSaveProblemUITests: XCTestCase {
 
     func testSettingsShowsTheVersionAndDiagnostics() {
         let app = launch(extraArguments: [])
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let version = element(in: app, identifier: "settings.about-version")
         // The last section: scroll Settings down to it.
         let page = element(in: app, identifier: "settings.page")
@@ -136,7 +136,7 @@ final class MomentsSaveProblemUITests: XCTestCase {
             "-MomentsUITestOpensSendDiagnostics", "YES",
         ]
         app.launch()
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let page = element(in: app, identifier: "settings.page")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
         let send = element(in: app, identifier: "settings.about-send-diagnostics")

@@ -1116,7 +1116,7 @@ final class MomentsUITests: XCTestCase {
     /// name and a key, tied to no one provider.
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {
         let app = launch(language: "en", extraArguments: ["-moments.ai.engine", "cloud"])
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let toggle = element(in: app, identifier: "settings.ai-enabled")
         XCTAssertTrue(toggle.waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
         let value: String = String(describing: toggle.value ?? "nil")
@@ -1160,7 +1160,7 @@ final class MomentsUITests: XCTestCase {
     /// store has no backups, so the row says so.
     func testSettingsShowAutomaticBackup() {
         let app = launch(language: "en", smallWindow: true)
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let status = element(in: app, identifier: "settings.backup-status")
         XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
         let restore = element(in: app, identifier: "settings.backup-restore")

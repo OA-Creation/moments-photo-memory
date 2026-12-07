@@ -308,6 +308,9 @@ struct MomentsApp: App {
                         }
                         stackAnalyzer.configure(container: modelContainer)
                         stackAnalyzer.analyzeIfNeeded()
+                        // The owner's Mac hears about films the partner asks for.
+                        FilmNotifier.prepare()
+                        FilmDirector.shared.watchPartner()
                         // Order pages, forwarded screenshots and the like that
                         // Photos did not mark as screenshots.
                         ScreenImageSweeper.shared.start(container: modelContainer)

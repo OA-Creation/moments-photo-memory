@@ -2925,6 +2925,7 @@ private struct TripDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @State private var exportingBook = false
+    @State private var filmPanel: FilmPanel?
 
     /// A day of the chapter, or a trip made from the long stay, in date order.
     private enum Row: Identifiable {
@@ -3031,6 +3032,12 @@ private struct TripDetailView: View {
         return starts
     }
 
+    /// A chapter of one's own or a shared one can become a film once this
+    /// Mac is linked to a film relay (Settings › Chapter Films).
+    private var makesFilms: Bool {
+        target != nil && !trip.isUnsorted && FilmStudio.shared.link != nil
+    }
+
     /// The dates, which change when clicked: on the cover, or leading the
     /// page when there is no cover.
     @ViewBuilder
@@ -3082,6 +3089,14 @@ private struct TripDetailView: View {
                 .id(trip.id)
             }
             VStack(alignment: .leading, spacing: 0) {
+                if makesFilms {
+                    FilmProgressBanner(chapterID: trip.id, title: TripText.name(trip), panel: $filmPanel) {
+                        let container = modelContext.container
+                        let trip = self.trip
+                        Task { await FilmDirector.shared.retry(trip, container: container) }
+                    }
+                    .padding(.bottom, 16)
+                }
                 HStack(alignment: .top, spacing: 24) {
                 VStack(alignment: .leading, spacing: 10) {
                     if let kindLabel {
@@ -3154,6 +3169,11 @@ private struct TripDetailView: View {
                 }
                 }
                 .padding(.bottom, 32)
+
+                if makesFilms {
+                    FilmPosterRow(chapterID: trip.id, title: TripText.name(trip), panel: $filmPanel)
+                        .padding(.bottom, 32)
+                }
 
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
@@ -3238,6 +3258,11 @@ private struct TripDetailView: View {
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
+            if makesFilms {
+                ToolbarItem {
+                    FilmToolbarButton(chapterID: trip.id, panel: $filmPanel)
+                }
+            }
             ToolbarItem {
                 LibraryFilterToolbarButton()
             }
@@ -3295,6 +3320,10 @@ private struct TripDetailView: View {
         .sheet(isPresented: $exportingBook) {
             MemoryBookSheet(trip: trip, title: TripText.name(trip), startDate: target?.startDate, endDate: target?.endDate)
                 .modelContext(modelContext)
+        }
+        .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel))
+        .task(id: trip.id) {
+            if makesFilms { FilmDirector.shared.follow() }
         }
         #if DEBUG
         .onAppear {

@@ -1,0 +1,273 @@
+import AppKit
+import MomentsCore
+import SwiftUI
+
+/// Which film panel a chapter page has open.
+enum FilmPanel: String, Identifiable {
+    /// "Draw the characters first" (only once, before the first film).
+    case cast
+    /// The character card that came back.
+    case characters
+    /// Pick a style and start.
+    case start
+    /// Read and edit the script before it is drawn.
+    case script
+    /// Play the film, and save it as a video.
+    case player
+
+    var id: String { rawValue }
+}
+
+/// The chapter's "Film" button, left of "Share": what it opens depends on
+/// where the film stands. While a run is on its way it shows that instead.
+struct FilmToolbarButton: View {
+    let chapterID: String
+    @Binding var panel: FilmPanel?
+    private let director = FilmDirector.shared
+
+    var body: some View {
+        let stage: FilmStage? = director.stage(for: chapterID)
+        let busy: Bool = isBusy(stage) || director.characterStage != nil
+        Button {
+            panel = next(stage)
+        } label: {
+            Label {
+                Text(String(localized: "Film"))
+            } icon: {
+                Image(systemName: busy ? "hourglass" : "play.rectangle")
+            }
+        }
+        .help(busy ? String(localized: "Claude is working on it") : String(localized: "Make this chapter into a short animated film"))
+        .accessibilityIdentifier("film.button")
+    }
+
+    private func isBusy(_ stage: FilmStage?) -> Bool {
+        switch stage {
+        case .preparing, .writing, .drawing, .encoding: return true
+        default: return false
+        }
+    }
+
+    /// The panel the button opens now.
+    private func next(_ stage: FilmStage?) -> FilmPanel? {
+        if director.characters.waitingForYes { return .characters }
+        if director.characterStage != nil { return nil }
+        if !director.characters.approved { return .cast }
+        if stage == .review { return .script }
+        if isBusy(stage) { return nil }
+        return .start
+    }
+}
+
+/// The line across the top of the chapter page while a film is on its way:
+/// preparing → writing the script → reading it → drawing → putting it
+/// together. Also the characters' run, and a run that failed.
+struct FilmProgressBanner: View {
+    let chapterID: String
+    let title: String
+    @Binding var panel: FilmPanel?
+    var onRetry: () -> Void
+    private let director = FilmDirector.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if director.characters.waitingForYes {
+                banner(symbol: "person.2", title: String(localized: "Claude drew your characters"),
+                       detail: String(localized: "Have a look before the first film is made."), step: nil) {
+                    Button(String(localized: "Look")) { panel = .characters }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("film.banner.characters")
+                }
+            } else if director.characterStage != nil {
+                banner(symbol: "person.2", title: String(localized: "Claude is drawing your characters"),
+                       detail: String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."),
+                       step: nil) { EmptyView() }
+            }
+            if let ask = director.asks[chapterID] {
+                banner(symbol: "play.rectangle",
+                       title: String(format: String(localized: "%1$@ wants to make “%2$@” into a film"), FilmDirector.partnerName, title),
+                       detail: String(format: String(localized: "Style: %@ · Uses your Claude plan"), FilmStyle.name(ask.style ?? FilmStyle.defaultID)),
+                       step: nil) {
+                    Button(String(localized: "Cancel")) { Task { await director.decline(job: ask.id) } }
+                        .accessibilityIdentifier("film.banner.decline")
+                    Button(String(localized: "Confirm")) { Task { await director.confirm(job: ask.id) } }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("film.banner.confirm")
+                }
+            }
+            if let stage = director.stage(for: chapterID) {
+                row(stage)
+            }
+            if let problem = director.problems[chapterID] ?? director.problems[FilmDirector.charactersID] {
+                PaperStatus(.problem, problem)
+                    .font(.callout)
+                    .accessibilityIdentifier("film.problem")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ stage: FilmStage) -> some View {
+        let record: FilmChapterRecord? = director.records[chapterID]
+        let style: String = FilmStyle.name(record?.style ?? FilmStyle.defaultID)
+        switch stage {
+        case .preparing:
+            banner(symbol: "play.rectangle", title: String(format: String(localized: "Making “%@” into a film"), title),
+                   detail: String(format: String(localized: "Style: %@ · You'll both be told when it's done; you can close the window"), style),
+                   step: .preparing) { EmptyView() }
+        case .writing:
+            banner(symbol: "play.rectangle", title: String(format: String(localized: "Claude is writing the script for “%@”"), title),
+                   detail: String(format: String(localized: "Style: %@ · You'll both be told when it's written; you can close the window"), style),
+                   step: .writing) { EmptyView() }
+        case .review:
+            let script: FilmScript? = director.folder.script(chapterID)
+            let seconds: Int = Int((script?.shots.reduce(0) { $0 + $1.seconds } ?? 0).rounded())
+            banner(symbol: "text.alignleft", title: String(format: String(localized: "The script for “%@” is ready"), title),
+                   detail: String(format: String(localized: "%lld seconds · %lld shots · Read it and change anything before it is drawn"), seconds, script?.shots.count ?? 0),
+                   step: .review) {
+                Button(String(localized: "Read the Script")) { panel = .script }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("film.banner.script")
+            }
+        case .drawing(let line):
+            banner(symbol: "play.rectangle", title: String(format: String(localized: "Making “%@” into a film"), title),
+                   detail: (line.map { $0 + " · " } ?? "") + String(localized: "You'll both be told when it's done"),
+                   step: .drawing) { EmptyView() }
+        case .encoding:
+            banner(symbol: "play.rectangle", title: String(format: String(localized: "Making “%@” into a film"), title),
+                   detail: String(localized: "Putting it together · You'll both be told when it's done"),
+                   step: .encoding) { EmptyView() }
+        case .failed(let kind):
+            let drawing: Bool = kind == .draw || kind == .revise
+            banner(symbol: "exclamationmark.triangle", title: String(localized: "This time it didn't work"),
+                   detail: drawing ? String(localized: "The script is kept; try again and it goes on from drawing.") : String(localized: "Try again in a moment."),
+                   step: nil) {
+                Button(String(localized: "Not Now")) { director.dismiss(chapterID) }
+                    .accessibilityIdentifier("film.banner.dismiss")
+                Button(String(localized: "Try Again"), action: onRetry)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("film.banner.retry")
+            }
+        case .finished, .waitingForYes:
+            EmptyView()
+        }
+    }
+
+    private func banner<Actions: View>(symbol: String, title: String, detail: String, step: FilmStage.Step?,
+                                       @ViewBuilder actions: () -> Actions) -> some View {
+        PaperBanner(symbol: symbol, title: title, detail: detail) {
+            if let step { FilmSteps(current: step) }
+            actions()
+        }
+        .accessibilityIdentifier("film.banner")
+    }
+}
+
+/// The five steps, the current one lit; in a narrow window only "Step 2 of 5".
+struct FilmSteps: View {
+    let current: FilmStage.Step
+
+    static func name(_ step: FilmStage.Step) -> String {
+        switch step {
+        case .preparing: return String(localized: "Preparing")
+        case .writing: return String(localized: "Writing the script")
+        case .review: return String(localized: "Reading the script")
+        case .drawing: return String(localized: "Drawing")
+        case .encoding: return String(localized: "Putting it together")
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                ForEach(FilmStage.Step.allCases, id: \.self) { step in
+                    if step != .preparing {
+                        Rectangle().fill(Paper.rule).frame(width: 14, height: 1)
+                    }
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(step.rawValue <= current.rawValue ? Paper.accent.opacity(step == current ? 1 : 0.25) : Color.clear)
+                            .overlay(Circle().strokeBorder(step.rawValue <= current.rawValue ? Paper.accent : Paper.rule, lineWidth: 1.5))
+                            .frame(width: 8, height: 8)
+                        Text(Self.name(step))
+                            .foregroundStyle(step == current ? Paper.ink : Paper.muted)
+                            .fontWeight(step == current ? .medium : .regular)
+                    }
+                    .fixedSize()
+                }
+            }
+            Text(String(format: String(localized: "Step %lld of %lld"), current.rawValue + 1, FilmStage.Step.allCases.count))
+                .foregroundStyle(Paper.muted)
+                .fixedSize()
+        }
+        .font(.caption)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(String(format: String(localized: "Step %lld of %lld"), current.rawValue + 1, FilmStage.Step.allCases.count) + ", " + Self.name(current))
+        .accessibilityIdentifier("film.steps")
+    }
+}
+
+/// Under the chapter's heading once its film is made: the poster (a click
+/// plays it), its title, length and style.
+struct FilmPosterRow: View {
+    let chapterID: String
+    let title: String
+    @Binding var panel: FilmPanel?
+    private let director = FilmDirector.shared
+
+    var body: some View {
+        if let film = director.latestFilm(chapterID) {
+            let _ = director.revision
+            HStack(alignment: .top, spacing: 16) {
+                Button {
+                    panel = .player
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        poster(film.poster)
+                            .frame(width: 256, height: 144)
+                            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                        Image(systemName: "play.fill")
+                            .font(.title2)
+                            .foregroundStyle(Paper.ink)
+                            .frame(width: 46, height: 46)
+                            .background(.regularMaterial, in: Circle())
+                            .frame(width: 256, height: 144)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "Play"))
+                .accessibilityLabel(String(localized: "Play"))
+                .accessibilityIdentifier("film.poster")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(localized: "Film"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Paper.accent)
+                    Text(title)
+                        .font(PaperType.heading)
+                    Text(details(film.version))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                }
+                .padding(.vertical, 4)
+            }
+            .paperCard(padding: 10)
+        }
+    }
+
+    private func details(_ version: FilmChapterRecord.Version) -> String {
+        var parts: [String] = []
+        if let seconds = version.seconds { parts.append(String(format: String(localized: "%lld seconds"), Int(seconds.rounded()))) }
+        parts.append(FilmStyle.name(version.style))
+        parts.append(String(format: String(localized: "Made %@"), version.madeAt.formatted(.dateTime.month().day())))
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func poster(_ url: URL) -> some View {
+        if let image = ImageDecoding.image(at: url) {
+            Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
+        } else {
+            Paper.well
+        }
+    }
+}

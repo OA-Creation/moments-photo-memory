@@ -46,10 +46,20 @@ public struct FilmRelayStatus: Equatable, Sendable {
     public var deviceName: String
     /// The device that set the relay up (the owner's), as opposed to one invited by it.
     public var isOwner: Bool
-    public var paused: Bool
+    /// Why the relay stopped waking the cloud task, owner only: it pauses
+    /// itself when it is woken too often or runs keep failing, and holds
+    /// new jobs until the owner resumes it. The partner never sees this.
+    public struct Pause: Equatable, Sendable {
+        /// `too-many-wakes`, `repeated-failures` or `admin` (paused on the server).
+        public var reason: String
+        public var since: Date?
+    }
+
+    public var pause: Pause?
     public var models: [Model]
     public var defaultModel: String?
-    public var firesLeftToday: Int
+
+    public var paused: Bool { pause != nil }
 }
 
 public struct FilmRelayDevice: Equatable, Sendable, Identifiable {
@@ -57,6 +67,8 @@ public struct FilmRelayDevice: Equatable, Sendable, Identifiable {
     public var name: String
     public var isOwner: Bool
     public var added: Date?
+    /// Jobs this (partner) device asks for start without the owner's yes.
+    public var autoConfirm: Bool = false
 }
 
 /// One job on the relay: a character sheet, a script, a film, a change.
@@ -70,9 +82,9 @@ public struct FilmJob: Equatable, Sendable, Identifiable {
         case new
         /// Waits for the owner to say yes (shown to the owner only).
         case waiting
-        /// What the partner sees while it waits.
+        /// What the partner sees while it waits or is held.
         case preparing
-        /// Waiting for its turn (the day's limit, a busy task, a pause).
+        /// Waiting for its turn (a busy task, or the relay paused itself; owner only).
         case queued
         case running
         case done
@@ -102,12 +114,25 @@ public struct FilmJob: Equatable, Sendable, Identifiable {
     public var sessionURL: URL?
     /// `owner` or `partner`: who asked for it (owner only).
     public var by: String?
+    /// What the app sent when it made the job; an older relay leaves them out.
+    public var title: String?
+    public var style: String?
+    /// The chapter's id, so the other Mac knows which chapter a job is for.
+    public var chapter: String?
+    /// Started without the owner's yes, because the partner's device is set
+    /// to auto-confirm (owner only).
+    public var autoConfirmed: Bool = false
+    /// Asked for by this device (false: the other person's, shared with it).
+    public var mine: Bool = true
+    /// A shared chapter's job: both people's Macs see it and fetch what it
+    /// makes; the relay deletes it once each side has.
+    public var share: Bool = false
 }
 
 public enum FilmRelayError: Error, Equatable, Sendable {
     /// No connection, or it timed out.
     case offline
-    /// The relay answered with an error code (`bad-invite`, `paused`, `unknown-device`…).
+    /// The relay answered with an error code (`bad-invite`, `paused-by-admin`, `unknown-device`…).
     case refused(status: Int, code: String)
     /// An answer that isn't what the relay sends.
     case badAnswer
@@ -161,20 +186,31 @@ public struct FilmRelayClient: Sendable {
             guard let id = model["id"] as? String else { return nil }
             return FilmRelayStatus.Model(id: id, label: model["label"] as? String ?? id)
         }
+        let pause = (object["paused"] as? [String: Any]).map {
+            FilmRelayStatus.Pause(reason: $0["reason"] as? String ?? "", since: Self.date($0["since"]))
+        }
         return FilmRelayStatus(
             deviceID: id,
             deviceName: device["name"] as? String ?? "",
             isOwner: device["owner"] as? Bool ?? false,
-            paused: object["paused"] as? Bool ?? false,
+            pause: pause,
             models: models,
-            defaultModel: object["defaultModel"] as? String,
-            firesLeftToday: (object["firesLeftToday"] as? NSNumber)?.intValue ?? 0
+            defaultModel: object["defaultModel"] as? String
         )
     }
 
+    /// The owner lifts a pause the relay put on itself; held jobs then start
+    /// in the order they were made. A pause made on the server answers
+    /// `paused-by-admin`.
+    public func resume() async throws {
+        _ = try await send("POST", "/v1/resume", body: Data("{}".utf8))
+    }
+
     /// A one-time invite for the partner's device (owner only, 24 hours).
-    public func makeInvite() async throws -> FilmInvite {
-        let data = try await send("POST", "/v1/invites", body: Data("{}".utf8))
+    /// With `autoConfirm`, the device that joins with it starts its jobs
+    /// without the owner's yes (the owner can turn that off later).
+    public func makeInvite(autoConfirm: Bool = false) async throws -> FilmInvite {
+        let data = try await send("POST", "/v1/invites", body: try json(["autoConfirm": autoConfirm]))
         var object = try objectAnswer(data)
         object["type"] = FilmInvite.type
         guard object["relay"] is String, let fixed = try? JSONSerialization.data(withJSONObject: object),
@@ -186,8 +222,14 @@ public struct FilmRelayClient: Sendable {
         let object = try objectAnswer(try await send("GET", "/v1/devices"))
         return (object["devices"] as? [[String: Any]] ?? []).compactMap { device in
             guard let id = device["id"] as? String else { return nil }
-            return FilmRelayDevice(id: id, name: device["name"] as? String ?? "", isOwner: device["owner"] as? Bool ?? false, added: Self.date(device["added"]))
+            return FilmRelayDevice(id: id, name: device["name"] as? String ?? "", isOwner: device["owner"] as? Bool ?? false, added: Self.date(device["added"]),
+                                   autoConfirm: device["autoConfirm"] as? Bool ?? false)
         }
+    }
+
+    /// Turns auto-confirm on or off for a partner's device (owner only).
+    public func setAutoConfirm(device id: String, _ on: Bool) async throws {
+        _ = try await send("PATCH", "/v1/devices/\(try Self.pathPart(id))", body: try json(["autoConfirm": on]))
     }
 
     public func removeDevice(_ id: String) async throws {
@@ -202,13 +244,19 @@ public struct FilmRelayClient: Sendable {
         public var style: String?
         public var note: String?
         public var model: String?
+        public var chapter: String?
+        /// The chapter is shared: the other person's Mac gets the script and the film too.
+        public var share: Bool
 
-        public init(kind: FilmJob.Kind, title: String? = nil, style: String? = nil, note: String? = nil, model: String? = nil) {
+        public init(kind: FilmJob.Kind, title: String? = nil, style: String? = nil, note: String? = nil, model: String? = nil,
+                    chapter: String? = nil, share: Bool = false) {
             self.kind = kind
             self.title = title
             self.style = style
             self.note = note
             self.model = model
+            self.chapter = chapter
+            self.share = share
         }
     }
 
@@ -218,6 +266,8 @@ public struct FilmRelayClient: Sendable {
         if let style = job.style { object["style"] = style }
         if let note = job.note { object["note"] = note }
         if let model = job.model { object["model"] = model }
+        if let chapter = job.chapter { object["chapter"] = chapter }
+        object["share"] = job.share
         return try Self.job(try objectAnswer(try await send("POST", "/v1/jobs", body: try json(object))))
     }
 
@@ -247,11 +297,19 @@ public struct FilmRelayClient: Sendable {
         try Self.job(try objectAnswer(try await send("POST", "/v1/jobs/\(try Self.pathPart(id))/confirm", body: Data("{}".utf8))))
     }
 
+    /// The owner's no, before the run starts; the partner sees a plain
+    /// failure (`try-again`) that doesn't say who declined.
+    public func decline(job id: String) async throws -> FilmJob {
+        try Self.job(try objectAnswer(try await send("POST", "/v1/jobs/\(try Self.pathPart(id))/decline", body: Data("{}".utf8))))
+    }
+
     public func output(job id: String, name: String) async throws -> Data {
         try await send("GET", "/v1/jobs/\(try Self.pathPart(id))/out/\(try Self.pathPart(name))")
     }
 
-    /// Removes the job and its files from the relay, once everything is collected.
+    /// Tells the relay this device has collected everything. A job that is
+    /// not shared goes at once; a shared one once each side has collected it
+    /// (or after seven days).
     public func deleteJob(_ id: String) async throws {
         _ = try await send("DELETE", "/v1/jobs/\(try Self.pathPart(id))")
     }
@@ -330,7 +388,13 @@ public struct FilmRelayClient: Sendable {
             finishedAt: date(object["finishedAt"]),
             error: object["error"] as? String,
             sessionURL: (session?["url"] as? String).flatMap(URL.init(string:)),
-            by: object["by"] as? String
+            by: object["by"] as? String,
+            title: object["title"] as? String,
+            style: object["style"] as? String,
+            chapter: object["chapter"] as? String,
+            autoConfirmed: object["autoConfirmed"] as? Bool ?? false,
+            mine: object["mine"] as? Bool ?? true,
+            share: object["share"] as? Bool ?? false
         )
     }
 }
