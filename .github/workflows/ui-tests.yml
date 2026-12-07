@@ -36,29 +36,13 @@ run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.ru
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: &paths
-      # What the app under test is built from (every file in its targets),
-      # the UI tests, their fixtures and core list, and this workflow. Left
-      # out: the package's own tests, which the app does not build.
-      - 'macos/Sources/**'
-      - 'macos/MomentsCore/Package.swift'
-      - 'macos/MomentsCore/Package.resolved'
-      - 'macos/MomentsCore/Sources/**'
-      - 'macos/Tests/MomentsUITests/**'
-      - 'macos/project.yml'
-      - 'macos/Config/**'
-      - 'demo/sample-data.json'
-      - 'scripts/make_synthetic_import_fixtures.swift'
-      - 'scripts/make_synthetic_photo_folder.swift'
-      - 'scripts/release_mac.sh'
-      - 'scripts/ui_core_tests.txt'
-      - 'scripts/check_ui_core_tests.py'
-      - 'scripts/check_high_risk.py'
-      - 'scripts/mac_pick.py'
-      - 'scripts/ui_screen_watch.py'
-      - 'scripts/already_passed.py'
-      - '.github/workflows/ui-tests.yml'
-      - '.github/actions/**'
+    # No paths filter: the required checks must report on every pull request.
+    # The files this workflow uses are listed in .github/ci-paths/ui-tests.txt, and
+    # a change that touches none of them skips the Mac jobs (see pick/plan).
+  # The merge queue (main is protected by it since the move to OA-Creation)
+  # checks each group of pull requests on top of main before it merges.
+  merge_group:
+    types: [checks_requested]
   # main runs the whole suite in batches of a few merges, started by
   # main-batch.yml, not on every push.
   workflow_dispatch:
@@ -144,11 +128,11 @@ jobs:
       # came from settling conflicts in AGENTS.md and docs).
       - name: Did this change already pass
         id: same
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: python3 scripts/already_passed.py ui-tests.yml
       # maple's Mac (window lane) while it is reachable (its heartbeat,
@@ -177,8 +161,8 @@ jobs:
       - name: Choose the UI tests
         id: pick
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           DAILY_CHECK: ${{ inputs.daily_check }}
         run: |
@@ -191,7 +175,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DAILY_CHECK" = true ]; then
             mode=core
             reason="the daily check runs the core list"
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
@@ -583,6 +567,30 @@ jobs:
               print("The run passed: each test above failed once and passed when Xcode ran it again (owner's Mac).")
           PY
 
+  # The check the merge queue requires (OA-Creation's ruleset on main): it
+  # always reports, also when the jobs above were skipped (a change
+  # that touches none of .github/ci-paths/ui-tests.txt, or one that already
+  # passed), and fails when any of them failed or was cancelled. Its name is
+  # what the ruleset lists, so keep it.
+  passed:
+    name: UI checks passed
+    needs: [plan, ui]
+    # Not on a draft: a draft's run must not count as an earlier pass
+    # (scripts/already_passed.py reads successful pull_request runs).
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every job above passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::A required job failed or was cancelled"; exit 1 ;;
+          esac
+
   page-probe:
     name: Page probe (synthetic library)
     if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'probe' || inputs.suite == 'both')
@@ -796,7 +804,7 @@ jobs:
   # its groups), and always on a GitHub Mac: its shots go into the public
   # log and artifacts, and nothing captured on the owner's Mac may.
   # scripts/preflight.py starts it and reads the images back from the log.
-  # The PR paths above leave out scripts/contact_sheet.py and
+  # .github/ci-paths/ui-tests.txt leaves out scripts/contact_sheet.py and
   # scripts/tour-requirements.txt on purpose: no pull request runs this job.
   tour:
     name: Release tour (every page and sheet)

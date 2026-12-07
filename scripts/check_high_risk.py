@@ -25,7 +25,8 @@ the examples.
 
 `changes` prints why the pull request from BASE to HEAD is high-risk, or
 nothing. `check` keeps the marks honest:
-- every marked file starts the UI workflow (ui-tests.yml's `paths`);
+- every marked file starts the UI workflow (it is in .github/ci-paths/ui-tests.txt,
+  the files ui-tests.yml uses);
 - an app file that writes encoded data to a file, or opens a SwiftData store,
   says which it is: `// high-risk: …`, or `// not-high-risk: <why>` for a
   cache that is rebuilt when lost, a test's own files and the like;
@@ -47,7 +48,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-UI_WORKFLOW = '.github/workflows/ui-tests.yml'
+UI_PATHS = '.github/ci-paths/ui-tests.txt'   # the files ui-tests.yml uses
 PROJECT = 'macos/project.yml'
 APP_SOURCES = ('macos/Sources/', 'macos/MomentsCore/Sources/')
 # A comment line of its own: `// high-risk: …`, `# not-high-risk: …`, `<!-- high-risk: … -->`.
@@ -192,11 +193,12 @@ def joins_high_risk_folder(point: str, path: str, root: Path = ROOT) -> str | No
 
 
 def check(base: str | None = None, root: Path = ROOT) -> list[Problem]:
-    # Imported here, as only the guard needs them: ui-tests.yml runs
-    # `changes`, and its `paths` list this file alone.
-    from main_batch_gate import trigger_paths, triggers
+    # Imported here, as only the guard needs it: ui-tests.yml runs
+    # `changes`, and its list of files names this script alone.
+    from main_batch_gate import triggers
     problems = []
-    kind, patterns = trigger_paths((root / UI_WORKFLOW).read_text(encoding='utf-8'))
+    kind, patterns = 'paths', [line.strip() for line in (root / UI_PATHS).read_text(encoding='utf-8').splitlines()
+                               if line.strip() and not line.strip().startswith('#')]
     tracked = set(git('ls-files', root=root).splitlines())
     for path in sorted(UNMARKABLE):
         if path not in tracked:
@@ -205,8 +207,8 @@ def check(base: str | None = None, root: Path = ROOT) -> list[Problem]:
     for path in sorted(high_risk_files(root)):
         if path in tracked and not triggers([path], kind, patterns):
             problems.append(Problem(path, 1, (
-                f'它算高风险，可改它不会让界面测试跑起来：`{UI_WORKFLOW}` 的 pull_request `paths` 里没有它。'
-                '把它的路径加进 `paths`，或者去掉这行标记。')))
+                f'它算高风险，可改它不会让界面测试跑起来：`{UI_PATHS}`（ui-tests.yml 用到的文件）里没有它。'
+                '把它的路径加进去，或者去掉这行标记。')))
     said = set()
     for path in with_marks(root):
         said.add(path)

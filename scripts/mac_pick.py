@@ -480,7 +480,7 @@ def silent_screen_runs(hub, now=None):
             continue
         seen.add(key)
         if (run['status'] != 'completed' or run.get('conclusion') != 'failure' or run.get('run_attempt', 1) >= 3
-                or minutes_since(run['updated_at'], now) > 60):
+                or run.get('event') == 'merge_group' or minutes_since(run['updated_at'], now) > 60):
             continue
         jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
         if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
@@ -535,7 +535,10 @@ def rescue(hub, sleep=time.sleep, out=None):
             moving += runs
     cancelled, seen = [], set()
     for run in moving:
-        if run['id'] in seen or run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3:
+        # A merge-queue run is never cancelled: the queue would drop its pull
+        # requests. Its pick already chose the lane when it started.
+        if (run['id'] in seen or run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3
+                or run.get('event') == 'merge_group'):
             continue
         seen.add(run['id'])
         # Read its jobs again: one may have started on the Mac since the scan.

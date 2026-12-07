@@ -224,6 +224,16 @@ class Rescue(unittest.TestCase):
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, ['actions/runs/30/rerun'])
 
+    def test_leaves_merge_queue_runs_alone(self):
+        stopped = dict(run(30, status='completed'), conclusion='failure', event='merge_group',
+                       head_branch='gh-readonly-queue/main/pr-1-abc', updated_at=ago(10))
+        hub = FakeHub([beat(1)], ui_runs=[stopped], jobs={30: [ui_job('failure', 10)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+        hub = FakeHub(runs=[dict(run(7), event='merge_group')], jobs={7: [mac_job(minutes=25)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
     def test_leaves_other_failed_ui_runs(self):
         failed = dict(run(30, status='completed'), conclusion='failure', event='pull_request',
                       head_branch='b', updated_at=ago(10))

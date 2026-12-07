@@ -29,7 +29,8 @@ ADDED_SINCE = [
     'macos/Sources/Moments/Timeline/TripCorrectionLog.swift',
     'macos/Sources/Moments/Import/ScreenImageSweep.swift',
 ]
-UI = "on:\n  pull_request:\n    paths:\n      - 'macos/Sources/**'\n      - 'macos/Config/**'\n      - 'scripts/release_mac.sh'\n"
+UI_PATHS = '.github/ci-paths/ui-tests.txt'
+UI = "# Files ui-tests.yml uses\nmacos/Sources/**\nmacos/Config/**\nscripts/release_mac.sh\n"
 SCHEMA = 'macos/Config/CloudKitSchema.ckdb'
 BINARY = bytes(range(256))
 MARK = '// high' + '-risk: '   # split, so this file is not marked itself
@@ -167,7 +168,7 @@ class Check(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = Repo(self.tmp.name)
         self.base = self.repo.commit({
-            '.github/workflows/ui-tests.yml': UI,
+            UI_PATHS: UI,
             SCHEMA: 'DEFINE SCHEMA\n',
             'macos/Config/CloudKitSchema.deployed.ckdb': 'DEFINE SCHEMA\n',
             'macos/Sources/Moments/Sync/A.swift': MARK + 'sync\n',
@@ -224,7 +225,7 @@ class Check(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn('UNMARKABLE', found[0])
         self.repo.git('reset', '-q', '--hard', self.base)
-        found = self.problems({'.github/workflows/ui-tests.yml': UI.replace("      - 'macos/Config/**'\n", '')})
+        found = self.problems({UI_PATHS: UI.replace('macos/Config/**\n', '')})
         self.assertEqual(len(found), len(risk.UNMARKABLE))
         self.assertTrue(any(SCHEMA in problem for problem in found))
 

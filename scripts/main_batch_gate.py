@@ -12,8 +12,8 @@ ends, and hourly, and does three things:
    (once, for a runner loss or a flaky test) turns it green.
 2. Starts the next batch on main once 3 merges since the last batch touch
    the Mac workflows' files, or once the oldest of them has waited 3 hours.
-   Each workflow starts only when its own path filter (read from its
-   `pull_request` trigger) matches a waiting merge; ui-tests.yml runs its
+   Each workflow starts only when its own list of files
+   (.github/ci-paths/<workflow>.txt) matches a waiting merge; ui-tests.yml runs its
    whole suite. Only one batch runs at a time.
 3. Once a day, a batch that starts ui-tests.yml also runs it on GitHub's
    image of the oldest macOS the app supports (macOS 15) with
@@ -120,24 +120,12 @@ def repo():
     return name
 
 
-def trigger_paths(text):
-    """The pull_request trigger's path filter of a workflow: ('paths' or
-    'paths-ignore', [patterns]). A small reader for this repo's layout."""
-    lines = text.splitlines()
-    start = next(i for i, l in enumerate(lines) if l.strip() == 'pull_request:')
-    kind, patterns = None, []
-    for line in lines[start + 1:]:
-        if line and not line.startswith('    '):
-            break
-        stripped = line.strip()
-        key = re.match(r'(paths|paths-ignore):(\s+&\S+)?$', stripped)
-        if key:
-            kind = key.group(1)
-        elif kind and stripped.startswith('- '):
-            patterns.append(stripped[2:].strip().strip('\'"'))
-        elif kind and stripped and not stripped.startswith('#'):
-            break
-    return kind, patterns
+def ci_paths(workflow):
+    """('paths', [globs]): the files a workflow uses, from
+    .github/ci-paths/<name>.txt (the workflows carry no `paths` filter, so
+    that the checks the merge queue requires report on every pull request)."""
+    text = (ROOT / '.github' / 'ci-paths' / (workflow.rsplit('.', 1)[0] + '.txt')).read_text()
+    return 'paths', [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith('#')]
 
 
 def matches(path, pattern):
@@ -230,7 +218,7 @@ def main(argv=None, hub=None):
     dry = '--dry-run' in argv
     force = '--force' in argv or os.environ.get('FORCE') == 'true'
     hub = hub or GitHub(repo(), dry)
-    filters = {w: trigger_paths((ROOT / '.github/workflows' / w).read_text()) for w in WORKFLOWS}
+    filters = {w: ci_paths(w) for w in WORKFLOWS}
     commits = hub.api(f'commits?sha=main&per_page={LOOKBACK}')
     head = commits[0]['sha']
     failed = False

@@ -74,8 +74,8 @@ class GateDecision(unittest.TestCase):
         self.assertTrue(gate.is_due(1, 0.0, force=True))
 
     def test_each_workflow_follows_its_own_pull_request_filter(self):
-        mac = gate.trigger_paths((ROOT / '.github/workflows/macos.yml').read_text())
-        ui = gate.trigger_paths(UI)
+        mac = gate.ci_paths('macos.yml')
+        ui = gate.ci_paths('ui-tests.yml')
         self.assertFalse(gate.triggers(['AGENTS.md', 'docs/a.txt'], *mac))
         self.assertTrue(gate.triggers(['AGENTS.md', 'macos/Sources/Moments/Models.swift'], *mac))
         self.assertFalse(gate.triggers(['scripts/page_probe_summary.py', 'src/app.js'], *ui))
@@ -483,12 +483,16 @@ class HighRiskPullRequests(unittest.TestCase):
     the workflow's own step on them."""
 
     def test_every_high_risk_file_starts_the_ui_workflow(self):
-        kind, patterns = gate.trigger_paths(UI)
+        kind, patterns = gate.ci_paths('ui-tests.yml')
         marked = risk.high_risk_files(ROOT)
         self.assertGreater(len(marked), 40)
         for path in marked:
             with self.subTest(path=path):
                 self.assertTrue(gate.triggers([path], kind, patterns))
+
+    def test_a_merge_queue_group_picks_like_a_pull_request(self):
+        self.assertEqual(choose(['macos/Sources/Moments/Library/A.swift'], event='merge_group'), 'core')
+        self.assertEqual(choose(['scripts/ui_core_tests.txt'], event='merge_group'), 'full')
 
     def test_high_risk_files_run_the_whole_suite(self):
         # Each kind of file the repository marks, with its real contents, so

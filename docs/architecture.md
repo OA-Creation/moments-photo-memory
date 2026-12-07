@@ -87,7 +87,8 @@ code goes:
 - The Chapters page is the example: `macos/Sources/MomentsPhone/Chapters/ChaptersPage.swift` lays out the shelf's cards and holds no store code.
   A new page follows it, and when the products lack something, the shared layer grows for both apps.
 - Every page is pushed from the root (`PhoneRoute`), so a tapped notification about a memory opens its photo inside its chapter (`PhoneNotifications.swift`); a link the chapters do not hold yet waits for their next build.
-- The photo replica is on by default on the iPhone: the app registers its setting at launch, while the Mac's Release builds keep it off until the replica's own rollout.
+- The photo replica is on by default on the iPhone: the app registers its setting (`PhotoReplica.defaultsKey`) at launch, while the Mac's Release builds keep it off until the replica's own rollout.
+- The session opens as the launch begins (`PhoneAppDelegate`), not when the first page appears, so a launch the system makes in the background for iCloud's push or a booked refresh (`PhoneBackground`) has its sync engine; the launch asks the system for time until one sync pass is in, and a refresh waits for one pass too, both within the time the system allows and stopping when it is up. A refresh also reads the zone directly, as Sync now does, because the engine's own fetch asks the server nothing when no push came. A launch that could not open in the background opens again when the app comes to the front, and coming to the front reads the zone, as on the Mac. What the other person wrote is notified by the shared `PartnerNotifier`; the system's question about notifications comes only once the first shared chapter is on show (`PhoneStatusRule.asksForNotifications`), never at first launch, and never in a demo state.
 - The library lives in the app's own folder and stays out of the phone's backups, since iCloud can always fill it again.
   It is marked with the iCloud account it belongs to (a hash of the account, never a name).
   When iCloud says another account is signed in, the library is moved aside before it opens, never deleted, into a timestamped folder under Backups beside it, together with what belongs to it (its sync state, the shared photos' previews, the replica's snapshot), and a new library starts; a damaged store that `openWithRecovery` moves aside takes the same along, so the new one fetches everything again.
@@ -206,7 +207,7 @@ screens from here together with the shared app files listed in
 <!-- directories: macos/Sources/MomentsPhone -->
 | Directory | What lives here |
 |---|---|
-| `macos/Sources/MomentsPhone/App` | Start-up and the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/App` | Start-up and the system's calls (`PhoneAppDelegate`, the background refresh), the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
 | `macos/Sources/MomentsPhone/ChapterRead` | Reading one chapter (U2; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Chapters` | The Chapters tab, the shared chapters newest first (U1; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Comments` | Replies under a photo's memories (U4; a placeholder until then) |
