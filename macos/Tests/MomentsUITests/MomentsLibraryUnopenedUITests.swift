@@ -42,7 +42,7 @@ final class MomentsLibraryUnopenedUITests: XCTestCase {
         restore.click()
         XCTAssertTrue(element("backup.restore-sheet").waitForExistence(timeout: launchTimeout), "Restore from Backup… opened nothing")
         keepShot("library-unopened-restore-evidence")
-        element("backup.done").click()
+        closeRestoreSheet()
     }
 
     func testSettingsWithoutALibraryKeepBackupAndSayWhySharingIsOff() throws {
@@ -67,13 +67,13 @@ final class MomentsLibraryUnopenedUITests: XCTestCase {
     /// started: the notice that says so leads to a backup too.
     func testTheNoticeAfterALibraryWasSetAsideOffersABackup() throws {
         try launch(["-MomentsUITestLibrarySetAside"])
-        let restore: XCUIElement = app.buttons["Restore from Backup…"].firstMatch
+        let restore: XCUIElement = noticeButton("Restore from Backup…")
         XCTAssertTrue(restore.waitForExistence(timeout: launchTimeout), "The notice has no Restore from Backup…")
         keepShot("library-set-aside-notice-evidence")
         restore.click()
         XCTAssertTrue(element("backup.restore-sheet").waitForExistence(timeout: launchTimeout), "Restore from Backup… opened nothing")
         keepShot("library-set-aside-restore-evidence")
-        element("backup.done").click()
+        closeRestoreSheet()
         XCTAssertFalse(restore.waitForExistence(timeout: 2), "The notice came back")
     }
 
@@ -92,6 +92,24 @@ final class MomentsLibraryUnopenedUITests: XCTestCase {
     private func element(_ identifier: String) -> XCUIElement {
         app.assertForeground()
         return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    /// A button of the alert or sheet on show. Not the first such button
+    /// in the whole app: that can be the Touch Bar's copy, which cannot be
+    /// clicked.
+    private func noticeButton(_ label: String) -> XCUIElement {
+        app.assertForeground()
+        let types: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
+        return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types)).buttons[label].firstMatch
+    }
+
+    /// Done, the restore sheet's own button.
+    private func closeRestoreSheet() {
+        let sheet: XCUIElement = element("backup.restore-sheet")
+        let done: XCUIElement = sheet.descendants(matching: .any).matching(identifier: "backup.done").firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: launchTimeout), "The restore sheet has no Done")
+        done.click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: launchTimeout), "Done did not close the restore sheet")
     }
 
     private func text(_ words: String) -> XCUIElement {

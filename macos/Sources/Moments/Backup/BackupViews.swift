@@ -139,6 +139,9 @@ struct RestoreBackupSheet: View {
                 .accessibilityIdentifier("backup.done")
         }
         .frame(width: 520)
+        // A container, so the buttons inside keep their own identifiers
+        // instead of all taking the sheet's.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("backup.restore-sheet")
         .alert(
             confirming.map { String(format: String(localized: "Restore the backup from %@?"), BackupDateText.string($0.manifest.createdAt)) } ?? "",
