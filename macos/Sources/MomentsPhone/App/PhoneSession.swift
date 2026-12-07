@@ -384,6 +384,16 @@ final class PhoneApp {
         await start()
     }
 
+    /// The app came to the front: opens again if this launch could not,
+    /// and reads the zone, as Sync now and the Mac's coming to the front
+    /// do; the engine's own fetch asks the server nothing unless a push
+    /// came. With no engine (nothing shared, or the account not yet
+    /// confirmed) nothing is asked.
+    func cameToFront() async {
+        await reopenIfFailed()
+        session?.sharing?.scheduleSync(readZone: true)
+    }
+
     /// A background refresh the system grants now and then: books the
     /// next, opens the session if this launch has not yet, then fetches and
     /// sends once (`PhoneBackground`).

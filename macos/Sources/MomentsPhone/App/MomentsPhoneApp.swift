@@ -33,7 +33,7 @@ struct MomentsPhoneApp: App {
             guard refreshes else { return }
             switch phase {
             case .background: PhoneBackground.bookRefresh()
-            case .active: Task { await app.reopenIfFailed() }
+            case .active: Task { await app.cameToFront() }
             default: break
             }
         }
