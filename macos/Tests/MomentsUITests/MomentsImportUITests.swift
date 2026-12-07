@@ -363,6 +363,26 @@ final class MomentsImportUITests: XCTestCase {
         // under the one in front: the strip of it on the left is clicked, as
         // a person would.
         element(in: app, identifier: "sidebar.trips").click()
+        // DIAGNOSTIC: answer the question about the phone's home with Later,
+        // timing each step, as the runs that hung did.
+        let later = element(in: app, identifier: "places.confirm.later")
+        let askedAt = Date()
+        let asked: Bool = later.waitForExistence(timeout: 30)
+        print("DIAG places.confirm.later exists=\(asked) after \(Date().timeIntervalSince(askedAt)) s")
+        if asked {
+            let clickAt = Date()
+            later.click()
+            print("DIAG click took \(Date().timeIntervalSince(clickAt)) s")
+            let goneAt = Date()
+            let gone: Bool = waitForDisappearance(later, seconds: 120)
+            print("DIAG gone=\(gone) after \(Date().timeIntervalSince(goneAt)) s")
+            for round in 0..<6 {
+                let at = Date()
+                let cards: Int = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'trips.card.'")).count
+                print("DIAG round \(round): \(cards) chapter cards, query took \(Date().timeIntervalSince(at)) s")
+                sleep(5)
+            }
+        }
         let tripID: String = try XCTUnwrap(chapterID(holding: secondTrip, in: app), "No chapter holds the phone's second trip")
         let behind = element(in: app, identifier: "trips.cover.back.\(tripID)")
         XCTAssertTrue(behind.exists, "The second trip's chapter has no cover to pick")
