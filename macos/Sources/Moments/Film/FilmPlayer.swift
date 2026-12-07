@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import MomentsCore
 import SwiftUI
 import UniformTypeIdentifiers
 
