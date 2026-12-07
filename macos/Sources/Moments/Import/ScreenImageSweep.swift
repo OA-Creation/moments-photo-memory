@@ -120,7 +120,7 @@ enum ScreenImageSweep {
         batchSize: Int = 25,
         checksSaveInterval: TimeInterval = 60,
         load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
-        classify: @Sendable (CGImage) -> Observations? = { observations(for: $0) }
+        classify: @escaping @Sendable (CGImage) -> Observations? = { observations(for: $0) }
     ) async -> Outcome {
         // Photos hidden before the record existed are listed only in the
         // checks file; noting them again is harmless.
@@ -151,7 +151,8 @@ enum ScreenImageSweep {
             if Task.isCancelled { break }
             // A photo whose picture is not on this Mac is tried again next time.
             guard let image = await load(photo.stackPhoto) else { continue }
-            if let observations = classify(image) {
+            // Vision on its lane: the wait holds no task's thread.
+            if let observations = await VisionLane.run({ classify(image) }) {
                 batch[photo.id] = ScreenImageJudge.isScreenImage(observations, pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
             } else {
                 // Vision returned an error: looked at again next time. Its

@@ -129,6 +129,7 @@ enum ChapterEvidenceBuilder {
     }
 
     /// What each photo shows, in the classifier's words, off the main thread.
+    /// Vision runs on its lane (`VisionLane`), never on a task's thread.
     nonisolated static func scenes(_ photos: [PhotoStackAnalyzer.PendingPhoto]) async -> [[String]] {
         var scenes: [[String]] = []
         #if DEBUG && os(macOS)
@@ -149,22 +150,29 @@ enum ChapterEvidenceBuilder {
                 scenes.append([])
                 continue
             }
-            BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld %ldx%ld loaded in %.0f ms, scenes start", index, photos.count, image.width, image.height, (loaded - loadStarted) * 1000))
+            BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld %ldx%ld loaded in %.0f ms, scenes on the lane", index, photos.count, image.width, image.height, (loaded - loadStarted) * 1000))
             #endif
-            let request = VNClassifyImageRequest()
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            try? handler.perform([request])
+            let words: [String] = await VisionLane.run { ChapterEvidenceBuilder.sceneWords(in: image) }
             #if DEBUG && os(macOS)
-            BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld scenes in %.0f ms (%ld results)", index, photos.count, (ProcessInfo.processInfo.systemUptime - loaded) * 1000, request.results?.count ?? 0))
+            BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld scenes back in %.0f ms (%ld words)", index, photos.count, (ProcessInfo.processInfo.systemUptime - loaded) * 1000, words.count))
             #endif
-            let words = (request.results ?? [])
-                .filter { $0.confidence >= 0.3 }
-                .sorted { $0.confidence > $1.confidence }
-                .prefix(8)
-                .map(\.identifier)
-            scenes.append(Array(words))
+            scenes.append(words)
         }
         return scenes
+    }
+
+    /// The classifier's words for one picture, surest first. Blocks while
+    /// Vision works: run it on `VisionLane`.
+    nonisolated static func sceneWords(in image: CGImage) -> [String] {
+        let request = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+        let words = (request.results ?? [])
+            .filter { $0.confidence >= 0.3 }
+            .sorted { $0.confidence > $1.confidence }
+            .prefix(8)
+            .map(\.identifier)
+        return Array(words)
     }
 
     /// The calendar the trip's hours are read in: the photos' own time zone.
