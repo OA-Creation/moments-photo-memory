@@ -549,7 +549,7 @@ jobs:
         # Not on maple's Mac, for the same reason (failure screenshots are
         # whole-screen captures).
         if: always() && runner.environment == 'github-hosted'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-screenshots-${{ matrix.part }}
           path: ${{ runner.temp }}/ui-screenshots
@@ -774,7 +774,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/probe-diagnostics/screen.png" "$RUNNER_TEMP/probe-diagnostics/processes.txt"
       - name: Upload the probe's files
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: page-probe
           # The synthetic test store is large and says nothing a report does not.
@@ -915,7 +915,7 @@ jobs:
             --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
       - name: Upload the overview and shots
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-tour
           path: |
