@@ -16,7 +16,7 @@ Progress, plans and status belong to the project threads and their checklists, n
 | stored data or a migration | Data compatibility below, `macos/Sources/Moments/Models.swift` | the whole UI suite (see CI) |
 | sharing or sync | `docs/sharing-lab.md`, the sharing rows of `docs/architecture.md` | the sharing lab (see Verification) |
 | speed | Performance work below | the page probe |
-| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh`, `scripts/check_design.py` |
+| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `ios.yml` (the iPhone Debug and Release builds), `scripts/check_design.py`; `scripts/check_ios_shared.sh --survey` by hand to see what else would type-check for iOS |
 | anything in the iPhone app | "Where iPhone code goes" in `docs/architecture.md`, the iPhone section of `docs/design/ui.md`, iPhone below | `scripts/check_design.py`, `scripts/check_tour.py`, `scripts/check_mockups.py`, `scripts/check_docs.py` |
 | CI or a workflow | CI below | `scripts/check_docs.py` |
 | what may leave the device | Privacy below | `scripts/check_privacy.py` |
