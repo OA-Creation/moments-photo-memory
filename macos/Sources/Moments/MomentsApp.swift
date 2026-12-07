@@ -85,6 +85,8 @@ struct MomentsApp: App {
         // builds that used a placeholder bundle identifier.
         AppIdentityMigration.runAtLaunch()
         _ = AppLanguage.atLaunch
+        // macOS answers whether the Mac is online a moment after it is asked.
+        _ = NetworkStatus.shared
         #if DEBUG
         // Each UI test starts at the default photos per row (or its launch
         // argument), whatever an earlier test chose with − and +.
@@ -183,6 +185,9 @@ struct MomentsApp: App {
                 }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
+                }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestVideo") {
+                    try? DemoSeeder.addSyntheticVideo(context: container.mainContext)
                 }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
                     try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)

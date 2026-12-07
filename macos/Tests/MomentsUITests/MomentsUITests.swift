@@ -565,6 +565,77 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "⌘+ did not bring the print size back")
     }
 
+    /// When the original doesn't come, the viewer says why in one line where
+    /// "Disk not connected" sits, with "Try Again" where trying again can
+    /// help, for a video too (review item 13). Each launch tells the first
+    /// load it came back for one reason; trying again asks for real, and the
+    /// demo photos have no original anywhere, so then nothing is said.
+    func testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain() {
+        let reasons: [(problem: String, identifier: String, words: String, tryAgain: Bool)] = [
+            ("needsNetwork", "viewer.originalNeedsNetwork", "要联网才能从 iCloud 取原图", true),
+            ("noPhotosAccess", "viewer.noPhotosAccess", "没有「照片」App 的权限", true),
+            ("gone", "viewer.originalMissing", "找不到原图", false),
+        ]
+        for (index, reason) in reasons.enumerated() {
+            let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestOriginalProblem", reason.problem])
+            let first = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo.")).element(boundBy: 0)
+            XCTAssertTrue(first.waitForExistence(timeout: launchTimeout))
+            first.doubleClick()
+            let line = element(in: app, identifier: reason.identifier)
+            XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "No line saying why for \(reason.problem)")
+            XCTAssertTrue(says(line, reason.words), "The line for \(reason.problem) does not say \(reason.words)")
+            capture(app, named: "viewer-original-0\(index + 1)-\(reason.problem)-evidence")
+            let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+            if reason.tryAgain {
+                XCTAssertTrue(tryAgain.exists, "No Try Again for \(reason.problem)")
+                tryAgain.click()
+                expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+                waitForExpectations(timeout: launchTimeout)
+            } else {
+                XCTAssertFalse(tryAgain.exists, "A file that is gone stays gone: no Try Again")
+            }
+            app.terminate()
+        }
+
+        // A video, in German (the longest line) at the smallest window.
+        let app = launch(language: "de", smallWindow: true,
+                         extraArguments: ["-MomentsUITestOriginalProblem", "needsNetwork", "-MomentsUITestVideo"])
+        let video = element(in: app, identifier: "library.photo.demo-video-1")
+        XCTAssertTrue(video.waitForExistence(timeout: launchTimeout), "The synthetic video is not in the grid")
+        video.doubleClick()
+        let line = element(in: app, identifier: "viewer.originalNeedsNetwork")
+        XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "No line saying why the video doesn't play")
+        XCTAssertTrue(says(line, "Internet"))
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(window.contains(line.frame), "The line spills outside the small window")
+        // The viewer is a card over the whole window, and the accessibility
+        // hit test does not find its controls there (XCTest clicks Close and
+        // Make Postcard at their centre point too), so `isHittable` is false
+        // however they are drawn. Try Again sits whole inside the line, and
+        // a click on it takes.
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for the video")
+        XCTAssertTrue(tryAgain.frame.width > 0 && line.frame.insetBy(dx: -1, dy: -1).contains(tryAgain.frame),
+                      "Try Again is squeezed out of the line (\(tryAgain.frame) in \(line.frame))")
+        capture(app, named: "viewer-original-04-video-small-window-evidence")
+        tryAgain.click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+        waitForExpectations(timeout: launchTimeout)
+    }
+
+    /// Whether an element or one of its texts shows these words: a SwiftUI
+    /// text keeps them in its value as often as in its label.
+    /// A line made one element (`.combine`) can carry its words as its label,
+    /// title or value, depending on the system; one with Try Again keeps them
+    /// in a text inside it.
+    private func says(_ element: XCUIElement, _ words: String) -> Bool {
+        let value: String = element.value as? String ?? ""
+        if element.label.contains(words) || element.title.contains(words) || value.contains(words) { return true }
+        let shows = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", words, words, words)
+        return element.descendants(matching: .any).matching(shows).firstMatch.exists
+    }
+
     /// The viewer at the smallest window size: photo, column and header must not overlap.
     func testViewerFitsTheSmallWindow() {
         let app = launch(language: "en", smallWindow: true)
