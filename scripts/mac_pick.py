@@ -192,7 +192,7 @@ def screen_silent(hub, now=None):
     says nothing either way."""
     now = now or datetime.now(timezone.utc)
     newest, read = None, 0
-    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=50').get('workflow_runs', []):
+    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=100').get('workflow_runs', []):
         if run.get('status') == 'queued' or (
                 run.get('updated_at') and minutes_since(run['updated_at'], now) > SCREEN_PAUSE_MINUTES):
             continue
