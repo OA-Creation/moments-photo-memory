@@ -231,6 +231,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestBrokenVideo") {
+                    try? DemoSeeder.addSyntheticBrokenVideo(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestVideo") {
                     try? DemoSeeder.addSyntheticVideo(context: container.mainContext)
                 }
