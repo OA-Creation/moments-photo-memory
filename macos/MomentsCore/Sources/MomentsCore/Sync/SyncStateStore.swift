@@ -22,6 +22,8 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///     three-way merges. 256 shard files, so saving a batch rewrites only the
 ///     shards it touched even with 50,000 photos.
 ///   - `names.json`: the IDs behind hashed record names.
+///   - `devices.json`: the zone's device list and sync format
+///     (``SyncDeviceRegistry``, at ``deviceListFile``).
 ///   - `restored-from-backup.json`, while the engine catches up after the
 ///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``),
 ///     with `restored-keys.json`, which records of the share the restored
@@ -391,6 +393,13 @@ public final class SyncStateStore {
 
     public func clearEngineState(for scope: SyncDatabaseScope) throws {
         try removeIfPresent(engineURL(scope))
+    }
+
+    /// Where the zone's ``SyncDeviceRegistry`` keeps its file. A restore
+    /// forgets it with the rest: the engine then fetches the zone from its
+    /// start, which brings the device list back.
+    public var deviceListFile: URL {
+        folder.appendingPathComponent("devices.json")
     }
 
     private func engineURL(_ scope: SyncDatabaseScope) -> URL {

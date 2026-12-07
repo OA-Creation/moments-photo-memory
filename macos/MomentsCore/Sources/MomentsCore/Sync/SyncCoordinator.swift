@@ -75,6 +75,15 @@ public final class SyncCoordinator {
     /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
     /// edit is sent.
     public var pushOnly: ((SyncRecord) -> Bool)?
+    /// The zone's device list and sync format (``SyncDeviceRegistry``).
+    /// When set, nothing leaves unless it ``SyncDeviceRegistry/maySend``,
+    /// every save leaves stamped with the format it is written in, and a
+    /// record in a format this build cannot read is refused rather than
+    /// applied (``fetched(_:recordName:systemFields:)`` and
+    /// ``saveConflicted(_:serverRecord:recordName:systemFields:)`` return
+    /// nil, and ``SyncDeviceRegistry/needsUpdate`` is then set). The device
+    /// entries themselves go to the registry, not through here.
+    public var formats: SyncDeviceRegistry?
 
     /// The trips the saved settings share, for the time before the first
     /// scope after launch and while catching up after a restore (no scope is
@@ -1273,7 +1282,14 @@ public final class SyncCoordinator {
 
     // MARK: Sending
 
-    public func outgoingBatch(limit: Int = 200) -> [SyncOutgoing] {
+    public func outgoingBatch(limit: Int = 200, now: Date = Date()) -> [SyncOutgoing] {
+        // Nothing leaves before the zone's formats are known, or once this
+        // device met one it cannot read: what waits stays queued.
+        var format: Int?
+        if let formats {
+            guard let writes = formats.writeFormat(now: now) else { return [] }
+            format = writes
+        }
         var batch: [SyncOutgoing] = []
         // A save waiting for the catch-up after a restore stays queued
         // (``waitsForCatchUp(_:)``).
@@ -1303,6 +1319,7 @@ public final class SyncCoordinator {
                 let wire = accounts.toWire(record)
                 var named = wire
                 named.fields[SyncSchema.idField] = .string(wire.id)
+                if let format { named = SyncFormat.stamped(named, format: format) }
                 let entry = state.baseEntry(for: change.key)
                 batch.append(.save(
                     named,
@@ -1344,6 +1361,9 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+        // The server's copy is in a format this build cannot read: nothing
+        // is merged, and the change stays queued for the updated build.
+        if let formats, !formats.admits(serverRecord) { return nil }
         let server = accounts.fromWire(decodeID(serverRecord))
         guard server.key == change.key else {
             // Another record holds this name; never merge two different
@@ -1424,6 +1444,8 @@ public final class SyncCoordinator {
     /// is new words from the other person worth a notification. Call it
     /// first: after `fetched` the record is known.
     public func arrival(of serverRecord: SyncRecord) -> SyncArrival? {
+        // Words this build cannot read yet are announced by the updated one.
+        if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
         let known = state.baseEntry(for: record.key) != nil || local.record(for: record.key) != nil
         return SyncArrivalNotices.arrival(of: record, known: known, accounts: accounts) { key in
@@ -1436,6 +1458,9 @@ public final class SyncCoordinator {
     /// person's other device).
     @discardableResult
     public func fetched(_ serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+        // A format this build cannot read is never applied; the registry
+        // remembers it, and the updated build fetches it again.
+        if let formats, !formats.admits(serverRecord) { return nil }
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
         let base = state.base(for: key)
@@ -1591,6 +1616,7 @@ public final class SyncCoordinator {
     /// Persist the queue and merge bases. Call after saving the library,
     /// before saving engine state.
     public func flush() throws {
+        try formats?.flush()
         // Before the server versions: after a crash between the two, what
         // left with what the zone took out never reads as deleted here.
         if let takenOutByTheZone, takenOutByTheZone != takenOutOnDisk {

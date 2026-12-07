@@ -64,6 +64,25 @@ final class SyncStateRestoreTests: XCTestCase {
         XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: root), SyncStateStore.SharingOnThisMac(ownerTripIDs: ["t1"]))
     }
 
+    /// The zone's device list goes with the rest: the engine fetches the
+    /// zone from its start again, which brings it back
+    /// (``SyncDeviceRegistry``).
+    func testTheDeviceListIsForgottenWithTheRest() throws {
+        let (folder, _) = try account(SyncFixtures.ownerAccount, role: .owner)
+        let engine = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: .owner))
+        let id = "00000000-0000-4000-8000-00000000000a"
+        let formats = SyncDeviceRegistry(file: engine.deviceListFile, deviceID: id, appVersion: "test")
+        formats.fetchFromStartCompleted()
+        try formats.flush()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: engine.deviceListFile.path))
+
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(3_600))
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: engine.deviceListFile.path))
+        let after = SyncDeviceRegistry(file: engine.deviceListFile, deviceID: id, appVersion: "test")
+        XCTAssertTrue(after.needsDeviceList)
+    }
+
     func testTheParticipantIsMarkedInItsOwnFolder() throws {
         let (folder, settings) = try account(SyncFixtures.partnerAccount, role: .participant)
         try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(3_600))
