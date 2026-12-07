@@ -27,8 +27,10 @@ class FakeHub:
         # What a requested heartbeat does: None = never runs, else a conclusion.
         self.answers = answers
         self.posts = []
+        self.reads = []
 
     def get(self, path):
+        self.reads.append(path)
         if self.fail:
             raise OSError('offline')
         if path.startswith('actions/workflows/mac-heartbeat.yml/runs'):
@@ -193,6 +195,17 @@ class SilentScreen(unittest.TestCase):
         out = io.StringIO()
         mp.pick('window', {}, hub, out, **NO_SLEEP)
         self.assertIn('macos-latest', out.getvalue())
+
+    def test_finds_the_stop_in_an_earlier_attempt_of_a_queued_re_run(self):
+        # 12-07 02:19: the rescue ran the stopped run again at once; its new
+        # attempt was queued and the default job list showed only that one.
+        rerun = dict(run(20, status='queued'), updated_at=ago(1))
+        busy = [dict(run(40 + i, status='in_progress'), updated_at=ago(30 + i)) for i in range(25)]
+        hub = FakeHub([beat(1)], ui_runs=busy + [rerun], jobs={20: [ui_job('failure', 8)]})
+        out = io.StringIO()
+        mp.pick('window', {}, hub, out, **NO_SLEEP)
+        self.assertIn('macos-latest', out.getvalue())
+        self.assertIn('actions/runs/20/jobs?filter=all&per_page=100', hub.reads)
 
     def test_github_jobs_and_the_build_lane_are_not_affected(self):
         self.assertIn('mac-window', self.pick_window([ui_job('failure', 10, runner='GitHub Actions 7')]))
