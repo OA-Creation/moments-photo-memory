@@ -134,6 +134,17 @@ final class ChaptersBuildKeyTests: XCTestCase {
         return key(store)
     }
 
+    /// Polls every 50 ms until the store has seen a save that moved faces;
+    /// false when it never did.
+    private func waitForFaceChange(_ store: LibraryStore, from before: Int, timeout: TimeInterval = 3) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if store.photoFaceRevision != before { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
     /// With nothing saved in between, the key stays the same, so a finished
     /// build is found again, and the page reads no row to know it.
     func testAKeyIsStableWithoutSaves() async throws {
@@ -144,6 +155,49 @@ final class ChaptersBuildKeyTests: XCTestCase {
         // Long enough for anything the store does after starting to land.
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertEqual(first, key(store))
+    }
+
+    /// Naming a face saves the face and a new person, and the page shows
+    /// neither, so naming (and undoing it) must not rebuild the page: on a
+    /// large library a rebuild is seconds of work. The store's face revision
+    /// moving shows it saw each save, so a key that stays put is not a save
+    /// it missed.
+    func testNamingAFaceAndUndoingItKeepTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let face: FaceObservation = FaceObservation(
+            id: "face-a",
+            mediaID: "photo-0",
+            rect: (x: 0.1, y: 0.2, w: 0.3, h: 0.3),
+            embedding: Data([1, 2, 3]),
+            cropData: Data([4, 5]),
+            quality: 0.9
+        )
+        context.insert(face)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        // Long enough for anything the store does after starting to land.
+        try await Task.sleep(for: .milliseconds(600))
+        let before: Int = key(store)
+
+        // What naming a face with a name nobody has yet does
+        // (`FaceCorrection.reassign(_:toName:people:context:)`): a new
+        // person, the face moved to them, one save.
+        let facesBeforeNaming: Int = store.photoFaceRevision
+        let person: Person = Person(name: "Synthetic Person")
+        context.insert(person)
+        let snapshot: FaceCorrection.Snapshot = try XCTUnwrap(FaceCorrection.reassign(face, to: person))
+        try context.save()
+        let sawNaming: Bool = await waitForFaceChange(store, from: facesBeforeNaming)
+        XCTAssertTrue(sawNaming, "the store never saw the naming save")
+        XCTAssertEqual(before, key(store), "naming a face moved the Chapters key")
+
+        let facesBeforeUndo: Int = store.photoFaceRevision
+        FaceCorrection.restore(snapshot, context: context)
+        try context.save()
+        let sawUndo: Bool = await waitForFaceChange(store, from: facesBeforeUndo)
+        XCTAssertTrue(sawUndo, "the store never saw the undo")
+        XCTAssertEqual(before, key(store), "undoing the naming moved the Chapters key")
     }
 
     /// Builds are kept process-wide by key; two stores over the same rows
