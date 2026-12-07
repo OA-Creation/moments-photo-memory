@@ -1,3 +1,4 @@
+// high-risk: which photos the screen-image sweep hid and which the person brought back
 import Foundation
 import MomentsCore
 import SwiftData

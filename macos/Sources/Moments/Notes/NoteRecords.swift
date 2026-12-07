@@ -1,10 +1,11 @@
 import Foundation
 import SwiftData
 
-/// What a person typed on the ruled line under one photo. The original words
-/// are always kept; the AI's suggestions and what was written from them are
-/// stored next to them so nothing changes without the person's say-so and
-/// every applied change can be undone.
+/// The words a person just added to a memory under one photo, kept for the
+/// AI pass over them (`PhotoNoteService`). The words are already the memory
+/// and never change. What the model wrote from them (the photo's place, the
+/// place's description, lines under the day or trip) is written at once,
+/// with nothing to confirm, and recorded here so every change can be undone.
 @Model
 public final class PhotoNote {
     public var id: String
@@ -15,7 +16,9 @@ public final class PhotoNote {
     public var updatedAt: Date
     public var statusRaw: String
     public var suggestionsData: Data?
-    /// Which model organized the note, shown next to the suggestions.
+    /// Which model organized the note (its label). While the note waits,
+    /// `PhotoNote.onDeviceMark` once Apple's on-device model was given its
+    /// words: no other model is ever given them (`PhotoNote.staysOnDevice`).
     public var organizerLabel: String?
     /// Why organizing failed: an `AIFailure` as JSON (see `PhotoNote.failure`).
     public var failureReason: String?

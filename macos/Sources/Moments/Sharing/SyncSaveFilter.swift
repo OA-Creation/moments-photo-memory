@@ -1,3 +1,4 @@
+// high-risk: sharing: which saves can change what sharing sends
 import Foundation
 import SwiftData
 
@@ -71,6 +72,27 @@ enum SyncSaveFilter {
             }
         }
         return listedAny ? changes : .unknown
+    }
+
+    /// Calls `handle` on the main actor after each save that can change what
+    /// sharing sends, with the rows it lists and the context that saved.
+    /// Registered with no queue, so the block runs on the saving thread: it
+    /// reads the notification there and the save goes on at once. On the
+    /// main queue the saving thread waited inside `save()` until the main
+    /// thread had run the block, so a save in the background stood still,
+    /// holding its context, for as long as the main thread was busy (for
+    /// example, waiting on MapKit's render thread). The hop keeps the main
+    /// thread's priority, as it had when it was made there: a task made on
+    /// a background save's thread would take that thread's (utility for an
+    /// import or the place-name backfill), and the sync it schedules with it.
+    static func observeSaves(_ handle: @escaping @MainActor @Sendable (SyncLocalChanges, ObjectIdentifier?) -> Void) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { note in
+            // Faces, scan records and the like never leave this Mac.
+            guard Self.touchesSyncedRecords(note.userInfo) else { return }
+            let listed: SyncLocalChanges = Self.changes(in: note.userInfo)
+            let source: ObjectIdentifier? = note.object.map { ObjectIdentifier($0 as AnyObject) }
+            Task(priority: .userInitiated) { @MainActor in handle(listed, source) }
+        }
     }
 }
 

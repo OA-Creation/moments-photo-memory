@@ -1,3 +1,4 @@
+// high-risk: what an interrupted folder import already read, kept next to the store to pick up where it stopped
 import CryptoKit
 import Foundation
 

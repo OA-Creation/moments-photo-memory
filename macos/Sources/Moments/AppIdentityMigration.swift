@@ -1,3 +1,4 @@
+// high-risk: carries the library and settings over from the app's earlier identifiers
 import Foundation
 
 /// Carries the owner's settings and library over from the placeholder bundle

@@ -767,6 +767,44 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         XCTAssertTrue(owner.coordinator.pending.isEmpty, "nothing more to do")
     }
 
+    /// He deletes his words on her photo, then unshares the trip before his
+    /// Mac sent the delete, and shares it again. The delete goes out: his
+    /// words stay deleted when her photo comes back, and leave her Mac.
+    func testHisWordsDeletedJustBeforeHeUnsharesStayDeletedWhenHeSharesAgain() throws {
+        try share(partnerRecords: [
+            SyncFixtures.trip("her-trip"),
+            SyncFixtures.media("her-1", trip: "her-trip"),
+            SyncFixtures.memory("her-mem", media: "her-1", text: "her words")
+        ])
+        herPhotoJoins("her-1")
+        owner.edit(SyncFixtures.memory("his-on-hers", media: "her-1", text: "his reply", at: 35))
+        owner.driver.send()
+        partner.driver.fetch()
+        ownerReconciles()
+        XCTAssertEqual(partner.text(of: "his-on-hers"), "his reply")
+
+        owner.local.remove(SyncRecordKey(.memory, "his-on-hers"))
+        ownerReconciles()
+        sharedTrips = []
+        ownerReconciles()
+        owner.driver.send()
+        XCTAssertFalse(zoneHas(.memory, "his-on-hers"), "his delete went out")
+        XCTAssertTrue(zoneHas(.mediaItem, "her-1"), "her photo waits in the zone for her Mac")
+
+        sharedTrips = ["t1"]
+        ownerReconciles()
+        owner.driver.send()
+        partnerCatchesUp()
+
+        XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t1"), "her photo is back in his trip")
+        XCTAssertEqual(owner.text(of: "her-mem"), "her words")
+        XCTAssertNil(owner.text(of: "his-on-hers"), "his words he deleted stay deleted")
+        XCTAssertNil(partner.text(of: "his-on-hers"), "and leave her Mac")
+        XCTAssertEqual(partner.text(of: "her-mem"), "her words")
+        ownerReconciles()
+        XCTAssertTrue(owner.coordinator.pending.isEmpty, "nothing more to do")
+    }
+
     func testUndoingTheTripDeleteBeforeItWentOutKeepsEverything() throws {
         try share(partnerRecords: [
             SyncFixtures.trip("her-trip"),

@@ -7,9 +7,10 @@ name: macOS UI tests
 # whole suite in batches (main-batch.yml), as two jobs (see `plan`). A pull
 # request touching the UI tests (other than the page probe's or the release
 # tour's), the core list
-# or this workflow, or a high-risk one (stored data and its migrations, the
-# sync format and CloudKit schema, backups, entitlements, signing, a version
-# bump), also runs the whole suite.
+# or this workflow, or a high-risk one (a file marked `high-risk:`, such as
+# stored data and its migrations, the sync format, backups, entitlements and
+# signing; the CloudKit schema; a SwiftData @Model; a version bump:
+# scripts/check_high_risk.py), also runs the whole suite.
 #
 # The page probe (MomentsPageProbeUITests: a first import of a large
 # synthetic library, then every page) is its own job and runs only by hand:
@@ -182,28 +183,20 @@ jobs:
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi
-              # High-risk changes never wait for main's batch: stored data
-              # (any file declaring a SwiftData @Model, the schema versions and
-              # migrations), sharing and the sync format, backups and the
-              # stores they carry, the app's identity and signing, or a
-              # version bump.
-              high_risk='^(macos/Sources/Moments/(Models\.swift|Schema[^/]*\.swift|AppIdentityMigration\.swift|Sharing/|Backup/|Places/KnownPlaceStore\.swift|Import/ImportResumeStore\.swift|Import/ScreenImageRecordStore\.swift)|macos/MomentsCore/Sources/MomentsCore/(Sync|Backup)/|macos/Config/(CloudKitSchema\.ckdb|Signing\.xcconfig|Moments-Info\.plist|[^/]*\.entitlements)$|scripts/release_mac\.sh$)'
-              if [ "$mode" = core ] && printf '%s\n' "$changed" | grep -Eq "$high_risk"; then
-                mode=full
-                reason="pull request changes stored data, sharing and sync, backups, identity or signing"
-              fi
+              # High-risk changes never wait for main's batch: files that say
+              # so in a `high-risk:` line of their own (stored data and its
+              # migrations, sharing and the sync format, backups, the app's
+              # identity and signing), the CloudKit schema, any file declaring
+              # a SwiftData @Model, and a version bump
+              # (scripts/check_high_risk.py; when it fails, the whole suite).
               if [ "$mode" = core ]; then
-                for f in $(printf '%s\n' "$changed" | grep -E '^macos/.*\.swift$'); do
-                  if { git show "$HEAD_SHA:$f" 2>/dev/null; git show "$BASE_SHA:$f" 2>/dev/null; } | grep -Eq '^[[:space:]]*@Model([^[:alnum:]_]|$)'; then
-                    mode=full
-                    reason="pull request changes $f, which declares stored data (@Model)"
-                    break
-                  fi
-                done
-              fi
-              if [ "$mode" = core ] && git diff "$BASE_SHA" "$HEAD_SHA" -- macos/project.yml | grep -Eq '^[+-][[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION):'; then
-                mode=full
-                reason="pull request changes the app version"
+                if ! why=$(python3 scripts/check_high_risk.py changes "$BASE_SHA" "$HEAD_SHA"); then
+                  mode=full
+                  reason="scripts/check_high_risk.py could not tell whether it is high-risk"
+                elif [ -n "$why" ]; then
+                  mode=full
+                  reason="$why"
+                fi
               fi
             else
               mode=full
