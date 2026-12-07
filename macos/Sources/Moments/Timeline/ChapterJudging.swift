@@ -406,7 +406,9 @@ final class ChapterJudgeRunner {
             let photos = ChapterEvidenceBuilder.scenePhotos(of: items)
             // Read before the wait for the scenes, while the photos are known to stand.
             let placeName: String? = ChapterEvidenceBuilder.placeName(of: items)
-            let scenes = await Task.detached(priority: .utility) { await ChapterEvidenceBuilder.scenes(photos) }.value
+            // Off the main actor (`scenes` is nonisolated), and in this task,
+            // so a judge that is cancelled stops asking Vision.
+            let scenes: [[String]] = await ChapterEvidenceBuilder.scenes(photos)
             guard !Task.isCancelled else { break }
             // The trip may have gone while its photos were looked at.
             guard !entry.trip.isDeleted, entry.trip.modelContext != nil,

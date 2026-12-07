@@ -7,18 +7,20 @@ final class VisionLaneTests: XCTestCase {
     /// The hang it prevents, without Vision: more callers than there are
     /// cores each run a job that waits until a task lets it go. A job run on
     /// a task's own thread would hold every one of those threads, so the
-    /// task that lets the jobs go could never run. On the lane the callers
-    /// wait without a thread and everything finishes.
+    /// task that lets the jobs go could never run, and each job would give up
+    /// after its time ran out. On the lane the callers wait without a thread
+    /// and every job is let go.
     func testWaitingJobsHoldNoTaskThread() async {
         let callers: Int = ProcessInfo.processInfo.activeProcessorCount + 2
         let gate = DispatchSemaphore(value: 0)
         let started = Counter()
+        let timedOut = Counter()
         let finished: Int = await withTaskGroup(of: Int.self, returning: Int.self) { (group: inout TaskGroup<Int>) -> Int in
             for index in 0..<callers {
                 group.addTask {
                     await VisionLane.run { () -> Int in
                         started.add()
-                        gate.wait()
+                        if gate.wait(timeout: .now() + 30) == .timedOut { timedOut.add() }
                         return index
                     }
                 }
@@ -35,6 +37,7 @@ final class VisionLaneTests: XCTestCase {
             return count
         }
         XCTAssertEqual(finished, callers)
+        XCTAssertEqual(timedOut.value, 0, "A job waited out its time: the task that lets them go never ran")
     }
 
     /// No more than `width` jobs run at once, however many callers wait.
