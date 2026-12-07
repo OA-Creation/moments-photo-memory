@@ -248,9 +248,9 @@ final class ChapterSummaryTests: XCTestCase {
         XCTAssertEqual(ChapterDateRange.spacedChinese("2000年2月1日至7日"), "2000 年 2 月 1 日至 7 日")
         XCTAssertEqual(ChapterDateRange.spacedChinese("1999年12月30日至2000年1月2日"), "1999 年 12 月 30 日至 2000 年 1 月 2 日")
         XCTAssertEqual(ChapterDateRange.spacedChinese("2000 年 2 月"), "2000 年 2 月", "never a second space")
-        // As the approved after-image writes it, on a Mac and on Linux (the
-        // long style wrote 「2000/2/1 – 2000/2/7」 on both, and the month in
-        // full 「2000 年二月 1 日 – 7 日」 on a Mac).
+        // As the approved after-image writes it, whatever the system's own
+        // Chinese ranges look like (「2000/2/1 – 2000/2/7」 in the long
+        // style, 「2000年2月1日 – 7日」 on macOS 26).
         for identifier in ["zh-Hans", "zh_CN", "zh-Hans_CN"] {
             let locale = Locale(identifier: identifier)
             let range: (Date, Date) -> String = { (first: Date, last: Date) -> String in

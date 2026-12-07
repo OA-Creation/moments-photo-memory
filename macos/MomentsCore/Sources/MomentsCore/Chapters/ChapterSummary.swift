@@ -176,13 +176,36 @@ public struct ChapterSummary: Equatable, Sendable {
     }
 }
 
-/// The one way every page writes a run of days, the system's date interval
-/// in the reader's language: "February 1 – 7, 2000", 「2000 年 2 月 1 日至
-/// 7 日」, "1.–7. Februar 2000". A single day is written as that day.
+/// The one way every page writes a run of days in the reader's language:
+/// "February 1 – 7, 2000", 「2000 年 2 月 1 日至 7 日」, "1.–7. Februar 2000".
+/// A single day is written as that day.
 public enum ChapterDateRange {
     public static func text(from first: Date, to last: Date, locale: Locale, calendar: Calendar) -> String {
-        let text: String = Formatters.shared.text(from: min(first, last), to: max(first, last), locale: locale, calendar: calendar)
-        return locale.identifier.hasPrefix("zh") ? spacedChinese(text) : text
+        let start: Date = min(first, last)
+        let end: Date = max(first, last)
+        if locale.identifier.hasPrefix("zh") {
+            return spacedChinese(chinese(from: start, to: end, calendar: calendar))
+        }
+        return Formatters.shared.text(from: start, to: end, locale: locale, calendar: calendar)
+    }
+
+    /// Chinese as the approved after-image writes a run of days:
+    /// 「2000年2月1日至7日」, 「2000年2月28日至3月2日」,
+    /// 「1999年12月30日至2000年1月2日」, one day 「2000年2月1日」. Written
+    /// here rather than by the system, whose Chinese ranges differ from one
+    /// system to the next: the long style gave 「2000/2/1 – 2000/2/7」 on a
+    /// Mac and on Linux, and a GitHub-hosted Mac (macOS 26) joins the days
+    /// with 「 – 」 where Linux writes 「至」.
+    static func chinese(from first: Date, to last: Date, calendar: Calendar) -> String {
+        let one: DateComponents = calendar.dateComponents([.year, .month, .day], from: first)
+        let two: DateComponents = calendar.dateComponents([.year, .month, .day], from: last)
+        guard let year = one.year, let month = one.month, let day = one.day,
+              let lastYear = two.year, let lastMonth = two.month, let lastDay = two.day else { return "" }
+        let start: String = "\(year)年\(month)月\(day)日"
+        if year != lastYear { return start + "至\(lastYear)年\(lastMonth)月\(lastDay)日" }
+        if month != lastMonth { return start + "至\(lastMonth)月\(lastDay)日" }
+        if day != lastDay { return start + "至\(lastDay)日" }
+        return start
     }
 
     /// The days of `days`, first to last.
@@ -192,7 +215,7 @@ public enum ChapterDateRange {
 
     /// Chinese puts a space between Chinese and digits (`docs/design/copy.md`),
     /// as the approved after-image writes a run of days: 「2000 年 2 月 1 日至
-    /// 7 日」. The system writes 「2000年2月1日至7日」.
+    /// 7 日」.
     static func spacedChinese(_ text: String) -> String {
         var result: String = ""
         result.reserveCapacity(text.utf8.count + 8)
@@ -236,18 +259,8 @@ public enum ChapterDateRange {
                 formatter.locale = locale
                 formatter.calendar = calendar
                 formatter.timeZone = calendar.timeZone
-                if locale.identifier.hasPrefix("zh") {
-                    // Chinese's long date (「y年M月d日」) has only numbers in
-                    // it, so its ranges came out as 「2000/2/1 – 2000/2/7」,
-                    // and with the month in full a Mac writes 「2000年二月1日
-                    // – 7日」. Year, month and day as Chinese abbreviates the
-                    // month is the range the after-image writes:
-                    // 「2000年2月1日至7日」.
-                    formatter.dateTemplate = "yMMMd"
-                } else {
-                    formatter.dateStyle = .long
-                    formatter.timeStyle = .none
-                }
+                formatter.dateStyle = .long
+                formatter.timeStyle = .none
                 byKey[key] = formatter
             }
             return formatter.string(from: first, to: last)
