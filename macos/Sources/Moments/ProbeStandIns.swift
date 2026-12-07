@@ -8,8 +8,8 @@ import QuartzCore
 // shared file needs no `#if os(macOS)` around each call.
 //
 // Only what shared files call is here, with the Mac signatures. A shared
-// file that starts calling another probe member fails the iOS check
-// (scripts/check_ios_shared.sh) until the member is added below.
+// file that starts calling another probe member fails the iPhone Debug
+// build (ios.yml) until the member is added below.
 
 @MainActor
 enum PageProbe {

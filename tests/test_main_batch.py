@@ -497,7 +497,7 @@ class DailyCheck(unittest.TestCase):
         self.assertEqual(skipped, {
             'Check the source does not compare Dates with >= or <=', 'Build Release app',
             'Check the Release app is Apple silicon only', 'Compile native UI smoke tests',
-            'Check the shared sources type-check for iOS', 'Did MomentsCore change', 'Export localizations'})
+            'Did MomentsCore change', 'Export localizations'})
 
 
 class HighRiskPullRequests(unittest.TestCase):

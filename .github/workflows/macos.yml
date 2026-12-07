@@ -285,12 +285,9 @@ jobs:
         run: |
           python3 tests/check-apple-host.py
           python3 tests/check-apple-bridge.py
-      # The sources the iPhone app will share (macos/ios-shared-sources.txt)
-      # must type-check against the iOS SDK, with and without DEBUG, so no
-      # Mac-only API creeps into them. Needs only the SDK, no simulator.
-      - name: Check the shared sources type-check for iOS
-        if: ${{ !cancelled() && !inputs.daily_check }}
-        run: bash scripts/check_ios_shared.sh
+      # The sources the iPhone app shares (macos/ios-shared-sources.txt) are
+      # built for iOS by ios.yml (Debug and Release) whenever they change,
+      # on pull requests, merge-queue groups and main's batches.
       # The planned iPhone app shares MomentsCore, so its tests also run on
       # an iPhone simulator, but only when the package (or this workflow)
       # changed: on a pull request against main as merged (the checkout is
