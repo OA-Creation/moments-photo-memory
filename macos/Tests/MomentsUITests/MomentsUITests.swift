@@ -828,7 +828,7 @@ final class MomentsUITests: XCTestCase {
         let close = element(in: app, identifier: "window.back")
         close.click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "All photos did not leave the place")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// A place's photos go back to all photos with the window's back button
@@ -873,7 +873,7 @@ final class MomentsUITests: XCTestCase {
 
         back.click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "Back did not leave the place")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
         let returned = element(in: app, identifier: "library.section." + leftSectionID)
         XCTAssertTrue(returned.waitForExistence(timeout: launchTimeout), "The section that was at the top is gone")
         Thread.sleep(forTimeInterval: 0.5)
@@ -890,7 +890,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout))
         app.typeKey("[", modifierFlags: .command)
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "Command-[ did not go back to all photos")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// People are a row of faces over the photos, not a page. A face shows
@@ -953,7 +953,7 @@ final class MomentsUITests: XCTestCase {
         // only that person's photos, and the way back.
         let heading = element(in: app, identifier: "library.scope")
         XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout), "A face did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2, "Alex is in two synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertTrue(strip.waitForNonExistence(timeout: launchTimeout), "The row of faces should give way to the heading")
         capture(app, named: "\(prefix)-02-person-evidence")
 
@@ -975,7 +975,7 @@ final class MomentsUITests: XCTestCase {
 
         element(in: app, identifier: "window.back").click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout))
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
 
         // A group nobody has named: the name is typed in the heading.
         let unnamed = element(in: app, identifier: "library.person.unnamed")
@@ -983,7 +983,7 @@ final class MomentsUITests: XCTestCase {
         unnamed.click()
         let name = app.textFields["library.scope.name"]
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "The unnamed group has no name field")
-        XCTAssertEqual(libraryPhotoCount(app), 5, "The unnamed group is in five synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 5), 5, "The unnamed group is in five synthetic photos")
         // Its face is picked before it has a name, and keeps it after.
         let groupFace = element(in: app, identifier: "library.scope.face")
         XCTAssertTrue(groupFace.waitForExistence(timeout: launchTimeout), "An unnamed group's face is not a control")
@@ -1015,7 +1015,7 @@ final class MomentsUITests: XCTestCase {
         // then shows both people's photos as one person's.
         alex.click()
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "Alex's heading has no name field")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
         name.click()
         name.typeKey("a", modifierFlags: .command)
         name.typeText("Robin\r")
@@ -1187,7 +1187,7 @@ final class MomentsUITests: XCTestCase {
     /// name and a key, tied to no one provider.
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {
         let app = launch(language: "en", extraArguments: ["-moments.ai.engine", "cloud"])
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let toggle = element(in: app, identifier: "settings.ai-enabled")
         XCTAssertTrue(toggle.waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
         let value: String = String(describing: toggle.value ?? "nil")
@@ -1231,7 +1231,7 @@ final class MomentsUITests: XCTestCase {
     /// store has no backups, so the row says so.
     func testSettingsShowAutomaticBackup() {
         let app = launch(language: "en", smallWindow: true)
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let status = element(in: app, identifier: "settings.backup-status")
         XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
         let restore = element(in: app, identifier: "settings.backup-restore")
@@ -1430,14 +1430,14 @@ final class MomentsUITests: XCTestCase {
         let alex = app.menuItems["Alex"].firstMatch
         XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout), "Person did not open its list")
         alex.click()
-        XCTAssertEqual(libraryPhotoCount(app), 2, "Alex is in two synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertEqual(libraryFilter.value as? String, "1", "Filter does not count the picked person")
         capture(app, named: "filters-02-person-evidence")
         popover = openFilters(app, libraryFilter)
         let clear = popover.descendants(matching: .any).matching(identifier: "filter.clear").firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: launchTimeout), "A picked filter shows no Clear")
         clear.click()
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
 
         // Trip: the Library, Chapters and the large map all narrow to it.
         popover = openFilters(app, libraryFilter)
@@ -1481,7 +1481,7 @@ final class MomentsUITests: XCTestCase {
         // A face on a card opens that person's photos.
         element(in: app, identifier: "trips.card.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the card did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
     /// A chapter shows who is in it and where it went. A face opens that
@@ -1519,7 +1519,7 @@ final class MomentsUITests: XCTestCase {
         // A face opens that person's photos in the Library.
         element(in: app, identifier: "trips.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the chapter did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
     /// "What were these days?": a photo in the question opens large among all
@@ -2096,7 +2096,7 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "sidebar.library").click()
         XCTAssertTrue(element(in: app, identifier: "library.photoCount").waitForExistence(timeout: launchTimeout))
         XCTAssertFalse(chip.exists, "The place's photos stayed in the Library")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// A chapter opened from the Library: Back returns to the Library, not
@@ -2124,7 +2124,7 @@ final class MomentsUITests: XCTestCase {
 
         back.click()
         XCTAssertTrue(count.waitForExistence(timeout: launchTimeout), "Back did not return to the Library the chapter was opened from")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
         XCTAssertTrue(back.waitForNonExistence(timeout: launchTimeout), "All photos have nothing to go back to, yet show Back")
         capture(app, named: "back-02-library-again-evidence")
     }
@@ -2280,6 +2280,17 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(count.waitForExistence(timeout: launchTimeout))
         // Let a regroup after a scope change publish its count.
         Thread.sleep(forTimeInterval: 0.5)
+        return Int(count.value as? String ?? "") ?? -1
+    }
+
+    /// The Library's photo count once it shows `expected`, or what it shows
+    /// when the wait runs out: a regroup on a busy Mac can take longer
+    /// than any fixed pause.
+    private func libraryPhotoCount(_ app: XCUIApplication, becomes expected: Int) -> Int {
+        let count = element(in: app, identifier: "library.photoCount")
+        XCTAssertTrue(count.waitForExistence(timeout: launchTimeout))
+        let shows = NSPredicate(format: "value == %@", String(expected))
+        _ = XCTWaiter.wait(for: [expectation(for: shows, evaluatedWith: count)], timeout: launchTimeout)
         return Int(count.value as? String ?? "") ?? -1
     }
 
