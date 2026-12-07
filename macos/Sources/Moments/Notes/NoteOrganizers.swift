@@ -9,7 +9,15 @@ import FoundationModels
 /// its coordinates or anyone else's memories: only ``NoteOrganizerContext``.
 public protocol NoteOrganizing: Sendable {
     var label: String { get }
+    /// The words never leave this device (Apple's on-device model). Words
+    /// such a model was given are never given to any other model
+    /// (`PhotoNote.staysOnDevice`).
+    var staysOnDevice: Bool { get }
     func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult
+}
+
+extension NoteOrganizing {
+    public var staysOnDevice: Bool { false }
 }
 
 // MARK: - Settings
@@ -252,6 +260,7 @@ public struct AppleOnDeviceOrganizer: NoteOrganizing {
     public init() {}
 
     public var label: String { String(localized: "On-device model") }
+    public var staysOnDevice: Bool { true }
 
     /// nil when the model can run now, otherwise why not.
     public static func unavailableReason() -> String? {

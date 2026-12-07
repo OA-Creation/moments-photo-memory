@@ -113,17 +113,27 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: launchTimeout))
         Thread.sleep(forTimeInterval: 1)
         let window = app.windows.firstMatch.frame
-        let (frames, fields) = try photoAndMemoryFrames(in: app)
+        let (frames, fields, texts) = try photoAndMemoryFrames(in: app)
         let lineHeight = try XCTUnwrap(fields.values.map(\.height).filter { $0 > 4 }.min(), "No memory lines on screen")
         // A photo with another one right below it in the same column and a
         // second one beside it, in a row whose memories are one line each.
+        // Both photos written to have no memory yet: changing one that has
+        // adds its "Edit history" line over it, which rightly makes the row
+        // taller. The nearest such photo in the row, so the choice doesn't
+        // follow the dictionary's order, which changes from run to run.
+        func hasNoMemory(_ id: String) -> Bool { (texts[id] ?? "").isEmpty }
         func row(of frame: CGRect) -> [String] { frames.filter { abs($0.value.minY - frame.minY) < 2 }.map(\.key) }
         let visible = frames.filter { $0.value.minY > window.minY + 60 && $0.value.maxY < window.maxY - 260 }
         let pair = visible.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.lazy.compactMap { top -> (String, String, String)? in
             let mates = row(of: top.value)
-            guard mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
+            let blank: [String] = mates.filter { (id: String) -> Bool in id != top.key && hasNoMemory(id) }
+            let nearest: String? = blank.min { (a: String, b: String) -> Bool in
+                abs((frames[a]?.minX ?? 0) - top.value.minX) < abs((frames[b]?.minX ?? 0) - top.value.minX)
+            }
+            guard hasNoMemory(top.key),
+                  mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
                   let below = frames.filter({ abs($0.value.minX - top.value.minX) < 2 && $0.value.minY > top.value.maxY }).min(by: { $0.value.minY < $1.value.minY }),
-                  let mate = mates.first(where: { $0 != top.key }) else { return nil }
+                  let mate = nearest else { return nil }
             return (top.key, below.key, mate)
         }.first
         let (writtenID, belowID, mateID) = try XCTUnwrap(pair, "No one-line row with a photo below it on screen")
@@ -253,21 +263,24 @@ final class MomentsUITests: XCTestCase {
 
     /// Photo id to the frames of its photo and of your memory field, from one
     /// snapshot of the window.
-    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect]) {
+    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect], texts: [String: String]) {
         var photos: [String: CGRect] = [:]
         var memories: [String: CGRect] = [:]
+        var texts: [String: String] = [:]
         func walk(_ node: XCUIElementSnapshot) {
             let identifier = node.identifier
             if identifier.hasPrefix("library.photo."), node.frame.width > 20 {
                 photos[String(identifier.dropFirst("library.photo.".count))] = node.frame
             } else if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."),
                       !identifier.hasPrefix("library.memory.history"), node.frame.width > 20 {
-                memories[String(identifier.dropFirst("library.memory.".count))] = node.frame
+                let id: String = String(identifier.dropFirst("library.memory.".count))
+                memories[id] = node.frame
+                texts[id] = node.value as? String ?? ""
             }
             node.children.forEach(walk)
         }
         walk(try app.windows.firstMatch.snapshot())
-        return (photos, memories)
+        return (photos, memories, texts)
     }
 
     /// The photo grows out of the cell it was opened from and shrinks back

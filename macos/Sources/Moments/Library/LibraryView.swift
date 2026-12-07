@@ -2357,6 +2357,9 @@ struct PhotoMemories: View {
                         .lineLimit(1)
                 }
                 MemoryEditor(item: item, state: state, isLarge: isLarge)
+                // Why the AI couldn't organize what was written here, once
+                // for each reason (12-05 review, item 5).
+                AINotOrganizedLine(item: item)
                 if let own = item.ownMemory {
                     MemoryComments(memory: own, isLarge: isLarge)
                         .padding(.leading, isLarge ? 12 : 0)

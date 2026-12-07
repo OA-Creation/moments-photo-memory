@@ -1,3 +1,4 @@
+// not-high-risk: the sharing lab's mailbox between its test script and a debug build
 import Foundation
 
 // The sharing lab drives a debug build of the app from a script, so two

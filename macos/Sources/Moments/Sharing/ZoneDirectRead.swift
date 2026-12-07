@@ -1,3 +1,4 @@
+// high-risk: sharing: reads the shared zone straight from CloudKit when no push came, with a change token of its own
 import CloudKit
 import Foundation
 

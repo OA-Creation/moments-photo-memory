@@ -1,3 +1,4 @@
+// high-risk: sharing: the small copy of a photo that goes to the other person's Mac
 import CoreGraphics
 import CryptoKit
 import Foundation
