@@ -128,13 +128,34 @@ final class SameTripImportTests: XCTestCase {
         let container: ModelContainer = try makeContainer()
         let context = ModelContext(container)
         let decisions: UserDefaults = try makeDecisions()
-        // Days 45–46 are far from the trip: they stay where the import put them.
+        // Days 45–46 are nearer a later chapter the person named than the
+        // trip: that chapter is only asked about them, so they stay where
+        // the import put them. (Next to the trip alone, the import's chapter
+        // would join it whole: `SameTripJoinTests`, a chapter that goes on
+        // past the old one.)
+        let laterID = "synthetic-later-trip"
+        let later = Trip(id: laterID, name: "Later Trip", startDate: day(44, hour: 9), endDate: day(47, hour: 14), suggestionStatusRaw: "suggestion")
+        later.overrideName = "Our Weekend"
+        context.insert(later)
+        for index in 44...47 {
+            context.insert(MediaItem(
+                id: "later-\(index)",
+                captureDate: day(index, hour: 11),
+                latitude: 16,
+                longitude: 26,
+                title: "later-\(index)",
+                tripID: laterID,
+                trip: later
+            ))
+        }
         let camera: SameTripJoin.NewChapter = seedCameraChapter(cameraTripID, days: [30, 31, 32, 33, 45, 46], in: context)
         try context.save()
 
         let joined: [SameTripJoin.Joined] = join([camera], context: context, decisions: decisions)
 
         XCTAssertEqual(Set(joined.flatMap(\.photoIDs)).count, 8)
+        XCTAssertEqual(Set(joined.map(\.chapterID)), [tripID])
+        XCTAssertEqual(offers(in: context, decisions: decisions)[laterID]?.count, 4, "The named chapter is not asked about the photos of its days")
         let own: Trip = try trip(cameraTripID, in: context)
         XCTAssertEqual(own.items.count, 4)
         XCTAssertEqual(own.startDate, day(45, hour: 10.5), "The import's chapter kept the dates of photos that left it")
