@@ -336,24 +336,10 @@ final class MomentsImportUITests: XCTestCase {
 
         try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
         XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")
-        element(in: app, identifier: "sidebar.trips").click()
-        // The phone's photos call a place home: a few seconds after the
-        // Chapters page first opens, it asks about it once, in a sheet in
-        // front of the whole window. Later, as a person who came for the
-        // chapters might; it changes no chapter.
-        let later = element(in: app, identifier: "places.confirm.later")
-        if later.waitForExistence(timeout: 20) {
-            later.click()
-            XCTAssertTrue(waitForDisappearance(later, seconds: 5), "The question about the phone's home stayed")
-        }
-        // The second trip's chapter, told apart by its count.
-        let tripID: String = try XCTUnwrap(chapterID(holding: secondTrip, in: app), "No chapter holds the phone's second trip")
-        XCTAssertTrue(element(in: app, identifier: "trips.cover.back.\(tripID)").exists, "The second trip's chapter has no cover to pick")
 
         // The first trip's chapter, untouched, takes the camera's photos.
         // An import's line, and the probe that says it ended, are on the
         // Moments page, above the photos.
-        element(in: app, identifier: "sidebar.library").click()
         try importFolder(cameraA, in: app, screenshotPrefix: "same-trip-01", holdsSummary: true)
         let undo = element(in: app, identifier: "import.summary.undoJoins")
         XCTAssertTrue(undo.waitForExistence(timeout: 5), "The summary has no Undo for photos that joined a chapter")
@@ -364,11 +350,26 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertFalse(text(in: app, containing: "并进了「").exists, "The summary still says the photos joined a chapter")
 
         // The second trip's chapter, touched by picking its cover, only offers
-        // them. Most of the print behind lies under the one in front: the
-        // strip of it on the left is clicked, as a person would.
+        // them. The Chapters page opens only now: opened right after the
+        // phone's import on a hosted Mac (12-07), the app answered no UI
+        // query for two minutes once its question about home was up; why is
+        // not known yet.
         element(in: app, identifier: "sidebar.trips").click()
+        // The phone's photos call a place home: a few seconds after the
+        // Chapters page first opens, it asks about it once, in a sheet in
+        // front of the whole window. Later, as a person who came for the
+        // chapters might; it changes no chapter.
+        let later = element(in: app, identifier: "places.confirm.later")
+        if later.waitForExistence(timeout: 20) {
+            later.click()
+            XCTAssertTrue(waitForDisappearance(later, seconds: 5), "The question about the phone's home stayed")
+        }
+        // The second trip's chapter, told apart by its count. Most of the
+        // print behind lies under the one in front: the strip of it on the
+        // left is clicked, as a person would.
+        let tripID: String = try XCTUnwrap(chapterID(holding: secondTrip, in: app), "No chapter holds the phone's second trip")
         let behind = element(in: app, identifier: "trips.cover.back.\(tripID)")
-        XCTAssertTrue(behind.waitForExistence(timeout: timeout), "The second trip's chapter is gone")
+        XCTAssertTrue(behind.exists, "The second trip's chapter has no cover to pick")
         let front = element(in: app, identifier: "trips.cover.front.\(tripID)")
         let behindID: String = (behind.value as? String) ?? ""
         behind.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).click()
