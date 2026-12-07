@@ -1,0 +1,22 @@
+# Dependabot proposes newer versions of the GitHub Actions that the workflows
+# and the composite actions use (each pinned to a commit, with its version
+# beside it), once a month: minor and patch versions together in one pull
+# request, each new major version in a pull request of its own, as a major
+# version can need a newer runner (the owner's Mac's runner is kept by
+# Lantern's runner thread). Only Actions: the app's packages and the
+# scripts' pins are kept by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
