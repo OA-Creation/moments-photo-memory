@@ -72,6 +72,9 @@ final class MomentsJudgeTimingUITests: XCTestCase {
         XCTAssertLessThanOrEqual(tally.mostOut, FakeAIService.pacedLimit)
         if oneAtATime {
             XCTAssertEqual(tally.refused, 0, "One at a time was turned down")
+        } else {
+            // The plan's case: more than the service takes, turned down, waited out.
+            XCTAssertGreaterThan(tally.refused, 0, "The service's limit was never met")
         }
         XCTAssertFalse(element("chapters.judge.missed").exists, "Chapters are marked as not judged")
     }

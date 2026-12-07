@@ -31,7 +31,9 @@ public struct AIThrottleStatus: Equatable, Sendable {
 ///
 /// A service is its address and its model. Its key is never kept: a new key
 /// (told apart by its hash, in memory only) starts the service over, as
-/// `forget()` does when the person changes the setup.
+/// `forget()` does when the person changes the setup. A request is counted
+/// under the setup it was asked with: one asked with a key since replaced
+/// still goes as asked, and says nothing of the setup now.
 public actor AIThrottle {
     /// The lanes learned for each service, and when, kept between launches.
     public struct Memory: Sendable {
@@ -105,13 +107,17 @@ public actor AIThrottle {
     private let memory: Memory?
     private var services: [String: AILanes] = [:]
     private var keys: [String: Int] = [:]
+    /// Keys each service had before its key now, since the setup was last
+    /// changed in Settings: a request still asked with one of them (made
+    /// before the change) is an old one, not a new setup.
+    private var retired: [String: Set<Int>] = [:]
     private var waiting: [AILanes.Ticket: CheckedContinuation<TimeInterval, Error>] = [:]
     private var lastTicket: AILanes.Ticket = 0
     private var wakeAt: [String: Date] = [:]
     private var observer: (@Sendable (String, AIThrottleStatus) -> Void)?
     private var told: [String: AIThrottleStatus] = [:]
-    /// A refusal that named a wait longer than `longestWait`: background
-    /// requests meet it at once while that pause lasts.
+    /// A refusal that made the service's pause longer than `longestWait`:
+    /// background requests meet it at once while more than that is left.
     private var held: [String: AIFailure] = [:]
 
     public init(
@@ -142,10 +148,10 @@ public actor AIThrottle {
         _ priority: AIPriority,
         send: @Sendable () async throws -> String
     ) async throws -> String {
-        let id = enter(endpoint)
+        let (id, setup) = enter(endpoint)
         switch priority {
-        case .person: return try await askNow(id, send: send)
-        case .background: return try await askInLine(id, send: send)
+        case .person: return try await askNow(id, setup: setup, send: send)
+        case .background: return try await askInLine(id, setup: setup, send: send)
         }
     }
 
@@ -153,6 +159,8 @@ public actor AIThrottle {
     /// or the key.
     public func forget() {
         held = [:]
+        // Any key may be the one set up now.
+        retired = [:]
         for id in services.keys {
             services[id]?.startOver(now: now())
             serve(id)
@@ -179,42 +187,46 @@ public actor AIThrottle {
 
     // MARK: - Asking
 
-    private func enter(_ endpoint: AIEndpoint) -> String {
+    /// The service a request is for, and the setup it is asked under: a key
+    /// new to the service starts it over; one it had before the key now
+    /// (a request made before the change) is no setup of now (-1).
+    private func enter(_ endpoint: AIEndpoint) -> (id: String, setup: Int) {
         let id = Self.service(of: endpoint)
         let key = endpoint.apiKey.hashValue
         if services[id] == nil {
             let learned = memory?.load(id)
             services[id] = AILanes(now: now(), learned: learned?.lanes, learnedAt: learned?.at)
         } else if let known = keys[id], known != key {
+            if retired[id]?.contains(key) == true { return (id, -1) }
+            retired[id, default: []].insert(known)
             services[id]?.startOver(now: now())
             held[id] = nil
         }
         keys[id] = key
-        return id
+        return (id, services[id]?.setup ?? 0)
     }
 
-    private func askNow(_ id: String, send: @Sendable () async throws -> String) async throws -> String {
+    private func askNow(_ id: String, setup: Int, send: @Sendable () async throws -> String) async throws -> String {
         services[id]?.personStarted(now: now())
         let sentAt = now()
         do {
             let answer = try await send()
-            finish(id, .person, sentAt: sentAt, outcome: .answered)
+            finish(id, .person, sentAt: sentAt, setup: setup, outcome: .answered)
             return answer
         } catch {
-            finish(id, .person, sentAt: sentAt, outcome: Self.outcome(of: error))
+            finish(id, .person, sentAt: sentAt, setup: setup, outcome: Self.outcome(of: error), failure: error as? AIFailure)
             throw error
         }
     }
 
-    private func askInLine(_ id: String, send: @Sendable () async throws -> String) async throws -> String {
+    private func askInLine(_ id: String, setup: Int, send: @Sendable () async throws -> String) async throws -> String {
         var troubles = 0
         var waited: TimeInterval = 0
         var again = false
+        // The batch's leave to send this question, if a batch asks it (`AIBatch`).
+        let permit = AIBatchPermit.current
         while true {
-            if let failure = held[id], let until = services[id]?.pausedUntil,
-               until.timeIntervalSince(now()) > Self.longestWait {
-                throw failure
-            }
+            if let failure = heldFailure(id) { throw failure }
             let spread = try await lane(id, again: again)
             again = true
             if spread > 0 || Task.isCancelled {
@@ -222,27 +234,33 @@ public actor AIThrottle {
                     try Task.checkCancellation()
                     try await sleep(spread)
                 } catch {
-                    finish(id, .background, sentAt: now(), outcome: .other)
+                    finish(id, .background, sentAt: now(), setup: setup, outcome: .other)
                     throw error
                 }
             }
             let sentAt = now()
             do {
-                // A batch that stopped sends nothing more (`AIBatch`).
-                try AIBatchPermit.current?.use()
-                let answer = try await send()
-                finish(id, .background, sentAt: sentAt, outcome: .answered)
+                // A batch that stopped sends nothing more.
+                try permit?.use()
+                let answer: String
+                do {
+                    answer = try await send()
+                } catch {
+                    // Back, and off the wire: a stopped batch may call it off.
+                    permit?.sent()
+                    throw error
+                }
+                permit?.sent()
+                finish(id, .background, sentAt: sentAt, setup: setup, outcome: .answered)
                 return answer
             } catch let failure as AIFailure {
-                let wait = finish(id, .background, sentAt: sentAt, outcome: Self.outcome(of: failure))
+                let wait = finish(id, .background, sentAt: sentAt, setup: setup, outcome: Self.outcome(of: failure), failure: failure)
                 switch failure.kind {
                 case .rateLimited, .overloaded:
-                    // Waited out in line, then sent again as it was.
+                    // Waited out in line, then sent again as it was; not
+                    // when the service asked for longer than `longestWait`.
                     waited += wait ?? 0
-                    if (failure.retryAfter ?? 0) > Self.longestWait {
-                        held[id] = failure
-                        throw failure
-                    }
+                    if let held = heldFailure(id) { throw held }
                     if waited > Self.patience { throw failure }
                 case .serverError, .timedOut, .badAnswer:
                     guard troubles < Self.troubleWaits.count else { throw failure }
@@ -253,10 +271,20 @@ public actor AIThrottle {
                     throw failure
                 }
             } catch {
-                finish(id, .background, sentAt: sentAt, outcome: .other)
+                finish(id, .background, sentAt: sentAt, setup: setup, outcome: .other)
                 throw error
             }
         }
+    }
+
+    /// The refusal a background request meets at once while more than
+    /// `longestWait` of the service's pause is left, with the wait still to go.
+    private func heldFailure(_ id: String) -> AIFailure? {
+        guard var failure = held[id], let until = services[id]?.pausedUntil else { return nil }
+        let left = until.timeIntervalSince(now())
+        guard left > Self.longestWait else { return nil }
+        failure.retryAfter = left
+        return failure
     }
 
     /// What the lanes learn from a failure: a slow-down, trouble with the
@@ -310,33 +338,63 @@ public actor AIThrottle {
             let spread = served.spread > 0 ? random() * served.spread : 0
             waiting.removeValue(forKey: ticket)?.resume(returning: spread)
         }
-        if let until = lanes.pausedUntil, until > current, !lanes.line.isEmpty, wakeAt[id] == nil {
+        // A wake-up already set for a later time (a pause since cut short by
+        // a new setup) would keep the line waiting too long: one more, sooner.
+        if let until = lanes.pausedUntil, until > current, !lanes.line.isEmpty, wakeAt[id].map({ $0 > until }) ?? true {
             wakeAt[id] = until
             // A moment past the end, so the pause has surely ended.
             let seconds = until.timeIntervalSince(current) + 0.05
             let sleep = self.sleep
             Task.detached {
                 try? await sleep(seconds)
-                await self.woke(id)
+                await self.woke(id, for: until)
             }
         }
         // Told as of the moment it served.
         publish(id, at: current)
     }
 
-    private func woke(_ id: String) {
-        wakeAt[id] = nil
+    private func woke(_ id: String, for until: Date) {
+        if wakeAt[id] == until { wakeAt[id] = nil }
         serve(id)
     }
 
+    /// The service asked for longer than `longestWait`: every background
+    /// request in its line meets that at once, as each that comes while
+    /// more than that is left; their callers ask again later.
+    private func hold(_ id: String, _ failure: AIFailure) {
+        held[id] = failure
+        guard var lanes = services[id], let refusal = heldFailure(id) else { return }
+        let line = lanes.line
+        for ticket in line { lanes.leave(ticket) }
+        services[id] = lanes
+        for ticket in line {
+            waiting.removeValue(forKey: ticket)?.resume(throwing: refusal)
+        }
+    }
+
     @discardableResult
-    private func finish(_ id: String, _ priority: AIPriority, sentAt: Date, outcome: AILanes.Outcome) -> TimeInterval? {
+    private func finish(
+        _ id: String,
+        _ priority: AIPriority,
+        sentAt: Date,
+        setup: Int,
+        outcome: AILanes.Outcome,
+        failure: AIFailure? = nil
+    ) -> TimeInterval? {
         guard var lanes = services[id] else { return nil }
         let before = lanes.lanes
-        let wait = lanes.ended(priority, sentAt: sentAt, outcome: outcome, now: now())
+        let current = now()
+        let wait = lanes.ended(priority, sentAt: sentAt, setup: setup, outcome: outcome, now: current)
         services[id] = lanes
         if lanes.lanes != before, let at = lanes.learnedAt { memory?.save(id, lanes.lanes, at) }
-        if held[id] != nil, !lanes.isPaused(now: now()) { held[id] = nil }
+        if let failure, case .slowDown = outcome, let until = lanes.pausedUntil,
+           until.timeIntervalSince(current) > Self.longestWait {
+            // Whoever met it, a person's request too.
+            hold(id, failure)
+        } else if held[id] != nil, !lanes.isPaused(now: current) {
+            held[id] = nil
+        }
         serve(id)
         return wait
     }

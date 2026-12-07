@@ -528,6 +528,197 @@ final class AIThrottleTests: XCTestCase {
         await throttle.observe { _, status in heard.add(status) }
         XCTAssertEqual(heard.all, [AIThrottleStatus()], "the service asked so far, as it stands")
     }
+
+    func testARequestInLineHearsAtOnceOfAWaitLongerThanAQuarterOfAnHour() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let endpoint = endpoint
+        let tally = Tally()
+        let gate = Gate()
+        let refusal = limited(["Retry-After": "3600"])
+        // Not answered yet, so one at a time: the second waits in line.
+        async let first: String = throttle.ask(endpoint, .background) {
+            tally.arrive()
+            await gate.pass()
+            throw refusal
+        }
+        await eventually("the first out") { tally.sent == 1 }
+        async let second: String = throttle.ask(endpoint, .background) {
+            tally.arrive()
+            return "kind"
+        }
+        await eventually("the second in line") { await throttle.lanes(of: endpoint)?.line.count == 1 }
+        await gate.open()
+        do {
+            _ = try await first
+            XCTFail("an hour is not waited for")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.retryAfter, 3600)
+        }
+        do {
+            _ = try await second
+            XCTFail("the one in line waited for the hour")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .rateLimited)
+            XCTAssertEqual(failure.retryAfter, 3600, "the wait still to go")
+        }
+        XCTAssertEqual(tally.sent, 1, "the one in line was never sent")
+        XCTAssertFalse(time.waits.contains { $0 >= 3600 }, "something waited for the hour")
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.line, [])
+    }
+
+    func testAPersonsRefusalForAnHourHoldsBackBackgroundWorkToo() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "3600"])
+        do {
+            _ = try await throttle.ask(endpoint, .person) {
+                tally.arrive()
+                throw refusal
+            }
+            XCTFail("the person hears it")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.retryAfter, 3600)
+        }
+        // Ten minutes on, background work meets the rest of the wait at once.
+        time.advance(600)
+        do {
+            _ = try await throttle.ask(endpoint, .background) {
+                tally.arrive()
+                return "kind"
+            }
+            XCTFail("background work waited for the hour")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .rateLimited)
+            XCTAssertEqual(failure.retryAfter ?? 0, 3000, accuracy: 0.001, "the wait still to go")
+        }
+        XCTAssertEqual(tally.sent, 1)
+        XCTAssertEqual(time.waits, [])
+        // A quarter of an hour before the end, it waits in line for it.
+        time.advance(2100)
+        let later = try await throttle.ask(endpoint, .background) {
+            tally.arrive()
+            return "kind"
+        }
+        XCTAssertEqual(later, "kind")
+        XCTAssertEqual(time.waits.first ?? 0, 900.05, accuracy: 0.001)
+    }
+
+    func testARequestAskedWithAReplacedKeyProvesNothingOfTheNewOne() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let old = endpoint
+        var replaced = endpoint
+        replaced.apiKey = "test-key-2"
+        let new = replaced
+        let tally = Tally()
+        let oldGate = Gate()
+        let newGate = Gate()
+        // Not answered yet, so one at a time: the first holds the lane, the
+        // second waits in line with the old key.
+        async let first: String = throttle.ask(old, .background) {
+            tally.arrive()
+            await oldGate.pass()
+            return "old 1"
+        }
+        await eventually("the first out") { tally.sent == 1 }
+        async let second: String = throttle.ask(old, .background) {
+            tally.arrive()
+            return "old 2"
+        }
+        await eventually("the second in line") { await throttle.lanes(of: old)?.line.count == 1 }
+        // The key changes: a request with the new one starts the service over.
+        async let third: String = throttle.ask(new, .background) {
+            tally.arrive()
+            await newGate.pass()
+            return "new"
+        }
+        await eventually("the third in line too") { await throttle.lanes(of: new)?.line.count == 2 }
+        await oldGate.open()
+        // Both old-key requests are answered, the second sent after the change.
+        let oldAnswers = try await [first, second]
+        XCTAssertEqual(oldAnswers, ["old 1", "old 2"])
+        await eventually("the new key's request out") { tally.sent == 3 }
+        let lanes = await throttle.lanes(of: new)
+        XCTAssertEqual(lanes?.proven, false, "an answer to the old key proved the new one")
+        await newGate.open()
+        let newAnswer = try await third
+        XCTAssertEqual(newAnswer, "new")
+        let proven = await throttle.lanes(of: new)?.proven
+        XCTAssertEqual(proven, true)
+    }
+
+    func testAnOldKeyThatComesAgainDoesNotStartTheServiceOver() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let old = endpoint
+        var replaced = endpoint
+        replaced.apiKey = "test-key-2"
+        let new = replaced
+        _ = try await throttle.ask(old, .background) { "old" }
+        // The new key works, and the service asks to slow down.
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "60"])
+        _ = try await throttle.ask(new, .background) {
+            if tally.arrive() == 1 { throw refusal }
+            return "new"
+        }
+        let halved = await throttle.lanes(of: new)
+        XCTAssertEqual(halved?.lanes, 10)
+        // Something made before the change asks with the old key: it goes as
+        // asked, and the service keeps what it learned.
+        let late = try await throttle.ask(old, .background) { "old again" }
+        XCTAssertEqual(late, "old again")
+        let kept = await throttle.lanes(of: new)
+        XCTAssertEqual(kept?.lanes, 10, "the old key started the service over")
+        XCTAssertEqual(kept?.proven, true)
+        // The person sets the old key up again in Settings: it is the setup now.
+        await throttle.forget()
+        _ = try await throttle.ask(old, .background) { "old, set up again" }
+        let again = await throttle.lanes(of: old)
+        XCTAssertEqual(again?.proven, true, "the old key, set up again, was taken for a request made before")
+    }
+
+    func testEveryLaneBusyForAMinuteGivesAQuarterMore() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        try await prove(throttle)
+        let endpoint = endpoint
+        let tally = Tally()
+        let one = Gate()
+        let rest = Gate()
+        let answers = try await withThrowingTaskGroup(of: String.self) { group -> [String] in
+            for number in 0..<40 {
+                group.addTask {
+                    try await throttle.ask(endpoint, .background) {
+                        let arrival = tally.arrive()
+                        await (arrival == 1 ? one : rest).pass()
+                        tally.leave()
+                        return "answer \(number)"
+                    }
+                }
+            }
+            await eventually("eighteen out, the rest in line") {
+                let line = await throttle.lanes(of: endpoint)?.line.count
+                return tally.out == 18 && line == 22
+            }
+            // A minute with every lane busy, then an answer: a quarter more
+            // lanes, so five more out.
+            time.advance(61)
+            await one.open()
+            await eventually("twenty-three out") { tally.out == 23 }
+            let lanes = await throttle.lanes(of: endpoint)
+            XCTAssertEqual(lanes?.lanes, 25)
+            await rest.open()
+            var all: [String] = []
+            for try await answer in group { all.append(answer) }
+            return all
+        }
+        XCTAssertEqual(answers.count, 40)
+        XCTAssertEqual(tally.most, 23)
+    }
 }
 
 private final class Heard: @unchecked Sendable {

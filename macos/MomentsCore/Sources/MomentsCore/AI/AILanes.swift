@@ -84,9 +84,10 @@ public struct AILanes: Equatable, Sendable {
     private var changedAt: Date = .distantPast
     /// The last slow-down.
     private var slowedAt: Date?
-    /// When the setup last changed: what comes back for a request sent
-    /// before then says nothing of the setup now.
-    private var setupSince: Date = .distantPast
+    /// The setup now, counted up each time it starts over: a request asked
+    /// under an earlier one (sent with the key it was asked with) says
+    /// nothing of the setup now.
+    public private(set) var setup = 0
 
     /// A service first asked: the lanes learned for it within a day, or the
     /// start.
@@ -178,15 +179,16 @@ public struct AILanes: Equatable, Sendable {
     }
 
     /// A request came back, or went nowhere. Returns the wait a slow-down
-    /// asks of background requests. A request sent before the setup changed
-    /// proves nothing and changes no lanes; a slow-down still pauses.
+    /// asks of background requests. A request asked under an earlier setup
+    /// (`setup`; nil: the setup now) proves nothing and changes no lanes; a
+    /// slow-down still pauses.
     @discardableResult
-    public mutating func ended(_ priority: AIPriority, sentAt: Date, outcome: Outcome, now: Date) -> TimeInterval? {
+    public mutating func ended(_ priority: AIPriority, sentAt: Date, setup asked: Int? = nil, outcome: Outcome, now: Date) -> TimeInterval? {
         switch priority {
         case .person: person = max(0, person - 1)
         case .background: background = max(0, background - 1)
         }
-        let current = sentAt >= setupSince
+        let current = (asked ?? setup) == setup
         switch outcome {
         case .other:
             return nil
@@ -245,7 +247,7 @@ public struct AILanes: Equatable, Sendable {
     public mutating func startOver(now: Date) {
         lanes = Self.start
         proven = false
-        setupSince = now
+        setup += 1
         learnedAt = nil
         pausedUntil = nil
         lastPause = 0

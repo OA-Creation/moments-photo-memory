@@ -599,10 +599,10 @@ private final class ChapterJudgePass {
             prepare: { (index: Int) async -> Question? in
                 await self.prepare(index)
             },
-            ask: { (question: Question) async throws -> String? in
+            ask: { (question: Question) async throws -> ChapterVerdict? in
                 try await self.ask(question)
             },
-            answered: { (index: Int, question: Question, result: Result<String?, any Error>) -> AIBatch.Next in
+            answered: { (index: Int, question: Question, result: Result<ChapterVerdict?, any Error>) -> AIBatch.Next in
                 self.answered(index, question, result)
             },
             notAsked: { (index: Int, question: Question?) in
@@ -653,28 +653,29 @@ private final class ChapterJudgePass {
         return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt)
     }
 
-    /// The model's answer; nil with nothing to ask (the rules alone).
-    private func ask(_ question: Question) async throws -> String? {
+    /// The model's verdict; nil with nothing to ask (the rules alone). An
+    /// answer that names no kind on the list is a failure (`.badAnswer`), so
+    /// the batch doesn't take it for a sign that the setup works (`AIBatch`):
+    /// two in a row cost two requests, as one at a time.
+    private func ask(_ question: Question) async throws -> ChapterVerdict? {
         guard let prompt = question.prompt else { return nil }
-        return try await tools.answer(prompt, engine)
+        let text = try await tools.answer(prompt, engine)
+        guard let model = prompt.parse(text) else { throw AIFailure(.badAnswer) }
+        return model
     }
 
     /// An answer, or why there is none, as it comes back.
-    private func answered(_ index: Int, _ question: Question, _ result: Result<String?, any Error>) -> AIBatch.Next {
+    private func answered(_ index: Int, _ question: Question, _ result: Result<ChapterVerdict?, any Error>) -> AIBatch.Next {
         let entry = work[index]
         var verdict = question.rules
         var missed: AIFailure?
         // The request stopped without an answer or a reason.
         var stopped = false
         switch result {
-        case .success(let text):
-            if let text, let prompt = question.prompt {
-                if let model = prompt.parse(text) {
-                    let book = ChapterJudgeStore.book(defaults: decisions)
-                    verdict = RuleJudge.combine(rules: verdict, model: model, evidence: question.evidence, book: book)
-                } else {
-                    missed = AIFailure(.badAnswer)
-                }
+        case .success(let model):
+            if let model {
+                let book = ChapterJudgeStore.book(defaults: decisions)
+                verdict = RuleJudge.combine(rules: verdict, model: model, evidence: question.evidence, book: book)
             }
         case .failure(let error):
             // Nil when the request was cancelled.

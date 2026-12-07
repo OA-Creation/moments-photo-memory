@@ -541,6 +541,23 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         }
     }
 
+    func testAnswersInTheWrongFormCostTwoRequestsWhenManyCouldGoAtOnce() async throws {
+        // A model that ignores the form: its first answer opens nothing, and
+        // a second alike holds up the rest, as one at a time.
+        let trips = try chapters(6)
+        let ids: [String] = trips.map(\.id)
+        replyLater = { (_: JudgePrompt) async throws -> String in
+            // Slow to answer: the others would have gone meanwhile.
+            try await Task.sleep(nanoseconds: 50_000_000)
+            return "Sure! These look like lovely days."
+        }
+        await pass(runner(asksAgain: true, manyAtOnce: true), trips)
+        XCTAssertEqual(calls, 2, "an answer in the wrong form let the others go at once")
+        XCTAssertEqual(book.misses(among: ids).count, 6)
+        XCTAssertEqual(book.misses(among: ids)[ids[5]]?.failure.kind, .badAnswer)
+        XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.heldUp, true)
+    }
+
     func testWhatWasAskedBeforeAHoldUpIsTakenAsItComesBack() async throws {
         // Photos 1 to 6: the newest (six photos) is asked first.
         let trips = try chapters(6, photos: Array(1...6))

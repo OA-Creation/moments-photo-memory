@@ -125,7 +125,7 @@ enum ChapterCoverAI {
         to endpoint: AIEndpoint,
         throttle: AIThrottle = .shared,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { (request: URLRequest) async throws -> (Data, URLResponse) in
-            try await URLSession.shared.data(for: request)
+            try await AIConnection.judging.data(for: request)
         }
     ) async throws -> String {
         do {

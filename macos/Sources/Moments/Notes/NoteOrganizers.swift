@@ -407,7 +407,11 @@ extension AIThrottle {
 /// go `…Wait` seconds without a byte back. A busy service may hold it longer
 /// while it sends keep-alive blank lines (DeepSeek does, and closes a
 /// question it hasn't started within ten minutes), up to `longest` in all.
-/// Settings' test is told within half a minute either way.
+/// Settings' test is told within half a minute either way. Chapter kinds
+/// and chapter covers share `judging`. Each takes as many connections to a
+/// service at once as its throttle may send (`AIThrottle`): left at the
+/// system's few, a service on plain HTTP/1.1 would have the rest wait
+/// unseen in the session.
 enum AIConnection {
     static let organizingWait: Double = 120
     static let judgingWait: Double = 60
@@ -420,10 +424,15 @@ enum AIConnection {
     static let judging = session(silence: judgingWait, whole: longest)
     static let testing = session(silence: testingWait, whole: testingWait)
 
+    /// Connections to one service at once: every lane the throttle may
+    /// open, and the ones it keeps for a person.
+    static let connectionsPerService = AILanes.most + AILanes.forPeople
+
     static func session(silence: Double, whole: Double) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = silence
         configuration.timeoutIntervalForResource = whole
+        configuration.httpMaximumConnectionsPerHost = connectionsPerService
         return URLSession(configuration: configuration)
     }
 }

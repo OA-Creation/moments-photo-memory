@@ -245,21 +245,25 @@ final class AILanesTests: XCTestCase {
         _ = line(&lanes, 20)
         lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 600), now: at(1))
         XCTAssertEqual(lanes.lanes, 10)
+        let old = lanes.setup
         lanes.startOver(now: at(2))
+        XCTAssertEqual(lanes.setup, old + 1)
         XCTAssertEqual(lanes.lanes, 20)
         XCTAssertNil(lanes.pausedUntil)
         XCTAssertEqual(lanes.background, 17)
         XCTAssertFalse(lanes.proven)
         XCTAssertEqual(lanes.serve(now: at(2)).tickets, [], "the new setup is tried alone")
-        // What was sent before says nothing of the new setup: an answer
-        // doesn't prove it, a slow-down halves nothing (but still pauses).
-        for _ in 0..<16 { lanes.ended(.background, sentAt: start, outcome: .answered, now: at(3)) }
+        // What was asked under the old setup says nothing of the new one,
+        // even when it comes back from a request sent after the change: an
+        // answer doesn't prove it, a slow-down halves nothing (but still
+        // pauses).
+        for _ in 0..<16 { lanes.ended(.background, sentAt: at(3), setup: old, outcome: .answered, now: at(3)) }
         XCTAssertFalse(lanes.proven)
-        lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 1), now: at(3))
+        lanes.ended(.background, sentAt: at(3), setup: old, outcome: .slowDown(wait: 1), now: at(3))
         XCTAssertEqual(lanes.lanes, 20)
         XCTAssertEqual(lanes.pausedUntil, at(4))
         XCTAssertEqual(lanes.serve(now: at(4)).tickets, [19], "one request tries the new setup")
-        lanes.ended(.background, sentAt: at(4), outcome: .answered, now: at(5))
+        lanes.ended(.background, sentAt: at(4), setup: lanes.setup, outcome: .answered, now: at(5))
         XCTAssertTrue(lanes.proven)
         XCTAssertEqual(lanes.serve(now: at(5)).tickets, [20])
     }

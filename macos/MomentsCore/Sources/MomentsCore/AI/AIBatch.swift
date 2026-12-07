@@ -1,16 +1,17 @@
 import Foundation
 
 /// One question's leave to go, for `AIBatch`: once the batch stops, a
-/// question not sent yet is not sent, and one sent is not sent again.
-/// `AIBatch` asks each question with its permit as `current`, and
-/// `AIThrottle` uses it right before the request goes, so the code between
-/// them needs to know nothing of it.
+/// question not on its way is called off (not sent yet, or waiting to go
+/// again after a slow-down or the service's trouble), and none is sent
+/// again. `AIBatch` asks each question with its permit as `current`, and
+/// `AIThrottle` uses it right before the request goes and says when it is
+/// back, so the code between them needs to know nothing of it.
 public final class AIBatchPermit: @unchecked Sendable {
     /// The permit of the question being asked, if a batch asks it.
     @TaskLocal public static var current: AIBatchPermit?
 
     private let lock = NSLock()
-    private var used = false
+    private var onItsWay = false
     private var withdrawn = false
 
     public init() {}
@@ -21,15 +22,24 @@ public final class AIBatchPermit: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if withdrawn { throw CancellationError() }
-        used = true
+        onItsWay = true
     }
 
-    /// The batch stopped: true when the question was never sent.
+    /// The request came back, answered or not: off the wire until it goes
+    /// again, if it does.
+    public func sent() {
+        lock.lock()
+        defer { lock.unlock() }
+        onItsWay = false
+    }
+
+    /// The batch stopped: true when the question is not on its way now
+    /// (never sent, or waiting to go again), so it may be called off.
     func withdraw() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         withdrawn = true
-        return !used
+        return !onItsWay
     }
 }
 
@@ -44,12 +54,14 @@ public final class AIBatchPermit: @unchecked Sendable {
 /// Until a question comes back answered, the batch goes one at a time too,
 /// with one made ready ahead: a wrong key or an empty balance costs one
 /// request and next to no photos looked at, however open the service's
-/// lanes were, and an answer in the wrong form is met a second time before
-/// the rest are asked (the caller may take two in a row for the setup's).
+/// lanes were. An answer that is no answer to the caller (in the wrong form,
+/// say) is a failure `ask` throws, so it is met a second time before the
+/// rest are asked (the caller may take two in a row for the setup's).
 public enum AIBatch {
     /// After an answer: go on, or stop asking (trouble with the setup or the
-    /// service). Stopped, the questions not sent yet are called off and come
-    /// to `notAsked`, with those never made ready; those sent already are
+    /// service). Stopped, the questions not on their way are called off (not
+    /// sent yet, or waiting to go again after a wait) and come to
+    /// `notAsked`, with those never made ready; those on their way are
     /// answered as usual.
     public enum Next: Sendable { case goOn, stop }
 
@@ -75,10 +87,12 @@ public enum AIBatch {
     ///   - prepare: makes item `index` ready to ask, one at a time; nil
     ///     leaves it out (it went meanwhile), and nothing more is said of it.
     ///   - ask: asks the question, through `AIThrottle` (which uses the
-    ///     question's permit right before it goes) or one at a time.
+    ///     question's permit right before it goes) or one at a time; throws
+    ///     for an answer that is none to the caller.
     ///   - answered: an answer or a failure, one at a time, as they come.
-    ///   - notAsked: an item the batch stopped before it was asked, with its
-    ///     question when it was made ready, one at a time.
+    ///   - notAsked: an item the batch stopped before it was answered (never
+    ///     sent, or waiting to go again), with its question when it was made
+    ///     ready, one at a time.
     ///
     /// Cancelled, it calls off every question out and says nothing more.
     public static func run<Question: Sendable, Answer: Sendable>(
