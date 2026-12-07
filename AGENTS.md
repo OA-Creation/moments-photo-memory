@@ -166,6 +166,8 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   UI tests run there since Lantern's install command granted `macci` UI automation (12-04; a single test passed).
   Nothing captured on that Mac goes into the public logs or artifacts: evidence screenshots, the flash images and the UI screenshot upload run only on GitHub's Macs, and a page probe there drops its screen capture and process list before upload (a capture there shows `macci`'s desktop); rerun on GitHub's Macs (`runner: hosted`) when a screenshot is needed.
   On that Mac the build folders live in `~/ci/moments-photo-memory/<runner name>` outside the checkout (one set per runner: two jobs sharing one build database failed with "database is locked"), and the Actions build caches are skipped.
+  Before tests there, `scripts/trim_app_defaults.py` drops the window-size keys (`NSWindow Frame …`, `NSSplitView Subview Frames …`) that test launches pile into the app's defaults in `macci`: on 12-06 4,601 of them took the domain past 4 MB, and macOS refused every write to it.
+  `defaults delete` left that domain as it was, so the script rewrites the plist file and restarts `macci`'s `cfprefsd` (12-06: 192 keys dropped, 0 left).
   Each runner there tests MomentsCore on its own iPhone simulator (`Moments CI <runner name>`, made fresh and deleted after the step), because two jobs on one simulator once shut it down under each other's tests.
   It runs a newer macOS and Xcode than GitHub's Macs, so a test that fails only there may be environmental: rerun it with `runner: hosted` before blaming the change.
   `timeout-minutes` includes the wait in the Mac's queue, so keep it at 60 or more.
