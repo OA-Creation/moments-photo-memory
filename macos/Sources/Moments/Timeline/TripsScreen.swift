@@ -3919,12 +3919,9 @@ enum TripText {
         return trip.name
     }
 
-    /// The chapter's days on the calendar: its own dates (else its first and
-    /// last photo's), taking in every day it has photos on. Every count of
-    /// its days and every "Day 3" comes from here (see `ChapterDays`).
+    /// The chapter's days on the calendar (see `TimelineTrip.chapterDays`).
     static func days(_ trip: TimelineTrip, calendar: Calendar = .current) -> ChapterDays? {
-        let photoDays: [Date] = trip.days.compactMap(\.date)
-        return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: calendar)
+        trip.chapterDays(calendar: calendar)
     }
 
     /// A stored chapter's days, for a page without the chapter as the

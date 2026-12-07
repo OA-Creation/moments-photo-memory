@@ -9,11 +9,14 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
     let name: String
     let startDate: Date?
     let endDate: Date?
-    /// Days with dated photos.
+    /// Its days on the calendar, as every page counts them: a day without
+    /// photos inside the chapter counts too (`TimelineTrip.chapterDays`).
     let dayCount: Int
     /// Cities in the order they were first visited.
     let cityNames: [String]
+    /// Photos and videos, counted apart, as every page counts them.
     let photoCount: Int
+    let videoCount: Int
     /// Memories with words in them, by whose they are.
     let ownMemoryCount: Int
     let partnerMemoryCount: Int
@@ -27,9 +30,11 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
         name = chapter.name
         startDate = chapter.startDate
         endDate = chapter.endDate
-        dayCount = chapter.datedDayCount
+        dayCount = chapter.chapterDays()?.count ?? 0
         cityNames = chapter.cityNames
-        photoCount = chapter.itemCount
+        let media: MediaCounts = chapter.media
+        photoCount = media.photos
+        videoCount = media.videos
         let written: [TimelineMemorySnippet] = chapter.orderedItems.flatMap(\.memories).filter { (memory: TimelineMemorySnippet) -> Bool in
             !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }

@@ -290,6 +290,15 @@ struct TimelineTrip: Identifiable, Sendable {
     var media: MediaCounts {
         days.reduce(MediaCounts.zero) { (sum: MediaCounts, day: TimelineDay) -> MediaCounts in sum + day.media }
     }
+
+    /// Its days on the calendar: its own dates (else its first and last
+    /// photo's), taking in every day it has photos on. Every count of its
+    /// days and every "Day 3", on the Mac and the iPhone, comes from here
+    /// (see `ChapterDays`).
+    func chapterDays(calendar: Calendar = .current) -> ChapterDays? {
+        let photoDays: [Date] = days.compactMap(\.date)
+        return ChapterDays(start: startDate, end: endDate, photoDays: photoDays, calendar: calendar)
+    }
 }
 
 struct TimelineDay: Identifiable, Sendable {

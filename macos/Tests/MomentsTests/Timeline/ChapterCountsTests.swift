@@ -54,6 +54,11 @@ final class ChapterCountsTests: XCTestCase {
         let titleDays: Int = try XCTUnwrap(TripText.days(chapter)).count
         let titleLine: String? = TripWindowTitle.compactLine(chapter, locale: Locale(identifier: "en_US"))
         XCTAssertEqual(titleLine?.hasSuffix(" · " + TripText.words(.days(titleDays))), true, titleLine ?? "no title line")
+        // The iPhone's chapter card, worked out in the shared layer, too.
+        let card = ChapterCard(chapter: chapter, isShared: false)
+        XCTAssertEqual(card.dayCount, titleDays)
+        XCTAssertEqual(card.photoCount, 3)
+        XCTAssertEqual(card.videoCount, 1)
 
         let outing = LongStayOuting(trip: chapter)
         XCTAssertEqual(outing.media, MediaCounts(photos: 3, videos: 1))
