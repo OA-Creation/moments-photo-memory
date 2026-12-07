@@ -316,7 +316,8 @@ final class ScreenImageChecks: @unchecked Sendable {
 }
 
 /// Starts the sweep at launch and after each import, one pass at a time, in
-/// the background at utility priority.
+/// the background at utility priority; never while "Also import
+/// screenshots" is ticked (`ScreenshotImportChoice`).
 @MainActor
 final class ScreenImageSweeper {
     static let shared = ScreenImageSweeper()
@@ -336,6 +337,9 @@ final class ScreenImageSweeper {
             return
         }
         #endif
+        // While "Also import screenshots" is ticked the person wants screen
+        // images: none is hidden.
+        guard !ScreenshotImportChoice.includesScreenshots() else { return }
         guard task == nil else {
             runAgain = true
             return
