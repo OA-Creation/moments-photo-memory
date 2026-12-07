@@ -218,6 +218,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/native-test.log"
+          rm -f "$RUNNER_TEMP/runner-hung"
           run_xcodebuild() {
             xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments \
               -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
@@ -233,8 +234,21 @@ jobs:
             sleep 5
             status=0
             run_xcodebuild test-without-building || status=$?
+            if [ "$status" != 0 ] && grep -qE 'hung before establishing connection' "$log"; then
+              echo "the test runner did not connect after the restart either" > "$RUNNER_TEMP/runner-hung"
+            fi
           fi
           exit "$status"
+      # scripts/mac_pick.py reads this step: a failure sends the parallel
+      # lane's jobs to GitHub's Macs for two hours.
+      - name: Check that the Mac's test runner connected
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$RUNNER_TEMP/runner-hung" ]; then
+            echo "::error::The test runner on the owner's Mac did not connect, even after its test daemon was restarted; the next Mac jobs go to GitHub's Macs for two hours."
+            exit 1
+          fi
+          echo "the test runner connected"
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
       # The binary check above only catches Date >= / <= when this runner's

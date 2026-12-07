@@ -37,6 +37,8 @@ class FakeHub:
             return {'workflow_runs': self.beats}
         if path.startswith('actions/workflows/ui-tests.yml/runs'):
             return {'workflow_runs': self.ui_runs}
+        if path.startswith('actions/workflows/macos.yml/runs'):
+            return {'workflow_runs': getattr(self, 'native_runs', [])}
         if path.startswith('actions/workflows/mac-rescue.yml/runs'):
             return {'workflow_runs': getattr(self, 'rescues', [])}
         if path.startswith('actions/runs?event=merge_group&status=failure'):
@@ -480,6 +482,40 @@ class MergeQueue(unittest.TestCase):
 
     def test_a_down_mac_still_sends_queue_runs_to_github(self):
         self.assertIn('macos-latest', self.pick(FakeHub([beat(1, minutes=200)]), 'build'))
+
+
+def native_job(watch, minutes, work='success', runner='OAMacBook-Pro-moments-photo-memory-build'):
+    return dict(status='completed', runner_name=runner, completed_at=ago(minutes), name='native',
+                steps=[dict(name=mp.NATIVE_STEP, conclusion=work), dict(name=mp.RUNNER_STEP, conclusion=watch)])
+
+
+class HungRunner(unittest.TestCase):
+    """12-07: native's test runner never connected on the Mac, even after the
+    test daemon was restarted."""
+
+    def pick(self, jobs, lane='build'):
+        hub = FakeHub([beat(1)], jobs={30 + i: [j] for i, j in enumerate(jobs)})
+        hub.native_runs = [dict(run(30 + i, status='completed'), updated_at=ago(1)) for i in range(len(jobs))]
+        out = io.StringIO()
+        mp.pick(lane, {}, hub, out, **NO_SLEEP)
+        return out.getvalue()
+
+    def test_a_hung_runner_sends_the_build_lane_to_github_for_two_hours(self):
+        self.assertIn('macos-latest', self.pick([native_job('failure', 20, work='failure')]))
+        self.assertIn('mac-build', self.pick([native_job('failure', 130, work='failure')]))
+
+    def test_a_later_passing_native_job_ends_the_pause(self):
+        self.assertIn('mac-build', self.pick([native_job('success', 5), native_job('failure', 20, work='failure')]))
+
+    def test_an_ordinary_test_failure_does_not_pause(self):
+        self.assertIn('mac-build', self.pick([native_job('success', 5, work='failure')]))
+
+    def test_the_rescue_runs_such_a_run_again(self):
+        stopped = dict(run(30, status='completed'), conclusion='failure', event='pull_request', updated_at=ago(5))
+        hub = FakeHub(jobs={30: [native_job('failure', 5, work='failure')]})
+        hub.native_runs = [stopped]
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, ['actions/runs/30/rerun'])
 
 
 class MovedRun(unittest.TestCase):
