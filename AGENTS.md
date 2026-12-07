@@ -92,7 +92,7 @@ Moments is a private app for two people to organize photos, places and shared me
 - The author thread squash-merges its own PR once every check is green on the head commit and its self-test passed, then tells the owner.
   Use the PR title with its number as the commit title.
 - Before merging confirm that every workflow finished successfully on the head commit **after** the PR was marked ready, and that `main`'s latest batch is not red (the `batch-checks` status on `main`'s commits).
-  `macos.yml` and `ui-tests.yml` run on every ready PR; the jobs "Mac checks passed" and "UI checks passed" say whether they are green.
+  `macos.yml`, `ui-tests.yml` and `ios.yml` run on every ready PR; the jobs "Mac checks passed", "UI checks passed" and "iPhone result" say whether they are green.
   Their Mac jobs are skipped when the PR touches none of the workflow's files (`.github/ci-paths/<workflow>.txt`) or the same change already passed (see CI); a skip with that summary counts as green.
 - PRs that wait for the owner: anything that is a product decision (see Who decides) and any release step.
 - **Docs-only small edits** (this file, comments, notes): run the privacy and whitespace checks locally, then push straight to `main`; no PR.

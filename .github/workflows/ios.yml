@@ -4,7 +4,10 @@ name: iPhone
 # is ready for review (drafts get only the Linux checks), in each merge-queue
 # group, and on main in batches of a few merges (main-batch.yml), but takes
 # a Mac only when the change touches something the iPhone app is built from
-# (scripts/ios_ci.py changed): a change to Mac screens alone never does.
+# (scripts/ios_ci.py changed): on a pull request or queue group a change to
+# Mac screens alone never does. Main's batch uses the coarser
+# .github/ci-paths/ios.txt, which also lists the Mac sources the iPhone
+# shares, so a batch of Mac-only merges may still start it.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
