@@ -201,24 +201,14 @@ public enum MemoryBookPlan {
     public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions, calendar: Calendar = .current) -> MemoryBookDocument {
         var result = document
         result.chapterMemories = options.includesChapterAndDayMemories ? cleaned(document.chapterMemories) : []
-        let dayStarts: [String: Date] = document.days.reduce(into: [:]) { (starts: inout [String: Date], day: MemoryBookDay) in
-            if let start = dayStart(day, calendar: calendar) { starts[day.id] = start }
-        }
-        let chapter = ChapterDays(start: document.startDate, end: document.endDate, photoDays: Array(dayStarts.values), calendar: calendar)
-        if let chapter {
+        let numbered: (chapter: ChapterDays?, numbers: [String: Int]) = numbering(document, calendar: calendar)
+        if let chapter = numbered.chapter {
             result.startDate = chapter.first
             result.endDate = chapter.last
         }
-        let visits: VisitDays? = document.visits.isEmpty ? nil : VisitDays(document.visits)
         result.days = document.days.compactMap { (original: MemoryBookDay) -> MemoryBookDay? in
             var day = original
-            if let start = dayStarts[day.id], let visits {
-                day.number = visits.number(of: start)
-            } else if let start = dayStarts[day.id], let chapter {
-                day.number = chapter.number(of: start)
-            } else {
-                day.number = nil
-            }
+            day.number = numbered.numbers[day.id]
             day.memories = options.includesChapterAndDayMemories ? cleaned(day.memories) : []
             day.openings = options.includesChapterAndDayMemories
                 ? day.openings.compactMap { (opening: MemoryBookChapterOpening) -> MemoryBookChapterOpening? in
@@ -294,6 +284,32 @@ public enum MemoryBookPlan {
 
     private static func cleaned(_ notes: [MemoryBookNote]) -> [MemoryBookNote] {
         notes.filter { !$0.text.isBlank }
+    }
+
+    /// Each dated day's number by its id, as the chapter's page numbers
+    /// it: on the calendar from the chapter's first day, or on through a
+    /// place's visits (see `prepared`). A day without a date has none.
+    /// Everything that says "Day 3" about a chapter's book reads it, the
+    /// chapter film too.
+    public static func dayNumbers(_ document: MemoryBookDocument, calendar: Calendar = .current) -> [String: Int] {
+        numbering(document, calendar: calendar).numbers
+    }
+
+    private static func numbering(_ document: MemoryBookDocument, calendar: Calendar) -> (chapter: ChapterDays?, numbers: [String: Int]) {
+        let dayStarts: [String: Date] = document.days.reduce(into: [:]) { (starts: inout [String: Date], day: MemoryBookDay) in
+            if let start = dayStart(day, calendar: calendar) { starts[day.id] = start }
+        }
+        let chapter = ChapterDays(start: document.startDate, end: document.endDate, photoDays: Array(dayStarts.values), calendar: calendar)
+        let visits: VisitDays? = document.visits.isEmpty ? nil : VisitDays(document.visits)
+        var numbers: [String: Int] = [:]
+        for (id, start) in dayStarts {
+            if let visits {
+                numbers[id] = visits.number(of: start)
+            } else if let chapter {
+                numbers[id] = chapter.number(of: start)
+            }
+        }
+        return (chapter, numbers)
     }
 
     /// The start of a day: its key (`yyyy-MM-dd`, the photos' own day) read

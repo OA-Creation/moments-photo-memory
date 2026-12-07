@@ -68,6 +68,9 @@ final class MemoryBookTests: XCTestCase {
         let book = MemoryBookPlan.prepared(chapter, options: MemoryBookOptions(photos: .all), calendar: calendar)
         XCTAssertEqual(book.days.map(\.id), ["d0", "d2"])
         XCTAssertEqual(book.days.map(\.number), [1, 3])
+        // The same numbers without preparing the book, as the chapter film
+        // reads them.
+        XCTAssertEqual(MemoryBookPlan.dayNumbers(chapter, calendar: calendar), ["d0": 1, "d2": 3])
         // A day without a key is read from its date.
         var undatedKey = sampleChapter()
         undatedKey.days[2].dayKey = nil
@@ -112,6 +115,7 @@ final class MemoryBookTests: XCTestCase {
         )
         let book: MemoryBookDocument = MemoryBookPlan.prepared(document, options: MemoryBookOptions(photos: .all), calendar: calendar)
         XCTAssertEqual(book.days.map(\.number), [1, 2, 3])
+        XCTAssertEqual(MemoryBookPlan.dayNumbers(document, calendar: calendar), ["a": 1, "b": 2, "c": 3])
 
         // Any other chapter numbers the same days on the calendar.
         document.visits = []
