@@ -338,14 +338,17 @@ enum MainThreadSampler {
                 // A specialization's parameters: "<...> of ".
                 if name.hasPrefix("<") {
                     var depth = 0
+                    var previous: Character = " "
                     var index: Substring.Index = name.startIndex
                     while index < name.endIndex {
                         let character: Character = name[index]
                         if character == "<" { depth += 1 }
-                        if character == ">" {
+                        // The arrow of a function type ("->") closes nothing.
+                        if character == ">", previous != "-" {
                             depth -= 1
                             if depth == 0 { break }
                         }
+                        previous = character
                         index = name.index(after: index)
                     }
                     if index < name.endIndex { name = name[name.index(after: index)...] }

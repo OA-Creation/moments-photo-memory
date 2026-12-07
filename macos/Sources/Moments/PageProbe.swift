@@ -43,8 +43,9 @@ enum PageProbe {
     private static var systemObservers: [NSObjectProtocol] = []
     private static var memoryPressure: DispatchSourceMemoryPressure?
     private static var wokeAt: CFTimeInterval = 0
-    /// The main thread's and the Mac's counters when the run loop woke, so
+    /// The main thread's and the app's counters when the run loop woke, so
     /// each stretch knows what it cost besides wall time (`StretchCost`).
+    /// Reading them takes a few microseconds, which count in the stretch.
     private static var wokeCost = StretchCost()
     /// The main thread, for its CPU time; taken on it when the probe starts.
     private static var mainThreadPort: mach_port_t = 0
@@ -176,7 +177,7 @@ enum PageProbe {
         skipped = withLibraryPhases(skipped)
         MainThreadSampler.prepareForStuckStacks()
         startHeartbeat(folder: url)
-        mainThreadPort = mach_thread_self()
+        mainThreadPort = pthread_mach_thread_np(pthread_self())
         observeSystemEvents()
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
             let now = CACurrentMediaTime()
@@ -238,7 +239,7 @@ enum PageProbe {
             (NotificationCenter.default, NSWindow.didBecomeKeyNotification, "a window became key"),
             (NotificationCenter.default, NSWindow.didResignKeyNotification, "a window no longer key"),
             (NotificationCenter.default, NSWindow.didChangeOcclusionStateNotification, "a window's visibility changed"),
-            (NotificationCenter.default, NSWindow.didResizeNotification, "a window resized"),
+            (NotificationCenter.default, NSWindow.didEndLiveResizeNotification, "a window resized by dragging"),
             (NotificationCenter.default, NSWindow.didChangeBackingPropertiesNotification, "a window moved to another screen scale"),
             (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification, "screens asleep"),
             (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification, "screens awake"),
@@ -260,6 +261,15 @@ enum PageProbe {
             MainActor.assumeIsolated { PageProbe.event(label) }
         }
         systemObservers.append(thermal)
+        // A drag resizes the window on every frame: only its end is marked
+        // (above), so the marks near a stall are not all resizes.
+        let resize: NSObjectProtocol = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: nil, queue: .main) { (note: Notification) in
+            MainActor.assumeIsolated {
+                if let window = note.object as? NSWindow, window.inLiveResize { return }
+                PageProbe.event("system: a window resized")
+            }
+        }
+        systemObservers.append(resize)
         let source: DispatchSourceMemoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak source] in
             let level: DispatchSource.MemoryPressureEvent = source?.data ?? []
@@ -298,6 +308,9 @@ enum PageProbe {
         note("thumbnails start cold: the test build's thumbnail folder is new for each launch")
         wokeAt = start
         commitWokeAt = start
+        // The first stretch runs from the process's start, where the main
+        // thread's CPU time and the app's page counts start at zero too.
+        wokeCost = StretchCost()
         MainThreadSampler.start(interval: 4_000, covering: 120, keepingOnlyStretchesOf: 0.1)
         MainThreadSampler.stretchBegan()
     }
@@ -1248,7 +1261,10 @@ enum PageProbe {
         // which counted it up to its own end, does not share it.
         var mine: [Stretch] = stretches.filter { $0.end >= phase.start }.map { (stretch: Stretch) -> Stretch in
             let length: CFTimeInterval = min(stretch.length, stretch.end - phase.start)
-            return Stretch(end: stretch.end, length: length, withCommit: stretch.withCommit - (stretch.length - length), cost: stretch.cost)
+            // A stretch cut at the phase's start keeps no cost: what it
+            // measured covers the whole stretch, not the part counted here.
+            let cost: StretchCost? = length < stretch.length ? nil : stretch.cost
+            return Stretch(end: stretch.end, length: length, withCommit: stretch.withCommit - (stretch.length - length), cost: cost)
         }
         // A stretch still open (the run loop never slept: a phase that timed
         // out while it spun) counts up to now, and is named.
@@ -1872,8 +1888,10 @@ private actor ImportReadCount {
 
 /// What one busy stretch of the main run loop cost besides wall time: the
 /// main thread's own time on a CPU (a stall the thread spent mostly off the
-/// CPU was the Mac's doing: other work ran, or memory was paged in), and
-/// the memory traffic meanwhile, of the app and of the whole Mac.
+/// CPU was the Mac's doing: other work ran, or memory was paged in), and the
+/// app's page faults meanwhile. The Mac-wide memory counters are left out:
+/// the kernel serves an app only a few fresh readings of them a second and
+/// cached ones otherwise, so per stretch they would mostly read 0.
 fileprivate struct StretchCost {
     /// Seconds the main thread ran in user code and in the kernel.
     var user: Double = 0
@@ -1881,12 +1899,6 @@ fileprivate struct StretchCost {
     /// The app's page faults and pages read from disk (all its threads).
     var faults: Int64 = 0
     var pageins: Int64 = 0
-    /// The whole Mac's pages decompressed, swapped in and read from disk.
-    var decompressions: UInt64 = 0
-    var swapins: UInt64 = 0
-    var macPageins: UInt64 = 0
-
-    private static let host: host_t = mach_host_self()
 
     /// The counters now. A counter that cannot be read stays 0.
     static func now(thread: mach_port_t) -> StretchCost {
@@ -1915,18 +1927,6 @@ fileprivate struct StretchCost {
             cost.faults = Int64(events.faults)
             cost.pageins = Int64(events.pageins)
         }
-        var vm = vm_statistics64()
-        var vmCount = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
-        let vmResult: kern_return_t = withUnsafeMutablePointer(to: &vm) { (pointer: UnsafeMutablePointer<vm_statistics64>) -> kern_return_t in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
-                host_statistics64(host, HOST_VM_INFO64, raw, &vmCount)
-            }
-        }
-        if vmResult == KERN_SUCCESS {
-            cost.decompressions = vm.decompressions
-            cost.swapins = vm.swapins
-            cost.macPageins = vm.pageins
-        }
         return cost
     }
 
@@ -1937,9 +1937,6 @@ fileprivate struct StretchCost {
         delta.kernel = max(0, kernel - start.kernel)
         delta.faults = max(0, faults - start.faults)
         delta.pageins = max(0, pageins - start.pageins)
-        delta.decompressions = decompressions >= start.decompressions ? decompressions - start.decompressions : 0
-        delta.swapins = swapins >= start.swapins ? swapins - start.swapins : 0
-        delta.macPageins = macPageins >= start.macPageins ? macPageins - start.macPageins : 0
         return delta
     }
 
@@ -1948,8 +1945,8 @@ fileprivate struct StretchCost {
         let onCPU: Double = user + kernel
         let share: Double = length > 0 ? onCPU / length * 100 : 0
         return String(
-            format: "main thread on a CPU %.0f ms of %.0f (%.0f%%; in the kernel %.0f ms); the app: %lld page faults, %lld pages read from disk; the Mac: %llu pages decompressed, %llu swapped in, %llu read from disk",
-            onCPU * 1000, length * 1000, share, kernel * 1000, faults, pageins, decompressions, swapins, macPageins
+            format: "main thread on a CPU %.0f ms of %.0f (%.0f%%; in the kernel %.0f ms); the app: %lld page faults, %lld pages read from disk",
+            onCPU * 1000, length * 1000, share, kernel * 1000, faults, pageins
         )
     }
 }
