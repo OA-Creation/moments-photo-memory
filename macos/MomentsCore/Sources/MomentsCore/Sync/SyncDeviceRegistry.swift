@@ -178,6 +178,8 @@ public final class SyncDeviceRegistry {
     public let appVersion: String
     /// The newest format this build reads and writes.
     public let reads: Int
+    /// The record name of this device's entry in the zone.
+    public var ownRecordName: String { SyncDeviceRegistration.recordNamePrefix + deviceID }
     /// The oldest format this build can still write.
     public let oldestWritable: Int
     private let file: URL
