@@ -149,6 +149,12 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   Artifact zips may fail to download.
 - Logic that needs no AppKit, SwiftUI, SwiftData, CoreGraphics or ImageIO belongs in the `MomentsCore` package (`macos/MomentsCore`) with its tests there, so Linux checks it in minutes.
   Guard any Apple-only API in the package with `#if canImport(...)`.
+- **What CI runs is pinned and read-only.**
+  Every action from outside the repository is pinned to a commit, with its version beside it (`actions/checkout@<commit> # v4`); `.github/dependabot.yml` proposes newer ones once a month (Actions only): minor and patch versions in one PR, a new major version in its own, since it can need a newer runner on the owner's Mac.
+  A workflow's token only reads the repository unless the workflow or one of its jobs asks for more in its own `permissions`: `main-batch.yml` starts the batch's runs and sets its status, `mac-rescue.yml` re-runs waiting runs, and the job that picks a Mac (`pick` in `macos.yml` and `ios.yml`, `plan` in `ui-tests.yml`) may start a heartbeat run (`scripts/mac_pick.py`).
+  Checkouts keep no credentials (`persist-credentials: false`), since nothing in CI pushes; CI's later git reads work without a token only because the repository is public: the page probe's fetch of `measure_ref`, and the files the sparse checkout of `macos.yml`'s `pick` leaves out, which git fetches when `scripts/already_passed.py` diffs them (should that fail, the script runs the Mac checks).
+  `.github/actions/setup-xcodegen` uses XcodeGen's release zip only when its SHA-256 matches the one pinned beside the version (a new version needs both).
+  The zip is kept in a folder named after both, which is never changed once it exists, as jobs on the owner's Mac share it; each job copies the zip into its own temporary folder and checks the copy before unzipping it there, so a cache hit is checked too.
 - Cache every download or build that CI repeats (tools, packages, build products, test fixtures), keyed by runner OS plus the hash of the lock file or tool version, with restore keys.
   Never cache signing or release outputs.
   A new cache is accepted after two runs where the second hits the cache, with both times in the PR.
