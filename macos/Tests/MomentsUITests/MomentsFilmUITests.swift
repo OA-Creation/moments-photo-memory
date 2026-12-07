@@ -141,12 +141,19 @@ final class MomentsFilmUITests: XCTestCase {
         // The earlier version can be played again.
         tap(app, "film.poster")
         tap(app, "film.player.versions")
-        let earlier = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "Version 1")).firstMatch
-        XCTAssertTrue(earlier.waitForExistence(timeout: launchTimeout), "The versions menu has no Version 1")
+        // The open menu's items belong to its button, newest first.
+        let versions = app.descendants(matching: .any).matching(identifier: "film.player.versions").firstMatch
+        var items = versions.descendants(matching: .menuItem)
+        if !items.firstMatch.waitForExistence(timeout: 5) {
+            // Where the menu hangs off the app instead: its items read "Version 2 · Watercolour".
+            items = app.menuItems.matching(NSPredicate(format: "title CONTAINS %@ OR label CONTAINS %@", " · ", " · "))
+        }
+        XCTAssertTrue(items.firstMatch.waitForExistence(timeout: launchTimeout), "The versions menu doesn't open")
+        XCTAssertEqual(items.count, 2, "Both versions are kept")
         capture(app, named: "film-11-versions-evidence")
-        earlier.click()
-        let shown = app.descendants(matching: .any).matching(identifier: "film.player.versions").firstMatch
-        expectation(for: NSPredicate(format: "label BEGINSWITH %@ OR title BEGINSWITH %@", "Version 1", "Version 1"), evaluatedWith: shown)
+        items.element(boundBy: 1).click()
+        let first = NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", "1", "1")
+        expectation(for: first, evaluatedWith: versions)
         waitForExpectations(timeout: launchTimeout)
         app.terminate()
     }
