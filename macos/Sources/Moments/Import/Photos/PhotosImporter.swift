@@ -24,10 +24,18 @@ public enum PhotosImportError: LocalizedError, Equatable {
 public struct PhotosImportPreview: Equatable, Sendable {
     public let selection: PhotosImportSelection
     public let count: Int
+    /// Screenshots in the selection that the import leaves out, because
+    /// "Also import screenshots" is not ticked.
+    public let screenshotCount: Int
+    /// Whether `count` takes screenshots in: a count made the other way is
+    /// counted again.
+    public let includesScreenshots: Bool
 
-    public init(selection: PhotosImportSelection, count: Int) {
+    public init(selection: PhotosImportSelection, count: Int, screenshotCount: Int = 0, includesScreenshots: Bool = false) {
         self.selection = selection
         self.count = count
+        self.screenshotCount = screenshotCount
+        self.includesScreenshots = includesScreenshots
     }
 }
 
@@ -85,8 +93,10 @@ public struct PhotosImporter {
     public func preview(selection: PhotosImportSelection) async throws -> PhotosImportPreview {
         let status = await requestAccess()
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
-        let assets = try await source.fetchAssets(selection: selection).filter { !$0.isSkippedOnImport }
-        return PhotosImportPreview(selection: selection, count: assets.count)
+        let includes = ScreenshotImportChoice.includesScreenshots()
+        let found = try await source.fetchAssets(selection: selection)
+        let assets = found.filter { !$0.isSkippedOnImport }
+        return PhotosImportPreview(selection: selection, count: assets.count, screenshotCount: found.count - assets.count, includesScreenshots: includes)
     }
 
     /// `followingEdits` reads photos already in the library again after an
@@ -102,7 +112,10 @@ public struct PhotosImporter {
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
         // Screenshots are left out before anything else, so they are neither
         // imported, refreshed, brought back from Recently Deleted nor counted
-        // as already present. Ones imported before stay as they are.
+        // as already present, unless the person ticked "Also import
+        // screenshots" (`ScreenshotImportChoice`); then they come in as
+        // ordinary photos. Ones imported before stay as they are.
+        let includesScreenshots = ScreenshotImportChoice.includesScreenshots()
         let assets = try await source.fetchAssets(selection: selection).filter { !$0.isSkippedOnImport }
         guard !assets.isEmpty else { throw PhotosImportError.noAssets }
         progress(ImportProgress(phase: .scanning, completed: assets.count, total: assets.count, message: String(localized: "Found Apple Photos assets")))
@@ -159,7 +172,8 @@ public struct PhotosImporter {
             mapped.append(PhotosMappedAsset(
                 asset: mappedAsset.asset,
                 metadata: mappedAsset.metadata,
-                isScreenshot: mappedAsset.isScreenshot,
+                // Asked for: shown like any photo, never hidden as a screenshot.
+                isScreenshot: mappedAsset.isScreenshot && !includesScreenshots,
                 isFavorite: mappedAsset.isFavorite,
                 perceptualHash: hashes[asset.localIdentifier]
             ))
@@ -378,6 +392,9 @@ public struct PhotosImporter {
         for place in plan.places {
             if let parentID = place.parentID { placeModels[place.id]?.parent = placeModels[parentID] }
         }
+        // Screenshots the person asked for: the screen-image sweep never
+        // hides them.
+        var askedScreenshots: [String] = []
         for (index, organized) in plan.media.enumerated() {
             try Task.checkCancellation()
             guard let mapped = mappedByMetadataID[organized.metadata.id] else { continue }
@@ -472,10 +489,12 @@ public struct PhotosImporter {
             )
             model.place = organized.placeID.flatMap { placeModels[$0] }
             context.insert(model)
+            if !mapped.isScreenshot, asset.mediaSubtypes.contains(.screenshot) { askedScreenshots.append(model.id) }
             if mapped.isFavorite { model.setFavorite(true, context: context) }
             progress(ImportProgress(phase: .saving, completed: index + 1, total: plan.media.count, message: String(localized: "Saving Apple Photos import")))
         }
         try context.save()
+        ScreenshotImportChoice.keep(askedScreenshots)
         return SaveResult(insertedTripIDs: insertedTripIDs, insertedPlaceIDs: insertedPlaceIDs)
     }
 
