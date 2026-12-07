@@ -93,16 +93,6 @@ final class UnreadableFilesImportTests: XCTestCase {
             "None of the 5 files in “synthetic-junk” can be read (they aren't photos, or they're damaged), so nothing was imported."
         )
 
-        // "Also Import" on the screenshots' line brings just those two in,
-        // as ordinary photos, and the line goes.
-        XCTAssertEqual(shotsLine.screenshotFiles.count, 2)
-        controller.importScreenshots(shotsLine)
-        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning && controller.finishedImportCount == 2 }
-        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 5)
-        XCTAssertEqual(controller.line.leftOut.map(\.entry.name), ["synthetic-junk"])
-        let shown: Int = try container.mainContext.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.isScreenshot == false }))
-        XCTAssertEqual(shown, 5, "screenshots asked for show like any photo")
-
         // Said beside the summary of the import that left them out.
         XCTAssertTrue(FolderImportStatusRows.unreadableIsTheSummarys(controller.line))
         // The summary goes by itself; the files that couldn't be read stay
@@ -112,7 +102,16 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(controller.line.unreadableFiles.count, 2)
         XCTAssertTrue(FolderImportStatusRows.hasContent(controller))
         controller.dismissUnreadable()
-        controller.dismiss(shotsLine)
+        // "Also Import" on the screenshots' line brings just those two in,
+        // as ordinary photos, and the line goes.
+        XCTAssertEqual(shotsLine.screenshotFiles.count, 2)
+        controller.importScreenshots(shotsLine)
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning && controller.finishedImportCount == 2 }
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 5)
+        XCTAssertEqual(controller.line.leftOut.map(\.entry.name), ["synthetic-junk"])
+        let shown: Int = try container.mainContext.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.isScreenshot == false }))
+        XCTAssertEqual(shown, 5, "screenshots asked for show like any photo")
+        controller.dismissSummary()
         controller.dismiss(junkLine)
         XCTAssertFalse(FolderImportStatusRows.hasContent(controller))
     }
