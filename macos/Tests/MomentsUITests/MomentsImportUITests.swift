@@ -337,6 +337,15 @@ final class MomentsImportUITests: XCTestCase {
         try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
         XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")
         element(in: app, identifier: "sidebar.trips").click()
+        // The phone's photos call a place home: a few seconds after the
+        // Chapters page first opens, it asks about it once, in a sheet in
+        // front of the whole window. Later, as a person who came for the
+        // chapters might; it changes no chapter.
+        let later = element(in: app, identifier: "places.confirm.later")
+        if later.waitForExistence(timeout: 20) {
+            later.click()
+            XCTAssertTrue(waitForDisappearance(later, seconds: 5), "The question about the phone's home stayed")
+        }
         // The second trip's chapter, told apart by its count.
         let tripID: String = try XCTUnwrap(chapterID(holding: secondTrip, in: app), "No chapter holds the phone's second trip")
         XCTAssertTrue(element(in: app, identifier: "trips.cover.back.\(tripID)").exists, "The second trip's chapter has no cover to pick")
