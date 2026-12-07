@@ -210,7 +210,31 @@ jobs:
           TEST_RUNNER_MOMENTS_REPLICA_TIMING_COUNT: ${{ github.event.inputs.replica_timing_count }}
         # SKIP_ICON_TESTS: set only on GitHub's macOS 15 image, whose builds
         # leave the app icon out (.github/actions/newest-xcode).
-        run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"}
+        # On the owner's Mac the test runner twice never connected to the test
+        # host, after "Timed out ... initiating control session with daemon",
+        # on both parallel-lane runners at once (12-07 10:35 and 10:46): there
+        # this account's test daemon is restarted and the tests run once more.
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/native-test.log"
+          run_xcodebuild() {
+            xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments \
+              -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
+              "$@" ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"} 2>&1 | tee "$log"
+          }
+          status=0
+          run_xcodebuild build test || status=$?
+          if [ "$status" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ] \
+             && grep -qE 'hung before establishing connection|initiating control session with daemon' "$log"; then
+            echo "::warning::The test runner did not connect on the owner's Mac; restarting this account's test daemon and running the tests once more"
+            python3 -u scripts/stop_stale_app.py
+            pkill -U "$(id -u)" -x testmanagerd || true
+            sleep 5
+            status=0
+            run_xcodebuild test-without-building || status=$?
+          fi
+          exit "$status"
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
       # The binary check above only catches Date >= / <= when this runner's
