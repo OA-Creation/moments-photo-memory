@@ -116,19 +116,28 @@ struct FolderImporter {
         defer {
             if hasScopedAccess { folderURL.stopAccessingSecurityScopedResource() }
         }
+        // Its disk taken out while it waited its turn, or it moved away and
+        // is still away when tried again: say so, not that a file could not
+        // be opened or that it holds no photos. Asked of the disk first: a
+        // URL may answer from resource values it cached on an earlier try,
+        // and a scan of a folder that is not there finds nothing.
+        if let gone = Self.folderGone(folderURL) { throw gone }
+        var fresh: URL = folderURL
+        fresh.removeAllCachedResourceValues()
         let directoryValues: URLResourceValues
         do {
-            directoryValues = try folderURL.resourceValues(forKeys: [.isDirectoryKey])
+            directoryValues = try fresh.resourceValues(forKeys: [.isDirectoryKey])
         } catch {
-            // Its disk taken out while it waited its turn, or still out when
-            // tried again: say so, not that a file could not be opened.
             if let gone = Self.folderGone(folderURL) { throw gone }
             throw error
         }
         guard directoryValues.isDirectory == true else {
             throw FolderImportError.notDirectory(folderURL)
         }
-        return try await importMedia(scan(folderURL), from: folderURL, wholeFolder: true, relocatingSourceID: relocatingSourceID, container: container, progress: progress)
+        let found: [URL] = scan(folderURL)
+        // Gone between that look and the scan: nothing found is not "no photos".
+        if found.isEmpty, let gone = Self.folderGone(folderURL) { throw gone }
+        return try await importMedia(found, from: folderURL, wholeFolder: true, relocatingSourceID: relocatingSourceID, container: container, progress: progress)
     }
 
     /// Imports some files of one folder, as when they are dropped on the

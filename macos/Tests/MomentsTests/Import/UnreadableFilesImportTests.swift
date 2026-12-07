@@ -203,7 +203,7 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(summary.importedCount, 5)
         XCTAssertEqual(summary.unreadableFiles, [])
         let reread: Int = await again.count
-        XCTAssertEqual(reread, 3, "the two files read before it went away were read again")
+        XCTAssertEqual(reread, 3, "only the three it had not read are read; the two read before it went away are kept")
     }
 
     func testTheSummarySaysTheScreenshotsItSkipped() {
