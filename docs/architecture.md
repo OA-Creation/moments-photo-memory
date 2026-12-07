@@ -14,7 +14,7 @@ list exactly the directories that hold Swift sources.
 | Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
 | The iPhone app's own screens | `macos/Sources/MomentsPhone`, its unit tests in `macos/Tests/MomentsPhoneTests` | the Mac, on an iPhone simulator (`ios.yml`) |
-| App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `scripts/check_ios_shared.sh` type-checks them for iOS |
+| App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `ios.yml`'s Debug and Release builds catch a Mac-only API in them |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
@@ -87,7 +87,8 @@ code goes:
 - The Chapters page is the example: `macos/Sources/MomentsPhone/Chapters/ChaptersPage.swift` lays out the shelf's cards and holds no store code.
   A new page follows it, and when the products lack something, the shared layer grows for both apps.
 - Every page is pushed from the root (`PhoneRoute`), so a tapped notification about a memory opens its photo inside its chapter (`PhoneNotifications.swift`); a link the chapters do not hold yet waits for their next build.
-- The photo replica is on by default on the iPhone: the app registers its setting at launch, while the Mac's Release builds keep it off until the replica's own rollout.
+- The photo replica is on by default on the iPhone: the app registers its setting (`PhotoReplica.defaultsKey`) at launch, while the Mac's Release builds keep it off until the replica's own rollout.
+- The session opens as the launch begins (`PhoneAppDelegate`), not when the first page appears, so a launch the system makes in the background for iCloud's push or a booked refresh (`PhoneBackground`) has its sync engine; the launch asks the system for time until one sync pass is in, and a refresh waits for one pass too, both within the time the system allows and stopping when it is up. A refresh also reads the zone directly, as Sync now does, because the engine's own fetch asks the server nothing when no push came. A launch that could not open in the background opens again when the app comes to the front, and coming to the front reads the zone, as on the Mac. What the other person wrote is notified by the shared `PartnerNotifier`; the system's question about notifications comes only once the first shared chapter is on show (`PhoneStatusRule.asksForNotifications`), never at first launch, and never in a demo state.
 - The library lives in the app's own folder and stays out of the phone's backups, since iCloud can always fill it again.
   It is marked with the iCloud account it belongs to (a hash of the account, never a name).
   When iCloud says another account is signed in, the library is moved aside before it opens, never deleted, into a timestamped folder under Backups beside it, together with what belongs to it (its sync state, the shared photos' previews, the replica's snapshot), and a new library starts; a damaged store that `openWithRecovery` moves aside takes the same along, so the new one fetches everything again.
@@ -119,6 +120,7 @@ code goes:
 | A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` (deployed to Production with the owner's go-ahead before a build that writes it ships) |
 | What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see Data compatibility in `AGENTS.md`) |
 | What goes into each person's own zone, and which spaces a record type may reach | `macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift` |
+| A new file that keeps people's data (a store, a file beside it, a backup) | the file itself: a line `// high-risk: <what it keeps>`, so the PRs that change it run the whole UI suite (`scripts/check_high_risk.py`) |
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
@@ -142,10 +144,11 @@ gets a row here (checked).
 | `scripts/check_date_operators.py` | the same, called by the shell script above | as above |
 | `scripts/check_date_symbols.sh` | a built app that imports Foundation's `Date.>=` or `Date.<=` | `macos.yml` |
 | `scripts/check_app_archs.sh` | a binary in the app bundle that is not arm64 only | `macos.yml` |
-| `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS | `macos.yml` |
+| `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS; `--survey` lists the errors of every app file | by hand (CI builds the shared files in `ios.yml`) |
 | `scripts/check_localization.py` | a user-visible string without German or Chinese, a key listed twice in a catalog | `macos.yml` |
 | `scripts/check_ui_core_tests.py` | a test in `scripts/ui_core_tests.txt` that no longer exists | `ui-tests.yml` |
 | `scripts/check_tour.py` | a pull request that adds a page, sheet, alert, popover, menu, file panel, inspector, full-screen cover or empty state to the Mac or iPhone app without a stop for it in that app's release tour; once the iPhone app's stage 1 is accepted, also one that adds such a surface without an `Other-app:` line saying what the other app does | `guard.yml`, every PR |
+| `scripts/check_high_risk.py` | an app file that writes encoded data to a file or opens a SwiftData store without saying whether it is high-risk (`// high-risk: <what it keeps>` or `// not-high-risk: <why>`); a new file in a folder whose Swift files are all high-risk without saying; a mark without a reason; a high-risk file (marked, or listed in the script because it cannot hold a comment, such as the CloudKit schema) that would not start `ui-tests.yml`. It also tells `ui-tests.yml` which pull requests run the whole UI suite | `guard.yml`, every PR and `main`; `ui-tests.yml` |
 | `scripts/check_mockups.py` | a list in `docs/design/approved/` that is malformed or names files, tour stops (an `iphone-` list: the iPhone tour's) or tests that are gone; a pull request that changes a file such a list covers without a row-by-row comparison with the owner's approved mock-up in its description (a changed or dropped row needs the owner's answer linked), or that drops or rewrites an approved row without the owner's answer | `guard.yml`, every PR and `main` |
 <!-- end checks -->
 
@@ -189,7 +192,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
 | `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
-| `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database, record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
+| `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
 <!-- end directories -->
@@ -204,7 +207,7 @@ screens from here together with the shared app files listed in
 <!-- directories: macos/Sources/MomentsPhone -->
 | Directory | What lives here |
 |---|---|
-| `macos/Sources/MomentsPhone/App` | Start-up and the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/App` | Start-up and the system's calls (`PhoneAppDelegate`, the background refresh), the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
 | `macos/Sources/MomentsPhone/ChapterRead` | Reading one chapter (U2; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Chapters` | The Chapters tab, the shared chapters newest first (U1; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Comments` | Replies under a photo's memories (U4; a placeholder until then) |

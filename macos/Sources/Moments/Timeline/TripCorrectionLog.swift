@@ -1,3 +1,4 @@
+// high-risk: the log of every hand correction to trips and chapters, kept in the app's data folder
 import Foundation
 import MomentsCore
 import os

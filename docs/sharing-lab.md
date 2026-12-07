@@ -13,7 +13,7 @@ wrong" for everything except one final check with the real accounts.
 |---|---|---|
 | `SharingLabMailbox` (`macos/MomentsCore/Sources/MomentsCore/SharingLab/`) | the app, tested on Linux | the folder the script and the app talk through: `inbox/<n>.json` commands, `outbox/<n>.json` answers (named after the command's file), `hello.json` once the app listens |
 | `SharingLabRemote` (`macos/Sources/Moments/Sharing/SharingLab.swift`, debug builds only) | the app in each test user | carries the commands out through the real `SharingController`, store and sync engine |
-| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, quits it, or saves its log when the app cannot |
+| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, starts it again with its library as it is (`reopen`: the restore step, and `--push-wait`), quits it, or saves its log when the app cannot |
 | `scripts/sharing_lab.py` | the owner's own user | builds the app, has both helpers start it, runs the scenario, writes the report |
 | `/Users/Shared/MomentsLab` | shared | owned by the user that runs the lab: the build and the helper (writable by that user only), and one folder per side (mailbox, helper requests, log) that only that user and the side's test user can open |
 
@@ -22,16 +22,27 @@ The app's lab commands: `ping`, `seed` (synthetic trips with real JPEG files),
 of their Apple Account, as the sharing panel does), `accept` (opens the link
 in code: CloudKit supports this "in-process" acceptance), `shareTrip`,
 `unshareTrip`, `writeMemory`, `renameTrip`, `sync` (what the Sharing page's
-Sync now button does, nothing more; the partner's page has no such button,
-so there it is the same as `pass`), `pass` (the sync pass any edit or
+Sync now button does, nothing more: it reads the zone straight from CloudKit,
+at most every 15 seconds, then runs the engine's pass, because without a push
+the engine's own fetch asks the server nothing; the partner's page has no
+such button, and her app reads the zone the same way when it comes to the
+front, which `sync` stands for there), `pass` (the sync pass any edit or
 arrival starts, which does not try at once while a full iCloud holds
 sending back), `snapshot`, `leave`, `stopSharing`, `wipeCloud`, `saveLog`
 (the app's own log of the last minutes, into the mailbox's `logs/app.log`),
 `pretendStorageFull` (`full` true or false: while on, nothing is saved to
 CloudKit and each save is refused the way CloudKit refuses it when iCloud
 storage is full, and the sync engine forgets it; everything after that is
-the app's own handling, and the log says the lab did it) and `retryStorage`
-(what the app does when a full iCloud's wait is over, without the wait).
+the app's own handling, and the log says the lab did it), `retryStorage`
+(what the app does when a full iCloud's wait is over, without the wait),
+`backup` (a backup of the library like the daily one; answers its folder
+name) and `restoreBackup` (`backup`: that folder's name; asks for its
+restore as Restore… in Settings does, short of starting the app again: the
+restore runs when the helper's `reopen` starts it). Every answer carries
+the app's status, with `sync.catchingUp` (after a restore, until the whole
+shared zone has been fetched again and what the other person took out since
+the backup has left this Mac) and `restore` (the backup's date, or why the
+restore failed, once a launch carried one out).
 
 The scenario: both signed in on the development environment → leftovers
 removed → synthetic trips on both sides → invite → accept in code → the owner
@@ -42,10 +53,16 @@ the memory he writes waits on his Mac and his page says so; space comes
 back, but until the app's next try its own passes send nothing and she
 does not get it; then the wait is over and it reaches her with nobody
 pressing Sync now → the same with a memory she writes (the shared trip
-uses his storage) → she leaves and her words stay with him → he stops
-sharing. Most steps sync both sides while they wait (the full-iCloud steps
+uses his storage) → he restores a backup made a moment before (with the
+second trip shared again for it): sharing goes on by itself; what reached
+her after the backup stays with her and comes back to him (a memory he
+wrote, the shared trip's new name); the second trip, unshared after the
+backup, stays unshared; a change only his Mac had (a private trip's new
+name) is undone; and each then writes once more and the other gets it → she leaves
+and her words stay with him → he stops sharing. Most steps sync both sides while they wait (the full-iCloud steps
 sync only the other Mac, so that nothing but the app's own try sends the
 memory) and record how long the other side took.
+Only the restore step always starts an app again (his): a restore runs at the next launch, as after Restore… in Settings, so the step reopens his app with its library as it is.
 With `--push-wait` above 0, a change from the other Mac that has not come within that long makes the lab reopen the app that should show it, once (see below); its detail, the notes and the result line then say so.
 It is off by default, and the owner seeing the partner join never reopens.
 When CloudKit refuses inviting, accepting or wiping for a reason that passes by itself (the network or the service: CKError 3, 4, 6, 7 or 23), the lab sends it again after the wait the error asks for (at least 5 s, at most 5 minutes), up to three times in all, as a person would press again; the step's detail (or, for the wipe at the end, a note) and the notes say so.
@@ -163,18 +180,18 @@ If a run still stops at the first line because an app never started
 listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
 be waiting in that test user: switch to it once and look.
 
-A change from the other Mac arrives by push.
-`CKSyncEngine` fetches when a push comes, and when it starts without saved sync state (an invitation sent, a link accepted).
+Left to itself, `CKSyncEngine` brings in a change from the other Mac by push: it fetches when a push comes, and when it starts without saved sync state (an invitation sent, a link accepted).
 In the 12-06 run, after the partner's memory reached iCloud, the owner's app asked the engine to fetch (`fetchChanges`, as the lab's `sync` and the Sync now button do) every few seconds for five minutes; each time the engine logged "no zone IDs needing to be fetched, not fetching changes" and asked iCloud nothing.
 The engine registers for pushes by itself (each test user's `usernoted` logs "registered push … cloudkit: true" when the app starts syncing).
 In the 12-06 runs, pushes to the test users came from 3 seconds to over 15 minutes after the change reached iCloud, and one (the owner unsharing a trip) did not come within 5 minutes at all.
+So Sync now reads the zone itself, as `sync` does: in the fourth 12-06 run every change arrived within 25 s, with one push to each test user in the whole run.
 `--push-wait` (seconds) makes a step reopen Moments on that Mac after that long, with its library as it is, and wait `--wait` again.
 In the third 12-06 run that did not help: neither reopened app's engine fetched any changes at launch (the owner's got the partner's memory from a push 4 minutes later, the partner's got nothing), probably because a test user's app never comes to the front.
 So it is off by default (`--push-wait 0`), and a step fails when the change has not come within `--wait`.
 Showing the partner joined is never helped by a reopen: while the owner's Mac waits for the partner, it reads the share after every fetch it asks the engine for, even one that asks iCloud nothing.
 In the second 12-06 run the owner's Mac showed the partner joined 88 seconds after the invitation was accepted, with no push to the owner until about 9 minutes later.
 Before a reopen the lab keeps the app's stall log and asks for its own log (`<role>-stuck-before-reopen-<n>.log`, `<role>-app-before-reopen-<n>.log`, which came back empty on 12-06); `<role>-system.log` holds both processes' lines.
-When a step waiting for the other Mac fails, read `pushes.log` and the summary's notes first: no push means iCloud never told that Mac, not that the app lost the change.
+When a step waiting for the other Mac fails, read that Mac's `<role>-app.log` for its `direct-read-…` lines first (`applied`, `caught-up`, `wait`, `failed`, `zone-gone`, `token-expired`), then `pushes.log` and the summary's notes: no push only means iCloud did not tell that Mac by itself.
 
 `setup` (and each run) copies in the repository's helper, and a running
 helper restarts itself when it changes, so nobody pastes the install line
@@ -191,12 +208,22 @@ These stay on the owner's final check with the real accounts:
 - the release build (Developer ID) and CloudKit's production environment;
 - the system sharing panel and clicking the link in Messages or Mail (the lab
   adds the participant and accepts in code, the documented in-process path);
-- how quickly a change arrives on a Mac that someone uses: the test users' sessions run in the background, the lab reads the pushes' delay there (`pushes.log`) but not a signed-in user's, and its apps never come to the front;
+- how quickly a change arrives through push alone, or on a Mac that someone uses: the lab syncs as Sync now does (which reads the zone without waiting for a push), reads the pushes' delay in the test users' background sessions (`pushes.log`) but not a signed-in user's, and its apps never come to the front;
 - a really full iCloud: CloudKit's own refusal (whether `CKSyncEngine` keeps
   a refused change among its own pending changes: the lab has it forget the
   change, the stricter case), a send where only some saves fit (a preview
   with its file refused while small records go), both Macs refused at once,
   the waits themselves (10, 30, then 60 minutes) and the try at launch;
+- a restore by her, or on a new Mac, and photos taken out of the share after
+  the backup (only his restore on his own Mac runs in the lab, and the lab
+  has no way to add, move or delete a photo; `RestoreFromBackupSyncTests`
+  covers both people's restores in the sync layer: words, her photos deleted
+  or moved out after his backup, his photo moved out and a trip unshared
+  after hers, tags and chapter rows taken off and words deleted after either
+  backup, changes made while catching up, and a restore that stops partway;
+  a backup carries no sharing settings to a new Mac), and her Mac asking
+  after her restore whether the share is still there (only which answers end
+  sharing is tested);
 - the real accounts' regions and settings, and two separate Macs.
 
 Regions: Apple does not document whether CloudKit sharing works between every

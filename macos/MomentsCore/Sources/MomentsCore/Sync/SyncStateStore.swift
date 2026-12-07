@@ -1,3 +1,4 @@
+// high-risk: sharing: the sync engines' saved state
 import Foundation
 
 /// Which CloudKit database an engine talks to. The owner syncs the private
@@ -8,14 +9,29 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 }
 
 /// Everything the sync layer must remember between launches, kept in one
-/// folder per iCloud account under the app's Application Support folder:
+/// folder per iCloud account under the library's `Sync` folder
+/// (``accountFolder(root:accountID:)``):
 ///
-/// - `engine-<scope>.state`: the engine's opaque state (`CKSyncEngine.State.Serialization`).
-/// - `pending.json`: the ``SyncPendingQueue``.
-/// - `settings.json`: the ``SharingScope`` and the partner's account.
-/// - `bases/<shard>.json`: the last server version of each record, for
-///   three-way merges. 256 shard files, so saving a batch rewrites only the
-///   shards it touched even with 50,000 photos.
+/// - `settings.json`: the ``SharingScope``, which side of the share this
+///   account is on, and the partner's account.
+/// - `<role>/` (``engineFolder(accountFolder:role:)``): the sync engine's own
+///   store, with
+///   - `engine-<scope>.state`: the engine's opaque state (`CKSyncEngine.State.Serialization`).
+///   - `pending.json`: the ``SyncPendingQueue``.
+///   - `bases/<shard>.json`: the last server version of each record, for
+///     three-way merges. 256 shard files, so saving a batch rewrites only the
+///     shards it touched even with 50,000 photos.
+///   - `names.json`: the IDs behind hashed record names.
+///   - `restored-from-backup.json`, while the engine catches up after the
+///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``),
+///     with `restored-keys.json`, which records of the share the restored
+///     library held (``loadRestoredKeys()``), `taken-out.json`, what left
+///     this Mac with what the zone took out meanwhile
+///     (``loadTakenOutSinceRestore()``), `deleted-here.json`, what was
+///     deleted here while what it hangs off was here
+///     (``loadDeletedHereSinceRestore()``), and
+///     `restored-copies.json`, the restored copies of records changed since
+///     then (``loadRestoredCopies()``).
 ///
 /// Every write goes to a temporary file first and is then renamed into
 /// place, so a crash leaves the old file or the new one, never half of one.
@@ -36,19 +52,27 @@ public final class SyncStateStore {
         /// The zone owner's record name, which the participant needs to
         /// address the zone in the shared database.
         public var zoneOwnerName: String?
+        /// On the owner's Mac: when the share now in place was made, by the
+        /// server's clock. What the partner wrote since reached his Mac
+        /// through this share's zone; what she wrote before may be left
+        /// from an earlier one. Nil until the owner's Mac has read the share
+        /// (settings saved before this was kept).
+        public var sharingSince: Date?
 
         public init(
             scope: SharingScope = .selectedTrips([]),
             partnerAccountID: String? = nil,
             zoneName: String = SyncStateStore.defaultZoneName,
             role: Role? = nil,
-            zoneOwnerName: String? = nil
+            zoneOwnerName: String? = nil,
+            sharingSince: Date? = nil
         ) {
             self.scope = scope
             self.partnerAccountID = partnerAccountID
             self.zoneName = zoneName
             self.role = role
             self.zoneOwnerName = zoneOwnerName
+            self.sharingSince = sharingSince
         }
     }
 
@@ -76,11 +100,26 @@ public final class SyncStateStore {
     private var names: [String: SyncRecordKey]?
     private var namesDirty = false
     private var dirtyShards = Set<Int>()
+    /// Where this engine is after a restore, once read.
+    private var restoreStage: RestoreStage?
+    /// When the library was restored, read with ``restoreStage``.
+    private var restoredAtValue: Date?
+
+    private enum RestoreStage {
+        case none
+        /// ``isCatchingUpAfterRestore``
+        case catchingUp
+        /// ``isConfirmingShareAfterRestore``
+        case confirmingShare
+    }
 
     /// `folder` should be account-specific, so signing in with another
     /// iCloud account never reuses this account's state.
     public init(folder: URL) throws {
         self.folder = folder
+        // A forget after a restore that stopped partway is finished before
+        // anything reads what it left (``forgetProgressAfterRestore(root:restoredAt:fileManager:)``).
+        try Self.finishForgetting(in: folder, fileManager: fileManager)
         try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
@@ -88,6 +127,214 @@ public final class SyncStateStore {
     /// hashed so it never appears in a path.
     public static func accountFolder(root: URL, accountID: String) -> URL {
         root.appendingPathComponent("account-" + SyncDigest.hex(accountID), isDirectory: true)
+    }
+
+    /// Where the sync engine for one side of the share keeps its state,
+    /// inside an account folder.
+    public static func engineFolder(accountFolder: URL, role: Role) -> URL {
+        accountFolder.appendingPathComponent(role.rawValue, isDirectory: true)
+    }
+
+    private static let settingsFileName = "settings.json"
+    private static let restoredFileName = "restored-from-backup.json"
+    private static let restoredCopiesFileName = "restored-copies.json"
+    private static let restoredKeysFileName = "restored-keys.json"
+    private static let takenOutFileName = "taken-out.json"
+    private static let deletedHereFileName = "deleted-here.json"
+
+    private struct RestoreMark: Codable {
+        var restoredAt: Date
+        /// Set once everything else in the engine's folder is gone. Written
+        /// unset first, so a forget that stops partway leaves a mark that
+        /// says so, and is finished the next time the folder is opened.
+        var forgotten: Bool
+        /// Set once the engine has caught up, on the partner's Mac, where
+        /// the share is still to be confirmed.
+        var caughtUp: Bool?
+    }
+
+    /// After the library under `root`'s parent was restored from a backup.
+    /// What every account here last synced describes the library that was
+    /// replaced: kept beside an older library, the next sync would read
+    /// records made after the backup as deleted here and delete them for the
+    /// other person too. So the engine's state, the server versions, the
+    /// record names and the changes waiting to be sent (changes to the
+    /// replaced library, worked out again from the restored one) are
+    /// forgotten. The sharing settings stay: whether this Mac shares, as
+    /// which side, which trips, and with whom. An account that shares is
+    /// marked, so its engine fetches the whole zone again, merges it with
+    /// the restored library and catches up before it sends anything the zone
+    /// has not shown it or takes anything out of the zone
+    /// (``isCatchingUpAfterRestore``).
+    ///
+    /// The mark goes in first: whatever stops this partway, nothing it left
+    /// is read as this Mac's progress (``init(folder:)`` finishes the job).
+    /// A missing root is a Mac that never shared; anything that cannot be
+    /// read or removed throws, and the restore must not go ahead.
+    public static func forgetProgressAfterRestore(root: URL, restoredAt: Date, fileManager: FileManager = .default) throws {
+        guard fileManager.fileExists(atPath: root.path) else { return }
+        for name in try fileManager.contentsOfDirectory(atPath: root.path).sorted() where name.hasPrefix("account-") {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            // Unreadable settings count as no sharing, as the app reads them.
+            let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
+                .flatMap { try? decoder.decode(Settings.self, from: $0) }
+            let engine = settings?.role.map { engineFolder(accountFolder: folder, role: $0) }
+            if let engine {
+                try fileManager.createDirectory(at: engine, withIntermediateDirectories: true)
+                try writeMark(RestoreMark(restoredAt: restoredAt, forgotten: false), in: engine)
+            }
+            for item in try fileManager.contentsOfDirectory(atPath: folder.path).sorted()
+            where item != settingsFileName && item != engine?.lastPathComponent {
+                try fileManager.removeItem(at: folder.appendingPathComponent(item))
+            }
+            if let engine { try finishForgetting(in: engine, fileManager: fileManager) }
+        }
+    }
+
+    /// Removes everything in an engine's folder but an unfinished restore
+    /// mark, the engine's state first, so it never starts from where the
+    /// replaced library had got to, then marks the forget as done. Nothing
+    /// to do without such a mark. A mark that cannot be read counts as
+    /// unfinished.
+    private static func finishForgetting(in folder: URL, fileManager: FileManager) throws {
+        let markURL = folder.appendingPathComponent(restoredFileName)
+        guard fileManager.fileExists(atPath: markURL.path) else { return }
+        let mark = (try? Data(contentsOf: markURL)).flatMap { try? decoder.decode(RestoreMark.self, from: $0) }
+        if mark?.forgotten == true { return }
+        let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter { $0 != restoredFileName }.sorted()
+        let engineStates = items.filter { $0.hasPrefix("engine-") }
+        for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
+            try fileManager.removeItem(at: folder.appendingPathComponent(item))
+        }
+        try writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true), in: folder)
+    }
+
+    private static func writeMark(_ mark: RestoreMark, in folder: URL) throws {
+        try encoder.encode(mark).write(to: folder.appendingPathComponent(restoredFileName), options: .atomic)
+    }
+
+    /// The library was restored from a backup and this engine has not caught
+    /// up since: it has not yet fetched the whole zone and let go of what the
+    /// other person took out of it meanwhile
+    /// (``SyncCoordinator/finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
+    /// Read once: the sync layer asks for every record it fetches. A mark
+    /// that cannot be read counts as catching up.
+    public var isCatchingUpAfterRestore: Bool {
+        stageAfterRestore == .catchingUp
+    }
+
+    /// The partner's Mac has caught up after a restore, and has not yet
+    /// heard whether the share is still there: an engine that starts from
+    /// nothing is never told that the owner stopped sharing meanwhile (a
+    /// zone that is gone is simply not listed). Asked again until there is
+    /// an answer (``finishConfirmingShareAfterRestore()``).
+    public var isConfirmingShareAfterRestore: Bool {
+        stageAfterRestore == .confirmingShare
+    }
+
+    /// When the library was restored, while this engine catches up or
+    /// confirms the share after it. Nil otherwise, or when the mark cannot
+    /// be read.
+    public var restoredAt: Date? {
+        _ = stageAfterRestore
+        return restoredAtValue
+    }
+
+    private var stageAfterRestore: RestoreStage {
+        if let restoreStage { return restoreStage }
+        let url = folder.appendingPathComponent(Self.restoredFileName)
+        let stage: RestoreStage
+        if !fileManager.fileExists(atPath: url.path) {
+            stage = .none
+        } else if let mark = (try? Data(contentsOf: url)).flatMap({ try? Self.decoder.decode(RestoreMark.self, from: $0) }) {
+            stage = mark.caughtUp == true ? .confirmingShare : .catchingUp
+            restoredAtValue = mark.restoredAt
+        } else {
+            stage = .catchingUp
+        }
+        restoreStage = stage
+        return stage
+    }
+
+    /// Catching up after the restore is done. On the partner's Mac
+    /// (`confirmingShare`) the share is still to be confirmed.
+    public func finishCatchingUpAfterRestore(confirmingShare: Bool = false) throws {
+        let url = folder.appendingPathComponent(Self.restoredFileName)
+        try removeIfPresent(folder.appendingPathComponent(Self.restoredCopiesFileName))
+        try removeIfPresent(folder.appendingPathComponent(Self.restoredKeysFileName))
+        try removeIfPresent(folder.appendingPathComponent(Self.takenOutFileName))
+        try removeIfPresent(folder.appendingPathComponent(Self.deletedHereFileName))
+        if confirmingShare {
+            let mark = (try? Data(contentsOf: url)).flatMap { try? Self.decoder.decode(RestoreMark.self, from: $0) }
+            try Self.writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true, caughtUp: true), in: folder)
+            restoreStage = .confirmingShare
+        } else {
+            try removeIfPresent(url)
+            restoreStage = RestoreStage.none
+            restoredAtValue = nil
+        }
+    }
+
+    /// The share is still there after the restore.
+    public func finishConfirmingShareAfterRestore() throws {
+        try removeIfPresent(folder.appendingPathComponent(Self.restoredFileName))
+        restoreStage = RestoreStage.none
+        restoredAtValue = nil
+    }
+
+    /// While catching up after a restore: the restored library's copies of
+    /// records changed here since, for merging the changes with the zone's
+    /// copies when those come (``SyncCoordinator``). Gone with the catch-up.
+    public func loadRestoredCopies() -> [SyncRecord] {
+        load([SyncRecord].self, from: Self.restoredCopiesFileName) ?? []
+    }
+
+    public func saveRestoredCopies(_ copies: [SyncRecord]) throws {
+        if copies.isEmpty {
+            try removeIfPresent(folder.appendingPathComponent(Self.restoredCopiesFileName))
+        } else {
+            try save(copies, to: Self.restoredCopiesFileName)
+        }
+    }
+
+    /// While catching up after a restore: the records of the share the
+    /// restored library held that the zone had not shown this Mac yet, as
+    /// the sync layer first saw them (``SyncCoordinator``). One of them gone
+    /// from here when its zone copy comes was deleted here since. Nil
+    /// before they are saved. Gone with the catch-up.
+    public func loadRestoredKeys() -> Set<SyncRecordKey>? {
+        load([SyncRecordKey].self, from: Self.restoredKeysFileName).map { Set($0) }
+    }
+
+    public func saveRestoredKeys(_ keys: Set<SyncRecordKey>) throws {
+        try save(keys.sorted(), to: Self.restoredKeysFileName)
+    }
+
+    /// While catching up after a restore: what left this Mac when the zone
+    /// took records out since the restore (their deletion came, and the
+    /// app deleted them here with what goes with them), and has not been
+    /// put back here since. None of it was deleted here
+    /// (``SyncCoordinator``). Saved before the library goes without it, and
+    /// that one came back only once the library holds it. Gone with the
+    /// catch-up.
+    public func loadTakenOutSinceRestore() -> Set<SyncRecordKey> {
+        load([SyncRecordKey].self, from: Self.takenOutFileName).map { Set($0) } ?? []
+    }
+
+    public func saveTakenOutSinceRestore(_ keys: Set<SyncRecordKey>) throws {
+        try save(keys.sorted(), to: Self.takenOutFileName)
+    }
+
+    /// While catching up after a restore: the records deleted here while
+    /// what they hang off was here, as a reconcile found them. Their deletes go out once the catch-up is done, even when the
+    /// zone has taken out what they hung off since (``SyncCoordinator``).
+    /// Gone with the catch-up.
+    public func loadDeletedHereSinceRestore() -> Set<SyncRecordKey> {
+        load([SyncRecordKey].self, from: Self.deletedHereFileName).map { Set($0) } ?? []
+    }
+
+    public func saveDeletedHereSinceRestore(_ keys: Set<SyncRecordKey>) throws {
+        try save(keys.sorted(), to: Self.deletedHereFileName)
     }
 
     /// What the saved sync settings under `root` say about sharing on this
@@ -162,6 +409,19 @@ public final class SyncStateStore {
 
     public func loadSettings() -> Settings {
         load(Settings.self, from: "settings.json") ?? Settings()
+    }
+
+    /// The sharing settings of the account this store belongs to. They live
+    /// in the account folder; a store on one of its engine folders
+    /// (``engineFolder(accountFolder:role:)``), as the sync engine's is,
+    /// reads them there. Any other store reads its own (``loadSettings()``).
+    public func loadAccountSettings() -> Settings {
+        let account = folder.deletingLastPathComponent()
+        guard Role(rawValue: folder.lastPathComponent) != nil,
+              account.lastPathComponent.hasPrefix("account-") else { return loadSettings() }
+        guard let data = try? Data(contentsOf: account.appendingPathComponent(Self.settingsFileName)),
+              let settings = try? Self.decoder.decode(Settings.self, from: data) else { return Settings() }
+        return settings
     }
 
     public func saveSettings(_ settings: Settings) throws {
@@ -256,6 +516,8 @@ public final class SyncStateStore {
         dirtyShards.removeAll()
         names = nil
         namesDirty = false
+        restoreStage = RestoreStage.none
+        restoredAtValue = nil
         if fileManager.fileExists(atPath: folder.path) {
             try fileManager.removeItem(at: folder)
         }

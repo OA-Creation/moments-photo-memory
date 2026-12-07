@@ -162,8 +162,40 @@ class TourJobTests(unittest.TestCase):
         self.assertNotIn('MOMENTS_TOUR', self.job('iphone'))
         self.assertEqual(self.WORKFLOW.count('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE'), 1)
 
+    def test_each_runner_on_the_owners_mac_keeps_its_own_build_folder(self):
+        # Two jobs on the parallel lane sharing one DerivedData lock its
+        # build database (12-06).
+        self.assertIn('keep="$HOME/ci/moments-photo-memory/$RUNNER_NAME/DerivedData-ios"', self.job('iphone'))
+
     def test_the_tour_fails_without_all_four_overviews(self):
         self.assertIn('[ "$made" = 4 ]', self.job('tour'))
+
+
+class BatchListTests(unittest.TestCase):
+    """main's batch starts ios.yml from .github/ci-paths/ios.txt; that list
+    must cover every file scripts/ios_ci.py counts as the iPhone app's."""
+
+    def test_the_batch_list_covers_what_the_workflow_counts(self):
+        gate = load('main_batch_gate')
+        kind, patterns = gate.ci_paths('ios.yml')
+        self.assertEqual(kind, 'paths')
+        samples = [prefix + ('x' if prefix.endswith('/') else '') for prefix in ci.IPHONE_PATHS]
+        samples = [s.replace('macos/Tests/MomentsPhone', 'macos/Tests/MomentsPhoneUITests/X.swift') if s == 'macos/Tests/MomentsPhone' else s
+                   for s in samples]
+        samples = [s + 'X.xcconfig' if s == 'macos/Config/MomentsPhone' else s for s in samples]
+        samples += ci.shared_sources((ROOT / ci.SHARED_LIST).read_text())
+        samples += ['macos/Tests/MomentsPhoneTests/X.swift', 'macos/Tests/MomentsPhoneSnapshots/X.swift']
+        for sample in samples:
+            self.assertTrue(any(gate.matches(sample, p) for p in patterns), sample)
+        self.assertIn('ios.yml', gate.WORKFLOWS)
+
+    def test_every_pull_request_and_queue_group_gets_a_result(self):
+        workflow = (ROOT / '.github/workflows/ios.yml').read_text()
+        trigger = workflow[workflow.index('\non:\n'):workflow.index('\n  workflow_dispatch:')]
+        self.assertNotIn('paths:', trigger)
+        self.assertIn('merge_group:', trigger)
+        self.assertIn('github.event.merge_group.base_sha', workflow)
+        self.assertIn("'iPhone'", (ROOT / '.github/workflows/main-batch.yml').read_text())
 
 
 if __name__ == '__main__':

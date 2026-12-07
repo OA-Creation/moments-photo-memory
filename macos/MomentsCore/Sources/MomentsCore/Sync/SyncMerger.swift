@@ -1,3 +1,4 @@
+// high-risk: sharing: how two versions of a record are merged
 import Foundation
 
 /// The outcome of merging this device's version of a record with the one

@@ -571,7 +571,9 @@ private struct InkRevealRenderer: TextRenderer, Animatable {
 /// A short line saying something went wrong or went right. A problem is
 /// told by the accent's warning triangle beside ink text, never by a red;
 /// done is sage with a tick; waiting (something went wrong that comes right
-/// by itself, and Moments tries again) is a muted clock beside ink text.
+/// by itself, and Moments tries again) is a muted clock beside ink text. A
+/// note that is neither (nothing went wrong, but nothing was done either, as
+/// for a folder of only screenshots) has a muted ⓘ beside ink text.
 struct PaperStatus: View {
     enum Kind {
         /// The person has to change something.
@@ -579,6 +581,8 @@ struct PaperStatus: View {
         case done
         /// Nothing to do: Moments tries again by itself.
         case waiting
+        /// Nothing went wrong and nothing was done: a note.
+        case info
     }
 
     let kind: Kind
@@ -604,6 +608,7 @@ struct PaperStatus: View {
         case .problem: return "exclamationmark.triangle.fill"
         case .done: return "checkmark.circle.fill"
         case .waiting: return "clock"
+        case .info: return "info.circle"
         }
     }
 
@@ -611,7 +616,7 @@ struct PaperStatus: View {
         switch kind {
         case .problem: return Paper.accent
         case .done: return Paper.positive
-        case .waiting: return Paper.muted
+        case .waiting, .info: return Paper.muted
         }
     }
 }

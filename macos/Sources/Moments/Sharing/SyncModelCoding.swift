@@ -1,3 +1,4 @@
+// high-risk: sharing: the stored models as sync records
 import Foundation
 import MomentsCore
 import SwiftData

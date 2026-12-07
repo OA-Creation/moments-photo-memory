@@ -1,3 +1,4 @@
+// high-risk: chapter films: what this Mac keeps of each chapter's film (the request, its scripts, the films made so far) and the approved characters
 import Foundation
 
 /// What a Mac remembers about one chapter's film between launches: the job

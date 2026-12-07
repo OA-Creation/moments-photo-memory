@@ -1,3 +1,4 @@
+// high-risk: sharing: the shape of one synced record
 import Foundation
 
 // The platform-neutral shape of one synced record.

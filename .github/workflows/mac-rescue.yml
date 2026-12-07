@@ -13,7 +13,7 @@ name: Move waiting Mac jobs to GitHub
 # token's 1,000 API calls an hour are shared with every pick (12-06).
 on:
   workflow_run:
-    workflows: [Linux, macOS, macOS UI tests, main batch]
+    workflows: [Linux, macOS, macOS UI tests, iPhone, main batch]
     types: [requested, completed]
   schedule:
     - cron: '4,19,34,49 * * * *'

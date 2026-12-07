@@ -1,3 +1,4 @@
+// high-risk: the zone's device list: each device's entry and the sync format it writes, read before anything is sent
 import Foundation
 
 /// One device's entry in a zone's device list (``SyncSchema/deviceRecordType``).

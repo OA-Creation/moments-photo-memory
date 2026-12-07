@@ -4,6 +4,7 @@ cloud. No Mac, no iCloud: this checks the script's own logic on Linux."""
 from pathlib import Path
 from types import SimpleNamespace
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -67,6 +68,15 @@ class FakeApp(threading.Thread):
         self.full_switch = False
         self.storage_full = False
         self.held = set()
+        # Backups of this library, a restore asked for (it runs when the
+        # app starts again) and the one the last start carried out.
+        self.backups = {}
+        self.pending_restore = None
+        self.restored = None
+        # Restored and not yet through the whole zone again.
+        self.catching_up = False
+        # The old way: the restore took the sharing settings with it.
+        self.sharing_off = False
         self.pid = pid or (4242 if role == 'owner' else 4343)
         # With the 'no-push' fault no push ever comes: like CKSyncEngine,
         # the app brings in the other Mac's changes only at launch (its
@@ -77,13 +87,29 @@ class FakeApp(threading.Thread):
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
-        app finds them."""
+        app finds them. A restore asked for runs first: sharing settings
+        are not part of a backup and stay; changes held for a full iCloud
+        belonged to the library that was replaced."""
         self.trips = json.loads(json.dumps(old.trips))
         self.memories = json.loads(json.dumps(old.memories))
         self.shared = set(old.shared)
         self.phase = old.phase
         self.counter = old.counter
         self.full_switch, self.storage_full, self.held = old.full_switch, old.storage_full, set(old.held)
+        self.backups = old.backups
+        if old.pending_restore and 'restore-ignored' not in self.faults:
+            backup = self.backups[old.pending_restore]
+            self.trips, self.memories = copy.deepcopy(backup['trips']), copy.deepcopy(backup['memories'])
+            self.restored = {'backupDate': backup['date'], 'failure': None}
+            self.held = set()
+            if 'restore-reshares' in self.faults:
+                # The trips shared when the backup was made, as if the
+                # settings came back with the library.
+                self.shared = set(backup['shared'])
+            if 'restore-stops-sharing' in self.faults:
+                self.shared, self.phase, self.sharing_off = set(), 'notShared', True
+            else:
+                self.catching_up = True
 
     def may_fetch(self):
         if 'no-push' not in self.faults:
@@ -112,9 +138,9 @@ class FakeApp(threading.Thread):
         phase = 'checking' if 'stuck-checking' in self.faults else self.phase
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
-                         'lastError': 'quota' if self.storage_full else None},
+                         'lastError': 'quota' if self.storage_full else None, 'catchingUp': self.catching_up},
                 'pid': self.pid,
-                'lastError': None}
+                'lastError': None, 'restore': self.restored}
 
     def snapshot(self):
         result = self.status()
@@ -145,9 +171,16 @@ class FakeApp(threading.Thread):
         if op == 'writeMemory':
             if not any(args['photo'] in t['photos'] for t in self.trips.values()):
                 raise RuntimeError(f"not found: photo {args['photo']}")
-            self.counter += 1
-            mid = f'{self.role}-m{self.counter}'
-            self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
+            # As in the app: writing on a photo again adds a line to this
+            # person's memory there.
+            mid = next((k for k, m in self.memories.items() if m['photo'] == args['photo'] and m['by'] == self.role),
+                       None)
+            if mid:
+                self.memories[mid]['text'] += '\n' + args['text']
+            else:
+                self.counter += 1
+                mid = f'{self.role}-m{self.counter}'
+                self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
             if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
                 self.held.add(mid)
             return self.snapshot()
@@ -197,6 +230,20 @@ class FakeApp(threading.Thread):
             if 'retry-sends-nothing' not in self.faults:
                 self.sync(trying=True)
             return self.status()
+        if op == 'backup':
+            name = f'backup-{len(self.backups) + 1}'
+            self.backups[name] = {'trips': copy.deepcopy(self.trips), 'memories': copy.deepcopy(self.memories),
+                                  'shared': set(self.shared), 'date': f'2026-12-05T00:00:0{len(self.backups)}Z'}
+            result = self.status()
+            result['backup'] = name
+            return result
+        if op == 'restoreBackup':
+            if args['backup'] not in self.backups:
+                raise RuntimeError(f"not found: backup {args['backup']}")
+            self.pending_restore = args['backup']
+            result = self.status()
+            result['restorePending'] = True
+            return result
         if op == 'leave':
             with c.lock:
                 c.accepted = False
@@ -219,6 +266,8 @@ class FakeApp(threading.Thread):
 
     def sync(self, trying=False):
         c = self.cloud
+        if self.sharing_off:
+            return
         held = set(self.held)
         if self.held:
             if self.full_switch:
@@ -244,9 +293,19 @@ class FakeApp(threading.Thread):
                     self.phase = 'invited'
                 if not c.zone:
                     return
+                if self.catching_up and 'restore-turns-back' not in self.faults:
+                    # The zone's copies are newer than the restored library's.
+                    for tid, t in c.trips.items():
+                        if tid in self.trips:
+                            self.trips[tid]['name'] = t['name']
                 c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
                            for tid in self.shared if tid in self.trips}
                 shared_photos = {p for t in c.trips.values() for p in t['photos']}
+                if self.catching_up and 'restore-deletes-after-backup' in self.faults:
+                    # The old way: what the restored library lacks reads as
+                    # deleted here and is deleted for her too.
+                    for mid in [k for k, m in c.memories.items() if m['by'] == 'owner' and k not in self.memories]:
+                        del c.memories[mid]
                 for mid, m in self.memories.items():
                     if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held:
                         c.memories[mid] = dict(m)
@@ -254,6 +313,12 @@ class FakeApp(threading.Thread):
                     for mid, m in c.memories.items():
                         if m['by'] == 'partner':
                             self.memories[mid] = dict(m)
+                if self.catching_up:
+                    # A restored Mac goes over the whole zone again.
+                    if 'restore-forgets-zone' not in self.faults:
+                        for mid, m in c.memories.items():
+                            self.memories.setdefault(mid, dict(m))
+                    self.catching_up = False
             elif self.phase == 'sharedPartner' and c.accepted:
                 for mid, m in self.memories.items():
                     if m['by'] == 'partner' and mid not in held:
@@ -267,6 +332,8 @@ class FakeApp(threading.Thread):
                 for mid, m in c.memories.items():
                     if m['by'] == 'owner':
                         self.memories[mid] = dict(m)
+                for mid in [k for k, m in self.memories.items() if m['by'] == 'owner' and k not in c.memories]:
+                    del self.memories[mid]
 
 
 class ScenarioTests(unittest.TestCase):
@@ -320,12 +387,14 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
+        self.assertEqual([s.name for s in report.steps][-4:], ['full-partner', 'restore', 'leave', 'stop'])
         self.assertIn('✅', report.to_markdown())
-        # Each app's process ID is kept for its lines in the system log.
-        self.assertEqual((owner.pids, partner.pids), ({4242}, {4343}))
-        # Every change came by "push": nothing was reopened.
+        # Each app's process ID is kept for its lines in the system log; the
+        # restore step reopens his app once (a restore runs at a launch).
+        self.assertEqual((owner.pids, partner.pids), ({4242, 4243}, {4343}))
+        # Every change came by "push": nothing else was reopened.
         self.assertEqual(report.notes, [])
-        self.assertEqual(len(self.apps), 2)
+        self.assertEqual(len(self.apps), 3)
 
     # CloudKit's words, as the app answers them (20261206-203604 and -211615).
     LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '
@@ -607,6 +676,64 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn('could not end the pretended full iCloud', failed.detail)
         self.assertTrue(any('could not end' in note for note in report.notes))
 
+    def test_after_a_restore_sharing_goes_on_and_nothing_is_lost(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'restore')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('catching up shown: yes', step.detail)
+        ops = [entry['op'] for entry in owner.transcript]
+        backup, restore = ops.index('backup'), ops.index('restoreBackup')
+        self.assertLess(backup, restore)
+        # Both trips were renamed between the two: the private one is back
+        # to its name in the backup, the shared one keeps its newer name.
+        self.assertEqual([entry['args'].get('trip') for entry in owner.transcript[backup:restore] if entry['op'] == 'renameTrip'],
+                         ['lab-trip-1', 'lab-private'])
+        app = next(a for a in reversed(self.apps) if a.role == 'owner')
+        self.assertEqual(app.trips['lab-private']['name'], 'Lab Private')
+        self.assertEqual(app.trips['lab-trip-1']['name'], 'Lab Trip 1 after the backup test')
+        self.assertNotIn('lab-trip-2', app.shared)
+        # Both of his lines on the photo reached her: the one written after
+        # the backup and the one after the restore.
+        theirs = next(a for a in reversed(self.apps) if a.role == 'partner')
+        texts = [m['text'] for m in theirs.memories.values() if m['photo'] == 'lab-trip-1-p0' and m['by'] == 'owner']
+        self.assertEqual(texts, ['Lab memory from the owner after the backup test\n'
+                                 'Lab memory from the owner after the restore test'])
+
+    def restore_fails(self, fault, message):
+        owner, partner = self.start(owner_faults={fault})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'restore')
+        self.assertIn(message, failed.detail)
+        self.assertEqual({s.name: s.status for s in report.steps}['leave'], 'skipped')
+
+    def test_a_restore_that_turns_sharing_off_fails_that_step(self):
+        self.restore_fails('restore-stops-sharing', 'sharing is off after the restore')
+
+    def test_a_restore_that_deletes_what_she_has_fails_that_step(self):
+        self.restore_fails('restore-deletes-after-backup',
+                           "the owner's memory written after the backup is gone after he restored")
+
+    def test_a_restored_mac_that_does_not_go_over_the_zone_again_fails_that_step(self):
+        self.restore_fails('restore-forgets-zone', "still not showing his memory and the trip's name from after the backup again")
+
+    def test_a_restore_that_turns_back_the_shared_trips_name_fails_that_step(self):
+        self.restore_fails('restore-turns-back', "the shared trip's name went back to the one in his backup")
+
+    def test_a_restore_that_shares_again_what_he_unshared_fails_that_step(self):
+        self.restore_fails('restore-reshares', 'Lab Trip 2, unshared after the backup, came back after he restored')
+
+    def test_a_restore_that_never_ran_fails_that_step(self):
+        self.restore_fails('restore-ignored', 'no restore ran when the app started again')
+
+    def test_a_run_that_cannot_start_the_app_again_fails_the_restore_step(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner, reopen=None).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'restore')
+        self.assertIn('cannot start the app again', failed.detail)
+
     def test_a_refused_accept_carries_the_apps_words(self):
         owner, partner = self.start(partner_faults={'refuse-accept'})
         report = self.scenario(owner, partner).run()
@@ -784,7 +911,9 @@ class RunTests(unittest.TestCase):
         self.assertRegex(steps['unshare']['detail'], r'partner: not without Lab Trip 2 after \d+ s, so Moments was '
                                                      r'reopened there')
         self.assertIn(('reopen', 'partner'), self.lab.calls)
-        self.assertNotIn(('reopen', 'owner'), self.lab.calls)
+        # His app, which gets its pushes, is reopened only by the restore
+        # step: a restore runs at a launch.
+        self.assertEqual(self.lab.calls.count(('reopen', 'owner')), 1)
         # The app's own log is kept before each reopen, then collected.
         calls = self.lab.calls
         self.assertLess(calls.index(('keep_before_reopen', 'partner')), calls.index(('reopen', 'partner')))
@@ -1768,6 +1897,16 @@ class HelperScriptTests(unittest.TestCase):
             time.sleep(0.05)
         return json.loads(path.read_text())
 
+    def beat_with(self, key, value):
+        """The first heartbeat that says key is value: the beat written
+        while a request ran may say what was true halfway through it."""
+        beat = self.beat()
+        deadline = time.monotonic() + 20
+        while beat.get(key) != value and time.monotonic() < deadline:
+            time.sleep(0.05)
+            beat = self.beat()
+        return beat
+
     def test_serve_launches_from_an_empty_library_saves_the_log_and_quits(self):
         library = self.home / 'Library/Application Support/Moments'
         library.mkdir(parents=True)
@@ -1802,6 +1941,10 @@ class HelperScriptTests(unittest.TestCase):
         library = self.home / 'Library/Application Support/Moments'
         library.mkdir(parents=True)
         (library / 'Moments.store').write_text('this run')
+        # A restore asked for in the app runs at this start (the restore
+        # step); the seeded photos' files stay for it.
+        (library / 'restore-pending.json').write_text('{"backupPath": "synthetic"}')
+        (self.mark.parent / 'originals').mkdir()
         (self.shared / 'owner/logs/stuck.log').write_text('stuck 1')
         saved_state = self.home / 'Library/Saved Application State/com.momentsphotomemory.Moments.savedState'
         saved_state.mkdir(parents=True)
@@ -1812,6 +1955,8 @@ class HelperScriptTests(unittest.TestCase):
         self.assertFalse(saved_state.exists())
         self.assertNotIn('defaults', (self.stub / 'calls').read_text()[len(launched_calls):])
         self.assertEqual((library / 'Moments.store').read_text(), 'this run')
+        self.assertTrue((library / 'restore-pending.json').exists())
+        self.assertTrue((self.mark.parent / 'originals').exists())
         self.assertFalse((self.mark.parent / 'previous-library').exists())
         # What the app wrote about a stall before it was reopened stays.
         self.assertEqual((self.shared / 'owner/logs/stuck.log').read_text(), 'stuck 1')

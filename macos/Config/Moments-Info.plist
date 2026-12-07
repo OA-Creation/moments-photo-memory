@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- high-risk: the app's identity: its iCloud container and CloudKit sharing -->
 	<!-- Merged into the generated Info.plist. Sharing code reads the
 	     container from here instead of spelling it out. -->
 	<key>MomentsCloudKitContainerIdentifier</key>

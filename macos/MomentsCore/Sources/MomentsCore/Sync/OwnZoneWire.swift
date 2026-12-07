@@ -1,3 +1,4 @@
+// high-risk: the own zone: the CloudKit record type each record takes in each space
 import Foundation
 
 /// How a record is spelled in CloudKit in each space.

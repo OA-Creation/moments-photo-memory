@@ -1,3 +1,4 @@
+// not-high-risk: a cache of place names looked up online; lost, they are looked up again
 import CoreLocation
 import Foundation
 import MomentsCore
