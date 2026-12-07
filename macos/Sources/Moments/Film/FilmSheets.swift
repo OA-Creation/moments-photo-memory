@@ -1,3 +1,4 @@
+import AppKit
 import MomentsCore
 import SwiftData
 import SwiftUI
@@ -214,6 +215,9 @@ struct FilmStartSheet: View {
     var body: some View {
         PaperSheet(String(localized: "Make a Film"),
                    subtitle: String(format: String(localized: "%@ · Its memories, replies, places and photos go to Claude and are cut like a vlog into a short film of about 50 seconds."), title)) {
+            // Scrolls when the words and the note don't fit a small window,
+            // so the buttons below always stay in sight.
+            ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(String(localized: "Style")).font(.headline)
                 FilmStyleGrid(styleID: $styleID, offersOwn: true)
@@ -240,6 +244,12 @@ struct FilmStartSheet: View {
                     .textFieldStyle(.paper)
                     .accessibilityIdentifier("film.start.note")
             }
+            .padding(.bottom, 2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // A sheet takes its content's height and never shrinks to the
+            // window, so the scrolling part is held to what the window leaves.
+            .frame(maxHeight: Self.roomForContent())
         } footer: {
             Text(ownWords ? String(localized: "Uses your Claude allowance · You'll both be told when it's done")
                           : String(localized: "Uses your Claude allowance · Claude writes the script first, for you to read"))
@@ -267,6 +277,13 @@ struct FilmStartSheet: View {
         }
         .frame(width: 820)
         .onAppear(perform: begin)
+    }
+
+    /// The height the window leaves for the sheet's middle, below its title
+    /// and above its buttons.
+    private static func roomForContent() -> CGFloat {
+        let window: CGFloat = NSApp.mainWindow?.contentLayoutRect.height ?? NSApp.keyWindow?.contentLayoutRect.height ?? 800
+        return max(240, window - 190)
     }
 
     /// The last style used; after "Change the words", the sample's words.
