@@ -31573,6 +31573,28 @@
         }
       }
     },
+    "Reading the dates and places of your photos; they'll show up here once they're read." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datum und Orte deiner Fotos werden gelesen; sobald das fertig ist, erscheinen sie hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reading the dates and places of your photos; they'll show up here once they're read."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取照片的日期和地点，读完就会出现在这里。"
+          }
+        }
+      }
+    },
     "Syncing everything with your partner again" : {
       "localizations" : {
         "de" : {

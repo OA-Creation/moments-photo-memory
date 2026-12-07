@@ -316,21 +316,21 @@ jobs:
         # gives them today's, so a restored folder does too.
         if: steps.fixtures.outputs.cache-hit == 'true'
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
-      # The folders the import line test picks one after another while the
-      # first still imports (MomentsImportUITests): 40, 1,500 and 500
-      # synthetic photos, each folder at its own size so no two files are the
-      # same, named like the folders in the review's picture. Only for runs
-      # that include that test (the second part of the whole suite, or a
-      # manual run naming the test, its bare class or the whole target); the
-      # core list does not. A partial match from an older script would be rebuilt anyway,
-      # so there are no restore keys.
+      # The folders of two MomentsImportUITests tests: the import line test
+      # picks them one after another while the first still imports, and the
+      # first-launch test imports the big one into an empty library. 40, 1,500
+      # and 500 synthetic photos, each folder at its own size so no two files
+      # are the same, named like the folders in the review's picture. Only for
+      # runs that include that class (the second part of the whole suite, or a
+      # manual run naming one of its tests, the class or the whole target); the
+      # core list does not. A partial match from an older script would be
+      # rebuilt anyway, so there are no restore keys.
       - name: Restore the import line folders
         id: line-folders
         if: >-
           (needs.plan.outputs.mode == 'full' && matrix.part != '1')
           || (needs.plan.outputs.mode == 'only'
-          && (contains(inputs.only_testing, 'testAFolderPickedDuringAnImportWaitsItsTurn')
-          || contains(format(' {0} ', inputs.only_testing), 'MomentsImportUITests ')
+          && (contains(inputs.only_testing, 'MomentsImportUITests')
           || contains(format(' {0} ', inputs.only_testing), ' MomentsUITests ')))
         uses: actions/cache/restore@v4
         with:
