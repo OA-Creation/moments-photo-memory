@@ -557,6 +557,7 @@ struct TripsScreen: View {
                     isConfirmingPlaces = false
                     #if DEBUG
                     BusyLog.note("trips: home question closed")
+                    BusyLog.dumpThreads(after: 10, label: "10 s after the home question closed")
                     #endif
                 }
             )
@@ -1563,9 +1564,12 @@ struct TripsScreen: View {
         }
         #if DEBUG
         BusyLog.note("trips: judge starts (\(trips.count) trips)")
+        let judgeFinished = DiagFlag()
+        BusyLog.dumpThreads(after: 40, label: "judge not done after 40 s", skip: { judgeFinished.isSet })
         #endif
         await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces, store: store)
         #if DEBUG
+        judgeFinished.set()
         BusyLog.note("trips: judge done")
         #endif
         guard !Task.isCancelled else { return }

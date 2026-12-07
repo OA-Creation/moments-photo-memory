@@ -308,6 +308,17 @@ final class MomentsImportUITests: XCTestCase {
     /// chapter the person touched (here: a cover picked by hand) is left as
     /// it is, and offers them on its card until Move them here. In Chinese.
     func testACamerasPhotosOfATripAlreadyInMomentsJoinItsChapter() throws {
+        try sameTripFlow(variant: "", extra: [])
+    }
+
+    /// DIAGNOSTIC (not for merging): the same flow with the chapter judge's
+    /// scene classifier (Vision) left out. Sorts first, so it runs before
+    /// the one with Vision on the same Mac.
+    func testAAWithoutScenesCamerasPhotosOfATripJoinItsChapter() throws {
+        try sameTripFlow(variant: "-noscenes", extra: ["-MomentsDiagSkipScenes"])
+    }
+
+    private func sameTripFlow(variant: String, extra diagnostic: [String]) throws {
         // Made by ui-tests.yml with scripts/make_synthetic_trip_folders.swift:
         // Phone holds 200 days at home and two four-day trips (days 60-63
         // and 120-123 of 2024, the second with one more photo a day), Camera
@@ -341,7 +352,7 @@ final class MomentsImportUITests: XCTestCase {
         // DIAGNOSTIC (not for merging): without -MomentsUITesting, as the
         // app runs for people, with the stuck-main-thread watchdog on, to
         // learn why the app answered no UI query around the home question.
-        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITestStuckLog", "/tmp/moments-stuck-auto-same-trip.log", "-MomentsDiagBusyLog", "/tmp/moments-stuck-auto-busy.log", "-MomentsJoinsSameTrip", "YES"])
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITestStuckLog", "/tmp/moments-stuck-auto-same-trip\(variant).log", "-MomentsDiagBusyLog", "/tmp/moments-stuck-auto-busy\(variant).log", "-MomentsJoinsSameTrip", "YES"] + diagnostic)
 
         try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
         XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")
@@ -368,18 +379,18 @@ final class MomentsImportUITests: XCTestCase {
         let later = element(in: app, identifier: "places.confirm.later")
         let askedAt = Date()
         let asked: Bool = later.waitForExistence(timeout: 30)
-        print("DIAG places.confirm.later exists=\(asked) after \(Date().timeIntervalSince(askedAt)) s")
+        print("DIAG\(variant) places.confirm.later exists=\(asked) after \(Date().timeIntervalSince(askedAt)) s")
         if asked {
             let clickAt = Date()
             later.click()
-            print("DIAG click took \(Date().timeIntervalSince(clickAt)) s")
+            print("DIAG\(variant) click took \(Date().timeIntervalSince(clickAt)) s")
             let goneAt = Date()
             let gone: Bool = waitForDisappearance(later, seconds: 120)
-            print("DIAG gone=\(gone) after \(Date().timeIntervalSince(goneAt)) s")
+            print("DIAG\(variant) gone=\(gone) after \(Date().timeIntervalSince(goneAt)) s")
             for round in 0..<6 {
                 let at = Date()
                 let cards: Int = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'trips.card.'")).count
-                print("DIAG round \(round): \(cards) chapter cards, query took \(Date().timeIntervalSince(at)) s")
+                print("DIAG\(variant) round \(round): \(cards) chapter cards, query took \(Date().timeIntervalSince(at)) s")
                 sleep(5)
             }
         }

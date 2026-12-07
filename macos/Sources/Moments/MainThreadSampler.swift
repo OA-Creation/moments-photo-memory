@@ -241,15 +241,23 @@ enum MainThreadSampler {
     /// paused thread may hold the malloc lock. Call only while it is paused.
     private static func walkPausedMainThread(into buffer: UnsafeMutablePointer<UnsafeMutableRawPointer?>, maxDepth: Int) -> Int32 {
         #if arch(arm64)
+        return walkPaused(mainPort, low: stackLow, high: stackHigh, state: threadState, into: buffer, maxDepth: maxDepth)
+        #else
+        return 0
+        #endif
+    }
+
+    #if arch(arm64)
+    /// `walkPausedMainThread` for any paused thread whose stack runs from
+    /// `low` to `high`, reading its registers into `state`.
+    private static func walkPaused(_ port: thread_act_t, low: UInt, high: UInt, state statePointer: UnsafeMutablePointer<arm_thread_state64_t>, into buffer: UnsafeMutablePointer<UnsafeMutableRawPointer?>, maxDepth: Int) -> Int32 {
         var stateCount = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size)
-        let words: UnsafeMutablePointer<natural_t> = UnsafeMutableRawPointer(threadState).assumingMemoryBound(to: natural_t.self)
-        guard thread_get_state(mainPort, thread_state_flavor_t(ARM_THREAD_STATE64), words, &stateCount) == KERN_SUCCESS else { return 0 }
-        let state: arm_thread_state64_t = threadState.pointee
+        let words: UnsafeMutablePointer<natural_t> = UnsafeMutableRawPointer(statePointer).assumingMemoryBound(to: natural_t.self)
+        guard thread_get_state(port, thread_state_flavor_t(ARM_THREAD_STATE64), words, &stateCount) == KERN_SUCCESS else { return 0 }
+        let state: arm_thread_state64_t = statePointer.pointee
         // System libraries are arm64e: saved return addresses carry a
         // pointer signature in their top bits.
         let addressMask: UInt = 0x0000_7FFF_FFFF_FFFF
-        let low: UInt = stackLow
-        let high: UInt = stackHigh
         var depth = 0
         let programCounter: UInt = UInt(state.__pc) & addressMask
         if programCounter != 0, depth < maxDepth {
@@ -282,8 +290,60 @@ enum MainThreadSampler {
             framePointer = next
         }
         return Int32(depth)
+    }
+    #endif
+
+    /// DIAGNOSTIC (not for merging): every thread's stack but the caller's,
+    /// each paused only while its frames are read. Threads with the same
+    /// stack are listed once. Call off the main thread.
+    static func allThreadStacks(top: Int = 30) -> String {
+        #if arch(arm64)
+        let depthLimit = 128
+        // Allocated before any thread is paused: a paused thread may hold
+        // the malloc lock.
+        let buffer = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: depthLimit)
+        let state = UnsafeMutablePointer<arm_thread_state64_t>.allocate(capacity: 1)
+        state.initialize(to: arm_thread_state64_t())
+        defer {
+            buffer.deallocate()
+            state.deallocate()
+        }
+        var list: thread_act_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return "threads: could not be listed\n" }
+        defer { vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)), vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride)) }
+        let caller: thread_act_t = pthread_mach_thread_np(pthread_self())
+        var groups: [(stack: [UInt], names: [String])] = []
+        for index in 0..<Int(count) {
+            let port: thread_act_t = list[index]
+            defer { mach_port_deallocate(mach_task_self_, port) }
+            guard port != caller, let thread = pthread_from_mach_thread_np(port) else { continue }
+            let high = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+            let low: UInt = high &- UInt(pthread_get_stacksize_np(thread))
+            var nameBytes = [CChar](repeating: 0, count: 64)
+            pthread_getname_np(thread, &nameBytes, 64)
+            let name: String = String(cString: nameBytes)
+            let label: String = port == mainPort ? "main" : (name.isEmpty ? "#\(index)" : "#\(index) \(name)")
+            guard thread_suspend(port) == KERN_SUCCESS else { continue }
+            let depth: Int32 = walkPaused(port, low: low, high: high, state: state, into: buffer, maxDepth: depthLimit)
+            thread_resume(port)
+            let stack: [UInt] = (0..<Int(depth)).compactMap { buffer[$0].map { UInt(bitPattern: $0) } }
+            if let at = groups.firstIndex(where: { $0.stack == stack }) {
+                groups[at].names.append(label)
+            } else {
+                groups.append((stack, [label]))
+            }
+        }
+        var text = "\(count) threads\n"
+        for group in groups {
+            text += "threads \(group.names.joined(separator: ", ")) (\(group.stack.count) frames):\n"
+            for address in group.stack.prefix(top) {
+                text += "  " + String(symbolName(UnsafeMutableRawPointer(bitPattern: address)!).prefix(200)) + "\n"
+            }
+        }
+        return text
         #else
-        return 0
+        return "threads: arm64 only\n"
         #endif
     }
 
@@ -718,6 +778,22 @@ enum StuckWatchdog {
         }
     }
 }
+/// DIAGNOSTIC (not for merging): a yes/no any thread can read.
+final class DiagFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+}
+
 /// DIAGNOSTIC (not for merging): `-MomentsDiagBusyLog <path>` writes, each
 /// second, how long the main thread was busy and how often it woke, and
 /// samples the main thread for 8 s the first two times a second is at least
@@ -734,7 +810,10 @@ enum BusyLog {
     private static var samplings = 0
     private static var sampling = false
     private static let began: TimeInterval = ProcessInfo.processInfo.systemUptime
-    private static let clock: DateFormatter = {
+    /// The file, for lines written from any thread.
+    private nonisolated(unsafe) static var sharedPath: String?
+    private nonisolated static let writeLock = NSLock()
+    private nonisolated(unsafe) static let clock: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         formatter.timeZone = TimeZone(identifier: "UTC")
@@ -745,6 +824,7 @@ enum BusyLog {
         let arguments: [String] = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-MomentsDiagBusyLog"), index + 1 < arguments.count else { return }
         path = arguments[index + 1]
+        sharedPath = arguments[index + 1]
         write("busy log started")
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 1) { (_: CFRunLoopObserver?, activity: CFRunLoopActivity) in
             let now: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -772,6 +852,28 @@ enum BusyLog {
     static func note(_ text: String) {
         guard path != nil else { return }
         write(text)
+    }
+
+    /// Whether the log is on, from any thread.
+    nonisolated static var isOn: Bool { sharedPath != nil }
+
+    /// `note` from any thread: written at once, even while the main thread
+    /// is stuck.
+    nonisolated static func noteAnywhere(_ text: String) {
+        guard let sharedPath else { return }
+        append(text, to: sharedPath)
+    }
+
+    /// Every thread's stack, `seconds` from now, unless `skip` says no by
+    /// then. From a thread of its own, so a full Swift thread pool cannot
+    /// hold it up.
+    nonisolated static func dumpThreads(after seconds: Double, label: String, skip: @escaping @Sendable () -> Bool = { false }) {
+        guard isOn else { return }
+        Thread.detachNewThread {
+            usleep(UInt32(seconds * 1_000_000))
+            guard !skip() else { return }
+            BusyLog.noteAnywhere("\(label); every thread:\n" + MainThreadSampler.allThreadStacks())
+        }
     }
 
     private static func roll(to now: TimeInterval) {
@@ -805,6 +907,12 @@ enum BusyLog {
 
     private static func write(_ text: String) {
         guard let path else { return }
+        append(text, to: path)
+    }
+
+    private nonisolated static func append(_ text: String, to path: String) {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         let line: String = clock.string(from: Date()) + " " + text + "\n"
         let data = Data(line.utf8)
         if let handle = FileHandle(forWritingAtPath: path) {

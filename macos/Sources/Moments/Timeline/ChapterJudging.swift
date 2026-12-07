@@ -131,11 +131,32 @@ enum ChapterEvidenceBuilder {
     /// What each photo shows, in the classifier's words, off the main thread.
     nonisolated static func scenes(_ photos: [PhotoStackAnalyzer.PendingPhoto]) async -> [[String]] {
         var scenes: [[String]] = []
+        #if DEBUG && os(macOS)
+        // DIAGNOSTIC (not for merging): -MomentsDiagSkipScenes leaves Vision out.
+        let skipsScenes: Bool = ProcessInfo.processInfo.arguments.contains("-MomentsDiagSkipScenes")
+        var index = 0
+        #endif
         for photo in photos {
+            #if DEBUG && os(macOS)
+            index += 1
+            let loadStarted: TimeInterval = ProcessInfo.processInfo.systemUptime
+            #endif
             guard !Task.isCancelled, let image = await PhotoStackAnalyzer.loadImage(photo) else { continue }
+            #if DEBUG && os(macOS)
+            let loaded: TimeInterval = ProcessInfo.processInfo.systemUptime
+            if skipsScenes {
+                BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld %ldx%ld loaded in %.0f ms, scenes skipped", index, photos.count, image.width, image.height, (loaded - loadStarted) * 1000))
+                scenes.append([])
+                continue
+            }
+            BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld %ldx%ld loaded in %.0f ms, scenes start", index, photos.count, image.width, image.height, (loaded - loadStarted) * 1000))
+            #endif
             let request = VNClassifyImageRequest()
             let handler = VNImageRequestHandler(cgImage: image, options: [:])
             try? handler.perform([request])
+            #if DEBUG && os(macOS)
+            BusyLog.noteAnywhere(String(format: "judge: photo %ld/%ld scenes in %.0f ms (%ld results)", index, photos.count, (ProcessInfo.processInfo.systemUptime - loaded) * 1000, request.results?.count ?? 0))
+            #endif
             let words = (request.results ?? [])
                 .filter { $0.confidence >= 0.3 }
                 .sorted { $0.confidence > $1.confidence }
@@ -333,9 +354,15 @@ final class ChapterJudgeRunner {
         let tripIDs: [String] = trips.map(\.id)
         var tripFacts: [String: TripPhotoFacts]?
         if let store {
+            #if DEBUG && os(macOS)
+            BusyLog.note("judge: reading trip facts")
+            #endif
             tripFacts = await PlacePhotoSource.withSnapshot(from: store) { (tables: ReplicaTables, _: [String]) -> [String: TripPhotoFacts]? in
                 ChapterEvidenceBuilder.tripFacts(tables)
             }
+            #if DEBUG && os(macOS)
+            BusyLog.note("judge: trip facts \(tripFacts == nil ? "not read" : "read")")
+            #endif
             guard !Task.isCancelled else { return }
         }
         let bases = ChapterEvidenceBuilder.bases(places: places, found: found)
@@ -377,6 +404,9 @@ final class ChapterJudgeRunner {
         }
         book.prune(keeping: Set(tripIDs))
         ChapterJudgeStore.save(book)
+        #if DEBUG && os(macOS)
+        BusyLog.note("judge: engine \(engine), \(work.count) of \(trips.count) trips to judge")
+        #endif
         guard !work.isEmpty else { return }
         // Newest first: what was just imported is judged first.
         work.sort { ($0.trip.startDate ?? .distantPast) > ($1.trip.startDate ?? .distantPast) }
@@ -398,7 +428,13 @@ final class ChapterJudgeRunner {
             let photos = ChapterEvidenceBuilder.scenePhotos(of: items)
             // Read before the wait for the scenes, while the photos are known to stand.
             let placeName: String? = ChapterEvidenceBuilder.placeName(of: items)
+            #if DEBUG && os(macOS)
+            BusyLog.note("judge: trip \(done + 1) of \(total): \(photos.count) photos for scenes")
+            #endif
             let scenes = await Task.detached(priority: .utility) { await ChapterEvidenceBuilder.scenes(photos) }.value
+            #if DEBUG && os(macOS)
+            BusyLog.note("judge: trip \(done + 1) of \(total): scenes back\(Task.isCancelled ? " (cancelled)" : "")")
+            #endif
             guard !Task.isCancelled else { break }
             // The trip may have gone while its photos were looked at.
             guard !entry.trip.isDeleted, entry.trip.modelContext != nil,
@@ -414,9 +450,15 @@ final class ChapterJudgeRunner {
             var verdict = RuleJudge.judge(evidence, book: book)
             if engine != .rules {
                 let prompt = JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
+                #if DEBUG && os(macOS)
+                BusyLog.note("judge: asking the \(engine) model")
+                #endif
                 if let text = try? await ChapterJudgeModel.answer(prompt, engine: engine), let model = prompt.parse(text) {
                     verdict = RuleJudge.combine(rules: verdict, model: model, evidence: evidence, book: book)
                 }
+                #if DEBUG && os(macOS)
+                BusyLog.note("judge: the model answered or failed")
+                #endif
                 guard !Task.isCancelled else { break }
                 guard !entry.trip.isDeleted, entry.trip.modelContext != nil else { step(); continue }
             }
