@@ -1,0 +1,505 @@
+import MomentsCore
+import SwiftData
+import SwiftUI
+
+/// The film panels a chapter page opens, all on one modifier so the page
+/// itself only holds which one is open.
+struct FilmPanels: ViewModifier {
+    let trip: TimelineTrip
+    let title: String
+    let itemByID: [String: MediaItem]
+    @Binding var panel: FilmPanel?
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $panel) { which in
+            switch which {
+            case .cast:
+                FilmCastSheet(trip: trip, title: title) { panel = nil }
+            case .characters:
+                FilmCharacterSheet(trip: trip, title: title) { panel = nil }
+            case .start:
+                FilmStartSheet(trip: trip, title: title) { panel = nil }
+            case .script:
+                FilmScriptSheet(trip: trip, title: title, itemByID: itemByID) { panel = nil }
+            case .player:
+                FilmPlayerSheet(chapterID: trip.id, title: title) { panel = nil }
+            }
+        }
+    }
+}
+
+// MARK: - Characters, the first time
+
+/// "Draw the characters first": the two people (and, if they like, up to
+/// two others often in this chapter), each with an optional line.
+struct FilmCastSheet: View {
+    static let castLimit = 4
+
+    let trip: TimelineTrip
+    let title: String
+    var onClose: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @State private var wishes: [String: String] = [:]
+    @State private var friends: [String] = []
+    @State private var candidates: [String] = []
+    private let director = FilmDirector.shared
+
+    private var cast: [(key: String, name: String, role: String?)] {
+        let me: String = FilmPackage.Role.me.rawValue
+        let partner: String = FilmPackage.Role.partner.rawValue
+        return [
+            (key: me, name: AuthorNames.label(isOwn: true), role: nil),
+            (key: partner, name: AuthorNames.label(isOwn: false), role: String(localized: "Partner")),
+        ] + friends.map { (key: $0, name: $0, role: nil) }
+    }
+
+    var body: some View {
+        PaperSheet(String(localized: "Draw the Characters First"),
+                   subtitle: String(localized: "Claude looks at the photos you are in and draws you as cartoon characters (not portraits). Only once: every film after this uses them.")) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(cast, id: \.key) { person in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(person.name)
+                            if let role = person.role {
+                                Text(role).font(.caption).foregroundStyle(Paper.muted)
+                            }
+                        }
+                        .frame(width: 110, alignment: .leading)
+                        TextField(String(localized: "Add a line (optional), like: always wears a bucket hat"),
+                                  text: Binding(get: { wishes[person.key] ?? "" }, set: { wishes[person.key] = $0 }))
+                            .textFieldStyle(.paper)
+                            .accessibilityIdentifier("film.cast.wish")
+                    }
+                    .padding(.vertical, 8)
+                    Divider()
+                }
+                let addable: [String] = candidates.filter { !friends.contains($0) }
+                if !addable.isEmpty, cast.count < Self.castLimit {
+                    Menu {
+                        ForEach(addable, id: \.self) { name in
+                            Button(name) { friends.append(name) }
+                        }
+                    } label: {
+                        Label(String(format: String(localized: "Add someone often in this chapter (up to %lld)"), Self.castLimit), systemImage: "plus.circle")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                    .padding(.top, 10)
+                    .accessibilityIdentifier("film.cast.add")
+                }
+            }
+        } footer: {
+            Text(String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."))
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+            Spacer(minLength: 12)
+            Button(String(localized: "Cancel"), action: onClose)
+                .keyboardShortcut(.cancelAction)
+            Button(String(localized: "Draw the Characters")) {
+                let note: String = Self.note(cast.map(\.key), wishes: wishes)
+                let container = modelContext.container
+                Task { await director.drawCharacters(from: trip, title: title, note: note, container: container) }
+                onClose()
+            }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("film.cast.start")
+        }
+        .frame(width: 580)
+        .task {
+            let container = modelContext.container
+            let relations = PeopleRelationStore.relations()
+            let trip = self.trip
+            candidates = (try? await Task.detached(priority: .userInitiated) {
+                try FilmPackager.castCandidates(trip, container: container, relations: relations)
+            }.value) ?? []
+        }
+    }
+
+    /// What the run reads: who to draw, by their names in the package, then
+    /// each person's line.
+    static func note(_ keys: [String], wishes: [String: String]) -> String {
+        var lines: [String] = ["Draw: " + keys.joined(separator: ", ")]
+        for key in keys {
+            let wish: String = (wishes[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !wish.isEmpty { lines.append(key + ": " + wish) }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - The character card
+
+/// The card that came back: a front view and a few faces of each character.
+/// "That's it" keeps it for every film; "Redraw" asks again with a line.
+struct FilmCharacterSheet: View {
+    let trip: TimelineTrip
+    let title: String
+    var onClose: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @State private var wish = ""
+    private let director = FilmDirector.shared
+
+    var body: some View {
+        let _ = director.revision
+        PaperSheet(String(localized: "Claude Drew You Like This"),
+                   subtitle: String(localized: "The style changes with each film; how you look stays the same.")) {
+            if let image = ImageDecoding.image(at: director.newCharacterPoster) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
+                    // A decorative image is not an accessibility element; the card is.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(String(localized: "Character card"))
+                    .accessibilityAddTraits(.isImage)
+                    .accessibilityIdentifier("film.characters.card")
+            } else {
+                PaperEmptyState(symbol: "person.2", title: String(localized: "The card couldn't be shown"))
+                    .frame(height: 240)
+            }
+        } footer: {
+            TextField(String(localized: "Something to change? Add a line… (like: longer hair)"), text: $wish)
+                .textFieldStyle(.paper)
+                .frame(maxWidth: 330)
+                .accessibilityIdentifier("film.characters.wish")
+            Spacer(minLength: 12)
+            Button(String(localized: "Redraw")) {
+                let note: String = (director.characters.note.map { $0 + "\n" } ?? "") + "Change: " + wish
+                let container = modelContext.container
+                Task { await director.drawCharacters(from: trip, title: title, note: note, container: container) }
+                onClose()
+            }
+            .disabled(wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityIdentifier("film.characters.redraw")
+            Button(String(localized: "That's It")) {
+                director.approveCharacters()
+                onClose()
+            }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("film.characters.approve")
+        }
+        .frame(width: 700)
+    }
+}
+
+// MARK: - Starting a film
+
+/// "Make a film": the style (the last one used is picked) and something to
+/// put in. Length and tone are Claude's to choose from what is there.
+struct FilmStartSheet: View {
+    static let lastStyleKey = "film.lastStyle"
+
+    let trip: TimelineTrip
+    let title: String
+    var onClose: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @AppStorage(FilmStartSheet.lastStyleKey) private var styleID = FilmStyle.defaultID
+    @State private var note = ""
+    private let director = FilmDirector.shared
+
+    var body: some View {
+        PaperSheet(String(localized: "Make a Film"),
+                   subtitle: String(format: String(localized: "%@ · Its memories, replies, places and photos go to Claude and are cut like a vlog into a short film of about 50 seconds."), title)) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(String(localized: "Style")).font(.headline)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), alignment: .leading, spacing: 14) {
+                    ForEach(FilmStyle.all) { style in
+                        tile(style)
+                    }
+                }
+                HStack {
+                    Text(String(localized: "Something to put in")).font(.headline)
+                    Spacer()
+                    Text(String(localized: "Optional")).font(.caption).foregroundStyle(Paper.muted)
+                }
+                .padding(.top, 6)
+                TextField(String(localized: "For example: the cat that stole the bun has to be in it"), text: $note)
+                    .textFieldStyle(.paper)
+                    .accessibilityIdentifier("film.start.note")
+            }
+        } footer: {
+            Text(String(localized: "Uses your Claude allowance · Claude writes the script first, for you to read"))
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+            Spacer(minLength: 12)
+            Button(String(localized: "Cancel"), action: onClose)
+                .keyboardShortcut(.cancelAction)
+            Button(String(localized: "Write the Script")) {
+                let wish: String = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                let container = modelContext.container
+                let style = styleID
+                Task { await director.start(trip, title: title, style: style, note: wish.isEmpty ? nil : wish, container: container) }
+                onClose()
+            }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("film.start.go")
+        }
+        .frame(width: 820)
+    }
+
+    private func tile(_ style: FilmStyle) -> some View {
+        let selected: Bool = style.id == styleID
+        return Button {
+            styleID = style.id
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Image(style.imageName)
+                    .resizable()
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                Text(style.name)
+                    .foregroundStyle(Paper.ink)
+                Text(style.line)
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(1)
+            }
+            .paperCard(cornerRadius: PaperRadius.group, padding: 6, selected: selected)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("film.style.\(style.id)")
+    }
+}
+
+// MARK: - Reading the script
+
+/// The script, shot by shot, grouped as it will play: the opening, each
+/// day, the ending. A subtitle is changed in place, a shot dragged to
+/// another place in its group or taken out (⌘Z puts it back) without
+/// waiting for Claude; a bigger change is one sentence and a rewrite.
+/// Nothing is drawn until "Draw It Like This".
+struct FilmScriptSheet: View {
+    let trip: TimelineTrip
+    let title: String
+    let itemByID: [String: MediaItem]
+    var onClose: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @State private var script: FilmScript?
+    @State private var original: FilmScript?
+    @State private var undo: [FilmScript] = []
+    @State private var wish = ""
+    private let director = FilmDirector.shared
+
+    private struct Group: Identifiable {
+        var id: String
+        var title: String
+        var detail: String
+        var start: Int
+        var shots: [FilmScript.Shot]
+    }
+
+    var body: some View {
+        PaperSheet(String(format: String(localized: "%@ · Script"), title), subtitle: summary) {
+            VStack(alignment: .leading, spacing: 12) {
+                if let script {
+                    List {
+                        ForEach(groups(script)) { group in
+                            Section {
+                                ForEach(Array(group.shots.enumerated()), id: \.element.id) { offset, shot in
+                                    row(shot, number: group.start + offset + 1)
+                                }
+                                .onMove { source, destination in
+                                    move(source.map { group.start + $0 }, to: group.start + destination)
+                                }
+                            } header: {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(group.title).font(PaperType.heading).foregroundStyle(Paper.ink)
+                                    Text(group.detail).font(.caption).foregroundStyle(Paper.muted)
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
+                    .background(Paper.canvas)
+                    .accessibilityIdentifier("film.script.list")
+                } else {
+                    WaitingIndicator()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                HStack(spacing: 10) {
+                    TextField(String(localized: "For a bigger change, write one line and Claude rewrites the script (like: more food on day two)"), text: $wish)
+                        .textFieldStyle(.paper)
+                        .accessibilityIdentifier("film.script.wish")
+                    Button(String(localized: "Rewrite the Script")) {
+                        let line: String = wish.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let container = modelContext.container
+                        keep()
+                        Task { await director.rewrite(trip, wish: line, container: container) }
+                        onClose()
+                    }
+                    .disabled(wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("film.script.rewrite")
+                }
+                // ⌘Z puts back the last deleted or moved shot.
+                Button(String(localized: "Undo")) { stepBack() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(undo.isEmpty)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        } footer: {
+            Text(String(localized: "Drawing and putting it together take about 20 to 40 minutes. You'll both be told when it's done."))
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+            Spacer(minLength: 12)
+            Button(String(localized: "Close, Read Later")) {
+                keep()
+                onClose()
+            }
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("film.script.later")
+            Button(String(localized: "Draw It Like This")) {
+                keep()
+                let container = modelContext.container
+                Task { await director.draw(trip, container: container) }
+                onClose()
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(script?.shots.isEmpty ?? true)
+            .accessibilityIdentifier("film.script.draw")
+        }
+        .frame(minWidth: 760, idealWidth: 840, minHeight: 520, idealHeight: 620)
+        .onAppear {
+            script = director.folder.script(trip.id)
+            original = script
+        }
+    }
+
+    private var summary: String {
+        guard let script else { return "" }
+        let style: String = FilmStyle.name(director.records[trip.id]?.style ?? script.style ?? FilmStyle.defaultID)
+        let seconds: Int = Int(script.shots.reduce(0) { $0 + $1.seconds }.rounded())
+        return String(format: String(localized: "%@ · %lld seconds · %lld shots · Click a subtitle to change it, drag to reorder, × to take a shot out"),
+                      style, seconds, script.shots.count)
+    }
+
+    private func groups(_ script: FilmScript) -> [Group] {
+        var result: [Group] = []
+        let cards: [Int: FilmScript.Day] = Dictionary(script.days.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
+        for (index, shot) in script.shots.enumerated() {
+            let key: String = shot.part == "day" ? "day-\(shot.day ?? 0)" : (shot.part == "ending" ? "ending" : "opening")
+            if result.last?.id == key {
+                result[result.count - 1].shots.append(shot)
+            } else {
+                let name: String
+                switch key {
+                case "ending": name = String(localized: "Ending")
+                case "opening": name = String(localized: "Opening")
+                default: name = String(format: String(localized: "Day %lld"), shot.day ?? 0)
+                }
+                var detail: String = ""
+                if let day = shot.day, let card = cards[day], !card.card.isEmpty { detail = card.card }
+                result.append(Group(id: key + "-\(index)", title: name, detail: detail, start: index, shots: [shot]))
+            }
+        }
+        return result
+    }
+
+    private func row(_ shot: FilmScript.Shot, number: Int) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(verbatim: "\(number)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(Paper.muted)
+                .frame(width: 20, alignment: .trailing)
+            HStack(spacing: 3) {
+                ForEach(shot.photos.prefix(2), id: \.self) { name in
+                    if let id = director.records[trip.id]?.photos[name], let item = itemByID[id] {
+                        ThumbnailView(item: item, width: 88, height: 60)
+                            .frame(width: 44, height: 30)
+                            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
+                    }
+                }
+            }
+            .frame(width: 94, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(shot.draw)
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(1)
+                if shot.subtitles.isEmpty {
+                    Text(String(localized: "(no subtitle)"))
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.muted)
+                }
+                ForEach(Array(shot.subtitles.enumerated()), id: \.offset) { index, subtitle in
+                    subtitleLine(shot: shot, index: index, subtitle: subtitle)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(String(format: String(localized: "%@ s"), shot.seconds.formatted(.number.precision(.fractionLength(0...1)))))
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(Paper.muted)
+            Button {
+                change { $0.deleteShot(shot.id) }
+            } label: {
+                Image(systemName: "xmark")
+                    .foregroundStyle(Paper.muted)
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Take this shot out"))
+            .accessibilityLabel(String(localized: "Take this shot out"))
+            .accessibilityIdentifier("film.script.delete")
+        }
+        .padding(.vertical, 4)
+        // A row of its own, so its × and subtitles keep their identifiers.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("film.script.shot")
+    }
+
+    private func subtitleLine(shot: FilmScript.Shot, index: Int, subtitle: FilmScript.Subtitle) -> some View {
+        let fromA: Bool = subtitle.by == "A"
+        let isOwn: Bool = fromA == (director.studio.link?.isOwner ?? true)
+        let wasQuote: Bool = original?.shots.first(where: { $0.id == shot.id })?.subtitles.dropFirst(index).first?.quote != nil
+        return HStack(spacing: 7) {
+            Text(AuthorNames.label(isOwn: isOwn))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
+                .paperChip()
+            TextField(String(localized: "Subtitle"), text: Binding(
+                get: { subtitle.text },
+                set: { text in
+                    guard var current = script else { return }
+                    current.setSubtitle(shot: shot.id, index: index, text: text)
+                    script = current
+                }
+            ))
+            .textFieldStyle(.plain)
+            .font(PaperType.memory)
+            .accessibilityIdentifier("film.script.subtitle")
+            if subtitle.quote != nil {
+                Text(String(localized: "Their own words")).font(.caption).foregroundStyle(Paper.muted)
+            } else if wasQuote {
+                Text(String(localized: "Changed")).font(.caption).foregroundStyle(Paper.muted)
+            }
+        }
+    }
+
+    private func move(_ source: [Int], to destination: Int) {
+        change { $0.moveShots(from: source, to: destination) }
+    }
+
+    private func change(_ edit: (inout FilmScript) -> Void) {
+        guard var current = script else { return }
+        undo.append(current)
+        edit(&current)
+        script = current
+        keep()
+    }
+
+    private func stepBack() {
+        guard let last = undo.popLast() else { return }
+        script = last
+        keep()
+    }
+
+    private func keep() {
+        guard let script else { return }
+        director.save(script, for: trip.id)
+    }
+}

@@ -34,7 +34,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = Path("~/Moments-Builds.noindex/sharing-lab").expanduser()
@@ -55,6 +55,14 @@ CONFIG_TEMPLATE = {
     # Claude thread can read).
     "results_copy": "",
 }
+
+# CloudKit's refusals that pass by themselves (no network, the connection
+# lost, the service busy or limiting requests, the zone busy): Apple's advice
+# is to try again after the error's retryAfterSeconds, which its text shows
+# as "Retry after N seconds". The app answers with the error as CloudKit
+# writes it: <CKError 0x…: "Network Failure" (4/NSURLErrorDomain:-1005); …>.
+PASSING_CKERROR = re.compile(r'<CKError [^:>]*: ("[^"]*" \((?:3|4|6|7|23)/[^)]*\))')
+RETRY_AFTER = re.compile(r"Retry after ([0-9.]+) seconds")
 
 
 # MARK: Mailbox and devices
@@ -85,6 +93,9 @@ class Device:
         # Says whether the app is no longer running (its helper sees no
         # Moments process); then a command stops waiting at once.
         self.gone: Callable[[], bool] | None = None
+        # The app's process IDs, from its answers (a relaunch adds one): its
+        # lines in the system log are found by them.
+        self.pids: set[int] = set()
 
     @property
     def inbox(self) -> Path:
@@ -100,12 +111,13 @@ class Device:
 
     def clear(self) -> None:
         """Empties the inbox and outbox; an app already listening goes on.
-        The folders stay, with the rights setup gave them."""
+        The folders stay, with the rights setup gave them. The app may
+        remove a command it has just answered meanwhile."""
         for sub in (self.inbox, self.outbox):
             sub.mkdir(parents=True, exist_ok=True)
             for path in sub.iterdir():
                 if not path.is_dir() or path.is_symlink():
-                    path.unlink()
+                    path.unlink(missing_ok=True)
         self.sequence = 0
 
     def reset(self) -> None:
@@ -134,6 +146,12 @@ class Device:
         except LabError:
             return False
 
+    def note_pid(self, value) -> None:
+        """Keeps the app's process ID from an answer or its hello (a whole
+        number; JSON's true is not one)."""
+        if type(value) is int and value > 1:
+            self.pids.add(value)
+
     def wait_hello(self, timeout: float) -> dict:
         """The app's hello. Stops at once when the app is gone (two looks,
         10 s apart), and otherwise says where to look."""
@@ -143,6 +161,7 @@ class Device:
         while self.clock() < deadline:
             hello = self.read_hello()
             if hello is not None:
+                self.note_pid(hello.get("pid"))
                 return hello
             if self.gone is not None and self.clock() >= next_look:
                 next_look = self.clock() + 10
@@ -189,7 +208,10 @@ class Device:
                                         "error": answer.get("error"), "seconds": answer.get("seconds")})
                 if not answer.get("ok"):
                     raise LabError(f"{self.name} {op}: {answer.get('error')}")
-                return answer.get("result", {})
+                result = answer.get("result", {})
+                if isinstance(result, dict):
+                    self.note_pid(result.get("pid"))
+                return result
             self.sleep(self.poll)
         self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "no answer"})
         raise LabError(f"{self.name} {op}: no answer within {timeout:.0f} s")
@@ -272,6 +294,10 @@ class Report:
     started: str
     steps: list[Step] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # How many times an app was reopened because a change had not come.
+    reopens: int = 0
+    # How many commands were sent again after a passing CloudKit refusal.
+    retries: int = 0
 
     @property
     def passed(self) -> bool:
@@ -282,6 +308,8 @@ class Report:
             "run_id": self.run_id,
             "started": self.started,
             "passed": self.passed,
+            "reopens": self.reopens,
+            "retries": self.retries,
             "steps": [s.__dict__ for s in self.steps],
             "notes": self.notes,
         }
@@ -291,7 +319,8 @@ class Report:
         lines = [
             f"# Sharing lab {self.run_id}",
             "",
-            f"Result / 结果: {'PASSED 通过' if self.passed else 'FAILED 未通过'}",
+            f"Result / 结果: {'PASSED 通过' if self.passed else 'FAILED 未通过'}"
+            + (f" (Moments reopened {self.reopens} time(s) / 重开过 {self.reopens} 次)" if self.reopens else ""),
             "",
             "| | Step / 步骤 | Seconds | Detail |",
             "|---|---|---:|---|",
@@ -320,14 +349,38 @@ class Scenario:
     syncing both sides while it waits, and records how long that took."""
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
-                 wait_timeout: float = 300.0, poll: float = 3.0,
+                 wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 0.0,
+                 reopen: Callable[[Device], None] | None = None,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
         self.partner = partner
         self.partner_account = partner_account
         self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.wait_timeout = wait_timeout
+        # A change from the other Mac arrives when a push makes the sync
+        # engine fetch; the engine's own fetch (asked for by Sync now) does
+        # not reach iCloud without one, and pushes to the test users took
+        # from 3 s to over 15 minutes (12-06). With `push_wait` above 0 a
+        # step reopens the app that should have the change after that long
+        # (see `wait_for`). Off by default: in the third 12-06 run neither
+        # reopened app's engine fetched anything at launch (a test user's
+        # app never comes to the front).
+        self.push_wait = push_wait
+        self.reopen = reopen
+        # What each reopening was for, for the step's detail and the notes.
+        self.reopened: list[str] = []
+        # A command CloudKit refused for a passing reason is sent again, as
+        # a person would press again: up to `tries` times in all, after the
+        # wait the error asks for (at least `retry_floor`, at most
+        # `retry_ceiling`).
+        self.tries = 3
+        self.retry_floor = 5.0
+        self.retry_ceiling = 300.0
+        self.retried: list[str] = []
         self.poll = poll
+        # Past the usual wait syncing every few seconds would only spend
+        # CloudKit's request budget.
+        self.slow_poll = 30.0
         self.clock = clock
         self.sleep = sleep
         self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
@@ -336,12 +389,20 @@ class Scenario:
     # Waiting
 
     def wait_for(self, device: Device, what: str, check: Callable[[dict], bool], *, sync_both: bool = True,
-                 timeout: float | None = None, read_only: bool = False) -> dict:
+                 timeout: float | None = None, read_only: bool = False, reopen: bool = False) -> dict:
         """Syncs (both Macs, the other one first) and reads `device` until
         `check` holds. `read_only` only reads: the app's own passes do the
-        rest."""
+        rest.
+
+        With `reopen` (a change from the other Mac, which the sync engine
+        fetches only on a push), when `check` still fails after `push_wait` the app
+        on `device` is reopened once, with its library as it is, and the
+        wait starts again."""
         limit = self.wait_timeout if timeout is None else timeout
-        deadline = self.clock() + limit
+        can_reopen = reopen and self.reopen is not None and not read_only and self.push_wait > 0
+        start = self.clock()
+        deadline = start + (min(self.push_wait, limit) if can_reopen else limit)
+        reopened_at: float | None = None
         other = self.partner if device is self.owner else self.owner
         last: dict = {}
         while True:
@@ -352,15 +413,55 @@ class Scenario:
             last = device.send("snapshot")
             if check(last):
                 return last
+            state = (f"(phase {last.get('phase')}, sync {json.dumps(last.get('sync'))}, "
+                     f"error {last.get('lastError')})")
             if self.clock() >= deadline:
-                raise LabError(f"{device.name}: still not {what} after {limit:.0f} s "
-                               f"(phase {last.get('phase')}, sync {json.dumps(last.get('sync'))}, "
-                               f"error {last.get('lastError')})")
-            self.sleep(self.poll)
+                if can_reopen and reopened_at is None:
+                    waited = self.clock() - start
+                    try:
+                        self.reopen(device)
+                    except (LabError, OSError) as error:
+                        raise LabError(f"{device.name}: still not {what} after {waited:.0f} s, and reopening "
+                                       f"Moments there failed: {error}") from error
+                    reopened_at = self.clock()
+                    self.reopened.append(f"{device.name}: not {what} after {waited:.0f} s, so Moments was "
+                                         f"reopened there, as its user would open it later")
+                    deadline = reopened_at + limit
+                    continue
+                if reopened_at is not None:
+                    raise LabError(f"{device.name}: still not {what} {self.clock() - reopened_at:.0f} s after "
+                                   f"Moments was reopened there (it was not after {waited:.0f} s before that) "
+                                   f"{state}")
+                raise LabError(f"{device.name}: still not {what} after {limit:.0f} s {state}")
+            slow = self.clock() - (start if reopened_at is None else reopened_at) >= self.wait_timeout
+            self.sleep(min(max(self.poll, self.slow_poll) if slow else self.poll,
+                           max(deadline - self.clock(), 0.0)))
 
     def wait_phase(self, device: Device, phases: set[str], timeout: float | None = None, sync_both: bool = False) -> dict:
         return self.wait_for(device, f"in phase {sorted(phases)}", lambda s: s.get("phase") in phases,
                              sync_both=sync_both, timeout=timeout)
+
+    def send_retrying(self, device: Device, op: str, **args: str) -> dict:
+        """`device.send`, sent again when CloudKit refused it for a passing
+        reason (PASSING_CKERROR). Only for commands that may run twice:
+        inviting someone already invited, accepting a share already
+        accepted and wiping what is gone all leave things as they are (a
+        wipe that cannot stop or leave a share forgets it on that Mac)."""
+        for attempt in range(1, self.tries + 1):
+            try:
+                return device.send(op, **args)
+            except LabError as error:
+                passing = PASSING_CKERROR.search(str(error))
+                if passing is None:
+                    raise
+                if attempt == self.tries:
+                    raise LabError(f"{error} (CloudKit refused it {self.tries} times in a row)") from error
+                asked = RETRY_AFTER.search(str(error))
+                wait = min(max(float(asked.group(1)) if asked else 0.0, self.retry_floor), self.retry_ceiling)
+                self.retried.append(f"{device.name} {op}: CloudKit said {passing.group(1)}, so it was sent "
+                                    f"again after {wait:.0f} s")
+                self.sleep(wait)
+        raise AssertionError("unreachable")
 
     # Running
 
@@ -394,23 +495,41 @@ class Scenario:
                 step.status = "skipped"
                 continue
             started = self.clock()
+            reopened, retried = len(self.reopened), len(self.retried)
             try:
-                step.detail = action() or ""
+                detail = action() or ""
+                step.detail = "; ".join(part for part in (detail, *self.retried[retried:],
+                                                          *self.reopened[reopened:]) if part)
                 step.status = "passed"
             except (LabError, OSError) as error:
                 step.status = "failed"
-                step.detail = str(error)
+                step.detail = "; ".join((*self.retried[retried:], str(error)))
                 failed = True
             step.seconds = self.clock() - started
         self.cleanup()
+        self.report.reopens = len(self.reopened)
+        self.report.retries = len(self.retried)
+        if self.retried:
+            self.report.notes.append(f"The lab sent a command again {len(self.retried)} time(s) after CloudKit "
+                                     "refused it for a reason that passes by itself, the network or the service "
+                                     "(see the steps and the cleanup)")
+        if self.reopened:
+            self.report.notes.append(f"Moments was reopened {len(self.reopened)} time(s) because a change from "
+                                     "the other Mac had not come in time (see the steps); pushes.log shows "
+                                     "whether a push came")
         return self.report
 
     def cleanup(self) -> None:
         for device in (self.owner, self.partner):
+            retried = len(self.retried)
+            failure: str | None = None
             try:
-                device.send("wipeCloud")
+                self.send_retrying(device, "wipeCloud")
             except (LabError, OSError) as error:
-                self.report.notes.append(f"cleanup on {device.name}: {error}")
+                failure = f"cleanup on {device.name}: {error}"
+            self.report.notes.extend(f"cleanup: {note}" for note in self.retried[retried:])
+            if failure:
+                self.report.notes.append(failure)
 
     # Steps
 
@@ -435,7 +554,7 @@ class Scenario:
 
     def step_clean(self) -> str:
         for device in (self.owner, self.partner):
-            device.send("wipeCloud")
+            self.send_retrying(device, "wipeCloud")
         for device in (self.owner, self.partner):
             self.wait_phase(device, {"notShared"}, timeout=60)
         return ""
@@ -446,7 +565,7 @@ class Scenario:
         return f"owner {len(owner.get('trips', []))} trips, partner {len(partner.get('trips', []))}"
 
     def step_invite(self) -> str:
-        result = self.owner.send("invite", account=self.partner_account, trips="lab-trip-1")
+        result = self.send_retrying(self.owner, "invite", account=self.partner_account, trips="lab-trip-1")
         self.url = result.get("url")
         if not self.url:
             raise LabError("owner: the invitation gave no link")
@@ -456,26 +575,28 @@ class Scenario:
 
     def step_accept(self) -> str:
         assert self.url
-        result = self.partner.send("accept", url=self.url)
+        result = self.send_retrying(self.partner, "accept", url=self.url)
         if result.get("phase") != "sharedPartner":
             raise LabError(f"partner: phase {result.get('phase')} after accepting "
                            f"(joining {result.get('joining')}, error {result.get('lastError')})")
         return ""
 
     def step_joined(self) -> str:
-        # The lab syncs as the Sync now button does and never relaunches, so
-        # this passes only if the owner's Mac shows her joining by itself.
+        # The lab syncs as the Sync now button does and never reopens the app
+        # here, so this passes only if the owner's Mac shows her joining by
+        # itself: while invited it reads the share after every fetch it asks
+        # the engine for, even one that asks iCloud nothing.
         try:
             self.wait_phase(self.owner, {"sharedOwner"}, sync_both=True)
         except LabError as error:
-            raise LabError(f"{error}; the owner's Mac did not show her joining without a relaunch") from error
+            raise LabError(f"{error}; the owner's Mac did not show her joining without a reopen") from error
         return ""
 
     def step_arrived(self) -> str:
         def ok(s: dict) -> bool:
             t = trip(s, "lab-trip-1")
             return bool(t) and len(t["photos"]) == 3 and t["fromPartner"] == 3 and t["partnerPreviews"] == 3
-        self.wait_for(self.partner, "showing Lab Trip 1 with 3 photos and previews", ok)
+        self.wait_for(self.partner, "showing Lab Trip 1 with 3 photos and previews", ok, reopen=True)
         return ""
 
     def step_partner_memory(self) -> str:
@@ -483,7 +604,8 @@ class Scenario:
         self.partner.send("writeMemory", photo="lab-trip-1-p0", text=text)
         self.wait_for(self.owner, "showing the partner's memory",
                       lambda s: any(m.get("photo") == "lab-trip-1-p0" and m.get("mine") is False
-                                    for m in memories(s, text=text)))
+                                    for m in memories(s, text=text)),
+                      reopen=True)
         return ""
 
     def step_owner_memory(self) -> str:
@@ -491,14 +613,15 @@ class Scenario:
         self.owner.send("writeMemory", photo="lab-trip-1-p1", text=text)
         self.wait_for(self.partner, "showing the owner's memory",
                       lambda s: any(m.get("photo") == "lab-trip-1-p1" and m.get("mine") is False
-                                    for m in memories(s, text=text)))
+                                    for m in memories(s, text=text)),
+                      reopen=True)
         return ""
 
     def step_rename(self) -> str:
         name = f"Lab Trip 1 {self.run_id}"
         self.owner.send("renameTrip", trip="lab-trip-1", name=name)
         self.wait_for(self.partner, "showing the new trip name",
-                      lambda s: (trip(s, "lab-trip-1") or {}).get("name") == name)
+                      lambda s: (trip(s, "lab-trip-1") or {}).get("name") == name, reopen=True)
         return ""
 
     def step_share_more(self) -> str:
@@ -506,14 +629,14 @@ class Scenario:
         if "lab-trip-2" not in result.get("sharedTrips", []):
             raise LabError(f"owner: Lab Trip 2 is not in the shared trips after sharing it (phase {result.get('phase')})")
         self.wait_for(self.partner, "showing Lab Trip 2",
-                      lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2)
+                      lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2, reopen=True)
         return ""
 
     def step_unshare(self) -> str:
         result = self.owner.send("unshareTrip", trip="lab-trip-2")
         if "lab-trip-2" in result.get("sharedTrips", []):
             raise LabError("owner: Lab Trip 2 is still in the shared trips after unsharing it")
-        self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None)
+        self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None, reopen=True)
         return ""
 
     def step_private(self) -> str:
@@ -566,7 +689,7 @@ class Scenario:
         writer.send("retryStorage")
         self.wait_for(reader, "showing the memory written while iCloud was full",
                       lambda s: any(m.get("photo") == photo and m.get("mine") is False
-                                    for m in memories(s, text=text)), sync_both=False)
+                                    for m in memories(s, text=text)), sync_both=False, reopen=True)
         after = self.wait_for(writer, "no longer showing iCloud as full", lambda s: not storage_full(s),
                               read_only=True, timeout=min(60.0, self.wait_timeout))
         return f"{pending} change(s) held, then sent; error after: {(after.get('sync') or {}).get('lastError')}"
@@ -588,7 +711,7 @@ class Scenario:
                       timeout=120)
         text = f"Lab memory from the partner {self.run_id}"
         owner = self.wait_for(self.owner, "back to waiting for a partner",
-                              lambda s: s.get("phase") in {"invited", "notShared"})
+                              lambda s: s.get("phase") in {"invited", "notShared"}, reopen=True)
         if not memories(owner, text=text):
             raise LabError("owner: the partner's memory is gone after she left")
         return f"owner phase {owner.get('phase')}"
@@ -775,6 +898,12 @@ class Lab:
             raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
         return beat
 
+    def app_pids(self, role: str) -> set[int]:
+        """The Moments process IDs the helper's last beat saw in that test
+        user (also when the app never answered)."""
+        beat = self.helper(role) or {}
+        return {int(part) for part in str(beat.get("pid") or "").split() if part.isdigit() and int(part) > 1}
+
     def app_gone(self, role: str) -> bool:
         """Whether the helper's last beat (at most 30 s old) saw no Moments
         running in that test user."""
@@ -850,6 +979,41 @@ class Lab:
         """Moments from the build, from an empty library, listening."""
         self.ask(role, "launch", timeout=180)
 
+    def reopen(self, role: str) -> None:
+        """Quits Moments in that test user and starts it again with its
+        library and sync state as they are."""
+        self.ask(role, "reopen", timeout=180)
+
+    def keep_before_reopen(self, role: str, device: Device, number: int, minutes: int) -> None:
+        """Before the app that missed a change is quit: its own log (it
+        holds the diagnostics journal, which a new process starts empty)
+        and its stall log, renamed so the reopened app writes new ones.
+        `collect_before_reopen` takes them into the results."""
+        logs = self.mailbox(role) / "logs"
+        raw = logs / "app.log"
+        raw.unlink(missing_ok=True)
+        if device.listening():
+            try:
+                device.send("saveLog", wait=60, minutes=str(minutes))
+            except LabError as error:
+                (logs / f"app-before-reopen-{number}.log").write_text(f"log not saved before the reopen: {error}\n")
+        for name in ("app", "stuck"):
+            if (logs / f"{name}.log").exists():
+                (logs / f"{name}.log").rename(logs / f"{name}-before-reopen-{number}.log")
+
+    def collect_before_reopen(self, role: str, folder: Path) -> list[str]:
+        """What `keep_before_reopen` kept, into `folder` as
+        `<role>-app-before-reopen-<n>.log` and
+        `<role>-stuck-before-reopen-<n>.log`; the shared folder's copies go."""
+        names = []
+        logs = self.mailbox(role) / "logs"
+        for raw in sorted(logs.glob("*-before-reopen-*.log")) if logs.is_dir() else []:
+            target = folder / f"{role}-{raw.name}"
+            shutil.copyfile(raw, target)
+            raw.unlink()
+            names.append(target.name)
+        return names
+
     def collect_logs(self, role: str, folder: Path, minutes: int, device: Device | None = None) -> None:
         """The app's own log: the app saves it if it still listens (macOS
         lets a process read its own log), otherwise the helper tries. The
@@ -872,33 +1036,102 @@ class Lab:
             if raw.exists():
                 raw.unlink()
 
-    def collect_system_log(self, role: str, folder: Path, since: str) -> None:
+    def collect_system_log(self, role: str, folder: Path, since: str, pids: Iterable[int] = (),
+                           other_pids: Iterable[int] = ()) -> None:
         """What macOS logged for the lab's app in that test user since
         `since` (local time, "YYYY-MM-DD HH:MM:SS"), read by this user: the
         test user may not read the system log, and an app that never started
         listening cannot save its own. Into `folder` as `<role>-system.log`.
-        Reading it needs an administrator; otherwise the file says why."""
-        user = self.user(role)
+        Reading it needs an administrator; otherwise the file says why.
+
+        The log names a program by the first path it saw that build at, so
+        both test users' copies show under one of their paths: this app's
+        lines are picked by its process IDs (`pids`, from its answers and its
+        helper's beats). An app with none known is looked for under both lab
+        paths, leaving out the other app's (`other_pids`), and the file says
+        the other app's lines may still be in it."""
         target = folder / f"{role}-system.log"
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
-            target.write_text(f"not read: unexpected user name {user!r}\n")
-            return
-        try:
-            home = pwd.getpwnam(user).pw_dir
-        except KeyError:
-            home = f"/Users/{user}"
+        homes = []
+        for each in ROLES:
+            user = self.user(each)
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
+                target.write_text(f"not read: unexpected user name {user!r}\n")
+                return
+            try:
+                homes.append(pwd.getpwnam(user).pw_dir)
+            except KeyError:
+                homes.append(f"/Users/{user}")
+        def listed(values: Iterable[int]) -> str:
+            return "{" + ", ".join(str(value) for value in sorted({int(v) for v in values if int(v) > 1})) + "}"
+        if any(int(pid) > 1 for pid in pids):
+            header = ""
+            # By name too: a process ID of a Moments that quit can be reused.
+            predicate = f'process == "Moments" AND processIdentifier IN {listed(pids)}'
+        else:
+            header = ("# This app's process ID is not known, so these are the lines of both lab apps (macOS "
+                      "shows one build under one path), less the other app's known ones; the other app's may "
+                      "still be in here.\n")
+            predicate = "(" + " OR ".join(f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"'
+                                          for home in homes) + ")"
+            if any(int(pid) > 1 for pid in other_pids):
+                predicate += f" AND NOT processIdentifier IN {listed(other_pids)}"
         command = ["/usr/bin/log", "show", "--start", since, "--info", "--style", "compact",
-                   "--predicate", f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"']
+                   "--predicate", predicate]
         try:
             result = run(command, check=False, capture=True, timeout=300, errors="replace")
-            target.write_text(result.stdout + result.stderr)
+            target.write_text(header + result.stdout + result.stderr)
         except subprocess.TimeoutExpired as error:
             partial = error.stdout or ""
             if isinstance(partial, bytes):
                 partial = partial.decode(errors="replace")
-            target.write_text(partial + f"\nlog show stopped after {error.timeout:.0f} s\n")
+            target.write_text(header + partial + f"\nlog show stopped after {error.timeout:.0f} s\n")
         except (OSError, subprocess.SubprocessError) as error:
             target.write_text(f"log show failed: {error}\n")
+
+    def collect_pushes(self, folder: Path, since: str) -> dict[str, int | None]:
+        """The pushes for Moments that reached each test user since `since`,
+        as each user's usernoted logged them, into `folder` as `pushes.log`.
+        The sync engine fetches the other Mac's changes when a push comes
+        (and once when it first starts), so this says why one did not
+        fetch. Returns
+        how many came per role, None where that could not be read."""
+        roles_by_uid: dict[int, str] = {}
+        for role in ROLES:
+            try:
+                roles_by_uid[pwd.getpwnam(self.user(role)).pw_uid] = role
+            except KeyError:
+                continue
+        # usernoted runs once per logged-in user and keeps running.
+        # Wide, so a long path is never cut; "(usernoted)" when ps may not
+        # read its arguments.
+        listing = run(["/bin/ps", "-axww", "-o", "pid=,uid=,comm="], check=False, capture=True, timeout=30,
+                      errors="replace")
+        roles_by_pid: dict[int, str] = {}
+        for line in listing.stdout.splitlines():
+            parts = line.split(None, 2)
+            if (len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit()
+                    and os.path.basename(parts[2].strip().strip("()")) == "usernoted"
+                    and int(parts[1]) in roles_by_uid):
+                roles_by_pid[int(parts[0])] = roles_by_uid[int(parts[1])]
+        command = ["/usr/bin/log", "show", "--start", since, "--style", "compact", "--predicate",
+                   'process == "usernoted" AND eventMessage CONTAINS "momentsphotomemory"']
+        result = run(command, check=False, capture=True, timeout=300, errors="replace")
+        # A role whose usernoted is not found, or a log that could not be
+        # read, is unknown rather than pushless.
+        found = set(roles_by_pid.values()) if result.returncode == 0 else set()
+        counts: dict[str, int | None] = {role: (0 if role in found else None) for role in ROLES}
+        kept = []
+        for line in result.stdout.splitlines():
+            # Only the one-line events of the lab users (not a push's payload).
+            match = re.match(r"\S+ \S+ \S+\s+usernoted\[(\d+):", line)
+            role = roles_by_pid.get(int(match.group(1))) if match else None
+            if role is None:
+                continue
+            kept.append(f"{role}: {line}\n")
+            if "Received push from topic" in line and counts[role] is not None:
+                counts[role] += 1
+        (folder / "pushes.log").write_text("".join(kept) + result.stderr)
+        return counts
 
     def collect_stuck(self, role: str, folder: Path) -> str | None:
         """Where the app's main thread was when it stopped answering for 3 s
@@ -1123,6 +1356,35 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             if stuck:
                 report.notes.append(f"{role}: the app's main thread stopped answering for over 3 s; where it "
                                     f"was is in {stuck}")
+        try:
+            counts = lab.collect_pushes(out, since)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            report.notes.append(f"The pushes could not be read: {error}")
+        else:
+            report.notes.append("Pushes that reached each test user during the run (pushes.log): "
+                                + ", ".join(f"{role} {'unknown' if counts[role] is None else counts[role]}"
+                                            for role in ROLES))
+            for role in ROLES:
+                if counts[role] is None:
+                    report.notes.append(f"{role}: the pushes could not be read (no usernoted found for that "
+                                        "test user, or the system log could not be read; see pushes.log)")
+                elif counts[role] == 0 and report.steps and report.steps[0].status == "passed":
+                    report.notes.append(f"{role}: no push came, so that Mac's sync engine fetched the other "
+                                        "Mac's changes only when it first started (sending or accepting the "
+                                        "invitation). Pushes to the test users took from 3 s to over 15 "
+                                        "minutes (12-06).")
+    # Kept by any run that reopened an app, with or without a launch, so
+    # none stays in the shared folder or is taken for a later run's.
+    for role in ROLES:
+        try:
+            kept = lab.collect_before_reopen(role, out)
+        except OSError as error:
+            report.notes.append(f"{role}: the logs kept before a reopen could not be collected: {error}")
+            kept = []
+        stalls = [name for name in kept if "-stuck-" in name]
+        if stalls:
+            report.notes.append(f"{role}: before a reopen, the app's main thread had stopped answering for "
+                                f"over 3 s; see {', '.join(stalls)}")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1134,7 +1396,9 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
             try:
-                lab.collect_system_log(role, out, since)
+                other = "partner" if role == "owner" else "owner"
+                lab.collect_system_log(role, out, since, devices[role].pids | lab.app_pids(role),
+                                       devices[other].pids | lab.app_pids(other))
             except (OSError, ValueError) as error:
                 (out / f"{role}-system.log").write_text(f"log collection failed: {error}\n")
     redactor.folder(out)
@@ -1154,7 +1418,21 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
     for role, device in devices.items():
         device.gone = lambda role=role: lab.app_gone(role)
-    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll)
+    reopens = [0]
+
+    def reopen(device: Device) -> None:
+        reopens[0] += 1
+        minutes = int((time.monotonic() - started) / 60) + 5
+        try:
+            lab.keep_before_reopen(device.name, device, reopens[0], minutes)
+        except OSError as error:
+            scenario.report.notes.append(f"{device.name}: its log before reopen {reopens[0]} was not kept: {error}")
+        device.reset()
+        lab.reopen(device.name)
+        device.wait_hello(timeout=180)
+
+    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
+                        push_wait=args.push_wait, reopen=reopen)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
@@ -1206,6 +1484,10 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--repo", type=Path, default=REPO)
         p.add_argument("--team", default=None)
         p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other side")
+        p.add_argument("--push-wait", type=float, default=0.0,
+                       help="seconds a step waits before it reopens the app that should have the change (it then "
+                            "waits --wait again); 0, the default, never reopens: a reopened test user's app did not "
+                            "fetch at launch (12-06)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.set_defaults(func=func)

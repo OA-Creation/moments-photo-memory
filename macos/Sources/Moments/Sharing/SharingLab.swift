@@ -317,6 +317,9 @@ final class SharingLabRemote {
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
             "lastError": .optional(sharing.lastError),
+            // The script reads this Mac's own lines from the system log by
+            // it (one build in two test users shows under one path there).
+            "pid": .int(Int(ProcessInfo.processInfo.processIdentifier)),
             "sync": .object([
                 "pending": .int(sync.pendingCount),
                 "syncing": .bool(sync.isSyncing),
