@@ -406,6 +406,13 @@ class ApiBudget(unittest.TestCase):
         hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
         self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
 
+    def test_an_iphone_run_waiting_on_a_dead_lane_is_moved_too(self):
+        hub = FakeHub(runs=[run(9, path='.github/workflows/ios.yml')], jobs={9: [mac_job(minutes=25)]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/9/cancel', 'actions/runs/9/rerun'])
+        self.assertIn('iPhone', (ROOT / '.github/workflows/mac-rescue.yml').read_text())
+
     def test_a_rescue_scans_at_most_every_five_minutes(self):
         hub = FakeHub()
         hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
