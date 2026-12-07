@@ -108,7 +108,7 @@ class ContactSheetTests(unittest.TestCase):
         self.assertTrue(all(item[4] == sheet.PHONE_TILE_WIDTH for item in shots))
         self.assertEqual(width, 2 * sheet.MARGIN + sheet.PHONE_COLUMNS * sheet.PHONE_TILE_WIDTH + (sheet.PHONE_COLUMNS - 1) * sheet.GAP)
         # The names the iPhone tour prints come back from a log.
-        for name in ('overview-iphone-zh-Hans-dark.jpg', 'shots/iphone-en-light/03-01.jpg'):
+        for name in ('overview-iphone-zh-Hans-dark.jpg', 'shots/iphone-en-light/03-01.jpg', 'shots/zh-Hans/09e-02.jpg'):
             self.assertTrue(sheet.PRINTED_NAME.fullmatch(name), name)
         self.assertEqual(sheet.attachment_base(f'tour.iphone-en-dark_0_{UUID}.03-01'), 'tour.iphone-en-dark.03-01')
 
