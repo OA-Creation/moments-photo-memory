@@ -32,7 +32,7 @@ final class MomentsSharingUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: launchTimeout), "Moments is not the frontmost app")
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: launchTimeout), "Moments opened no window")
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         return app
     }
 

@@ -7,8 +7,8 @@ A lane that works but has fallen behind (one of our jobs has waited 30
 minutes for it) also sends our jobs to GitHub's Macs until it catches up.
 
 UI tests (the window lane) also go to GitHub's Macs for two hours after a
-UI run on the Mac found its screen silent (locked or asleep,
-scripts/ui_screen_watch.py).
+UI run on the Mac found its session silent (the runner
+account's own background session, scripts/ui_screen_watch.py).
 
 Reachable means the newest finished heartbeat (mac-heartbeat.yml, a
 few-second job on the Mac that downloads 256 KB from the host every job's
@@ -190,15 +190,15 @@ def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
 
 
 def screen_silent(hub, now=None):
-    """A reason when the newest UI job on the Mac found its screen silent
-    (scripts/ui_screen_watch.py) less than two hours ago; else None. After
-    two hours UI tests try the Mac again.
+    """A reason when the newest UI job on the Mac found the runner account's
+    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again.
 
     Reads the UI runs that changed in those two hours, not the newest few by
     creation: a re-run of an older run (12-06 night: 23:17) sits below newer
     queued runs, and the pause was missed. Only a Mac job whose tests ran and
-    passed shows the screen answered; one that stopped early or was cancelled
-    says nothing either way."""
+    passed shows the session answered; one that stopped early or was
+    cancelled says nothing either way."""
     now = now or datetime.now(timezone.utc)
     newest, read = None, 0
     for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=100').get('workflow_runs', []):
@@ -223,7 +223,7 @@ def screen_silent(hub, now=None):
     if newest and newest[1] == 'failure':
         age = minutes_since(newest[0], now)
         if age < SCREEN_PAUSE_MINUTES:
-            return f"the Mac's screen did not answer UI tests {age:.0f} minutes ago"
+            return f"the runner account's session on the Mac did not answer UI tests {age:.0f} minutes ago"
     return None
 
 

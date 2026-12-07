@@ -373,6 +373,12 @@ jobs:
         run: |
           defaults write com.momentsphotomemory.Moments MomentsPhotoReplica -bool NO
           echo "the app runs with the photo replica off, as a Release build does"
+      - name: Show the runner account's login session
+        # The runner account is not the owner's: its session sits in the
+        # background, and UI tests only run in a session that is logged in
+        # and unlocked. Printed so a silent run says which it was.
+        if: runner.environment == 'self-hosted'
+        run: python3 scripts/mac_session_state.py
       - name: Run UI smoke suite and import check
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
@@ -413,8 +419,22 @@ jobs:
           fi
           log="$RUNNER_TEMP/ui-test-output.log"
           : > "$log"
+          # The owner's Mac does not always empty the runner's temp folder
+          # between jobs: a result bundle left there stopped xcodebuild at once
+          # (exit 64), and a marker left there read as a silent session (12-06).
+          rm -rf "$RUNNER_TEMP/MomentsUITests.xcresult" "$RUNNER_TEMP/screen-silent"
+          # On the owner's Mac the first keystroke or click of a run often
+          # waits 30 s and fails ("Timed out while synthesizing event",
+          # "...setting keyboard modifier flags"), while every later test
+          # passes (12-06, #371). Xcode's own retry runs a failed test once
+          # more there; "Print test failures" says when the run passed so.
+          retry=()
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            retry=(-retry-tests-on-failure -test-iterations 2)
+          fi
           # Ad-hoc signing is enough for the test runner on the hosted Mac.
           xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
+            ${retry[@]+"${retry[@]}"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -426,8 +446,8 @@ jobs:
             -skip-testing:MomentsUITests/MomentsVisualTourUITests \
             test > >(tee -a "$log") 2>&1 &
           pid=$!
-          # On the owner's Mac, stop early when its screen does not answer
-          # (locked or asleep), instead of failing every test after minutes.
+          # On the owner's Mac, stop early when the runner account's session
+          # does not answer UI tests, instead of failing every test after minutes.
           watch=""
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
             python3 scripts/ui_screen_watch.py "$log" "$pid" "$RUNNER_TEMP/screen-silent" &
@@ -443,7 +463,8 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           if [ -f "$RUNNER_TEMP/screen-silent" ]; then
-            echo "::error::The Mac's screen did not answer UI tests; the next UI runs go to GitHub's Macs for two hours."
+            echo "::error::The runner account's session on the owner's Mac did not answer UI tests (not the owner's own screen); the next UI runs go to GitHub's Macs for two hours."
+            python3 scripts/mac_session_state.py
             exit 1
           fi
           echo "no sign of a silent screen"
@@ -564,6 +585,8 @@ jobs:
           for failure in failures:
               print(f"{failure.get('testIdentifierString') or failure.get('testName')}: {failure.get('failureText')}")
           print("FAILURES-END")
+          if failures and summary.get("result") == "Passed":
+              print("The run passed: each test above failed once and passed when Xcode ran it again (owner's Mac).")
           PY
 
   page-probe:
@@ -681,6 +704,7 @@ jobs:
           TEST_RUNNER_MOMENTS_PAGE_APP_ARGS: ${{ inputs.app_arguments }}
           FOLDER_IMPORT_COUNT: ${{ inputs.folder_import_count }}
         run: |
+          rm -rf "$RUNNER_TEMP/PageProbe.xcresult"  # left from an earlier job on the owner's Mac (12-06)
           if [ "$FOLDER_IMPORT_COUNT" != "0" ] && [ -d "$RUNNER_TEMP/synthetic-photo-folder" ]; then
             export TEST_RUNNER_MOMENTS_PAGE_IMPORT_FOLDER="$RUNNER_TEMP/synthetic-photo-folder"
             echo "CACHE probe photos: $(ls "$RUNNER_TEMP/synthetic-photo-folder" | wc -l | tr -d ' ') files"
@@ -817,6 +841,7 @@ jobs:
           status=0
           for language in zh-Hans en; do
             echo "TOUR-LANGUAGE $language"
+            rm -rf "$RUNNER_TEMP/tour-$language.xcresult"
             # The variable reaches the tests without its TEST_RUNNER_ prefix.
             TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" xcodebuild \
               -project macos/Moments.xcodeproj \

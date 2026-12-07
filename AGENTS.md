@@ -168,6 +168,12 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   GitHub's Macs also for a fork's pull request (enforced in the end by the guard on the Mac, since a fork can edit workflows), a manual run with `runner: hosted` (or a GitHub image), or when maple sets `MAC_RUNNER` (App checks) or `MAC_UI_RUNNER` (UI suite) to `hosted`; threads cannot change those variables.
   The page probe stays on GitHub's Macs unless a manual run asks for `self`, because earlier probe results were measured there.
   UI tests run there since Lantern's install command granted `macci` UI automation (12-04; a single test passed).
+  There the first keystroke or click of a run often waits 30 seconds and fails ("Timed out while synthesizing event"), while every later test passes (12-06), so the UI suite runs there with Xcode's `-retry-tests-on-failure -test-iterations 2`; "Print test failures" says when a run passed that way.
+  A Command-comma typed right after launch failed there on the retry too (12-06), so UI tests open Settings with `app.openSettings()` (the sidebar's gear) rather than the shortcut.
+  The runner there does not always empty `$RUNNER_TEMP` between jobs, so a step deletes the result bundle and marker files it will write before it starts (12-06: a leftover bundle stopped xcodebuild with exit 64).
+  The runner account (`macci`) is not the account the owner works in: its login session runs in the background, and UI tests need that session logged in and unlocked, whatever the owner's own screen shows.
+  `scripts/ui_screen_watch.py` stops a run there whose session does not answer (two query timeouts, or two failed tests that lost the app's focus or timed out on input, before any test passed), and UI tests then go to GitHub's Macs for two hours; `scripts/mac_session_state.py` prints that session's state before the suite and after such a stop.
+  Do not report this as the owner's screen being locked: on 12-06 it was not, while the runner session stopped answering from 07:07 to 09:47 UTC.
   Nothing captured on that Mac goes into the public logs or artifacts: evidence screenshots, the flash images and the UI screenshot upload run only on GitHub's Macs, and a page probe there drops its screen capture and process list before upload (a capture there shows `macci`'s desktop); rerun on GitHub's Macs (`runner: hosted`) when a screenshot is needed.
   On that Mac the build folders live in `~/ci/moments-photo-memory/<runner name>` outside the checkout (one set per runner: two jobs sharing one build database failed with "database is locked"), and the Actions build caches are skipped.
   Before tests there, `scripts/trim_app_defaults.py` drops the window-size keys (`NSWindow Frame …`, `NSSplitView Subview Frames …`) that test launches pile into the app's defaults in `macci`: on 12-06 4,601 of them took the domain past 4 MB, and macOS refused every write to it.
@@ -298,6 +304,17 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   A cover the person chose by hand is never sent.
   With AI off, the on-device model chosen or no network, the on-device first choice stands.
   In code, an image goes into a request to a language model only from the files `scripts/check_privacy.py` lists in `IMAGE_SENDERS`.
+- **Face data stays with its person (owner, 2026-12-03).** Face data (people's names and relations, who is in which photo, confirmed and rejected matches, face positions, embeddings, face crops, which photos were scanned) syncs only between one person's own devices, through that person's own zone in their own iCloud private database, stored as encrypted fields or assets.
+  It never goes into the shared zone or to the partner, never to an AI (the chapter-film exception above is the only one), never into this repository and never to any third party.
+  The partner's face data stays on the partner's side in the same way.
+  Until people sync is built, no face record type is listed in `SyncSchema.swift`, so none leaves the device.
+  When it is built, each face record type lists only `.own` in `SyncRecordType.spaces` (`macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift`), and the shared zone's send path refuses every type whose `spaces` leave out `.shared`.
+  That refusal is not built yet: the package that builds the own zone in the app (M2) adds it, before any face type exists.
+- **One's own zone holds one's own library, never the other person's (owner, 2026-12-03).** Each person's own zone (in their own iCloud private database, used only by their own devices) is filled by `OwnZoneScope.swift`: whatever rests on a photo goes where the photo goes.
+  The other person's photos and everything on them, one's own words on them included, never enter it, so when the other person takes a photo out of the share it leaves every device, and a new device never gets it back.
+  Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
+  The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
+  Own-zone record types (`Own` in front of the name, `OwnZoneWire.swift`) encrypt every field.
 
 ## UI
 

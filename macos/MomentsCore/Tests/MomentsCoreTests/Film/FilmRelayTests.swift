@@ -127,14 +127,39 @@ final class FilmRelayTests: XCTestCase {
 
     func testTheRelayStatusIsRead() async throws {
         let recorder = Recorder()
-        recorder.answers = [(#"{"device":{"id":"d1","name":"Mac","owner":false},"paused":false,"models":[{"id":"opus","label":"Opus 5.5"}],"defaultModel":"opus","firesLeftToday":21}"#, 200)]
+        recorder.answers = [(#"{"device":{"id":"d1","name":"Mac","owner":false},"models":[{"id":"opus","label":"Opus 5.5"}],"defaultModel":"opus"}"#, 200)]
         let status = try await client(recorder).status()
         XCTAssertEqual(status.deviceID, "d1")
         XCTAssertFalse(status.isOwner)
         XCTAssertEqual(status.models, [.init(id: "opus", label: "Opus 5.5")])
-        XCTAssertEqual(status.firesLeftToday, 21)
+        XCTAssertFalse(status.paused)
         XCTAssertEqual(recorder.requests.first?.httpMethod, "GET")
         XCTAssertNil(recorder.requests.first?.httpBody)
+    }
+
+    func testTheOwnerReadsWhyTheRelayPausedItself() async throws {
+        let recorder = Recorder()
+        recorder.answers = [(#"{"device":{"id":"d1","name":"Mac","owner":true},"paused":{"reason":"too-many-wakes","since":1700000000000},"models":[]}"#, 200)]
+        let status = try await client(recorder).status()
+        XCTAssertEqual(status.pause, .init(reason: "too-many-wakes", since: Date(timeIntervalSince1970: 1_700_000_000)))
+        XCTAssertTrue(status.paused)
+    }
+
+    func testAutoConfirmIsAskedForInTheInviteAndChangedPerDevice() async throws {
+        let recorder = Recorder()
+        recorder.answers = [
+            (#"{"relay":"https://film.example.org","code":"partner1","autoConfirm":true,"expires":4102444800000}"#, 200),
+            (#"{"ok":true}"#, 200),
+        ]
+        let relay = client(recorder)
+        _ = try await relay.makeInvite(autoConfirm: true)
+        try await relay.setAutoConfirm(device: "d2", false)
+        let invite = try XCTUnwrap(recorder.requests.first?.httpBody)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: invite) as? [String: Bool], ["autoConfirm": true])
+        XCTAssertEqual(recorder.requests.last?.httpMethod, "PATCH")
+        XCTAssertEqual(recorder.requests.last?.url?.path, "/v1/devices/d2")
+        let patch = try XCTUnwrap(recorder.requests.last?.httpBody)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: patch) as? [String: Bool], ["autoConfirm": false])
     }
 
     func testAnInviteForThePartnerBecomesAnInviteFile() async throws {
@@ -260,5 +285,122 @@ final class FilmRelayStandInTests: XCTestCase {
         XCTAssertEqual(seen.status, .done)
         XCTAssertEqual(seen.outputs, ["film.mp4", "poster.jpg"])
         XCTAssertEqual(relay.answeredFiles(of: job.id), ["p003.jpg"])
+    }
+
+    private func pair(_ relay: FilmRelayStandIn, autoConfirm: Bool = false) async throws -> (owner: FilmRelayClient, partner: FilmRelayClient, partnerID: String) {
+        let ownerJoin = try await FilmRelayClient(base: relay.address, signer: nil, transport: relay.transport)
+            .join(code: relay.invite(owner: true).code, deviceName: "his Mac", publicKey: Data(count: 32))
+        let owner = FilmRelayClient(base: relay.address, signer: Key(deviceID: ownerJoin.deviceID), transport: relay.transport)
+        let invite = try await owner.makeInvite(autoConfirm: autoConfirm)
+        let partnerJoin = try await FilmRelayClient(base: invite.relay, signer: nil, transport: relay.transport)
+            .join(code: invite.code, deviceName: "her Mac", publicKey: Data(count: 32))
+        return (owner, FilmRelayClient(base: relay.address, signer: Key(deviceID: partnerJoin.deviceID), transport: relay.transport), partnerJoin.deviceID)
+    }
+
+    func testAnAutoConfirmedPartnersFilmStartsAndTellsOnlyTheOwner() async throws {
+        let relay = FilmRelayStandIn()
+        let (owner, partner, partnerID) = try await pair(relay, autoConfirm: true)
+        let devices = try await owner.devices()
+        XCTAssertEqual(devices.first { $0.id == partnerID }?.autoConfirm, true)
+
+        let created = try await partner.createJob(.init(kind: .script))
+        let started = try await partner.uploadPackage(job: created.id, package: Data([1]))
+        XCTAssertEqual(started.status, .running)
+        XCTAssertFalse(started.autoConfirmed, "the partner doesn't see it")
+        let seen = try await owner.job(created.id)
+        XCTAssertTrue(seen.autoConfirmed)
+
+        try await owner.setAutoConfirm(device: partnerID, false)
+        let next = try await partner.createJob(.init(kind: .script))
+        _ = try await partner.uploadPackage(job: next.id, package: Data([1]))
+        XCTAssertEqual(relay.status(of: next.id), .waiting)
+    }
+
+    func testAPausedRelayHoldsJobsUntilTheOwnerResumesAndThePartnerNeverKnows() async throws {
+        let relay = FilmRelayStandIn()
+        let (owner, partner, _) = try await pair(relay, autoConfirm: true)
+        relay.pauseReason = "too-many-wakes"
+        let ownerStatus = try await owner.status()
+        XCTAssertEqual(ownerStatus.pause?.reason, "too-many-wakes")
+        let partnerStatus = try await partner.status()
+        XCTAssertNil(partnerStatus.pause)
+
+        let created = try await partner.createJob(.init(kind: .script))
+        let held = try await partner.uploadPackage(job: created.id, package: Data([1]))
+        XCTAssertEqual(held.status, .preparing)
+        XCTAssertEqual(relay.status(of: created.id), .queued)
+        do {
+            try await partner.resume()
+            XCTFail("only the owner resumes")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "owner-only"))
+        }
+        try await owner.resume()
+        XCTAssertEqual(relay.status(of: created.id), .running)
+        let resumed = try await owner.status()
+        XCTAssertNil(resumed.pause)
+
+        relay.pauseReason = "admin"
+        do {
+            try await owner.resume()
+            XCTFail("a pause made on the server is lifted there")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 409, code: "paused-by-admin"))
+        }
+    }
+
+    func testTheOwnersNoReadsLikeAnyFailureToThePartner() async throws {
+        let relay = FilmRelayStandIn()
+        let (owner, partner, _) = try await pair(relay)
+        let created = try await partner.createJob(.init(kind: .script))
+        _ = try await partner.uploadPackage(job: created.id, package: Data([1]))
+        let declined = try await owner.decline(job: created.id)
+        XCTAssertEqual(declined.status, .failed)
+        XCTAssertEqual(declined.error, "declined")
+        let seen = try await partner.job(created.id)
+        XCTAssertEqual(seen.status, .failed)
+        XCTAssertEqual(seen.error, "try-again")
+        do {
+            _ = try await owner.decline(job: created.id)
+            XCTFail("only before it starts")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 409, code: "already-started"))
+        }
+    }
+
+    func testASharedFilmIsSeenAndCollectedOnBothMacs() async throws {
+        let relay = FilmRelayStandIn()
+        relay.outputs[.script] = ["script.json": Data("{}".utf8)]
+        let (owner, partner, _) = try await pair(relay, autoConfirm: true)
+        let shared = try await partner.createJob(.init(kind: .script, chapter: "c1", share: true))
+        let own = try await partner.createJob(.init(kind: .script, chapter: "c2"))
+        XCTAssertTrue(shared.mine)
+        XCTAssertTrue(shared.share)
+        let theirs = try await owner.jobs()
+        XCTAssertEqual(theirs.first { $0.id == shared.id }?.mine, false)
+
+        let ownersView = try await owner.createJob(.init(kind: .script, chapter: "c3", share: true))
+        let partnersList = try await partner.jobs()
+        XCTAssertEqual(Set(partnersList.map(\.id)), [shared.id, own.id, ownersView.id], "the partner sees the owner's shared job too")
+        let ownersUnshared = try await owner.createJob(.init(kind: .script, chapter: "c4"))
+        do {
+            _ = try await partner.job(ownersUnshared.id)
+            XCTFail("an unshared job stays the owner's")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 404, code: "no-such-job"))
+        }
+        do {
+            _ = try await partner.uploadPackage(job: ownersView.id, package: Data([1]))
+            XCTFail("only the Mac that asked uploads the package")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "not-yours"))
+        }
+
+        try await partner.deleteJob(shared.id)
+        let stillThere = try await owner.job(shared.id)
+        XCTAssertEqual(stillThere.id, shared.id, "kept until the owner's Mac has it too")
+        try await owner.deleteJob(shared.id)
+        let after = try await owner.jobs()
+        XCTAssertFalse(after.contains { $0.id == shared.id })
     }
 }
