@@ -85,6 +85,9 @@ final class SharingController {
     private var unsyncedChanges = SyncLocalChanges()
     /// The sync under way, if any.
     private var runningSync: Task<Void, Never>?
+    /// Asking whether the share is still there after a restore: one
+    /// question at a time.
+    private var confirmingShare = false
     /// Sync passes handed to the engine so far, and how many have ended.
     /// They run one after another, so pass number n has ended once
     /// `syncPassesEnded >= n`: what the iPhone's background refresh waits
@@ -309,8 +312,11 @@ final class SharingController {
             settings.role = .owner
             settings.scope = .selectedTrips(tripIDs)
             settings.zoneOwnerName = accounts.currentAccountID
+            settings.sharingSince = share.creationDate
             try store.saveSettings(settings)
             if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
+        } else {
+            noteSharingSince(share)
         }
         if phase != .shared(isOwner: true) { phase = .invited }
         try startEngine(folder: store.folder)
@@ -408,6 +414,7 @@ final class SharingController {
             await shareEnded()
             return
         }
+        noteSharingSince(share)
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             phase = .shared(isOwner: true)
@@ -421,6 +428,17 @@ final class SharingController {
         } else {
             phase = .invited
         }
+    }
+
+    /// When the share now in place was made, by the server's clock
+    /// (`SyncStateStore.Settings.sharingSince`): after a restore, what the
+    /// partner wrote since then and the zone no longer has leaves this Mac.
+    /// Kept for a share made before this was saved, too, once it is read.
+    private func noteSharingSince(_ share: CKShare) {
+        guard let made = share.creationDate else { return }
+        if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) < 1 { return }
+        settings.sharingSince = made
+        try? settingsStore?.saveSettings(settings)
     }
 
     /// After each fetch the owner's Mac reads the share again when it may
@@ -437,6 +455,33 @@ final class SharingController {
     }
 
     // MARK: Partner
+
+    /// After a restore from a backup the partner's Mac fetched the zone
+    /// without its saved state, which is what would have told it that the
+    /// owner stopped sharing meanwhile: a zone that is gone is simply not
+    /// listed. So once caught up it asks whether the share is still there,
+    /// and asks again after each fetch until it gets an answer (offline or
+    /// busy, nothing changes meanwhile).
+    private func confirmShareAfterRestore() async {
+        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName, let engine, !confirmingShare else { return }
+        confirmingShare = true
+        defer { confirmingShare = false }
+        let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
+        do {
+            _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
+            await engine.shareConfirmedAfterRestore()
+        } catch let error as CKError where Self.meansShareIsGone(error.code) {
+            await shareEnded()
+        } catch {
+            MomentsLog.error(.sharing, "share-check-after-restore-failed", error: error)
+        }
+    }
+
+    /// The answer CloudKit gives the partner for a share the owner ended.
+    nonisolated static func meansShareIsGone(_ code: CKError.Code) -> Bool {
+        let gone: [CKError.Code] = [.zoneNotFound, .unknownItem, .userDeletedZone]
+        return gone.contains(code)
+    }
 
     /// The partner opened the invitation link. Accepts it and starts syncing
     /// the shared zone.
@@ -544,7 +589,7 @@ final class SharingController {
             scope: role == .owner ? .privateDatabase : .sharedDatabase,
             zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
             accounts: accounts,
-            stateFolder: folder.appending(path: role.rawValue, directoryHint: .isDirectory),
+            stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role),
             previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
         )
         self.engine = engine
@@ -566,12 +611,16 @@ final class SharingController {
         let completed: @Sendable (Bool) -> Void = { [weak self] broughtShare in
             Task { @MainActor in await self?.fetchCompleted(broughtShare: broughtShare) }
         }
+        let confirmShare: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in await self?.confirmShareAfterRestore() }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
             await engine.setFetchCompletedHandler(completed)
+            await engine.setConfirmShareHandler(confirmShare)
             // A full iCloud's wait is over: one more pass tries the send.
             await engine.setStorageRetryHandler(settled)
             await engine.start()

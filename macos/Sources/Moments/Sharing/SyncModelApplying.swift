@@ -43,39 +43,63 @@ struct SyncModelApplier {
     /// trip was theirs in the zone). Likewise a place or tag this person's
     /// own photos still use (a city through its areas and spots), and a
     /// chapter this person made, only left the share: they stay here.
-    func delete(_ key: SyncRecordKey) throws {
+    /// Returns what left this Mac: the record, unless it stays, and what
+    /// SwiftData deletes with it (a photo's memories with their earlier
+    /// versions, a memory's earlier versions).
+    @discardableResult
+    func delete(_ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         let id = key.id
         switch key.type {
         case .mediaItem:
-            guard let item = try find(MediaItem.self, #Predicate { $0.id == id }) else { return }
+            guard let item = try find(MediaItem.self, #Predicate { $0.id == id }) else { return [] }
             if Self.isOwn(item) {
                 item.ownerAccountID = nil
-            } else {
-                context.delete(item)
+                return []
             }
+            var left: Set<SyncRecordKey> = [key]
+            for memory in item.memories { left.formUnion(Self.goesWith(memory)) }
+            context.delete(item)
+            return left
         case .place:
-            guard let place = try find(Place.self, #Predicate { $0.id == id }) else { return }
-            if !Self.isUsedHere(place) { context.delete(place) }
+            guard let place = try find(Place.self, #Predicate { $0.id == id }), !Self.isUsedHere(place) else { return [] }
+            context.delete(place)
+            return [key]
         case .tag:
-            guard let tag = try find(Tag.self, #Predicate { $0.id == id }) else { return }
+            guard let tag = try find(Tag.self, #Predicate { $0.id == id }) else { return [] }
             let usedHere = tag.mediaTags.contains { $0.mediaItem.map(Self.isOwn) ?? false }
-            if !usedHere { context.delete(tag) }
-        case .trip: try deleteModel(Trip.self, #Predicate { $0.id == id })
-        case .memory: try deleteModel(Memory.self, #Predicate { $0.id == id })
-        case .memoryRevision: try deleteModel(MemoryRevision.self, #Predicate { $0.id == id })
-        case .comment: try deleteModel(Comment.self, #Predicate { $0.id == id })
-        case .mediaTag: try deleteModel(MediaTag.self, #Predicate { $0.id == id })
-        case .favorite: try deleteModel(Favorite.self, #Predicate { $0.id == id })
-        case .placeOverride: try deleteModel(PlaceOverride.self, #Predicate { $0.id == id })
+            if usedHere { return [] }
+            context.delete(tag)
+            return [key]
+        case .trip: return try deleteModel(Trip.self, #Predicate { $0.id == id }, key)
+        case .memory:
+            guard let memory = try find(Memory.self, #Predicate { $0.id == id }) else { return [] }
+            let left = Self.goesWith(memory)
+            context.delete(memory)
+            return left
+        case .memoryRevision: return try deleteModel(MemoryRevision.self, #Predicate { $0.id == id }, key)
+        case .comment: return try deleteModel(Comment.self, #Predicate { $0.id == id }, key)
+        case .mediaTag: return try deleteModel(MediaTag.self, #Predicate { $0.id == id }, key)
+        case .favorite: return try deleteModel(Favorite.self, #Predicate { $0.id == id }, key)
+        case .placeOverride: return try deleteModel(PlaceOverride.self, #Predicate { $0.id == id }, key)
         case .userGroup:
-            guard let group = try find(UserGroup.self, #Predicate { $0.id == id }) else { return }
-            if !AuthorNames.isLocal(group.ownerAccountID) { context.delete(group) }
-        case .userGroupItem: try deleteModel(UserGroupItem.self, #Predicate { $0.id == id })
-        case .photoNote: try deleteModel(PhotoNote.self, #Predicate { $0.id == id })
-        case .placeNote: try deleteModel(PlaceNote.self, #Predicate { $0.id == id })
-        case .collectionMemory: try deleteModel(CollectionMemory.self, #Predicate { $0.id == id })
-        case .previewAsset: break
+            guard let group = try find(UserGroup.self, #Predicate { $0.id == id }),
+                  !AuthorNames.isLocal(group.ownerAccountID) else { return [] }
+            context.delete(group)
+            return [key]
+        case .userGroupItem: return try deleteModel(UserGroupItem.self, #Predicate { $0.id == id }, key)
+        case .photoNote: return try deleteModel(PhotoNote.self, #Predicate { $0.id == id }, key)
+        case .placeNote: return try deleteModel(PlaceNote.self, #Predicate { $0.id == id }, key)
+        case .collectionMemory: return try deleteModel(CollectionMemory.self, #Predicate { $0.id == id }, key)
+        case .previewAsset: return []
         }
+    }
+
+    /// A memory and its earlier versions, which SwiftData deletes with it
+    /// (``Memory/revisions`` cascades, as ``MediaItem/memories`` does).
+    private static func goesWith(_ memory: Memory) -> Set<SyncRecordKey> {
+        var keys: Set<SyncRecordKey> = [SyncRecordKey(.memory, memory.id)]
+        for revision in memory.revisions { keys.insert(SyncRecordKey(.memoryRevision, revision.id)) }
+        return keys
     }
 
     // MARK: Per type
@@ -405,7 +429,10 @@ struct SyncModelApplier {
         item.sourceRaw != SyncModelCoding.sharedSourceRaw
     }
 
-    private func deleteModel<Model: PersistentModel>(_ type: Model.Type, _ predicate: Predicate<Model>) throws {
-        if let model = try find(type, predicate) { context.delete(model) }
+    /// Deletes what the predicate finds; `key` left this Mac when it did.
+    private func deleteModel<Model: PersistentModel>(_ type: Model.Type, _ predicate: Predicate<Model>, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
+        guard let model = try find(type, predicate) else { return [] }
+        context.delete(model)
+        return [key]
     }
 }

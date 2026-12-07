@@ -89,16 +89,19 @@ final class SwiftDataSyncStore: SyncLocalStore {
         perform { try applier.apply(record) }
     }
 
-    func applyDeletion(_ key: SyncRecordKey) {
+    @discardableResult
+    func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
         if key.type == .previewAsset {
-            if let mediaID = Self.mediaID(previewID: key.id) {
-                previews?.remove(mediaID: mediaID)
-                refreshPreviews(mediaIDs: [mediaID])
-            }
-            return
+            guard let mediaID = Self.mediaID(previewID: key.id) else { return [] }
+            let wasHere = previewRecord(id: key.id) != nil
+            previews?.remove(mediaID: mediaID)
+            refreshPreviews(mediaIDs: [mediaID])
+            return wasHere ? [key] : []
         }
         snapshot.invalidate()
-        perform { try applier.delete(key) }
+        var left: Set<SyncRecordKey> = []
+        perform { left = try applier.delete(key) }
+        return left
     }
 
     /// The library as sync records, read whole once and then only where a

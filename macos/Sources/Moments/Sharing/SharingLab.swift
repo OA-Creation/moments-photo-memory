@@ -129,6 +129,9 @@ final class SharingLabRemote {
     private let previews: SharedPreviewFiles?
     /// The CloudKit environment of this build; tests set it.
     private let environment: () -> String
+    /// The library the `backup` and `restoreBackup` steps work on: the
+    /// app's own on the lab Mac, a temporary folder in tests.
+    private let library: LibraryLocation?
     private var loop: Task<Void, Never>?
     /// Keeps the Mac awake and the app out of App Nap while the lab runs:
     /// its user is in the background, where macOS would otherwise slow it.
@@ -147,7 +150,8 @@ final class SharingLabRemote {
         let originals = URL.applicationSupportDirectory.appending(path: "Moments Sharing Lab/originals", directoryHint: .isDirectory)
         let remote = SharingLabRemote(
             mailbox: mailbox, sharing: sharing, container: container, originals: originals,
-            previews: SharedPreviewFiles.standard, environment: { SharingLab.cloudEnvironment }
+            previews: SharedPreviewFiles.standard, environment: { SharingLab.cloudEnvironment },
+            library: try? LibraryLocation.live()
         )
         current = remote
         remote.start()
@@ -159,7 +163,8 @@ final class SharingLabRemote {
         container: ModelContainer,
         originals: URL,
         previews: SharedPreviewFiles?,
-        environment: @escaping () -> String
+        environment: @escaping () -> String,
+        library: LibraryLocation? = nil
     ) {
         self.mailbox = mailbox
         self.sharing = sharing
@@ -167,6 +172,7 @@ final class SharingLabRemote {
         self.originals = originals
         self.previews = previews
         self.environment = environment
+        self.library = library
     }
 
     private func start() {
@@ -258,6 +264,26 @@ final class SharingLabRemote {
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
             return try saveLog(minutes: minutes)
+        case "backup":
+            // A backup like the daily one, of the library as it is now.
+            let library = try requireLibrary()
+            let folder = try LibraryBackup.makeBackup(.daily, location: library, defaults: .standard)
+            var result = status()
+            result["backup"] = .string(folder.lastPathComponent)
+            return result
+        case "restoreBackup":
+            // As "Restore…" in Settings, short of the relaunch: the script
+            // has the helper start the app again with the lab's arguments,
+            // and the restore runs then, before the store opens.
+            let library = try requireLibrary()
+            let name = try command.argument("backup")
+            guard LibraryBackup.list(location: library).contains(where: { $0.folderName == name }) else {
+                throw SharingLabError.notFound("backup \(name)")
+            }
+            try LibraryBackup.scheduleRestore(from: library.backupsFolder.appending(path: name, directoryHint: .isDirectory), location: library)
+            var result = status()
+            result["restorePending"] = .bool(LibraryBackup.hasPendingRestore(location: library))
+            return result
         default:
             throw SharingLabError.unknownOperation(command.op)
         }
@@ -298,6 +324,11 @@ final class SharingLabRemote {
         return ["lines": .int(lines.count), "systemLog": .string(systemLog)]
     }
 
+    private func requireLibrary() throws -> LibraryLocation {
+        guard let library else { throw SharingLabError.refused("this Mac has no library folder") }
+        return library
+    }
+
     private func requireDevelopment() throws {
         let current = self.environment()
         guard current == "development" else {
@@ -326,8 +357,20 @@ final class SharingLabRemote {
                 "lastSync": .optional(sync.lastSync.map { ISO8601DateFormatter().string(from: $0) }),
                 "lastError": .optional(sync.lastError),
                 "storageFull": .bool(sync.storageFull),
+                "catchingUp": .bool(sync.catchingUp),
             ]),
+            "restore": Self.restoreValue(BackupRestoreNotice.read(.standard)),
         ]
+    }
+
+    /// The restore the last launch carried out, as the Settings page
+    /// reports it: which backup's date, or why it failed.
+    static func restoreValue(_ notice: BackupRestoreNotice?) -> SharingLabValue {
+        guard let notice else { return .null }
+        return .object([
+            "backupDate": .optional(notice.restoredBackupDate.map { (date: Date) -> String in ISO8601DateFormatter().string(from: date) }),
+            "failure": .optional(notice.failure),
+        ])
     }
 
     /// What this Mac shows: trips with their photos (whose they are, which
