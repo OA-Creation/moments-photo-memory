@@ -129,7 +129,7 @@
 | 出错、成功、说明的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` / `PaperStatus(.waiting, …)` / `PaperStatus(.info, …)` | 见第 3 节：要你动手是三角，会自己再试是钟，只是说明是 ⓘ |
 | 一闪而过的确认 | `TransientCheckmark` | 小勾轻弹一下，2.5 秒后自己消失 |
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
-| 人脸头像 | `FaceCropView`（在 `People/PeopleScreen.swift`） | 同一个人在所有地方用同一张脸 |
+| 人脸头像 | `FaceCropView`（在 `People/PeopleScanning.swift`） | 同一个人在所有地方用同一张脸 |
 | 行内小图标 | `.inlineIcon()` | 居中对齐的一行里，图标和字对齐 |
 
 **同类统一的其他规则**
