@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location('check_high_risk', ROOT / 'scripts' / 'check_high_risk.py')
@@ -228,6 +229,21 @@ class Check(unittest.TestCase):
         found = self.problems({UI_PATHS: UI.replace('macos/Config/**\n', '')})
         self.assertEqual(len(found), len(risk.UNMARKABLE))
         self.assertTrue(any(SCHEMA in problem for problem in found))
+
+    def test_it_reads_the_ui_workflows_list_as_main_s_batch_does(self):
+        # check() reads .github/ci-paths/ui-tests.txt itself; main's batch
+        # reads it with main_batch_gate.ci_paths. Whatever the batch counts as
+        # starting ui-tests.yml, check() counts too: comments and blank lines
+        # are no patterns, and a line counts without the spaces around it.
+        import main_batch_gate as gate   # beside check_high_risk.py, on its path
+        found = self.problems({UI_PATHS: '# Only the configuration\n\n   macos/Config/**  \n\t# and nothing more\n'})
+        with mock.patch.object(gate, 'ROOT', self.repo.root):
+            kind, patterns = gate.ci_paths('ui-tests.yml')
+        self.assertEqual(patterns, ['macos/Config/**'])
+        missed = sorted(p for p in risk.high_risk_files(self.repo.root) if not gate.triggers([p], kind, patterns))
+        self.assertEqual(missed, ['macos/Sources/Moments/Library/Snapshot.swift',
+                                  'macos/Sources/Moments/Sync/A.swift', 'macos/Sources/Moments/Sync/B.swift'])
+        self.assertEqual(sorted(problem.split(':')[0] for problem in found), missed)
 
     def test_a_marked_file_starts_the_ui_workflow(self):
         found = self.problems({'docs/notes.swift': MARK + 'nothing the app is built from\n'})
