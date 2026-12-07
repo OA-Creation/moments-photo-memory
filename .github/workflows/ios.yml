@@ -133,11 +133,13 @@ jobs:
           print(f"set the commit time on {len(seen)} of {len(tracked)} tracked files")
           PY
       # On the owner's Mac the build folder outlives the job, outside the
-      # checkout, and the Actions cache below is not used.
+      # checkout, and the Actions cache below is not used. One per runner,
+      # as in macos.yml: two iPhone jobs on the parallel lane at once shared
+      # one build database and one failed with "database is locked" (12-06).
       - name: Keep the build folder on the owner's Mac
         if: runner.environment == 'self-hosted'
         run: |
-          keep="$HOME/ci/moments-photo-memory/DerivedData-ios"
+          keep="$HOME/ci/moments-photo-memory/$RUNNER_NAME/DerivedData-ios"
           mkdir -p "$keep"
           ln -sfn "$keep" "$DERIVED"
           echo "build folder kept in $keep"

@@ -98,6 +98,7 @@ targets:
       - path: Sources/Moments/Sharing/SyncModelApplying.swift
       - path: Sources/Moments/Sharing/SyncModelCoding.swift
       - path: Sources/Moments/Sharing/SyncSaveFilter.swift
+      - path: Sources/Moments/Sharing/ZoneDirectRead.swift
       - path: Sources/Moments/Stacks/PhotoStackAnalysis.swift
       - path: Sources/Moments/Stacks/PhotoStackModel.swift
       - path: Sources/Moments/Timeline/ChapterCoverLooks.swift

@@ -23,7 +23,7 @@ struct FolderImportStatusRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let running = controller.line.running {
-                progressRow(running)
+                FolderImportProgressRow(running: running)
             } else if controller.showsSummary {
                 summaryRow
             }
@@ -36,48 +36,6 @@ struct FolderImportStatusRows: View {
                 failedRow(failed)
             }
         }
-    }
-
-    // MARK: - Running
-
-    /// "Reading dates and places in “Camera 2024” 1,564/6,000 · 1 more
-    /// folder waiting  Cancel"
-    private func progressRow(_ running: ImportController.Line.Entry) -> some View {
-        let progress: ImportProgress = controller.progress
-        let waiting: Int = controller.line.waiting.count
-        return HStack(spacing: 10) {
-            ProgressView(value: progress.fraction ?? 0)
-                .frame(width: 120)
-                .accessibilityIdentifier("import.progress.indicator")
-            // The words in the muted tone of a thing under way; the button
-            // keeps the accent.
-            HStack(spacing: 10) {
-                Text(progress.message)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                // Nothing counted yet while it looks for files.
-                if progress.total > 0 {
-                    Text("\(progress.completed)/\(progress.total)")
-                        .monospacedDigit()
-                }
-                if waiting > 0 {
-                    Text(verbatim: "·")
-                        .accessibilityHidden(true)
-                    Text(String(localized: "\(waiting) more folders waiting"))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .accessibilityIdentifier("import.waiting")
-                }
-            }
-            .foregroundStyle(Paper.muted)
-            Button("Cancel") { controller.cancel() }
-                .buttonStyle(.borderless)
-                .help(String(localized: "Stop importing “\(running.name)”"))
-                .accessibilityIdentifier("import.cancel")
-        }
-        .font(.caption)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("import.progress")
     }
 
     // MARK: - Done
@@ -197,5 +155,61 @@ struct FolderImportStatusRows: View {
         .help(String(localized: "Close"))
         .accessibilityLabel(String(localized: "Close"))
         .accessibilityIdentifier(identifier)
+    }
+}
+
+/// A running folder import: the bar, what it does to which folder, how far
+/// it is, how many folders wait behind it, and Cancel, which stops only that
+/// folder. Over the photos it is one line of the status bar. On the
+/// first-launch page the words stand above it as the page's own line, so
+/// it leaves them out and is set larger (review item 1).
+struct FolderImportProgressRow: View {
+    @Environment(ImportController.self) private var controller
+    let running: ImportController.Line.Entry
+    var showsMessage: Bool = true
+    var barWidth: CGFloat = 120
+    var font: Font = .caption
+
+    /// "Reading dates and places in “Camera 2024” 1,564/6,000 · 1 more
+    /// folder waiting  Cancel"
+    var body: some View {
+        let progress: ImportProgress = controller.progress
+        let waiting: Int = controller.line.waiting.count
+        HStack(spacing: 10) {
+            ProgressView(value: progress.fraction ?? 0)
+                .frame(width: barWidth)
+                .accessibilityIdentifier("import.progress.indicator")
+            // The words in the muted tone of a thing under way; the button
+            // keeps the accent.
+            HStack(spacing: 10) {
+                if showsMessage {
+                    Text(progress.message)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                // Nothing counted yet while it looks for files.
+                if progress.total > 0 {
+                    Text("\(progress.completed)/\(progress.total)")
+                        .monospacedDigit()
+                        .accessibilityIdentifier("import.progress.count")
+                }
+                if waiting > 0 {
+                    Text(verbatim: "·")
+                        .accessibilityHidden(true)
+                    Text(String(localized: "\(waiting) more folders waiting"))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .accessibilityIdentifier("import.waiting")
+                }
+            }
+            .foregroundStyle(Paper.muted)
+            Button("Cancel") { controller.cancel() }
+                .buttonStyle(.borderless)
+                .help(String(localized: "Stop importing “\(running.name)”"))
+                .accessibilityIdentifier("import.cancel")
+        }
+        .font(font)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("import.progress")
     }
 }
