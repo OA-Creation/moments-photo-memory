@@ -469,6 +469,7 @@ struct TripsScreen: View {
                     onNew: { isCreatingTrip = true }
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
+                    let misses = judgeMisses
                     VStack(spacing: 8) {
                         if let place = newPlace {
                             NewPlaceBanner(
@@ -481,7 +482,7 @@ struct TripsScreen: View {
                             ChapterJudgeProgressBanner(done: judge.done, total: judge.total)
                         } else {
                             // Why the kinds are the rules' for now, above any question.
-                            if let misses = judgeMisses {
+                            if let misses {
                                 ChapterJudgeMissBanner(count: misses.count, failure: misses.failure)
                             }
                             if !questionTrips.isEmpty {
@@ -497,7 +498,7 @@ struct TripsScreen: View {
                         }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty || judgeMisses != nil ? 12 : 0)
+                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty || misses != nil ? 12 : 0)
                     .transition(.opacity)
                 }
                 .transition(motionReduced ? ChapterMotion.fade : ChapterMotion.shelf)
@@ -574,11 +575,14 @@ struct TripsScreen: View {
             }
             await judgeChapters()
         }
-        .task(id: nextJudgeAgain) {
-            // One already due is asked by the pass that runs as the page opens.
-            guard let next = nextJudgeAgain, next > .now else { return }
-            do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 1)) } catch { return }
-            judgeAgain &+= 1
+        .task(id: judgeAgainTimes) {
+            // Each time a chapter the model missed is due while the page is
+            // open, a pass asks it again (one due already was asked as the
+            // page opened). A pass that marks it again restarts this.
+            for next in judgeAgainTimes where next > .now {
+                do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 1)) } catch { return }
+                judgeAgain &+= 1
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
             if judgeMisses != nil { judgeAgain &+= 1 }
@@ -1477,10 +1481,10 @@ struct TripsScreen: View {
         return (misses.count, newest.failure)
     }
 
-    /// When a chapter the model missed is next asked again by itself.
-    private var nextJudgeAgain: Date? {
-        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return nil }
-        return judgeBook.nextAskAgain(among: trips.map(\.id))
+    /// When chapters the model missed are asked again by themselves.
+    private var judgeAgainTimes: [Date] {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return [] }
+        return judgeBook.askAgainTimes(among: trips.map(\.id))
     }
 
     /// Trips the judge is not sure about and has not put off, newest first.

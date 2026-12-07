@@ -80,15 +80,37 @@ public struct ModelMiss: Codable, Equatable, Sendable {
     }
 
     /// When it is asked again by itself, as words that couldn't be
-    /// organized are: after a pause that grows (or the wait the service
-    /// asked for) when it comes right by itself; otherwise now and then,
-    /// as a top-up or a proxy changes nothing in Settings. Nil when the
-    /// model declined: only the setup working again brings it back.
+    /// organized are: after a pause that grows (1, 5, 30 minutes, then two
+    /// hours) when it comes right by itself, or longer if the service asked
+    /// to wait longer, never sooner: a page left open would otherwise start
+    /// a pass every few seconds; otherwise now and then, as a top-up or a
+    /// proxy changes nothing in Settings. Nil when the model declined: only
+    /// the setup working again brings it back.
     public var askAgainAt: Date? {
         switch OrganizeRetry.plan(for: failure) {
-        case .later: at.addingTimeInterval(OrganizeRetry.pause(after: failure, tries: count))
-        case .hold: at.addingTimeInterval(OrganizeRetry.probeDelay(after: count - 1))
-        case .declined: nil
+        case .later:
+            let steps = OrganizeRetry.pause(after: AIFailure(failure.kind), tries: count)
+            return at.addingTimeInterval(max(steps, OrganizeRetry.pause(after: failure, tries: count)))
+        case .hold: return at.addingTimeInterval(OrganizeRetry.probeDelay(after: count - 1))
+        case .declined: return nil
+        }
+    }
+
+    /// True when the failure is the setup's or the service's, not this
+    /// chapter's: every chapter after it in a pass would meet it too, so
+    /// they aren't asked (one request, not one for each chapter) and wait
+    /// with the same reason. A refusal, an answer in the wrong form, a
+    /// request not accepted as sent, or anything else (such as the
+    /// on-device model's own errors) can be this chapter's alone, so the
+    /// chapters after it are still asked.
+    public static func holdsUpThePass(_ failure: AIFailure) -> Bool {
+        switch failure.kind {
+        case .notSetUp, .unavailable, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
+             .modelNotFound, .addressNotFound, .insecureAddress, .cannotConnect, .offline, .timedOut,
+             .rateLimited, .serverError, .overloaded:
+            return true
+        case .badRequest, .badAnswer, .refused, .other:
+            return false
         }
     }
 
@@ -188,10 +210,25 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         return found
     }
 
-    /// The soonest time one of these chapters is asked again by itself;
-    /// nil when none is waiting for a time.
-    public func nextAskAgain(among ids: [String]) -> Date? {
-        misses(among: ids).values.compactMap(\.askAgainAt).min()
+    /// True when the model missed the chapter (the person's answer is
+    /// never marked): with the switch off, or with the rules alone, such a
+    /// chapter is judged again once, unmarked, as before.
+    public func hasMiss(_ id: String) -> Bool {
+        guard let stored = verdicts[id], stored.verdict.source != .person else { return false }
+        return stored.modelMiss != nil
+    }
+
+    /// When these chapters are asked again by themselves, soonest first,
+    /// each time once; a chapter the model declined waits for no time.
+    public func askAgainTimes(among ids: [String]) -> [Date] {
+        Set(misses(among: ids).values.compactMap(\.askAgainAt)).sorted()
+    }
+
+    /// The soonest time after `now` one of these chapters is asked again by
+    /// itself; nil when none is waiting for a later time. One already due
+    /// is the next pass's: it doesn't hide the ones still to come.
+    public func nextAskAgain(among ids: [String], after now: Date) -> Date? {
+        askAgainTimes(among: ids).first { $0 > now }
     }
 
     /// True when the chapter waits for the person's answer now.

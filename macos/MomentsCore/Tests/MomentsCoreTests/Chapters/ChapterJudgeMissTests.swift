@@ -52,11 +52,29 @@ final class ChapterJudgeMissTests: XCTestCase {
         XCTAssertFalse(book.asksAgain("slow", now: minutes(5), setupWorksAt: nil))
         XCTAssertTrue(book.asksAgain("slow", now: minutes(6), setupWorksAt: nil))
 
-        // The wait the service asked for.
+        // A short wait the service asked for doesn't make it sooner: a page
+        // left open would start a pass every few seconds.
         book.record(rules, for: "busy", signature: "s", now: friday, missed: AIFailure.http(status: 429, headers: ["Retry-After": "20"]))
         XCTAssertEqual(book.verdicts["busy"]?.modelMiss?.failure.kind, .rateLimited)
-        XCTAssertFalse(book.asksAgain("busy", now: friday.addingTimeInterval(19), setupWorksAt: nil))
-        XCTAssertTrue(book.asksAgain("busy", now: friday.addingTimeInterval(20), setupWorksAt: nil))
+        XCTAssertFalse(book.asksAgain("busy", now: friday.addingTimeInterval(20), setupWorksAt: nil))
+        XCTAssertFalse(book.asksAgain("busy", now: friday.addingTimeInterval(59), setupWorksAt: nil))
+        XCTAssertTrue(book.asksAgain("busy", now: minutes(1), setupWorksAt: nil))
+        book.record(rules, for: "busy", signature: "s", now: minutes(1), missed: AIFailure.http(status: 503, headers: ["Retry-After": "5"]))
+        XCTAssertEqual(book.verdicts["busy"]?.modelMiss?.askAgainAt, minutes(6))
+        // A longer one is kept to.
+        book.record(rules, for: "later", signature: "s", now: friday, missed: AIFailure.http(status: 429, headers: ["Retry-After": "600"]))
+        XCTAssertEqual(book.verdicts["later"]?.modelMiss?.askAgainAt, minutes(10))
+    }
+
+    func testOnlyTroubleWithTheSetupOrTheServiceHoldsUpTheChaptersAfterIt() {
+        // What can be one chapter's alone: the chapters after it are still asked.
+        let thisChaptersOwn: Set<AIFailure.Kind> = [.badRequest, .badAnswer, .refused, .other]
+        for kind in AIFailure.Kind.allCases {
+            XCTAssertEqual(ModelMiss.holdsUpThePass(AIFailure(kind)), !thisChaptersOwn.contains(kind), "\(kind)")
+        }
+        XCTAssertTrue(ModelMiss.holdsUpThePass(AIFailure.http(status: 401)))
+        XCTAssertTrue(ModelMiss.holdsUpThePass(AIFailure.http(status: 429, headers: ["Retry-After": "20"])))
+        XCTAssertFalse(ModelMiss.holdsUpThePass(AIFailure.http(status: 422)))
     }
 
     func testAChapterTheModelDeclinedWaitsForTheSetup() {
@@ -65,7 +83,7 @@ final class ChapterJudgeMissTests: XCTestCase {
         XCTAssertNil(book.verdicts["c"]?.modelMiss?.askAgainAt)
         XCTAssertFalse(book.asksAgain("c", now: minutes(60 * 24 * 30), setupWorksAt: nil))
         XCTAssertTrue(book.asksAgain("c", now: minutes(2), setupWorksAt: minutes(1)))
-        XCTAssertNil(book.nextAskAgain(among: ["c"]))
+        XCTAssertNil(book.nextAskAgain(among: ["c"], after: friday))
     }
 
     func testAnAnswerOrThePersonEndsTheMiss() {
@@ -109,13 +127,39 @@ final class ChapterJudgeMissTests: XCTestCase {
         book.record(model, for: "c", signature: "s", now: friday)
         XCTAssertEqual(Set(book.misses(among: ["a", "b", "c", "gone"]).keys), ["a", "b"])
         XCTAssertEqual(Set(book.misses(among: ["b"]).keys), ["b"])
-        XCTAssertEqual(book.nextAskAgain(among: ["a", "b", "c"]), minutes(3))
-        XCTAssertEqual(book.nextAskAgain(among: ["a"]), minutes(10))
-        XCTAssertNil(book.nextAskAgain(among: ["c"]))
+        XCTAssertEqual(book.nextAskAgain(among: ["a", "b", "c"], after: friday), minutes(3))
+        XCTAssertEqual(book.nextAskAgain(among: ["a"], after: friday), minutes(10))
+        XCTAssertNil(book.nextAskAgain(among: ["c"], after: friday))
+        XCTAssertEqual(book.askAgainTimes(among: ["a", "b", "c"]), [minutes(3), minutes(10)])
+        // One already due (a pass that didn't get to it) doesn't hide the next.
+        XCTAssertEqual(book.nextAskAgain(among: ["a", "b", "c"], after: minutes(4)), minutes(10))
+        XCTAssertNil(book.nextAskAgain(among: ["a", "b"], after: minutes(10)))
         // A judge turned off shows nothing.
         var off = book
         off.enabled = false
         XCTAssertTrue(off.misses(among: ["a", "b"]).isEmpty)
+    }
+
+    func testAMarkTravelsWithItsChapterAndOnlyTheJudgesVerdictsCarryOne() {
+        var book = ChapterJudgeBook()
+        book.record(rules, for: "a", signature: "s", now: friday, missed: AIFailure.http(status: 401))
+        book.record(model, for: "m", signature: "s", now: friday)
+        XCTAssertTrue(book.hasMiss("a"))
+        XCTAssertFalse(book.hasMiss("m"))
+        XCTAssertFalse(book.hasMiss("gone"))
+        let before = book.entries(for: ["a"])
+
+        // The person moved its photos to another chapter id.
+        book.rename("a", to: "b")
+        XCTAssertFalse(book.hasMiss("a"))
+        XCTAssertTrue(book.hasMiss("b"))
+        XCTAssertEqual(book.verdicts["b"]?.modelMiss?.failure.kind, .badKey)
+        book.prune(keeping: ["b", "m"])
+        XCTAssertTrue(book.hasMiss("b"))
+        // Undo puts the mark back with the verdict.
+        book.restore(before)
+        XCTAssertTrue(book.hasMiss("a"))
+        XCTAssertEqual(book.verdicts["a"]?.modelMiss, before.verdicts["a"]?.modelMiss)
     }
 
     func testAMissKeepsNoServiceWordsAndReadsBack() throws {

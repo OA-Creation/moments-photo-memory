@@ -270,11 +270,22 @@ final class FakeAIService: @unchecked Sendable {
     private var held: [NWConnection] = []
     /// Questions about a chapter's kind, by the model they named.
     private var chapterQuestions: [String: Int] = [:]
+    /// Questions about a chapter's kind answered with a kind.
+    private var chapterAnswers = 0
     private(set) var port: UInt16 = 0
+
+    /// The key the model "wrongkey" turns down, as a service does a key it
+    /// took back: the made-up key the tests launch with. Any other key it takes.
+    static let refusedKey = "test-key-0000"
 
     /// How many questions about a chapter's kind named `model` so far.
     func chapterQuestionCount(model: String) -> Int {
         queue.sync { chapterQuestions[model] ?? 0 }
+    }
+
+    /// How many questions about a chapter's kind were answered with a kind.
+    func chapterAnswerCount() -> Int {
+        queue.sync { chapterAnswers }
     }
 
     init() throws {
@@ -316,8 +327,8 @@ final class FakeAIService: @unchecked Sendable {
             guard let self else { return }
             var buffer: Data = buffer
             if let data { buffer.append(data) }
-            if let question = Self.question(in: buffer) {
-                self.answer(question, on: connection)
+            if let request = Self.request(in: buffer) {
+                self.answer(request.question, key: request.key, on: connection)
             } else if isComplete || error != nil {
                 connection.cancel()
             } else {
@@ -326,23 +337,30 @@ final class FakeAIService: @unchecked Sendable {
         }
     }
 
-    /// The JSON body of a whole request, once all of it has come.
-    private static func question(in buffer: Data) -> [String: Any]? {
+    /// The JSON body of a whole request and the key it was sent with
+    /// (`Authorization: Bearer`), once all of it has come.
+    private static func request(in buffer: Data) -> (question: [String: Any], key: String)? {
         guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
         var length = 0
+        var key = ""
         for line in head.components(separatedBy: "\r\n") {
             let parts: [String] = line.components(separatedBy: ":")
-            if parts.count >= 2, parts[0].lowercased() == "content-length" {
-                length = Int(parts[1].trimmingCharacters(in: .whitespaces)) ?? 0
+            guard parts.count >= 2 else { continue }
+            let value: String = parts.dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces)
+            switch parts[0].lowercased() {
+            case "content-length": length = Int(value) ?? 0
+            case "authorization": key = value.hasPrefix("Bearer ") ? String(value.dropFirst(7)) : value
+            default: break
             }
         }
         let body = Data(buffer[end.upperBound...])
         guard body.count >= length else { return nil }
-        return ((try? JSONSerialization.jsonObject(with: body.prefix(length))) as? [String: Any]) ?? [:]
+        let question: [String: Any] = ((try? JSONSerialization.jsonObject(with: body.prefix(length))) as? [String: Any]) ?? [:]
+        return (question, key)
     }
 
-    private func answer(_ question: [String: Any], on connection: NWConnection) {
+    private func answer(_ question: [String: Any], key: String, on connection: NWConnection) {
         let model: String = question["model"] as? String ?? ""
         let messages: [[String: Any]] = question["messages"] as? [[String: Any]] ?? []
         // The chapter judge's question starts its facts with this line.
@@ -350,17 +368,18 @@ final class FakeAIService: @unchecked Sendable {
             (message["content"] as? String)?.contains("Stretch to judge:") ?? false
         }
         if aboutAChapter { chapterQuestions[model, default: 0] += 1 }
-        guard let reply = Self.reply(for: model, aboutAChapter: aboutAChapter) else {
+        guard let reply = Self.reply(for: model, key: key, aboutAChapter: aboutAChapter) else {
             held.append(connection)
             return
         }
+        if aboutAChapter, reply.status == 200 { chapterAnswers += 1 }
         var head = "HTTP/1.1 \(reply.status) \(reply.reason)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n"
         for (name, value) in reply.headers { head += "\(name): \(value)\r\n" }
         head += "\r\n"
         connection.send(content: Data(head.utf8) + reply.body, completion: .contentProcessed { (_: NWError?) in connection.cancel() })
     }
 
-    private static func reply(for model: String, aboutAChapter: Bool) -> Reply? {
+    private static func reply(for model: String, key: String, aboutAChapter: Bool) -> Reply? {
         func json(_ object: [String: Any]) -> Data {
             (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
         }
@@ -373,11 +392,17 @@ final class FakeAIService: @unchecked Sendable {
             let choice: [String: Any] = ["index": 0, "message": message, "finish_reason": "stop"]
             return Reply(status: 200, reason: "OK", body: json(["id": "chatcmpl-fake", "object": "chat.completion", "model": model, "choices": [choice]]))
         }
+        func badKey() -> Reply {
+            error(401, "Unauthorized", "Incorrect API key provided: sk-revie************0000. You can find your API key at https://platform.openai.com/account/api-keys.", type: "invalid_request_error", code: "invalid_api_key")
+        }
         switch model {
         case "slow":
             return nil
         case "e401":
-            return error(401, "Unauthorized", "Incorrect API key provided: sk-revie************0000. You can find your API key at https://platform.openai.com/account/api-keys.", type: "invalid_request_error", code: "invalid_api_key")
+            return badKey()
+        case "wrongkey" where key == refusedKey:
+            // Until another key is typed in Settings; then as "ok".
+            return badKey()
         case "e402":
             // DeepSeek's words for a spent balance.
             return error(402, "Payment Required", "Insufficient Balance", type: "unknown_error", code: "invalid_request_error")

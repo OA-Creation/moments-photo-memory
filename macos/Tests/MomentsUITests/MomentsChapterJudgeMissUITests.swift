@@ -3,12 +3,14 @@ import XCTest
 /// Chapter kinds the AI couldn't judge (12-05 review, item 7), with its
 /// switch on for the test (`-MomentsChapterJudgeAsksAgain YES`; the app
 /// keeps it off until the hold-out exam): with a key the test's own service
-/// on this Mac turns down (`FakeAIService`, model "e401"), the chapters keep
-/// the rules' kinds and a banner says why, the service is asked about one
-/// chapter only, "Go to Settings" opens Settings, and once the model there
-/// answers, the chapters are judged again and the banner goes. In Chinese,
-/// as the approved after-image. The key is made up and stays in memory;
-/// nothing is sent anywhere else.
+/// on this Mac turns down (`FakeAIService`, model "wrongkey"), the chapters
+/// keep the rules' kinds and a banner says why, "Go to Settings" opens
+/// Settings, and once another key is typed there and the service takes it,
+/// the chapters are judged again and the banner goes. In Chinese, as the
+/// approved after-image. The keys are made up and stay in memory; nothing
+/// is sent anywhere else. The key is what changes because a launch
+/// argument (the model's name here) can't be changed by typing in Settings:
+/// it outranks what Settings writes.
 final class MomentsChapterJudgeMissUITests: XCTestCase {
     private let timeout: TimeInterval = 30
     private var app = XCUIApplication()
@@ -42,8 +44,10 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         XCTAssertTrue(waitForText("AI 没判成", in: mainWindow), "The banner doesn't say the AI couldn't judge")
         XCTAssertTrue(waitForText("（密钥不对）", in: mainWindow), "The banner doesn't say why")
         XCTAssertTrue(waitForText("先按规则写着。修好以后会重新判断。", in: mainWindow), "The banner doesn't say what happens next")
-        // After the first chapter was turned down, the rest were not asked.
-        XCTAssertEqual(service.chapterQuestionCount(model: "e401"), 1, "The service was asked about more than one chapter after it turned the key down")
+        // That the chapters after the first aren't asked is for the unit
+        // tests: a pass started again as the page settles can ask once more.
+        XCTAssertGreaterThan(service.chapterQuestionCount(model: "wrongkey"), 0, "The service was never asked about a chapter")
+        XCTAssertEqual(service.chapterAnswerCount(), 0)
         // The rules' kinds are on the cards meanwhile.
         XCTAssertTrue(element("chapters.kind.tag").waitForExistence(timeout: timeout), "No card shows the kind the rules found")
         settle(1)
@@ -57,12 +61,12 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         showAISection()
         keepShot(settingsWindow, "settings")
 
-        // A model the service answers: Settings finds the setup working, and
-        // the chapters are asked again.
-        let model = try XCTUnwrap(find("settings.ai-model"), "Settings has no model name field")
-        replace(model, with: "ok")
+        // A key the service takes: Settings finds the setup working, and the
+        // chapters are asked again.
+        let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
+        replace(key, with: "test-key-1111")
         XCTAssertTrue(goToSettings.waitForNonExistence(timeout: 90), "The banner stayed after the setup worked")
-        XCTAssertGreaterThan(service.chapterQuestionCount(model: "ok"), 0, "The chapters were not asked again")
+        XCTAssertGreaterThan(service.chapterAnswerCount(), 0, "The chapters were not asked again")
         XCTAssertFalse(waitForText("AI 没判成", in: mainWindow, timeout: 2), "The banner still shows")
 
         // Settings closed: the chapters show what the model said.
@@ -82,11 +86,11 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
             // The real judge, with the test's own service and a made-up key;
             // the switch for asking missed chapters again, on.
             "-MomentsUITestJudgeWithAI", "-MomentsChapterJudgeAsksAgain", "YES", "-MomentsUITestJudgeAskLess",
-            "-MomentsUITestAIKey", "test-key-0000",
+            "-MomentsUITestAIKey", FakeAIService.refusedKey,
             "-moments.ai.engine", "cloud",
             "-moments.ai.cloudProvider", "openAICompatible",
             "-moments.ai.cloudBaseURL", "http://127.0.0.1:\(port)/v1",
-            "-moments.ai.cloudModel", "e401",
+            "-moments.ai.cloudModel", "wrongkey",
         ]
         app.launch()
         app.activate()

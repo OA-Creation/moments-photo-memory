@@ -5,11 +5,13 @@ import XCTest
 @testable import Moments
 
 /// The chapter judge's passes when the model gives no answer (12-05 review,
-/// item 7). With the switch on, one request a pass finds out, the rules'
-/// verdicts are kept and marked, and the chapters are asked again once the
-/// setup works or a pause is over; with it off, every chapter is asked and
-/// nothing is marked, as before. The model is a stand-in, the book lives in
-/// a throwaway suite and the photos in an in-memory store.
+/// item 7). With the switch on, one request a pass finds out about trouble
+/// with the setup or the service, the rules' verdicts are kept and marked,
+/// and the chapters are asked again once the setup works or a pause is
+/// over; a failure that can be one chapter's own holds up no other; with
+/// the switch off, every chapter is asked and nothing is marked, as before.
+/// The model is a stand-in, the book lives in a throwaway suite and the
+/// photos in an in-memory store. The newer chapter is asked first.
 @MainActor
 final class ChapterJudgeRunnerTests: XCTestCase {
     private var container: ModelContainer?
@@ -130,12 +132,136 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertTrue(book.misses(among: ids).isEmpty)
     }
 
-    func testAnAnswerThatIsNoVerdictIsAMissToo() async throws {
+    func testAnAnswerThatIsNoVerdictIsAMissThatHoldsUpNoOtherChapter() async throws {
         let trips = try chapters()
-        reply = { "Sure! These look like lovely days." }
+        reply = { () throws -> String in "Sure! These look like lovely days." }
         await pass(runner(asksAgain: true), trips)
+        XCTAssertEqual(calls, 2, "an answer in the wrong form can be this chapter's own: the other is still asked")
+        let misses = book.misses(among: trips.map(\.id))
+        XCTAssertEqual(misses[trips[0].id]?.failure.kind, .badAnswer)
+        XCTAssertEqual(misses[trips[1].id]?.failure.kind, .badAnswer)
+    }
+
+    func testAChapterTheModelDeclinesHoldsUpNoOtherAndWaitsForTheSetup() async throws {
+        let trips = try chapters()
+        let ids: [String] = trips.map(\.id)
+        let answer = self.answer
+        // The newer chapter is declined.
+        reply = { [unowned self] () throws -> String in
+            if self.calls == 1 { throw AIFailure(.refused) }
+            return answer
+        }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(book.misses(among: ids).keys.sorted(), [ids[1]])
+        XCTAssertEqual(book.misses(among: ids)[ids[1]]?.failure.kind, .refused)
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .model)
+
+        // Declined: not asked again by itself, however long.
+        clock = clock.addingTimeInterval(30 * 86_400)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+        // Settings found the setup working (another model, say): asked again.
+        setupWorksAt = clock
+        clock = clock.addingTimeInterval(1)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 3)
+        XCTAssertTrue(book.misses(among: ids).isEmpty)
+    }
+
+    func testAnErrorNoServiceNamedHoldsUpNoOtherChapter() async throws {
+        let trips = try chapters()
+        let ids: [String] = trips.map(\.id)
+        let answer = self.answer
+        // As the on-device model's own errors (a guardrail, a context too long).
+        reply = { [unowned self] () throws -> String in
+            if self.calls == 1 { throw NSError(domain: "SyntheticModelError", code: 7) }
+            return answer
+        }
+        await pass(runner(asksAgain: true), trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(book.misses(among: ids)[ids[1]]?.failure.kind, .other)
+        XCTAssertNil(book.misses(among: ids)[ids[0]])
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .model)
+    }
+
+    func testAShortWaitTheServiceAsksForBringsNoPassSooner() async throws {
+        let trips = try chapters()
+        let ids: [String] = trips.map(\.id)
+        reply = { () throws -> String in throw AIFailure.http(status: 429, headers: ["Retry-After": "5"]) }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 1, "a busy service holds up the pass")
+        XCTAssertEqual(book.misses(among: ids)[ids[0]]?.failure.kind, .rateLimited)
+
+        // The service said five seconds; the page asks after a minute at the soonest.
+        clock = clock.addingTimeInterval(10)
+        await pass(runner, trips)
         XCTAssertEqual(calls, 1)
-        XCTAssertEqual(book.misses(among: trips.map(\.id))[trips[0].id]?.failure.kind, .badAnswer)
+        XCTAssertEqual(book.nextAskAgain(among: ids, after: clock), clock.addingTimeInterval(50))
+
+        // Due: the newer chapter is asked; the older one, held up, is marked
+        // again as it was, without being asked, and both wait longer now.
+        clock = clock.addingTimeInterval(50)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.count, 2)
+        XCTAssertEqual(book.verdicts[ids[1]]?.modelMiss?.count, 2)
+        XCTAssertEqual(book.nextAskAgain(among: ids, after: clock), clock.addingTimeInterval(5 * 60))
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .rules)
+    }
+
+    func testARequestStoppedWithoutAReasonLeavesTheChapterAsItWas() async throws {
+        let trips = try chapters()
+        let ids: [String] = trips.map(\.id)
+        // Its session went away while the pass goes on.
+        reply = { () throws -> String in throw URLError(.cancelled) }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertNil(book.verdict(for: ids[0]), "a chapter no model answered was kept as judged")
+        XCTAssertNil(book.verdict(for: ids[1]))
+
+        let answer = self.answer
+        reply = { answer }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 4)
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .model)
+    }
+
+    func testThePersonsAnswerWhileTheModelIsAskedStaysTheirs() async throws {
+        let trips = try chapters()
+        let ids: [String] = trips.map(\.id)
+        let defaults: UserDefaults = self.defaults
+        let evidence = SegmentEvidence(start: Date(timeIntervalSince1970: 1_700_604_800), end: Date(timeIntervalSince1970: 1_700_777_600),
+                                       dayCount: 3, weekendDayCount: 0, photoCount: 3, photoDayCount: 3, workHourShare: 0.2)
+        // The person answers about the newer chapter while the model is asked about it.
+        reply = { [unowned self] () throws -> String in
+            if self.calls == 1 {
+                ChapterJudgeStore.change(defaults: defaults) { (book: inout ChapterJudgeBook) in
+                    _ = book.decide(.homeVisit, for: ids[1], title: "Synthetic trip 1", evidence: evidence, now: self.clock)
+                }
+            }
+            throw AIFailure.http(status: 401)
+        }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(book.verdict(for: ids[1])?.source, .person)
+        XCTAssertEqual(book.shownKind(for: ids[1]), .homeVisit)
+        XCTAssertNil(book.verdicts[ids[1]]?.modelMiss)
+        XCTAssertEqual(book.misses(among: ids).keys.sorted(), [ids[0]])
+
+        // Settings found the setup working: only the other chapter is asked.
+        clock = clock.addingTimeInterval(60)
+        setupWorksAt = clock
+        clock = clock.addingTimeInterval(1)
+        let answer = self.answer
+        reply = { () throws -> String in answer }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(book.shownKind(for: ids[1]), .homeVisit)
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .model)
     }
 
     func testWithNoModelTheRulesAloneTakeTheMarksOff() async throws {
@@ -152,6 +278,23 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertEqual(calls, 1)
         XCTAssertTrue(book.misses(among: ids).isEmpty)
         XCTAssertEqual(book.verdict(for: ids[0])?.source, .rules)
+    }
+
+    func testMarksLeftByARunWithTheSwitchOnGoOnceItIsOff() async throws {
+        let trips = try chapters()
+        let ids: [String] = trips.map(\.id)
+        await pass(runner(asksAgain: true), trips)
+        XCTAssertEqual(book.misses(among: ids).count, 2)
+
+        // Off: each marked chapter is judged again once, as before, unmarked.
+        let off = runner(asksAgain: false)
+        await pass(off, trips)
+        XCTAssertEqual(calls, 3)
+        XCTAssertTrue(book.misses(among: ids).isEmpty)
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .rules)
+        clock = clock.addingTimeInterval(86_400)
+        await pass(off, trips)
+        XCTAssertEqual(calls, 3)
     }
 
     func testWithTheSwitchOffEveryChapterIsAskedAndNothingIsMarked() async throws {

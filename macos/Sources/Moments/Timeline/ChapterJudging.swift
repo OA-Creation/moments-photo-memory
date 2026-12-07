@@ -362,9 +362,14 @@ final class ChapterJudgeRunner {
     ///
     /// With `ChapterJudgeMisses` on, a trip the model gave no answer for
     /// keeps the rules' verdict, marked, and is asked again when that can
-    /// help (`ModelMiss`). Once the model has missed in a pass, the trips
-    /// after it are not asked: they wait with the same reason, so a wrong
-    /// key costs one request, not one for each chapter.
+    /// help (`ModelMiss`). Once trouble with the setup or the service (a
+    /// key, a balance, the network, a busy service) holds up a pass, the
+    /// trips after it are not asked: they wait with the same reason, so a
+    /// wrong key costs one request, not one for each chapter, and the ones
+    /// whose photos haven't changed aren't looked at again. A failure that
+    /// can be one trip's own (a refusal, an answer in the wrong form) holds
+    /// up nothing. Off, or with the rules alone, a trip marked by an
+    /// earlier run is judged again once, unmarked, as before.
     func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace], store: LibraryStore? = nil) async {
         let decisions = tools.decisions()
         var book = ChapterJudgeStore.book(defaults: decisions)
@@ -382,15 +387,16 @@ final class ChapterJudgeRunner {
         let names = ChapterEvidenceBuilder.privateNames(places: places, found: found)
         let engine = tools.engine()
         let context = Self.contextKey(bases: bases, places: places, engine: engine)
-        // With no model, judging with the rules alone (the key above has
-        // changed) takes the marks off.
+        // With no model, judging with the rules alone takes the marks off.
         let asksAgain = tools.asksAgain() && engine != .rules
         let setupWorksAt = tools.setupWorksAt()
         let now = tools.now
-        /// The photos changed, or the model missed it and it is time to ask again.
+        /// The photos changed, or the model missed it and it is time to ask
+        /// again; off, a mark left by an earlier run is taken off once.
         func wanted(_ book: ChapterJudgeBook, _ id: String, _ signature: String) -> Bool {
-            book.needsJudging(id, signature: signature)
-                || (asksAgain && book.asksAgain(id, now: now(), setupWorksAt: setupWorksAt))
+            if book.needsJudging(id, signature: signature) { return true }
+            guard asksAgain else { return book.hasMiss(id) }
+            return book.asksAgain(id, now: now(), setupWorksAt: setupWorksAt)
         }
 
         struct Pending {
@@ -440,12 +446,26 @@ final class ChapterJudgeRunner {
         }
         func step() { if pass == current { done += 1 } }
 
-        /// Why the model gave no answer in this pass, once it hasn't.
-        var missedThisPass: AIFailure?
+        /// Set once trouble with the setup or the service holds up this pass.
+        var heldUp: AIFailure?
         for entry in work {
             guard !Task.isCancelled else { break }
             // The trip may have gone since the first look.
             guard !entry.trip.isDeleted, entry.trip.modelContext != nil else { step(); continue }
+            // Held up, a trip whose photos haven't changed keeps its verdict,
+            // marked again with the same reason, without its photos being
+            // looked at again.
+            if let heldUp {
+                book = ChapterJudgeStore.book(defaults: decisions)
+                if let stored = book.verdicts[entry.trip.id], stored.signature == entry.signature {
+                    if book.enabled, stored.verdict.source != .person, wanted(book, entry.trip.id, entry.signature) {
+                        book.record(stored.verdict, for: entry.trip.id, signature: entry.signature, now: now(), missed: heldUp)
+                        ChapterJudgeStore.save(book, defaults: decisions)
+                    }
+                    step()
+                    continue
+                }
+            }
             let items: [MediaItem] = entry.items ?? entry.trip.orderedItems
             let photos = ChapterEvidenceBuilder.scenePhotos(of: items)
             // Read before the wait for the scenes, while the photos are known to stand.
@@ -466,8 +486,11 @@ final class ChapterJudgeRunner {
             var verdict = RuleJudge.judge(evidence, book: book)
             var missed: AIFailure?
             if engine != .rules {
-                if asksAgain, let missedThisPass {
-                    missed = missedThisPass
+                // The request stopped without an answer or a reason.
+                var stopped = false
+                if let heldUp {
+                    // Its photos changed: the rules' verdict is new, the reason the same.
+                    missed = heldUp
                 } else {
                     let prompt = JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
                     do {
@@ -478,16 +501,20 @@ final class ChapterJudgeRunner {
                             missed = AIFailure(.badAnswer)
                         }
                     } catch {
-                        // Nil when cancelled: the pass ends below.
+                        // Nil when the request was cancelled.
                         missed = try? AIFailure.reading(error)
+                        stopped = missed == nil
                     }
                     if asksAgain, let missed, !Task.isCancelled {
                         MomentsLog.error(.ai, "chapter-judge-missed", error: missed)
-                        missedThisPass = missed
+                        if ModelMiss.holdsUpThePass(missed) { heldUp = missed }
                     }
                 }
                 guard !Task.isCancelled else { break }
                 guard !entry.trip.isDeleted, entry.trip.modelContext != nil else { step(); continue }
+                // Stopped while the pass goes on (its session went away): the
+                // trip stays as it was, to be asked next time.
+                if asksAgain, stopped { step(); continue }
             }
             // The person may have answered meanwhile; their answer stays.
             book = ChapterJudgeStore.book(defaults: decisions)
