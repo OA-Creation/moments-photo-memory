@@ -1,3 +1,4 @@
+// high-risk: sharing: what the iPhone may send to and delete from a zone
 import Foundation
 
 /// What the iPhone app may write to a zone in stages 1 and 2 (iPhone build
