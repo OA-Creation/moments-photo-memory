@@ -47,6 +47,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let formats: SyncDeviceRegistry?
     /// This device's entry, while a send carries it.
     private var registrationInFlight: SyncDeviceRegistration?
+    /// After the zone refused this device's entry for a reason that will
+    /// not clear by itself, it is not tried again before then.
+    private var registrationNotBefore: Date?
     private let previews: SharedPreviewFiles
     private var engine: CKSyncEngine?
     /// This engine stopped and forgot its sync state: whatever was still
@@ -82,9 +85,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Counts fetched batches, so a reconcile that waited can tell its
     /// snapshot is out of date.
     private var fetchedBatches = 0
-    /// `fetchedBatches` when the engine's current fetch began: a fetch that
-    /// brought nothing may not have asked the server at all.
-    private var batchesAtFetchStart = 0
+    /// The engine's current fetch read this zone from the server without an
+    /// error (`didFetchRecordZoneChanges` for it): a fetch may not ask the
+    /// server at all, or not about this zone (a share just accepted, before
+    /// its zone shows).
+    private var engineReadTheZone = false
     /// Counts reconciles: one that waited for previews while a newer one
     /// started (a trip unshared meanwhile) leaves the queue to the newer.
     private var reconciles = 0
@@ -221,7 +226,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Creates the engine from its saved state. The owner also makes sure the
     /// shared zone exists.
     func start() {
-        guard engine == nil else { return }
+        // An engine that forgot its state is never started again: the app
+        // makes a new one.
+        guard engine == nil, !forgotten else { return }
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
         // After a restore the engine starts without its state, so it
@@ -539,6 +546,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 guard let change = inFlight.removeValue(forKey: name) else { continue }
                 switch failure.error.code {
                 case .serverRecordChanged:
+                    if let serverRecord = failure.error.serverRecord, !isReadable(serverRecord) {
+                        // The server's copy is in a newer format: the change
+                        // stays queued for the updated build.
+                        continue
+                    }
                     if let serverRecord = failure.error.serverRecord,
                        let record = CloudKitRecordCoding.syncRecord(from: serverRecord, storeAsset: { url in
                            storePreview(at: url, of: serverRecord)
@@ -587,10 +599,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             engineFetching = true
             coordinator.zoneIsComplete = false
             zoneFetchFailed = false
-            batchesAtFetchStart = fetchedBatches
+            engineReadTheZone = false
 
         case .didFetchRecordZoneChanges(let event):
             if event.zoneID == zoneID, event.error != nil { zoneFetchFailed = true }
+            if event.zoneID == zoneID, event.error == nil { engineReadTheZone = true }
 
         case .didFetchChanges:
             engineFetching = false
@@ -698,6 +711,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 formats?.fetchedDevice(recordName: device.recordName, fields: device.fields, systemFields: device.systemFields, modifiedAt: device.modifiedAt)
                 continue
             }
+            // A format this build cannot read is refused before anything of
+            // it is decoded: its preview file is not stored either.
+            guard isReadable(ckRecord) else { continue }
             guard let record = CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: { url in
                 storePreview(at: url, of: ckRecord)
             }) else { continue }
@@ -880,16 +896,33 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // such (and the share as ended) rather than record by record.
             let deletions = directReadToken.expired ? [] : deletionsMissing(present: present)
             var fetched: [CKRecord] = []
+            // Records listed that could not be read in full (gone since the
+            // list was made is fine: the engine brings that deletion).
+            var missing = 0
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
                 let results = try await database.records(for: ids)
-                fetched += results.values.compactMap { try? $0.get() }
+                for result in results.values {
+                    switch result {
+                    case .success(let record):
+                        fetched.append(record)
+                    case .failure(let error):
+                        if (error as? CKError)?.code != .unknownItem { missing += 1 }
+                    }
+                }
             }
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
             if !fetched.isEmpty || !deletions.isEmpty {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
                 applyFetched(modifications: fetched, deletions: deletions)
                 fetchFinished()
+            }
+            // Some records could not be read: the zone is listed again next
+            // time, and the token is not taken, so none of them is passed
+            // over for good.
+            guard missing == 0 else {
+                MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing)
+                return
             }
             // Every record in the zone was listed, and what this Mac lacked
             // or held an older copy of was read in full: device entries and
@@ -950,8 +983,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// the rest is dropped as every fetch drops it.
     private func isKnownAsIs(_ record: CKRecord) -> Bool {
         if Self.isShare(recordType: record.recordType, zoneID: record.recordID.zoneID, of: zoneID) { return false }
-        // Device entries are few: read in full every time.
-        if record.recordType == SyncSchema.deviceRecordType { return false }
+        // Device entries are few: read in full every time (when this Mac
+        // keeps the device list; otherwise they are dropped as unknown).
+        if record.recordType == SyncSchema.deviceRecordType { return formats == nil }
         guard let type = SyncRecordType(rawValue: record.recordType) else { return true }
         guard let key = coordinator.localKey(type: type, recordName: record.recordID.recordName),
               let fields = state.baseEntry(for: key)?.systemFields,
@@ -961,16 +995,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     // MARK: Sync format and device list
 
-    /// The engine's fetch reached the end of the zone. Its first one with no
-    /// saved state read the zone from its start; a later one counts as a
-    /// read of the zone only when it brought something, as one with nothing
-    /// new may not have asked the server at all (the direct read then does).
+    /// The engine's fetch ended without errors. It counts as a read of the
+    /// zone only when it read this zone from the server (a fetch may ask
+    /// nothing; the direct read then does). The first such read with no
+    /// saved state read the zone from its start.
     private func engineFetchedTheZone() {
-        if !startedFromSavedState && !fetchedSinceStart {
-            zoneReadToTheEnd(fromStart: true)
-        } else if fetchedBatches > batchesAtFetchStart {
-            zoneReadToTheEnd(fromStart: false)
-        }
+        guard engineReadTheZone else { return }
+        zoneReadToTheEnd(fromStart: !startedFromSavedState && !fetchedSinceStart)
+    }
+
+    /// Whether this build reads the format a fetched record was written in.
+    /// One it cannot read is refused here, and the device needs updating.
+    private func isReadable(_ ckRecord: CKRecord) -> Bool {
+        guard let formats else { return true }
+        return formats.admits(format: CloudKitRecordCoding.format(of: ckRecord))
     }
 
     /// A read of the zone reached its end (the engine's fetch, a direct
@@ -987,7 +1025,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// entry the engine still lists but that is not due any more (saved
     /// meanwhile, or nothing may go out) is taken off its list.
     private func registrationToSend(now: Date, engine: CKSyncEngine) -> CKRecord? {
-        guard let formats, registrationInFlight == nil else { return nil }
+        guard let formats, registrationInFlight == nil, registrationMayGo(now: now) else { return nil }
         #if DEBUG
         // The sharing lab's full iCloud saves nothing, this entry included:
         // a save going through would read as room again.
@@ -1026,9 +1064,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .quotaExceeded:
             report(error: error)
             storageIsFull()
+        case .networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
+             .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .operationCancelled:
+            // The engine tries again by itself.
+            break
         default:
+            // Not tried again for an hour, so a refusal that does not clear
+            // by itself (a schema the server lacks, say) is not sent over
+            // and over; records still go.
+            registrationNotBefore = Date.now.addingTimeInterval(60 * 60)
             MomentsLog.error(.sharing, "device-entry-not-saved", error: error, count: coordinator.pending.count)
         }
+    }
+
+    private func registrationMayGo(now: Date) -> Bool {
+        guard let notBefore = registrationNotBefore else { return true }
+        return now.timeIntervalSince(notBefore) > 0
     }
 
     // MARK: Helpers
@@ -1050,7 +1101,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         })
         var additions: [CKSyncEngine.PendingRecordZoneChange] = []
         // This device's entry, when it is due, even with nothing else to send.
-        if let due = formats?.registrationToSend(now: .now), !known.contains(due.entry.recordName) {
+        if registrationMayGo(now: .now), let due = formats?.registrationToSend(now: .now), !known.contains(due.entry.recordName) {
             additions.append(.saveRecord(CKRecord.ID(recordName: due.entry.recordName, zoneID: zoneID)))
         }
         guard !coordinator.pending.isEmpty else {

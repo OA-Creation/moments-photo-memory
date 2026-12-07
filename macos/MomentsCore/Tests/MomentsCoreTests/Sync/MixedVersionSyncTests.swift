@@ -14,12 +14,17 @@ import XCTest
 /// One device, over a library and a sync state folder that outlive a launch:
 /// ``relaunch(reads:)`` quits the app and opens it again, maybe as a newer
 /// build, keeping the library, the queue, the device list file and where
-/// the engine's fetches had got to.
+/// the engine's fetches had got to. The state lies in the app's folders
+/// (`Sync/account-<hash>/<role>` beside the account's settings), so a
+/// restore from a backup can forget it as the app does.
 final class FormatModelDevice {
     let deviceID: String
     let isOwner: Bool
     let local: InMemorySyncLocalStore
     let server: InMemorySyncServer
+    /// The library's `Sync` folder.
+    let root: URL
+    /// The engine's folder in it.
     let folder: URL
     private(set) var coordinator: SyncCoordinator
     private(set) var formats: SyncDeviceRegistry?
@@ -27,12 +32,22 @@ final class FormatModelDevice {
 
     /// `reads` nil is a build from before device lists (0.10 and earlier).
     init(deviceID: String, isOwner: Bool, reads: Int?, server: InMemorySyncServer, records: [SyncRecord] = []) throws {
-        let folder: URL = SyncFixtures.temporaryFolder()
+        let root: URL = SyncFixtures.temporaryFolder()
+        let account: URL = SyncStateStore.accountFolder(root: root, accountID: isOwner ? SyncFixtures.ownerAccount : SyncFixtures.partnerAccount)
+        let role: SyncStateStore.Role = isOwner ? .owner : .participant
+        try SyncStateStore(folder: account).saveSettings(SyncStateStore.Settings(
+            scope: .wholeLibrary,
+            partnerAccountID: isOwner ? SyncFixtures.partnerAccount : SyncFixtures.ownerAccount,
+            role: role,
+            zoneOwnerName: isOwner ? nil : SyncFixtures.ownerAccount
+        ))
+        let folder: URL = SyncStateStore.engineFolder(accountFolder: account, role: role)
         let local = InMemorySyncLocalStore(records)
         self.deviceID = deviceID
         self.isOwner = isOwner
         self.local = local
         self.server = server
+        self.root = root
         self.folder = folder
         (coordinator, formats, driver) = try Self.launch(
             deviceID: deviceID, isOwner: isOwner, reads: reads, server: server, folder: folder, local: local, token: 0
@@ -41,7 +56,7 @@ final class FormatModelDevice {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.removeItem(at: root)
     }
 
     private static func launch(
@@ -72,6 +87,29 @@ final class FormatModelDevice {
             deviceID: deviceID, isOwner: isOwner, reads: reads, server: server, folder: folder, local: local, token: driver.token
         )
         shareWhatIsHere()
+    }
+
+    /// The library is restored from a backup holding `backup`: the app
+    /// forgets how far sync had got, the engine's token and the device list
+    /// with the rest (`SyncStateStore.forgetProgressAfterRestore`), and
+    /// opens again on the same build, catching up with the zone.
+    func restore(backup: [SyncRecord]) throws {
+        try coordinator.flush()
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(0))
+        for key in Array(local.records.keys) { local.remove(key) }
+        for record in backup { local.write(record) }
+        (coordinator, formats, driver) = try Self.launch(
+            deviceID: deviceID, isOwner: isOwner, reads: formats?.reads, server: server, folder: folder, local: local, token: 0
+        )
+    }
+
+    /// The app's step after a fetch while catching up after a restore: once
+    /// the whole zone is here, what left it meanwhile leaves this device.
+    @discardableResult
+    func finishCatchingUp() throws -> Bool {
+        let records: [SyncRecord] = Array(local.records.values)
+        let keys: Set<SyncRecordKey> = SharingScopeResolver.includedKeys(scope: .wholeLibrary, records: records)
+        return try coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys)
     }
 
     /// He shares his whole library; she shares back what she has of it.
@@ -259,8 +297,10 @@ final class MixedVersionSyncTests: XCTestCase {
     func testAnOldDeviceMeetingANewerFormatStopsKeepsItsWritesAndCatchesUpOnceUpdated() throws {
         try start(macReads: 2, phoneReads: 2, herReads: 1)
         hisMac.edit(memory("mem1", text: "a month later", at: 10))
+        hisMac.edit(memory("his-new", text: "new words of his", at: 11))
         hisMac.sync(at: 31 * Self.day)
         XCTAssertEqual(stamp(.memory, "mem1"), 2)
+        XCTAssertEqual(stamp(.memory, "his-new"), 2)
         let entryBefore: SyncDeviceRegistration? = herEntryOnHisMac()
         XCTAssertNotNil(entryBefore)
 
@@ -271,6 +311,7 @@ final class MixedVersionSyncTests: XCTestCase {
         XCTAssertTrue(formats.needsUpdate)
         XCTAssertFalse(formats.maySend)
         XCTAssertEqual(herMac.text(of: "mem1"), "his words", "a format it cannot read is never applied")
+        XCTAssertNil(herMac.text(of: "his-new"))
         XCTAssertEqual(herMac.driver.lastArrivals, [], "nor announced")
         XCTAssertNil(zoneText(of: "her-mem"), "nothing leaves")
         XCTAssertEqual(herMac.coordinator.pending.count, 1, "what she wrote waits on her Mac")
@@ -289,6 +330,9 @@ final class MixedVersionSyncTests: XCTestCase {
         herMac.sync(at: 34 * Self.day)
 
         XCTAssertEqual(herMac.text(of: "mem1"), "a month later", "fetched again from the zone's start")
+        XCTAssertEqual(herMac.text(of: "his-new"), "new words of his")
+        let announced: [String] = herMac.driver.lastArrivals.map(\.recordID)
+        XCTAssertTrue(announced.contains("his-new"), "announced by the build that reads it")
         XCTAssertEqual(herMac.formats?.needsRefetch, false)
         XCTAssertEqual(zoneText(of: "her-mem"), "her words while away")
         XCTAssertEqual(stamp(.memory, "her-mem"), 2)
@@ -322,6 +366,34 @@ final class MixedVersionSyncTests: XCTestCase {
         XCTAssertTrue(hisMac.coordinator.pending.isEmpty)
         XCTAssertEqual(stamp(.memory, "mem1"), 2)
         XCTAssertEqual(zoneText(of: "mem1"), hisMac.text(of: "mem1"), "merged once, and the result went out")
+    }
+
+    /// Her Mac is restored from a backup while the zone holds his words in
+    /// a format its build cannot read. Refused, they look as if they had
+    /// left the zone: the catch-up must not take them off her Mac, and waits
+    /// for the update.
+    func testARestoreThatMeetsANewerFormatTakesNothingOffUntilTheUpdate() throws {
+        try start(macReads: 2, phoneReads: 2, herReads: 1)
+        let backup: [SyncRecord] = Array(herMac.local.records.values)
+        hisMac.edit(memory("mem1", text: "a month later", at: 10))
+        hisMac.sync(at: 31 * Self.day)
+        XCTAssertEqual(stamp(.memory, "mem1"), 2)
+
+        try herMac.restore(backup: backup)
+        herMac.driver.fetch()
+        XCTAssertEqual(herMac.formats?.needsUpdate, true)
+        XCTAssertFalse(herMac.coordinator.zoneIsComplete, "a refused record is not here")
+        XCTAssertFalse(try herMac.finishCatchingUp())
+        XCTAssertEqual(herMac.text(of: "mem1"), "his words", "kept as the backup had it")
+        XCTAssertTrue(herMac.coordinator.state.isCatchingUpAfterRestore)
+        XCTAssertTrue(herMac.coordinator.pending.isEmpty)
+
+        try herMac.relaunch(reads: 2)
+        herMac.driver.fetch()
+        XCTAssertTrue(herMac.coordinator.zoneIsComplete)
+        try herMac.finishCatchingUp()
+        XCTAssertFalse(herMac.coordinator.state.isCatchingUpAfterRestore)
+        XCTAssertEqual(herMac.text(of: "mem1"), "a month later")
     }
 
     /// A Mac that comes back after a month still writes the zone's format:

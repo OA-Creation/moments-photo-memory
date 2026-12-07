@@ -67,6 +67,12 @@ enum CloudKitRecordCoding {
         }
     }
 
+    /// The sync format a fetched record was written in (1 when it says
+    /// none), read before anything of it is decoded or stored.
+    static func format(of ckRecord: CKRecord) -> Int {
+        (ckRecord[SyncSchema.formatField] as? NSNumber)?.intValue ?? 1
+    }
+
     /// Reads a fetched record. Unknown record types return nil; unknown or
     /// mistyped fields are dropped. A preview's file is handed to
     /// `storeAsset`, which returns its checksum and size.

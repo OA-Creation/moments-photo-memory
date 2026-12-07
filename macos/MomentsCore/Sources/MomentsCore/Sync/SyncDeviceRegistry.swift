@@ -276,6 +276,10 @@ public final class SyncDeviceRegistry {
         !needsUpdate && !saved.deviceListWhole
     }
 
+    /// Records were refused for their format and wait to be fetched again
+    /// by a build that reads them.
+    public var hasRefusedRecords: Bool { saved.refusedRecords }
+
     /// Every device entry in the zone has been fetched.
     public func deviceListFetched() {
         guard !saved.deviceListWhole else { return }

@@ -60,7 +60,20 @@ public final class SyncCoordinator {
     /// note whose trip or photo has not arrived yet would look as if it had
     /// left. It starts cleared on the partner's Mac; the app clears it when
     /// a fetch starts and sets it when a fetch is done without errors.
-    public var zoneIsComplete: Bool
+    ///
+    /// While this device has refused records for their format, or needs an
+    /// update (``formats``), the zone is not all here either, whatever the
+    /// app set: a refused record would look as if it had left the zone (the
+    /// catch-up after a restore would take it off this device).
+    public var zoneIsComplete: Bool {
+        get {
+            guard fetchedWholeZone else { return false }
+            guard let formats else { return true }
+            return !formats.needsUpdate && !formats.hasRefusedRecords
+        }
+        set { fetchedWholeZone = newValue }
+    }
+    private var fetchedWholeZone: Bool
     /// Set when a scope update on the partner's Mac left things in place
     /// because ``zoneIsComplete`` was not set; the app tidies again once it
     /// is.
@@ -99,7 +112,7 @@ public final class SyncCoordinator {
         self.pending = state.loadPending()
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
-        self.zoneIsComplete = database == .privateDatabase && !state.isCatchingUpAfterRestore
+        self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
     }
 
     // MARK: Local changes
