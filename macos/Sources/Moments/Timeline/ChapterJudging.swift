@@ -392,8 +392,10 @@ final class ChapterJudgeRunner {
     ///
     /// With `ChapterJudgeMisses` on, a trip the model gave no answer for
     /// keeps the rules' verdict, marked, and is asked again when that can
-    /// help (`ModelMiss`); what a pass missed carries one time, so it is
-    /// mostly asked again together. Once trouble with the setup or the service (a
+    /// help (`ModelMiss`); misses within a minute of each other carry one
+    /// time, so they are asked again together, and a hold-up by the setup
+    /// or the service starts a new one, so a wait it asked for counts from
+    /// then. Once trouble with the setup or the service (a
     /// key, a balance, the network, a busy service) holds up a pass, the
     /// trips after it are not asked: they wait with the same reason, so a
     /// wrong key costs one request, not one for each chapter, and the ones
@@ -495,14 +497,15 @@ final class ChapterJudgeRunner {
         var heldUp: AIFailure?
         /// Why the trip asked just before gave no answer; nil when it answered.
         var previousMiss: AIFailure?
-        /// When this pass first missed: the time its misses carry, from
-        /// the hold-up on the hold-up's, so a wait the service asked for
-        /// counts from when it asked.
+        /// The time this pass's misses carry: the first miss's, for a minute
+        /// (so a long pass doesn't cut a pause short by more than that), and
+        /// from a hold-up by the setup or the service on, the hold-up's.
         var missedAt: Date?
         func missTime() -> Date {
-            let at = missedAt ?? now()
-            missedAt = at
-            return at
+            let current = now()
+            if let at = missedAt, current.timeIntervalSince(at) < 60 { return at }
+            missedAt = current
+            return current
         }
         for entry in work {
             guard !Task.isCancelled else { break }
@@ -570,7 +573,8 @@ final class ChapterJudgeRunner {
                             MomentsLog.error(.ai, "chapter-judge-missed", error: missed)
                             if ModelMiss.holdsUpThePass(missed, after: previousMiss) {
                                 heldUp = missed
-                                missedAt = now()
+                                // The setup's or the service's own say: its wait counts from now.
+                                if ModelMiss.holdsUpThePass(missed) { missedAt = now() }
                             }
                         }
                         previousMiss = missed

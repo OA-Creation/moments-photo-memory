@@ -78,6 +78,13 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
     private var book: ChapterJudgeBook { ChapterJudgeStore.book(defaults: defaults) }
 
+    /// How many photos the question says the chapter has ("- Photos: 3 on ...").
+    private func photoCount(in prompt: JudgePrompt) -> Int? {
+        let line: String? = prompt.user.components(separatedBy: "\n").first { (line: String) -> Bool in line.hasPrefix("- Photos: ") }
+        guard let line else { return nil }
+        return Int(line.dropFirst("- Photos: ".count).prefix { (character: Character) -> Bool in character.isNumber })
+    }
+
     private func pass(_ runner: ChapterJudgeRunner, _ trips: [Trip]) async {
         await runner.run(trips: trips, places: KnownPlaceBook(), found: [])
     }
@@ -196,6 +203,33 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertEqual(book.verdicts[ids[1]]?.modelMiss?.at, start.addingTimeInterval(500))
         XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.at, start.addingTimeInterval(500))
         XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.askAgainAt, start.addingTimeInterval(1_100))
+    }
+
+    func testChangedPhotosComeFirstThenTheChaptersHeldUpThenTheOnesThatFailed() async throws {
+        let trips = try chapters(3, photos: [2, 4, 5])
+        let ids: [String] = trips.map(\.id)
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(book.verdicts[ids[2]]?.modelMiss?.heldUp, false)
+        XCTAssertEqual(book.verdicts[ids[1]]?.modelMiss?.heldUp, true)
+
+        // A photo joins the oldest chapter; then Settings finds the setup working.
+        let context = try XCTUnwrap(container?.mainContext)
+        context.insert(MediaItem(id: "synthetic-0-2", captureDate: Date(timeIntervalSince1970: 1_700_000_000 + 2 * 86_400), kind: .photo, trip: trips[0]))
+        try context.save()
+        clock = clock.addingTimeInterval(60)
+        setupWorksAt = clock
+        clock = clock.addingTimeInterval(1)
+        var order: [Int] = []
+        let answer = self.answer
+        reply = { [unowned self] (prompt: JudgePrompt) throws -> String in
+            order.append(self.photoCount(in: prompt) ?? 0)
+            return answer
+        }
+        await pass(runner, trips)
+        XCTAssertEqual(order, [3, 4, 5], "asked in the wrong order")
+        XCTAssertTrue(book.misses(among: ids).isEmpty)
     }
 
     func testAllAPassMissedCarryOneTimeAndAreAskedAgainTogether() async throws {
