@@ -1,0 +1,461 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import XCTest
+@testable import MomentsCore
+
+/// A clock that the throttle's waits move on, and what it was asked to wait.
+private final class FakeTime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    private var asked: [TimeInterval] = []
+
+    init(_ start: Date) { current = start }
+
+    var now: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    var waits: [TimeInterval] {
+        lock.lock()
+        defer { lock.unlock() }
+        return asked
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        lock.lock()
+        current = current.addingTimeInterval(seconds)
+        lock.unlock()
+    }
+
+    func sleep(_ seconds: TimeInterval) async throws {
+        pass(seconds)
+        await Task.yield()
+        try Task.checkCancellation()
+    }
+
+    private func pass(_ seconds: TimeInterval) {
+        lock.lock()
+        asked.append(seconds)
+        current = current.addingTimeInterval(max(0, seconds))
+        lock.unlock()
+    }
+}
+
+/// What a stand-in service was sent, and how many requests it had at once.
+private final class Tally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sentCount = 0
+    private var outNow = 0
+    private var mostOut = 0
+
+    var sent: Int { lock.lock(); defer { lock.unlock() }; return sentCount }
+    var out: Int { lock.lock(); defer { lock.unlock() }; return outNow }
+    var most: Int { lock.lock(); defer { lock.unlock() }; return mostOut }
+
+    /// A request arrives: its number, counting from 1.
+    @discardableResult
+    func arrive() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        sentCount += 1
+        outNow += 1
+        mostOut = max(mostOut, outNow)
+        return sentCount
+    }
+
+    func leave() {
+        lock.lock()
+        outNow -= 1
+        lock.unlock()
+    }
+}
+
+/// Holds the stand-in service's answers until the test lets them go.
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        if isOpen { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in waiters.append(continuation) }
+    }
+
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
+/// Lanes kept between launches, in memory.
+private final class KeptLanes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: (lanes: Int, at: Date)] = [:]
+
+    var all: [String: (lanes: Int, at: Date)] { lock.lock(); defer { lock.unlock() }; return entries }
+
+    var memory: AIThrottle.Memory {
+        AIThrottle.Memory(
+            load: { [unowned self] service in self.lock.lock(); defer { self.lock.unlock() }; return self.entries[service] },
+            save: { [unowned self] service, lanes, at in self.lock.lock(); self.entries[service] = (lanes, at); self.lock.unlock() },
+            forgetAll: { [unowned self] in self.lock.lock(); self.entries = [:]; self.lock.unlock() }
+        )
+    }
+}
+
+private struct NotWanted: Error {}
+
+/// The throttle between the app's AI requests and a service, with a stand-in
+/// service, clock and chance (the 12-06 plan the owner chose).
+final class AIThrottleTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let endpoint = AIEndpoint(style: .openAICompatible, url: URL(string: "https://ai.example.test/v1/chat/completions")!, apiKey: "test-key-1", model: "test-model")
+
+    private func throttle(_ time: FakeTime, memory: AIThrottle.Memory? = nil) -> AIThrottle {
+        AIThrottle(memory: memory, now: { time.now }, sleep: { seconds in try await time.sleep(seconds) }, random: { 0.5 })
+    }
+
+    /// Waits, in real time, until `condition` holds (at most 10 seconds).
+    private func eventually(_ what: String, _ condition: @escaping () async -> Bool) async {
+        for _ in 0..<2_000 {
+            if await condition() { return }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("never: \(what)")
+    }
+
+    private func limited(_ headers: [String: String] = [:]) -> AIFailure {
+        AIFailure.http(status: 429, headers: headers, body: Data(#"{"error":{"message":"Too fast","code":"rate_limit_exceeded"}}"#.utf8))
+    }
+
+    func testBackgroundWorkHasEighteenOutAtMostAndAPersonNeverWaits() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let endpoint = endpoint
+        let tally = Tally()
+        let gate = Gate()
+        let answers = try await withThrowingTaskGroup(of: String.self) { group -> [String] in
+            for number in 0..<200 {
+                group.addTask {
+                    try await throttle.ask(endpoint, .background) {
+                        tally.arrive()
+                        await gate.pass()
+                        tally.leave()
+                        return "answer \(number)"
+                    }
+                }
+            }
+            await eventually("eighteen out and the rest in line") {
+                let line = await throttle.lanes(of: endpoint)?.line.count
+                return tally.out == 18 && line == 182
+            }
+            // A person's request goes at once, the line full or not.
+            let now = try await throttle.ask(endpoint, .person) { "for the person" }
+            XCTAssertEqual(now, "for the person")
+            XCTAssertEqual(tally.sent, 18)
+            await gate.open()
+            var all: [String] = []
+            for try await answer in group { all.append(answer) }
+            return all
+        }
+        XCTAssertEqual(Set(answers), Set((0..<200).map { "answer \($0)" }), "each request its own answer, once")
+        XCTAssertEqual(tally.sent, 200)
+        XCTAssertEqual(tally.most, 18)
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.background, 0)
+        XCTAssertEqual(lanes?.line, [])
+    }
+
+    func testASlowDownIsWaitedOutAndTheRequestGoesAgainAsItWas() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "20"])
+        let answer = try await throttle.ask(endpoint, .background) {
+            if tally.arrive() == 1 { throw refusal }
+            return "kind"
+        }
+        XCTAssertEqual(answer, "kind")
+        XCTAssertEqual(tally.sent, 2, "sent again, not failed")
+        // The pause the service asked for (and a moment), then a part of a fifth of it.
+        XCTAssertEqual(time.waits.count, 2)
+        XCTAssertEqual(time.waits.first ?? 0, 20.05, accuracy: 0.001)
+        XCTAssertEqual(time.waits.last ?? 0, 2, accuracy: 0.001)
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.lanes, 10, "half the lanes")
+    }
+
+    func testWithNoWaitNamedItIsTenSecondsAndDoubles() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let refusal = limited()
+        let answer = try await throttle.ask(endpoint, .background) {
+            if tally.arrive() <= 3 { throw refusal }
+            return "kind"
+        }
+        XCTAssertEqual(answer, "kind")
+        let pauses = time.waits.filter { $0 >= 10 }
+        XCTAssertEqual(pauses.count, 3)
+        for (pause, expected) in zip(pauses, [10.05, 20.05, 40.05]) {
+            XCTAssertEqual(pause, expected, accuracy: 0.001)
+        }
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.lanes, 2, "20, 10, 5, 2")
+    }
+
+    func testTroubleAtTheServicesEndIsTriedThreeMoreTimesThenTheCallerHears() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let trouble = AIFailure.http(status: 500, body: Data())
+        do {
+            _ = try await throttle.ask(endpoint, .background) {
+                tally.arrive()
+                throw trouble
+            }
+            XCTFail("the caller hears of it in the end")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .serverError)
+        }
+        XCTAssertEqual(tally.sent, 4)
+        XCTAssertEqual(time.waits, [2.25, 4.5, 9], "2, 4 and 8 seconds and an eighth more")
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.lanes, 20, "the service's trouble is no word on the pace")
+        XCTAssertEqual(lanes?.background, 0)
+        // Twice in trouble, then an answer.
+        let again = Tally()
+        let answer = try await throttle.ask(endpoint, .background) {
+            if again.arrive() <= 2 { throw AIFailure(.timedOut) }
+            return "kind"
+        }
+        XCTAssertEqual(answer, "kind")
+        XCTAssertEqual(again.sent, 3)
+    }
+
+    func testWhatOnlyThePersonCanPutRightComesStraightBack() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        for failure in [AIFailure.http(status: 401, body: Data()), AIFailure.http(status: 402, body: Data()), AIFailure(.refused), AIFailure(.offline)] {
+            do {
+                _ = try await throttle.ask(endpoint, .background) {
+                    tally.arrive()
+                    throw failure
+                }
+                XCTFail("\(failure.kind) goes back to the caller")
+            } catch let thrown as AIFailure {
+                XCTAssertEqual(thrown.kind, failure.kind)
+            }
+        }
+        XCTAssertEqual(tally.sent, 4, "each sent once")
+        XCTAssertEqual(time.waits, [])
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.lanes, 20)
+    }
+
+    func testAWaitLongerThanAQuarterOfAnHourIsLeftForLater() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "3600"])
+        do {
+            _ = try await throttle.ask(endpoint, .background) {
+                tally.arrive()
+                throw refusal
+            }
+            XCTFail("an hour is not waited for")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.retryAfter, 3600)
+        }
+        // While that pause lasts, background requests meet it at once.
+        do {
+            _ = try await throttle.ask(endpoint, .background) {
+                tally.arrive()
+                return "kind"
+            }
+            XCTFail("the service asked for an hour")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .rateLimited)
+        }
+        XCTAssertEqual(tally.sent, 1)
+        // A person's request still goes.
+        let now = try await throttle.ask(endpoint, .person) { tally.arrive(); return "for the person" }
+        XCTAssertEqual(now, "for the person")
+        // Once the pause is over, background work goes again.
+        time.advance(3601)
+        let later = try await throttle.ask(endpoint, .background) { tally.arrive(); return "kind" }
+        XCTAssertEqual(later, "kind")
+    }
+
+    func testAPersonsRequestNeverWaitsAndIsNeverSentAgain() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "30"])
+        do {
+            _ = try await throttle.ask(endpoint, .person) {
+                tally.arrive()
+                throw refusal
+            }
+            XCTFail("the person hears of it at once")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .rateLimited)
+        }
+        XCTAssertEqual(tally.sent, 1)
+        XCTAssertEqual(time.waits, [])
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.lanes, 10, "what the service said counts for everyone")
+        XCTAssertEqual(lanes?.pausedUntil, start.addingTimeInterval(30))
+        // Paused for background work, not for a person.
+        let now = try await throttle.ask(endpoint, .person) { tally.arrive(); return "for the person" }
+        XCTAssertEqual(now, "for the person")
+        XCTAssertEqual(time.waits, [])
+    }
+
+    func testCancelledWorkSendsNothingMoreAndNothingIsAnsweredTwice() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let endpoint = endpoint
+        let tally = Tally()
+        let gate = Gate()
+        let outcomes = await withTaskGroup(of: Result<String, Error>.self) { group -> [Result<String, Error>] in
+            for number in 0..<50 {
+                group.addTask {
+                    do {
+                        return .success(try await throttle.ask(endpoint, .background) {
+                            tally.arrive()
+                            await gate.pass()
+                            tally.leave()
+                            return "answer \(number)"
+                        })
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            await eventually("eighteen out") {
+                let line = await throttle.lanes(of: endpoint)?.line.count
+                return tally.out == 18 && line == 32
+            }
+            group.cancelAll()
+            await eventually("the line empty") { await throttle.lanes(of: endpoint)?.line.isEmpty == true }
+            await gate.open()
+            var all: [Result<String, Error>] = []
+            for await outcome in group { all.append(outcome) }
+            return all
+        }
+        let answered = outcomes.compactMap { try? $0.get() }
+        XCTAssertEqual(answered.count, 18, "what was out comes back")
+        XCTAssertEqual(Set(answered).count, 18)
+        XCTAssertEqual(outcomes.filter { if case .failure(let error) = $0 { return error is CancellationError } else { return false } }.count, 32)
+        XCTAssertEqual(tally.sent, 18, "nothing more was sent")
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.background, 0)
+    }
+
+    func testARequestItsCallerNoLongerWantsGivesItsLaneBack() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        do {
+            _ = try await throttle.ask(endpoint, .background) { throw NotWanted() }
+            XCTFail("the caller's own error comes back")
+        } catch is NotWanted {}
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.background, 0)
+        XCTAssertEqual(lanes?.lanes, 20)
+        let answer = try await throttle.ask(endpoint, .background) { "kind" }
+        XCTAssertEqual(answer, "kind")
+    }
+
+    func testLanesLearnedAreKeptForADayAndANewSetupStartsOver() async throws {
+        let kept = KeptLanes()
+        let id = AIThrottle.service(of: endpoint)
+        let first = FakeTime(start)
+        let throttle = throttle(first, memory: kept.memory)
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "1"])
+        _ = try await throttle.ask(endpoint, .background) {
+            if tally.arrive() == 1 { throw refusal }
+            return "kind"
+        }
+        XCTAssertEqual(kept.all[id]?.lanes, 10)
+        XCTAssertFalse(id.contains("test-key-1"), "the key is never kept")
+        // The next launch, an hour later: from what was learned.
+        let hourLater = FakeTime(start.addingTimeInterval(3600))
+        let next = self.throttle(hourLater, memory: kept.memory)
+        _ = try await next.ask(endpoint, .background) { "kind" }
+        let learned = await next.lanes(of: endpoint)
+        XCTAssertEqual(learned?.lanes, 10)
+        // A day later: from the start.
+        let dayLater = FakeTime(start.addingTimeInterval(25 * 3600))
+        let fresh = self.throttle(dayLater, memory: kept.memory)
+        _ = try await fresh.ask(endpoint, .background) { "kind" }
+        let started = await fresh.lanes(of: endpoint)
+        XCTAssertEqual(started?.lanes, 20)
+        // A new key starts over too, and so does a changed setup.
+        var newKey = endpoint
+        newKey.apiKey = "test-key-2"
+        _ = try await next.ask(newKey, .background) { "kind" }
+        let afterKey = await next.lanes(of: endpoint)
+        XCTAssertEqual(afterKey?.lanes, 20)
+        await throttle.forget()
+        let forgotten = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(forgotten?.lanes, 20)
+        XCTAssertTrue(kept.all.isEmpty)
+    }
+
+    func testTheLanesAreKeptInTheSettingsGiven() throws {
+        let suite = "MomentsCoreTests.AIThrottle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memory = AIThrottle.Memory.defaults(defaults, key: "lanes")
+        let old = "https://old.example.test/v1/chat/completions old-model"
+        let service = AIThrottle.service(of: endpoint)
+        memory.save(old, 7, start)
+        memory.save(service, 12, start.addingTimeInterval(25 * 3600))
+        XCTAssertEqual(memory.load(service)?.lanes, 12)
+        XCTAssertEqual(memory.load(service)?.at, start.addingTimeInterval(25 * 3600))
+        XCTAssertNil(memory.load(old), "only a day's lanes are kept")
+        let written = try XCTUnwrap(defaults.dictionary(forKey: "lanes"))
+        XCTAssertEqual(written.count, 1)
+        XCTAssertFalse(written.keys.contains { $0.contains("example") || $0.contains("model") }, "the address is not written down again")
+        memory.forgetAll()
+        XCTAssertNil(memory.load(service))
+    }
+
+    func testThePageHearsOfAWaitOnlyWhenEverythingWaitsTenSecondsOrMore() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let heard = Heard()
+        await throttle.observe { _, status in heard.add(status) }
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "20"])
+        _ = try await throttle.ask(endpoint, .background) {
+            if tally.arrive() == 1 { throw refusal }
+            return "kind"
+        }
+        let waits = heard.all.compactMap(\.waitingUntil)
+        XCTAssertEqual(waits, [start.addingTimeInterval(20)])
+        XCTAssertEqual(heard.all.last, AIThrottleStatus(), "and that it goes on")
+        let brief = Tally()
+        let short = limited(["Retry-After": "5"])
+        let before = heard.all.count
+        _ = try await throttle.ask(endpoint, .background) {
+            if brief.arrive() == 1 { throw short }
+            return "kind"
+        }
+        XCTAssertEqual(heard.all.count, before, "five seconds: nothing to say")
+    }
+}
+
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var statuses: [AIThrottleStatus] = []
+    var all: [AIThrottleStatus] { lock.lock(); defer { lock.unlock() }; return statuses }
+    func add(_ status: AIThrottleStatus) { lock.lock(); statuses.append(status); lock.unlock() }
+}
