@@ -22,6 +22,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// iCloud refuses saves for lack of space; the changes wait on
         /// this Mac meanwhile.
         var storageFull = false
+        /// The library was restored from a backup, and this Mac is going
+        /// over the whole shared zone again with what the backup brought
+        /// back (`SyncStateStore.forgetProgressAfterRestore`). Until it is
+        /// done, nothing the zone has not shown this Mac is sent and nothing
+        /// is taken out of the zone.
+        var catchingUp = false
     }
 
     let database: CKDatabase
@@ -50,6 +56,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// brought this zone's share record (on the owner's Mac: the partner
     /// joined or left).
     private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
+    /// On the partner's Mac after a restore from a backup, until the share
+    /// is confirmed (``SyncStateStore/isConfirmingShareAfterRestore``): once
+    /// caught up, then after every fetch that brought the whole zone.
+    private var onConfirmShare: (@Sendable () -> Void)?
     private var fetchBroughtShare = false
     private var fetchedSinceStart = false
     private var fetchBroughtDeletions = false
@@ -61,6 +71,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Counts reconciles: one that waited for previews while a newer one
     /// started (a trip unshared meanwhile) leaves the queue to the newer.
     private var reconciles = 0
+    /// The library holds changes from sync that could not be saved yet.
+    /// Until a save succeeds, nothing of the sync state that must not be
+    /// ahead of the library is saved (server versions, the queue, what came
+    /// back of what the zone took out, how far the engine got), so after a
+    /// crash the engine fetches those changes again instead of reading
+    /// them as deleted here.
+    private var libraryOwesASave = false
     /// Holds sending back while iCloud storage is full, and the wake-up
     /// that tries again.
     private var storageHold = SyncStorageHold()
@@ -144,6 +161,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onFetchCompleted = handler
     }
 
+    func setConfirmShareHandler(_ handler: @escaping @Sendable () -> Void) {
+        onConfirmShare = handler
+    }
+
+    /// The partner's Mac found the share still there after a restore.
+    func shareConfirmedAfterRestore() {
+        do {
+            try state.finishConfirmingShareAfterRestore()
+        } catch {
+            MomentsLog.error(.sharing, "share-confirm-not-saved", error: error)
+        }
+    }
+
     /// Whether a fetched change is this zone's share record. Its
     /// participants change when the partner joins or leaves.
     static func isShare(recordType: CKRecord.RecordType, zoneID: CKRecordZone.ID, of ours: CKRecordZone.ID) -> Bool {
@@ -160,7 +190,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard engine == nil else { return }
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
-        announcesArrivals = saved != nil
+        // After a restore the engine starts without its state, so it
+        // fetches the whole zone; until that is done the page says so. Words
+        // that arrive meanwhile are not news, even when the app quit
+        // partway and the engine goes on from a saved state.
+        status.catchingUp = state.isCatchingUpAfterRestore
+        announcesArrivals = saved != nil && !status.catchingUp
         startedFromSavedState = saved != nil
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
@@ -203,17 +238,31 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // trip merged away meanwhile is gone by then, and its photos
             // follow it.
             if coordinator.putBackMoves(in: records) {
-                try store.save()
+                try saveLibrary()
                 records = try allRecords()
                 retake = true
             }
             if retake { keys = sharedKeys(sharingScope: sharingScope, records: records) }
+            // After a restore, once the whole zone is here: the other
+            // person's photos that left the share since the backup leave
+            // this Mac too, and the catch-up ends.
+            if state.isCatchingUpAfterRestore {
+                if try coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys, saveLibrary: { try self.saveLibrary() }) {
+                    records = try allRecords()
+                    keys = sharedKeys(sharingScope: sharingScope, records: records)
+                }
+                if !state.isCatchingUpAfterRestore {
+                    status.catchingUp = false
+                    publish()
+                    if state.isConfirmingShareAfterRestore { onConfirmShare?() }
+                }
+            }
             coordinator.updateSharedKeys(keys)
             coordinator.reconcile(localRecords: records)
             // Reconcile puts back what this Mac may not change: the other
             // person's photo moved or deleted here, the owner's trip deleted
             // on the partner's Mac.
-            try store.save()
+            try saveLibrary()
             try coordinator.flush()
         } catch {
             report(error: error)
@@ -343,6 +392,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         inFlight.removeAll()
         clearStorageHold()
+        status.catchingUp = false
         try state.reset()
     }
 
@@ -354,6 +404,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
+            // Never ahead of the library: a save it still owes is tried
+            // first, and while it fails the old state stays on disk.
+            if libraryOwesASave { saveLocal() }
+            guard !libraryOwesASave else { return }
             do {
                 try coordinator.flush()
                 let data = try JSONEncoder().encode(update.stateSerialization)
@@ -461,11 +515,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             engineFetching = false
             // A fetch that failed partway leaves the zone partial here.
             coordinator.zoneIsComplete = !zoneFetchFailed
-            if !zoneFetchFailed { fetchFinished() }
+            if !zoneFetchFailed {
+                fetchFinished()
+                // After a restore, the reconcile this fetch asked for
+                // (`onFetchSettled`) ends the catch-up.
+                if state.isConfirmingShareAfterRestore { onConfirmShare?() }
+            }
             // The direct read starts from where this fetch got to.
             if !zoneFetchFailed, directReadToken.load() == nil { startTakingDirectReadToken() }
             // The first download is done; from now on new words are news.
-            announcesArrivals = true
+            // Not after one that stopped partway: what the next fetch brings
+            // may have been in the zone all along.
+            if !zoneFetchFailed { announcesArrivals = true }
             status.lastSync = .now
             publish()
 
@@ -910,6 +971,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         inFlight.removeAll()
         clearStorageHold()
+        status.catchingUp = false
         try? state.reset()
         onShareEnded?()
     }
@@ -928,11 +990,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func saveLocal() {
         do {
-            try store.save()
+            try saveLibrary()
             try coordinator.flush()
         } catch {
             report(error: error)
         }
+    }
+
+    /// Saves the library. What the zone took out goes on disk before the
+    /// library goes without it (see `SyncCoordinator.saveWhatTheZoneTookOut()`),
+    /// whichever pass saves it: after a failed save, the next one may come
+    /// from a reconcile. Until a save succeeds, the library owes one
+    /// (``libraryOwesASave``).
+    private func saveLibrary() throws {
+        libraryOwesASave = true
+        try coordinator.saveWhatTheZoneTookOut()
+        try store.save()
+        libraryOwesASave = false
     }
 
     private func report(error: Error, file: StaticString = #fileID, line: UInt = #line) {

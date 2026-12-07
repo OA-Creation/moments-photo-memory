@@ -272,14 +272,33 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(leftovers, [])
     }
 
-    /// Sharing's sync state belongs to the library being replaced: a restore
-    /// drops it (so the next sync fetches again instead of deleting records
-    /// made after the backup) and a backup never carries it.
-    func testRestoreDropsTheSyncStateAndBackupsLeaveItOut() throws {
+    /// Sharing's sync state, laid out as `SharingController` keeps it: the
+    /// account's settings, and the owner's engine with its state, a change
+    /// waiting to be sent and a server version.
+    private func makeSharingState(accountID: String) throws -> (account: URL, engine: URL, settings: SyncStateStore.Settings) {
+        let account = SyncStateStore.accountFolder(root: location.syncStateFolder, accountID: accountID)
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["synthetic-trip"]), partnerAccountID: "_synthetic-partner", role: .owner)
+        try SyncStateStore(folder: account).saveSettings(settings)
+        let engine = SyncStateStore.engineFolder(accountFolder: account, role: .owner)
+        let state = try SyncStateStore(folder: engine)
+        try state.saveEngineState(Data("synthetic engine state".utf8), for: .privateDatabase)
+        var queue = SyncPendingQueue()
+        queue.enqueueSave(SyncRecordKey(.memory, "synthetic-memory"))
+        try state.savePending(queue)
+        let trip = SyncRecord(type: .trip, id: "synthetic-trip", fields: ["name": .string("Synthetic trip")])
+        state.setBase(trip, recordName: "synthetic-trip", systemFields: Data([1]))
+        try state.flushBases()
+        return (account, engine, settings)
+    }
+
+    /// A restore keeps sharing on: the settings stay, and only how far
+    /// syncing had got (which describes the library being replaced) is
+    /// forgotten, so the next sync fetches everything again and merges
+    /// instead of reading records made after the backup as deleted. The
+    /// engine is marked as catching up. A backup never carries sync state.
+    func testRestoreKeepsSharingAndForgetsHowFarSyncingHadGot() throws {
         try addItems(["synthetic-a"])
-        let sync = location.syncStateFolder
-        try FileManager.default.createDirectory(at: sync, withIntermediateDirectories: true)
-        try Data("synthetic sync state".utf8).write(to: sync.appending(path: "state.json"))
+        let (account, engine, settings) = try makeSharingState(accountID: "_synthetic-owner")
         let previews = folder.appending(path: "SharedPreviews", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)
         try Data([1, 2, 3]).write(to: previews.appending(path: "synthetic.jpg"))
@@ -289,9 +308,56 @@ final class LibraryBackupTests: XCTestCase {
 
         try LibraryBackup.scheduleRestore(from: backup, location: location)
         XCTAssertNil(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: origin.addingTimeInterval(3_600))?.failure)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sync.path))
+
+        let accountFiles: [String] = try FileManager.default.contentsOfDirectory(atPath: account.path).sorted()
+        XCTAssertEqual(accountFiles, ["owner", "settings.json"])
+        let engineFiles: [String] = try FileManager.default.contentsOfDirectory(atPath: engine.path).sorted()
+        XCTAssertEqual(engineFiles, ["restored-from-backup.json"], "engine state, queue and server versions are gone")
+        XCTAssertEqual(try SyncStateStore(folder: account).loadSettings(), settings)
+        let state = try SyncStateStore(folder: engine)
+        XCTAssertNil(state.engineState(for: .privateDatabase))
+        XCTAssertTrue(state.loadPending().isEmpty)
+        XCTAssertEqual(state.allBaseKeys(), [])
+        XCTAssertTrue(state.isCatchingUpAfterRestore)
+        XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: location.syncStateFolder).ownerTripIDs, ["synthetic-trip"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: previews.appending(path: "synthetic.jpg").path), "shared previews stay")
         XCTAssertEqual(try storedIDs(at: location.storeURL), ["synthetic-a"])
+    }
+
+    /// A `Sync` folder that is there but cannot be read stops the restore
+    /// before anything changes: the old sync state must never stay beside
+    /// the restored library, and the backup's choices are not applied.
+    func testASyncFolderThatCannotBeReadStopsTheRestoreBeforeAnythingChanges() throws {
+        try addItems(["synthetic-a"])
+        defaults.set(["synthetic-a"], forKey: TripAssignmentLocks.defaultsKey)
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin, schemaVersion: "8.0.0")
+        try addItems(["synthetic-b"])
+        defaults.set(["synthetic-a", "synthetic-b"], forKey: TripAssignmentLocks.defaultsKey)
+        let (_, engine, _) = try makeSharingState(accountID: "_synthetic-owner")
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let syncFolder: String = location.syncStateFolder.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: syncFolder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: syncFolder) }
+        XCTAssertFalse(FileManager.default.isReadableFile(atPath: syncFolder), "needs a user that a folder can lock out (not root)")
+
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: origin.addingTimeInterval(3_600)))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: syncFolder)
+
+        XCTAssertNotNil(notice.failure)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["synthetic-a", "synthetic-b"])
+        XCTAssertEqual(defaults.stringArray(forKey: TripAssignmentLocks.defaultsKey), ["synthetic-a", "synthetic-b"], "the backup's choices are not applied")
+        let state = try SyncStateStore(folder: engine)
+        XCTAssertNotNil(state.engineState(for: .privateDatabase), "the sync state is as it was")
+        XCTAssertFalse(state.isCatchingUpAfterRestore)
+    }
+
+    /// A library that never shared gets no sync state from a restore.
+    func testARestoreWithoutSharingCreatesNoSyncState() throws {
+        try addItems(["synthetic-a"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        XCTAssertNil(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: origin.addingTimeInterval(3_600))?.failure)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.syncStateFolder.path))
     }
 
     func testRestoreOntoANewMacWithoutALibrary() throws {

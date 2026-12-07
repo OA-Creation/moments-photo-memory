@@ -92,6 +92,26 @@ enum SyncFixtures {
         ])
     }
 
+    static func group(_ id: String, name: String, owner: String = SyncAccountMap.localAlias) -> SyncRecord {
+        SyncRecord(type: .userGroup, id: id, fields: [
+            "name": .string(name),
+            "kindRaw": .string("manual"),
+            "ownerAccountID": .string(owner),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0)
+        ])
+    }
+
+    static func groupItem(group: String, media: String, by account: String = SyncAccountMap.localAlias) -> SyncRecord {
+        SyncRecord(type: .userGroupItem, id: "\(group):\(media)", fields: [
+            "groupID": .reference(group),
+            "mediaID": .reference(media),
+            "addedBy": .string(account),
+            "excluded": .bool(false),
+            "addedAt": .date(t0)
+        ])
+    }
+
     /// A record as CloudKit hands it back: named by its record name, holding
     /// only schema fields and the Moments ID, with dates kept to the
     /// millisecond the way the server stores them.
@@ -122,21 +142,27 @@ final class SimulatedDevice {
     let coordinator: SyncCoordinator
     let driver: InMemorySyncDriver
     let folder: URL
+    /// Whether the folder is this device's own temporary one, removed with it.
+    private let ownsFolder: Bool
 
+    /// `stateFolder` puts the sync state where a test laid it out (the
+    /// app's `<account>/<role>` folder, say); by default a temporary folder.
     init(
         account: String,
         partner: String?,
         server: InMemorySyncServer,
         database: SyncDatabaseScope,
         records: [SyncRecord] = [],
+        stateFolder: URL? = nil,
         transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
     ) throws {
-        let folder = SyncFixtures.temporaryFolder()
+        let folder: URL = stateFolder ?? SyncFixtures.temporaryFolder()
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let local = InMemorySyncLocalStore(records)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
         let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, local: local)
         self.folder = folder
+        self.ownsFolder = stateFolder == nil
         self.local = local
         self.coordinator = coordinator
         self.driver = InMemorySyncDriver(coordinator: coordinator, server: server, transport: transport)
@@ -158,6 +184,6 @@ final class SimulatedDevice {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: folder)
+        if ownsFolder { try? FileManager.default.removeItem(at: folder) }
     }
 }

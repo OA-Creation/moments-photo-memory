@@ -393,6 +393,11 @@ private struct SharingLibrarySections: View {
             return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
         }
         if let error = sharing.sync.lastError { return error }
+        // After a restore from a backup, until the whole shared zone has
+        // been gone over again; the changes it queues meanwhile are part of it.
+        if sharing.sync.catchingUp {
+            return String(localized: "Syncing everything with your partner again")
+        }
         if sharing.sync.pendingCount > 0 {
             return String(localized: "\(sharing.sync.pendingCount) changes waiting to be sent")
         }
