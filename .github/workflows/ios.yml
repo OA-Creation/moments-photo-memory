@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read
+      actions: write  # to ask for a heartbeat when the newest is stale (12-07: 403 with read)
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
