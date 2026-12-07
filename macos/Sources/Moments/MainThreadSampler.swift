@@ -718,4 +718,102 @@ enum StuckWatchdog {
         }
     }
 }
+/// DIAGNOSTIC (not for merging): `-MomentsDiagBusyLog <path>` writes, each
+/// second, how long the main thread was busy and how often it woke, and
+/// samples the main thread for 8 s the first two times a second is at least
+/// half busy. `note` puts a line of the app's own in between.
+@MainActor
+enum BusyLog {
+    private static var path: String?
+    private static var observer: CFRunLoopObserver?
+    private static var timer: Timer?
+    private static var wokeAt: TimeInterval = 0
+    private static var bucket: Int = -1
+    private static var busy: TimeInterval = 0
+    private static var wakes = 0
+    private static var samplings = 0
+    private static var sampling = false
+    private static let began: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        return formatter
+    }()
+
+    static func startIfAsked() {
+        let arguments: [String] = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsDiagBusyLog"), index + 1 < arguments.count else { return }
+        path = arguments[index + 1]
+        write("busy log started")
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 1) { (_: CFRunLoopObserver?, activity: CFRunLoopActivity) in
+            let now: TimeInterval = ProcessInfo.processInfo.systemUptime
+            MainActor.assumeIsolated {
+                if activity == .afterWaiting {
+                    BusyLog.wokeAt = now
+                } else if BusyLog.wokeAt > 0 {
+                    BusyLog.roll(to: now)
+                    BusyLog.busy += now - BusyLog.wokeAt
+                    BusyLog.wakes += 1
+                    BusyLog.wokeAt = 0
+                }
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = observer
+        // A second with no wake-up still closes the one before.
+        let timer = Timer(timeInterval: 1, repeats: true) { (_: Timer) in
+            MainActor.assumeIsolated { BusyLog.roll(to: ProcessInfo.processInfo.systemUptime) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    static func note(_ text: String) {
+        guard path != nil else { return }
+        write(text)
+    }
+
+    private static func roll(to now: TimeInterval) {
+        let current = Int(now - began)
+        if bucket < 0 {
+            bucket = current
+            return
+        }
+        guard current != bucket else { return }
+        let milliseconds: Double = busy * 1000
+        write(String(format: "t=%lds busy %.0f ms, %ld wake-ups", bucket, milliseconds, wakes))
+        if milliseconds >= 500, !sampling, samplings < 2 { beginSampling() }
+        bucket = current
+        busy = 0
+        wakes = 0
+    }
+
+    private static func beginSampling() {
+        sampling = true
+        samplings += 1
+        write("sampling the main thread for 8 s")
+        MainThreadSampler.start(interval: 2_000, covering: 10)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            MainActor.assumeIsolated {
+                let report: String = MainThreadSampler.stopAndReport(top: 40, ownTop: 40, selfTop: 20)
+                BusyLog.write("main thread samples, 8 s:\n" + report)
+                BusyLog.sampling = false
+            }
+        }
+    }
+
+    private static func write(_ text: String) {
+        guard let path else { return }
+        let line: String = clock.string(from: Date()) + " " + text + "\n"
+        let data = Data(line.utf8)
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            FileManager.default.createFile(atPath: path, contents: data)
+        }
+    }
+}
 #endif

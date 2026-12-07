@@ -550,8 +550,14 @@ struct TripsScreen: View {
                 places: confirmingPlaces,
                 onConfirm: confirmPlaces,
                 onLater: {
+                    #if DEBUG
+                    BusyLog.note("trips: Later on the home question")
+                    #endif
                     KnownPlaceStore.change(context: nil) { $0.markAsked(confirmingPlaces.map(\.candidate.centre)) }
                     isConfirmingPlaces = false
+                    #if DEBUG
+                    BusyLog.note("trips: home question closed")
+                    #endif
                 }
             )
             .interactiveDismissDisabled()
@@ -1555,7 +1561,13 @@ struct TripsScreen: View {
             askAboutNewestChapterForUITests()
             return
         }
+        #if DEBUG
+        BusyLog.note("trips: judge starts (\(trips.count) trips)")
+        #endif
         await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces, store: store)
+        #if DEBUG
+        BusyLog.note("trips: judge done")
+        #endif
         guard !Task.isCancelled else { return }
         settleOrdinaryDays()
     }
@@ -1690,7 +1702,13 @@ struct TripsScreen: View {
         guard !Task.isCancelled else { return }
         // Nil when the photos changed meanwhile: the key moved with them, so
         // the next look is already on its way.
+        #if DEBUG
+        BusyLog.note("trips: stays search starts")
+        #endif
         guard let found = await LongStayFinder.find(store: store, key: key, book: placeBook), !Task.isCancelled else { return }
+        #if DEBUG
+        BusyLog.note("trips: stays found")
+        #endif
         finds = found
     }
 
@@ -1830,7 +1848,13 @@ struct TripsScreen: View {
         // An import saves in steps; look once it is done.
         try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled else { return }
+        #if DEBUG
+        BusyLog.note("trips: findPlaces starts")
+        #endif
         let found = await KnownPlaceStore.findPlaces(store: store, book: KnownPlaceStore.book())
+        #if DEBUG
+        BusyLog.note("trips: findPlaces found \(found.count)")
+        #endif
         guard !Task.isCancelled else { return }
         placeBook = KnownPlaceStore.book()
         foundPlaces = found

@@ -341,7 +341,7 @@ final class MomentsImportUITests: XCTestCase {
         // DIAGNOSTIC (not for merging): without -MomentsUITesting, as the
         // app runs for people, with the stuck-main-thread watchdog on, to
         // learn why the app answered no UI query around the home question.
-        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITestStuckLog", "/tmp/moments-stuck-auto-same-trip.log", "-MomentsJoinsSameTrip", "YES"])
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITestStuckLog", "/tmp/moments-stuck-auto-same-trip.log", "-MomentsDiagBusyLog", "/tmp/moments-stuck-auto-busy.log", "-MomentsJoinsSameTrip", "YES"])
 
         try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
         XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")

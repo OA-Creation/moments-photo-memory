@@ -101,6 +101,7 @@ struct MomentsApp: App {
         // First of the probes, so a launch that hangs before the window
         // shows still leaves the main thread's stack.
         StuckWatchdog.startIfAsked()
+        BusyLog.startIfAsked()
         FlashProbe.startIfRequested()
         ScrollProbe.startIfRequested()
         ResizeProbe.startIfRequested()
