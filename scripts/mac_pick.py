@@ -67,6 +67,8 @@ HEARTBEAT_REF = 'main'
 REFRESH_SECONDS = 240
 SCREEN_STEP = "Check that the Mac's screen answered UI tests"
 SCREEN_PAUSE_MINUTES = 120
+SUITE_STEP = 'Run UI smoke suite and import check'
+SCREEN_RUNS_READ = 20
 # A job on the Mac that failed in "Set up job" could not download its
 # actions (12-06 evening: codeload.github.com timed out after 100 s three
 # times on both lanes, so every job sent there failed before a test ran).
@@ -188,19 +190,43 @@ def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
 
 
 def screen_silent(hub, now=None):
-    """A reason when the newest UI job on the Mac found its session silent
-    (the runner account's own session, scripts/ui_screen_watch.py) less than two hours ago;
-    else None. After two hours UI tests try the Mac again."""
+    """A reason when the newest UI job on the Mac found the runner account's
+    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again.
+
+    Reads the UI runs that changed in those two hours, newest change first,
+    not the newest few by creation: a re-run of an older run (12-06 night:
+    23:17) sits below newer queued runs, and the pause was missed. Only a Mac job whose tests ran and
+    passed shows the session answered; one that stopped early or was
+    cancelled says nothing either way."""
     now = now or datetime.now(timezone.utc)
-    newest = None
-    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=10').get('workflow_runs', []):
-        for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
+    runs = [run for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=100').get('workflow_runs', [])
+            if not run.get('updated_at') or minutes_since(run['updated_at'], now) <= SCREEN_PAUSE_MINUTES]
+    # Newest change first; a run's jobs all ended before its last change, so
+    # once a verdict is newer than the next run's change, nothing later can
+    # be newer.
+    runs.sort(key=lambda run: run.get('updated_at') or '', reverse=True)
+    newest, read = None, 0
+    for run in runs:
+        if newest and run.get('updated_at') and run['updated_at'] < newest[0]:
+            break
+        if read >= SCREEN_RUNS_READ:
+            break
+        read += 1
+        # All attempts: the rescue runs a stopped run again at once, and its
+        # new attempt (queued, 12-07 02:19) hides the stop from the default list.
+        for job in hub.get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100").get('jobs', []):
             if not (job.get('runner_name') or '').startswith(RUNNER_PREFIX) or not job.get('completed_at'):
                 continue
-            for step in job.get('steps', []):
-                if step['name'] == SCREEN_STEP and step.get('conclusion') in ('success', 'failure'):
-                    if newest is None or job['completed_at'] > newest[0]:
-                        newest = (job['completed_at'], step['conclusion'])
+            steps = {step['name']: step.get('conclusion') for step in job.get('steps', [])}
+            if steps.get(SCREEN_STEP) == 'failure':
+                verdict = 'failure'
+            elif steps.get(SCREEN_STEP) == 'success' and steps.get(SUITE_STEP) == 'success':
+                verdict = 'success'
+            else:
+                continue
+            if newest is None or job['completed_at'] > newest[0]:
+                newest = (job['completed_at'], verdict)
     if newest and newest[1] == 'failure':
         age = minutes_since(newest[0], now)
         if age < SCREEN_PAUSE_MINUTES:
