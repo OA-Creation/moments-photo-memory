@@ -171,7 +171,6 @@ class TourJobTests(unittest.TestCase):
         self.assertIn('[ "$made" = 4 ]', self.job('tour'))
 
 
-
 class BatchListTests(unittest.TestCase):
     """main's batch starts ios.yml from .github/ci-paths/ios.txt; that list
     must cover every file scripts/ios_ci.py counts as the iPhone app's."""
@@ -185,6 +184,7 @@ class BatchListTests(unittest.TestCase):
                    for s in samples]
         samples = [s + 'X.xcconfig' if s == 'macos/Config/MomentsPhone' else s for s in samples]
         samples += ci.shared_sources((ROOT / ci.SHARED_LIST).read_text())
+        samples += ['macos/Tests/MomentsPhoneTests/X.swift', 'macos/Tests/MomentsPhoneSnapshots/X.swift']
         for sample in samples:
             self.assertTrue(any(gate.matches(sample, p) for p in patterns), sample)
         self.assertIn('ios.yml', gate.WORKFLOWS)

@@ -117,6 +117,22 @@ class GateDecision(unittest.TestCase):
         self.assertLessEqual(len(desc), 140, desc)
         self.assertTrue(desc.endswith(', macOS UI tests on macos-15 failure'), desc)
 
+    def test_three_failed_runs_and_a_daily_one_fit_the_status(self):
+        runs = [dict(status='completed', conclusion='failure', name=name, display_title=name)
+                for name in ('macOS', 'macOS UI tests', 'iPhone')]
+        title = 'Daily check on macos-15: macOS UI tests'
+        runs.append(dict(status='completed', conclusion='failure', name=title, display_title=title))
+        state, desc = gate.batch_result(runs, list(gate.WORKFLOWS))
+        self.assertLessEqual(len(desc), 140, desc)
+        self.assertTrue(desc.endswith(', macOS UI tests on macos-15 failure'), desc)
+
+    def test_a_batch_of_iphone_merges_starts_only_ios(self):
+        files = ['scripts/ios_ci.py']
+        hit = [w for w, (kind, pats) in {w: gate.ci_paths(w) for w in gate.WORKFLOWS}.items() if gate.triggers(files, kind, pats)]
+        self.assertEqual(hit, ['ios.yml'])
+        self.assertEqual(gate.WORKFLOWS['ios.yml'], ['-f', 'suite=check'])
+        self.assertNotIn('ios.yml', gate.DAILY)
+
     def test_the_daily_runs_are_told_apart_by_their_title(self):
         self.assertTrue(gate.is_daily(dict(display_title='Daily check on macos-15: macOS')))
         self.assertFalse(gate.is_daily(dict(display_title='macOS')))

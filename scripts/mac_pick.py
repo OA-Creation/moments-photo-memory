@@ -56,7 +56,7 @@ STRAGGLER_MINUTES = 240
 # rescue scans at most every RESCUE_EVERY_MINUTES. The workflows' token may
 # make 1,000 API calls an hour for the whole repository (12-06: a rescue on
 # every workflow start and end, reading every open run, used them all up).
-MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
+MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', 'ios.yml', HEARTBEAT)
 RESCUE_EVERY_MINUTES = 5
 # Longer than any of our jobs should run on that lane: native takes 15 to
 # 35 minutes; a UI part is meant to stay under about 30 but ran 54 and 67 on

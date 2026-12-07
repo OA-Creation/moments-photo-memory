@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check main's Mac workflows in batches of merges.
 
-main no longer runs the Mac workflows on every merge. This runs on Linux
+main no longer runs the Mac workflows (macos.yml, ui-tests.yml, ios.yml) on every merge. This runs on Linux
 (.github/workflows/main-batch.yml) on every merge, when a batch's Mac run
 ends, and hourly, and does three things:
 
@@ -73,7 +73,7 @@ def started_workflows(description):
 def daily_workflows(description):
     """The workflows whose daily check a batch also started."""
     _, found, tail = (description or '').partition(DAILY_LABEL)
-    return [w for w in WORKFLOWS if found and w in tail]
+    return [w for w in DAILY if found and w in tail]
 
 
 def is_daily(run):

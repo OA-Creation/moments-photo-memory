@@ -73,9 +73,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.iphone == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Up to 4 minutes waiting for a fresh heartbeat (scripts/mac_pick.py).
+    timeout-minutes: 10
     permissions:
-      actions: read
+      actions: write  # to ask for a heartbeat
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
@@ -150,6 +151,8 @@ jobs:
       # project's shape, restored by prefix. Saved by manual runs, and by a
       # pull request's run when nothing at all was restored, so a pull
       # request's second run reuses its first.
+      # Never by a merge-queue group: its temporary branch's cache could
+      # serve nothing else.
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
@@ -236,7 +239,7 @@ jobs:
         if: always()
         run: python3 scripts/ios_ci.py simulator delete "Moments iPhone CI $RUNNER_NAME"
       - name: Save the build cache
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name != 'merge_group' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
         uses: actions/cache/save@v4.2.4
         with:
           path: |
