@@ -137,7 +137,7 @@ public struct ModelMiss: Codable, Equatable, Sendable {
     public func isDue(now: Date, setupWorksAt: Date?) -> Bool {
         if let setupWorksAt, setupWorksAt > at { return true }
         guard let askAgainAt else { return false }
-        return now >= askAgainAt
+        return !(now < askAgainAt)
     }
 }
 
@@ -293,7 +293,7 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     /// while a pass ran, so it is asked by one more pass. One due before
     /// the pass started was that pass's to ask.
     public func cameDue(among ids: [String], after start: Date, by now: Date) -> Bool {
-        askAgainTimes(among: ids).contains { $0 > start && $0 <= now }
+        askAgainTimes(among: ids).contains { $0 > start && !(now < $0) }
     }
 
     /// True when the chapter waits for the person's answer now.

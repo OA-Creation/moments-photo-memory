@@ -48,10 +48,19 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         // tests: a pass started again as the page settles can ask once more.
         XCTAssertGreaterThan(service.chapterQuestionCount(model: "wrongkey"), 0, "The service was never asked about a chapter")
         XCTAssertEqual(service.chapterAnswerCount(), 0)
-        // The rules' kinds are on the cards meanwhile.
-        XCTAssertTrue(element("chapters.kind.tag").waitForExistence(timeout: timeout), "No card shows the kind the rules found")
         settle(1)
         keepShot(mainWindow, "missed")
+
+        // The rules' kind shows meanwhile. A card names its kind only when
+        // it isn't a plain trip, so it is read on the chapter's own page.
+        let card = element("trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: timeout), "No card for the first chapter")
+        card.click()
+        XCTAssertTrue(element("chapters.kind.tag").waitForExistence(timeout: timeout), "The chapter's page shows no kind while the AI couldn't judge it")
+        let back = element("window.back")
+        XCTAssertTrue(back.waitForExistence(timeout: timeout), "The chapter's page has no Back")
+        back.click()
+        XCTAssertTrue(goToSettings.waitForExistence(timeout: timeout), "Back did not return to the banner")
 
         // "Go to Settings" opens Settings at AI.
         app.assertForeground()
