@@ -229,6 +229,15 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertEqual(sync["storageFull"], .bool(false))
     }
 
+    /// Every answer names the app's process: the script reads this app's
+    /// lines from the system log by it.
+    func testAnswersNameTheProcess() async throws {
+        let remote: SharingLabRemote = try makeRemote(environment: "development")
+        let status: [String: SharingLabValue] = try await run(remote, "ping")
+        let pid: Int = Int(ProcessInfo.processInfo.processIdentifier)
+        XCTAssertEqual(status["pid"], .int(pid))
+    }
+
     /// Sharing a trip changes nothing on a Mac that does not own the share;
     /// the lab says so at once instead of the script waiting it out.
     func testSharingATripThatChangesNothingIsAnError() async throws {

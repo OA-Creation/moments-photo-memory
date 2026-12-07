@@ -216,19 +216,9 @@ enum MemoryBookPDF {
 }
 
 /// Reading photos for an export and writing them out again without any of
-/// the original file's metadata.
-enum MemoryBookImages {
-    /// Where one photo can be read from, gathered on the store's context.
-    struct Source: Sendable {
-        let id: String
-        let original: PeopleMediaDescriptor
-        /// The other person's photo, when only its shared preview is here.
-        let sharedPreview: URL?
-        let thumbnail: ThumbnailSource
-        /// Width over height, from the library; 4:3 when unknown.
-        let aspectRatio: Double?
-    }
-
+/// the original file's metadata (`MemoryBookImages.Source` is in
+/// MemoryBookImageSource.swift, shared with the iPhone).
+extension MemoryBookImages {
     enum Quality: Equatable, Sendable {
         case original
         case sharedPreview

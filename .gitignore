@@ -44,6 +44,7 @@ node_modules/
 macos/*.xcodeproj/
 macos/*.xcworkspace/
 macos/.derivedData/
+macos/.derivedData-ios/
 macos/DerivedData/
 macos/build/
 macos/.build/
@@ -53,3 +54,4 @@ macos/MomentsCore/.build/
 macos/MomentsCore/.swiftpm/
 # Local code-signing settings (team id, bundle id); see macos/Config/Local.xcconfig.example
 macos/Config/Local.xcconfig
+macos/Config/LocalPhone.xcconfig

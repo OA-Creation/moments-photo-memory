@@ -252,7 +252,7 @@ enum ChapterJudgeModel {
             throw AIFailure(.notSetUp)
         case .onDevice:
             #if canImport(FoundationModels)
-            if #available(macOS 26.0, *) {
+            if #available(macOS 26.0, iOS 26.0, *) {
                 let session = LanguageModelSession(instructions: prompt.system)
                 return try await session.respond(to: prompt.user).content
             }

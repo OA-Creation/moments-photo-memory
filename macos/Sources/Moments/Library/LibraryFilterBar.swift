@@ -466,10 +466,14 @@ struct LibraryFilterPublisher: View {
     @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
     @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
     @AppStorage(LibraryFilterKeys.query) private var query = ""
+    /// A page with the Filter button but no search field (a chapter's page)
+    /// leaves the search out, which nothing there would show or clear.
+    var ignoresSearch = false
+    private var searchQuery: String { ignoresSearch ? "" : query }
 
     private var criteria: LibraryFilterCriteria {
         LibraryFilterKeys.criteria(
-            query: query,
+            query: searchQuery,
             typeRaw: typeRaw,
             fromDateInterval: fromDateInterval,
             toDateInterval: toDateInterval,
@@ -482,7 +486,7 @@ struct LibraryFilterPublisher: View {
 
     private var key: Int {
         var hasher = Hasher()
-        hasher.combine(query)
+        hasher.combine(searchQuery)
         hasher.combine(typeRaw)
         hasher.combine(fromDateInterval)
         hasher.combine(toDateInterval)
@@ -492,11 +496,11 @@ struct LibraryFilterPublisher: View {
         hasher.combine(personFilterID)
         // Search and the memory filter read notes and trip names, which change
         // without touching the item; only follow them when they matter.
-        let readsText = !query.isEmpty || memoryFilterRaw != LibraryMemoryFilter.all.rawValue
+        let readsText = !searchQuery.isEmpty || memoryFilterRaw != LibraryMemoryFilter.all.rawValue
         hasher.combine(store.photoFaceRevision)
         // A place filter and search read place names.
-        if !placeFilterID.isEmpty || !query.isEmpty { hasher.combine(store.placeRevision) }
-        if !query.isEmpty {
+        if !placeFilterID.isEmpty || !searchQuery.isEmpty { hasher.combine(store.placeRevision) }
+        if !searchQuery.isEmpty {
             // A search reads people's names and relations too.
             for person in people {
                 hasher.combine(person.id)

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged into the iPhone app's generated Info.plist. -->
+	<!-- The iCloud container the shared sync code reads. Empty unless the
+	     build is signed with the iCloud entitlement (MomentsPhone.xcconfig),
+	     so an unsigned simulator build never reaches CloudKit. -->
+	<key>MomentsCloudKitContainerIdentifier</key>
+	<string>$(MOMENTS_PHONE_ICLOUD_CONTAINER)</string>
+	<!-- Host of the feedback relay for sending diagnostics; empty in
+	     committed builds, set in Local.xcconfig. -->
+	<key>MomentsFeedbackHost</key>
+	<string>$(MOMENTS_FEEDBACK_HOST)</string>
+	<!-- Lets the app accept CloudKit share invitations. -->
+	<key>CKSharingSupported</key>
+	<true/>
+	<!-- Only the system's standard encryption (HTTPS, iCloud), which is
+	     exempt from export documentation. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+</dict>
+</plist>

@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var viewerFlight = ViewerFlight()
     /// The sheet growing from a small map into the large one.
     @State private var mapZoom = MapZoom()
+    @State private var chapterFlight = ChapterFlight()
 
     /// A click on a page in the sidebar also leaves the large map, even when
     /// that page was already the one behind it: a list tells nobody about a
@@ -177,9 +178,14 @@ struct ContentView: View {
                 if MapViewProbe.isEnabled { MapViewProbe() }
             }
             #endif
-            // The title bar continues the page's paper instead of a white strip.
+            // The title bar continues the page's paper instead of a white strip;
+            // over a chapter's cover it is see-through and its buttons float on
+            // the photo.
             .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
-            .toolbarBackground(.visible, for: .windowToolbar)
+            .toolbarBackground(
+                chapterFlight.coverUnderTitleBar != nil && shared.mapScope == nil ? .hidden : .visible,
+                for: .windowToolbar
+            )
         }
         // The trips' names, day and trip memories and stack records the
         // Library groups by, kept here so they are current whenever it opens.
@@ -243,6 +249,7 @@ struct ContentView: View {
         .tint(MomentsPalette.accent)
         .environment(viewerFlight)
         .environment(mapZoom)
+        .environment(chapterFlight)
         // Somewhere else chosen while a small map was growing (a page, a
         // chapter, a person, a photo): the map stays shut.
         .onChange(of: shared.openTripID) { _, _ in mapZoom.cancel() }
@@ -250,6 +257,7 @@ struct ContentView: View {
         .onChange(of: shared.viewerRequest == nil) { _, _ in mapZoom.cancel() }
         .onChange(of: selection) { _, section in
             mapZoom.cancel()
+            chapterFlight.cancel()
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it
             // reopens; any other switch closes the viewer.
@@ -309,7 +317,16 @@ struct ContentView: View {
             if selection != page { selection = page }
         }
         if closesChapter {
-            withAnimation(Motion.animation(Motion.close, reduceMotion: reduceMotion), apply)
+            let motionReduced: Bool = reduceMotion && !ChapterFlight.forcesMotion
+            let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
+            if let tripID = here.openTripID, chapterFlight.beginClose(tripID, reduceMotion: motionReduced) {
+                // The cover flies back onto its card: it is hidden in this
+                // update and the page changes in the next.
+                DispatchQueue.main.async { withAnimation(animation, apply) }
+            } else {
+                chapterFlight.cancel()
+                withAnimation(animation, apply)
+            }
         } else {
             apply()
         }

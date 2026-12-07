@@ -711,4 +711,108 @@ final class LibraryRegroupEngineTests: XCTestCase {
         for place in store.places { places[place.id] = LibraryPlaceFacts(place: place) }
         XCTAssertEqual(cache.places, places)
     }
+
+    /// New places (as an import adds them), a place renamed for every photo,
+    /// a place deleted and a parent deleted: each time only the places that
+    /// changed are read, and the table is the one a whole read gives.
+    func testOnlyNewOrChangedPlacesAreReadAgain() async throws {
+        let context = try makeContext()
+        _ = try makeFixture(context: context)
+        let store = startStore(context)
+        let cache = LibraryPhotoFactsCache()
+        _ = try await facts(cache, store, context)
+        var placeReads: Int = cache.placeReadCount
+        XCTAssertEqual(placeReads, store.places.count, "the first read reads every place")
+        assertPlacesAsAWholeRead(cache, store, "as first read")
+
+        let city: Place = try XCTUnwrap(store.places.first { (place: Place) -> Bool in place.id == "city-1" })
+        context.insert(Place(id: "spot-new", name: "Synthetic Pier", kind: .spot, parent: city))
+        context.insert(Place(id: "city-new", name: "Synthetic Harbor", kind: .city))
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertEqual(cache.placeReadCount - placeReads, 2, "only the two new places are read")
+        XCTAssertEqual(cache.places["spot-new"]?.parentID, "city-1")
+        assertPlacesAsAWholeRead(cache, store, "after new places")
+        placeReads = cache.placeReadCount
+
+        context.insert(PlaceOverride(placeID: city.id, nameOverride: "Renamed Town", place: city))
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertEqual(cache.placeReadCount - placeReads, 1, "only the renamed place is read")
+        XCTAssertEqual(cache.places["city-1"]?.ownName, "Renamed Town")
+        assertPlacesAsAWholeRead(cache, store, "after a rename")
+        placeReads = cache.placeReadCount
+
+        let pier: Place = try XCTUnwrap(store.places.first { (place: Place) -> Bool in place.id == "spot-new" })
+        context.delete(pier)
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertNil(cache.places["spot-new"])
+        XCTAssertEqual(cache.placeReadCount, placeReads, "a deleted place is dropped, not read")
+        assertPlacesAsAWholeRead(cache, store, "after a place was deleted")
+        placeReads = cache.placeReadCount
+
+        // A parent deleted: its child stays, without a parent.
+        let area: Place = try XCTUnwrap(store.places.first { (place: Place) -> Bool in place.id == "area-1" })
+        context.delete(area)
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertNil(cache.places["area-1"])
+        XCTAssertNotNil(cache.places["spot-1"])
+        XCTAssertNil(cache.places["spot-1"]?.parentID, "the child lost its parent")
+        XCTAssertEqual(cache.placeReadCount - placeReads, 1, "only the child is read")
+        assertPlacesAsAWholeRead(cache, store, "after a parent was deleted")
+    }
+
+    /// A place-wide rename moved to another place, edited and removed, and a
+    /// place moved under another parent, all saved from another context:
+    /// the table stays the one a whole read gives.
+    func testPlaceChangesFromAnotherContextKeepTheTableAsAWholeRead() async throws {
+        let context = try makeContext()
+        _ = try makeFixture(context: context)
+        let store = startStore(context)
+        let cache = LibraryPhotoFactsCache()
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "as first read")
+        let other = ModelContext(try XCTUnwrap(container))
+        let otherOverrides: [Moments.PlaceOverride] = try other.fetch(FetchDescriptor<Moments.PlaceOverride>())
+        let rename: Moments.PlaceOverride = try XCTUnwrap(otherOverrides.first { (row: Moments.PlaceOverride) -> Bool in row.mediaID == nil })
+        let otherPlaces: [Place] = try other.fetch(FetchDescriptor<Place>())
+        let city: Place = try XCTUnwrap(otherPlaces.first { (place: Place) -> Bool in place.id == "city-1" })
+        let beach: Place = try XCTUnwrap(otherPlaces.first { (place: Place) -> Bool in place.id == "spot-2" })
+        let spot: Place = try XCTUnwrap(otherPlaces.first { (place: Place) -> Bool in place.id == "spot-1" })
+
+        // The beach's rename moved to the town.
+        rename.place = city
+        rename.placeID = city.id
+        rename.updatedAt = Date()
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a rename moved to another place")
+
+        rename.nameOverride = "Synthetic Renamed Town"
+        rename.updatedAt = Date()
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a rename was edited")
+
+        other.delete(rename)
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a rename was removed")
+
+        spot.parent = beach
+        try await saveAndWait(other, store)
+        _ = try await facts(cache, store, context)
+        assertPlacesAsAWholeRead(cache, store, "after a place moved under another parent")
+    }
+
+    private func assertPlacesAsAWholeRead(_ cache: LibraryPhotoFactsCache, _ store: LibraryStore, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        var whole: [String: LibraryPlaceFacts] = [:]
+        for place in store.places { whole[place.id] = LibraryPlaceFacts(place: place) }
+        XCTAssertEqual(cache.places, whole, message, file: file, line: line)
+        #if DEBUG
+        XCTAssertEqual(cache.placeUpdateMismatches, 0, "no table updated in part differed from a whole read: \(message)", file: file, line: line)
+        #endif
+    }
 }

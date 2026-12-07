@@ -13,7 +13,7 @@ wrong" for everything except one final check with the real accounts.
 |---|---|---|
 | `SharingLabMailbox` (`macos/MomentsCore/Sources/MomentsCore/SharingLab/`) | the app, tested on Linux | the folder the script and the app talk through: `inbox/<n>.json` commands, `outbox/<n>.json` answers (named after the command's file), `hello.json` once the app listens |
 | `SharingLabRemote` (`macos/Sources/Moments/Sharing/SharingLab.swift`, debug builds only) | the app in each test user | carries the commands out through the real `SharingController`, store and sync engine |
-| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, starts it again on the library it has (`relaunch`, for the restore step), quits it, or saves its log when the app cannot |
+| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, starts it again with its library as it is (`reopen`: the restore step, and `--push-wait`), quits it, or saves its log when the app cannot |
 | `scripts/sharing_lab.py` | the owner's own user | builds the app, has both helpers start it, runs the scenario, writes the report |
 | `/Users/Shared/MomentsLab` | shared | owned by the user that runs the lab: the build and the helper (writable by that user only), and one folder per side (mailbox, helper requests, log) that only that user and the side's test user can open |
 
@@ -35,7 +35,7 @@ the app's own handling, and the log says the lab did it), `retryStorage`
 `backup` (a backup of the library like the daily one; answers its folder
 name) and `restoreBackup` (`backup`: that folder's name; asks for its
 restore as Restore… in Settings does, short of starting the app again: the
-restore runs when the helper's `relaunch` starts it). Every answer carries
+restore runs when the helper's `reopen` starts it). Every answer carries
 the app's status, with `sync.catchingUp` (after a restore, until the whole
 shared zone has been fetched again and what the other person took out since
 the backup has left this Mac) and `restore` (the backup's date, or why the
@@ -58,11 +58,13 @@ backup, stays unshared; a change only his Mac had (a private trip's new
 name) is undone; and each then writes once more and the other gets it → she leaves
 and her words stay with him → he stops sharing. Most steps sync both sides while they wait (the full-iCloud steps
 sync only the other Mac, so that nothing but the app's own try sends the
-memory) and record how long the other side took. Only the restore step
-starts an app again (his), because a restore runs at the next launch, as
-after Restore… in Settings; otherwise the apps are never relaunched during
-a run, so anything a person would only see after reopening the app fails
-its step.
+memory) and record how long the other side took.
+Only the restore step always starts an app again (his): a restore runs at the next launch, as after Restore… in Settings, so the step reopens his app with its library as it is.
+With `--push-wait` above 0, a change from the other Mac that has not come within that long makes the lab reopen the app that should show it, once (see below); its detail, the notes and the result line then say so.
+It is off by default, and the owner seeing the partner join never reopens.
+When CloudKit refuses inviting, accepting or wiping for a reason that passes by itself (the network or the service: CKError 3, 4, 6, 7 or 23), the lab sends it again after the wait the error asks for (at least 5 s, at most 5 minutes), up to three times in all, as a person would press again; the step's detail (or, for the wipe at the end, a note) and the notes say so.
+For this the app answers a failed accept with CloudKit's own error, and a wipe that cannot stop or leave the share (its zone already gone) forgets the share on that Mac.
+Twice on 12-06 the owner's invitation failed this way ("Network Failure", NSURLErrorDomain -1005, "Retry after 3.0 seconds") while looking up the partner's account, as the owner's sync engine started its first fetch.
 
 ## Safety
 
@@ -149,24 +151,20 @@ python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports f
 ```
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
-`summary.md` (one line per step, with seconds; the first line is getting both
-users and apps ready), `report.json`, `transcript.json` (every command and
-answer), each app's log, what macOS logged for each test user's Moments
-(`<role>-system.log`, read by the user that runs the lab, since a test user
-may not read the system log; that needs an administrator, otherwise the file
-says why), where an app's main thread was if it stopped
-answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes),
-and Moments' crash, hang and spin reports of the
-run from each test user (`<role>-crash-<name>`; only that user's helper can
-read them, and the summary's notes name them). When an app is no longer
-running, the step waiting on it fails within about 20 seconds and says so,
-instead of waiting out its time; `crashes` fetches the reports of an earlier
-run. Nothing opens in the owner's own user, so a run
-never takes over the screen; it still builds and runs two copies of Moments,
-so it runs when the owner is not using the Mac. `build`, `run` and `scenario`
-keep the Mac awake while they last (`caffeinate`), and the lab app keeps it
-awake and out of App Nap while it listens; a MacBook still has to be on
-power with its lid open.
+
+- `summary.md` (one line per step, with seconds; the first line is getting both users and apps ready), `report.json`, and `transcript.json` (every command and answer);
+- each app's log;
+- what macOS logged for each test user's Moments (`<role>-system.log`), read by the user that runs the lab, since a test user may not read the system log.
+  That needs an administrator; otherwise the file says why.
+  macOS shows one build under the first path it saw it at, so both test users' copies log under one path: each file holds the lines of that app's own process IDs, which the app gives in every answer.
+  An app that never answered gets both apps' lines, and its file says so;
+- the pushes for Moments that reached each test user (`pushes.log`, from each user's `usernoted`), counted in the summary's notes;
+- where an app's main thread was if it stopped answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes);
+- Moments' crash, hang and spin reports of the run from each test user (`<role>-crash-<name>`; only that user's helper can read them, and the summary's notes name them).
+
+When an app is no longer running, the step waiting on it fails within about 20 seconds and says so, instead of waiting out its time; `crashes` fetches the reports of an earlier run.
+Nothing opens in the owner's own user, so a run never takes over the screen; it still builds and runs two copies of Moments, so it runs when the owner is not using the Mac.
+`build`, `run` and `scenario` keep the Mac awake while they last (`caffeinate`), and the lab app keeps it awake and out of App Nap while it listens; a MacBook still has to be on power with its lid open.
 
 The lab starts when the app launches, not when its window appears: in a
 test user's background session macOS sometimes restores Moments with no
@@ -175,10 +173,22 @@ The lab needs no window, but what only the window starts (Apple Photos
 catch-up, import and photo-stack setup) then does not run; none of the
 scenario's steps uses it. `<role>-stuck.log` holds at most the first three
 stalls, and a slow launch in the background session can be one of them.
-The restore step's relaunch keeps the file; a stall after it replaces what was there.
 If a run still stops at the first line because an app never started
 listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
 be waiting in that test user: switch to it once and look.
+
+A change from the other Mac arrives by push.
+`CKSyncEngine` fetches when a push comes, and when it starts without saved sync state (an invitation sent, a link accepted).
+In the 12-06 run, after the partner's memory reached iCloud, the owner's app asked the engine to fetch (`fetchChanges`, as the lab's `sync` and the Sync now button do) every few seconds for five minutes; each time the engine logged "no zone IDs needing to be fetched, not fetching changes" and asked iCloud nothing.
+The engine registers for pushes by itself (each test user's `usernoted` logs "registered push … cloudkit: true" when the app starts syncing).
+In the 12-06 runs, pushes to the test users came from 3 seconds to over 15 minutes after the change reached iCloud, and one (the owner unsharing a trip) did not come within 5 minutes at all.
+`--push-wait` (seconds) makes a step reopen Moments on that Mac after that long, with its library as it is, and wait `--wait` again.
+In the third 12-06 run that did not help: neither reopened app's engine fetched any changes at launch (the owner's got the partner's memory from a push 4 minutes later, the partner's got nothing), probably because a test user's app never comes to the front.
+So it is off by default (`--push-wait 0`), and a step fails when the change has not come within `--wait`.
+Showing the partner joined is never helped by a reopen: while the owner's Mac waits for the partner, it reads the share after every fetch it asks the engine for, even one that asks iCloud nothing.
+In the second 12-06 run the owner's Mac showed the partner joined 88 seconds after the invitation was accepted, with no push to the owner until about 9 minutes later.
+Before a reopen the lab keeps the app's stall log and asks for its own log (`<role>-stuck-before-reopen-<n>.log`, `<role>-app-before-reopen-<n>.log`, which came back empty on 12-06); `<role>-system.log` holds both processes' lines.
+When a step waiting for the other Mac fails, read `pushes.log` and the summary's notes first: no push means iCloud never told that Mac, not that the app lost the change.
 
 `setup` (and each run) copies in the repository's helper, and a running
 helper restarts itself when it changes, so nobody pastes the install line
@@ -195,8 +205,7 @@ These stay on the owner's final check with the real accounts:
 - the release build (Developer ID) and CloudKit's production environment;
 - the system sharing panel and clicking the link in Messages or Mail (the lab
   adds the participant and accepts in code, the documented in-process path);
-- how quickly a change arrives through push alone (the lab syncs as Sync now
-  does);
+- how quickly a change arrives on a Mac that someone uses: the test users' sessions run in the background, the lab reads the pushes' delay there (`pushes.log`) but not a signed-in user's, and its apps never come to the front;
 - a really full iCloud: CloudKit's own refusal (whether `CKSyncEngine` keeps
   a refused change among its own pending changes: the lab has it forget the
   change, the stricter case), a send where only some saves fit (a preview
