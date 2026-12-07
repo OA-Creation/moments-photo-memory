@@ -129,21 +129,29 @@ enum ChapterEvidenceBuilder {
     }
 
     /// What each photo shows, in the classifier's words, off the main thread.
+    /// Vision runs on its lane (`VisionLane`), never on a task's thread.
     nonisolated static func scenes(_ photos: [PhotoStackAnalyzer.PendingPhoto]) async -> [[String]] {
         var scenes: [[String]] = []
         for photo in photos {
             guard !Task.isCancelled, let image = await PhotoStackAnalyzer.loadImage(photo) else { continue }
-            let request = VNClassifyImageRequest()
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            try? handler.perform([request])
-            let words = (request.results ?? [])
-                .filter { $0.confidence >= 0.3 }
-                .sorted { $0.confidence > $1.confidence }
-                .prefix(8)
-                .map(\.identifier)
-            scenes.append(Array(words))
+            let words: [String] = await VisionLane.run { ChapterEvidenceBuilder.sceneWords(in: image) }
+            scenes.append(words)
         }
         return scenes
+    }
+
+    /// The classifier's words for one picture, surest first. Blocks while
+    /// Vision works: run it on `VisionLane`.
+    nonisolated static func sceneWords(in image: CGImage) -> [String] {
+        let request = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+        let words = (request.results ?? [])
+            .filter { $0.confidence >= 0.3 }
+            .sorted { $0.confidence > $1.confidence }
+            .prefix(8)
+            .map(\.identifier)
+        return Array(words)
     }
 
     /// The calendar the trip's hours are read in: the photos' own time zone.
@@ -398,7 +406,9 @@ final class ChapterJudgeRunner {
             let photos = ChapterEvidenceBuilder.scenePhotos(of: items)
             // Read before the wait for the scenes, while the photos are known to stand.
             let placeName: String? = ChapterEvidenceBuilder.placeName(of: items)
-            let scenes = await Task.detached(priority: .utility) { await ChapterEvidenceBuilder.scenes(photos) }.value
+            // Off the main actor (`scenes` is nonisolated), and in this task,
+            // so a judge that is cancelled stops asking Vision.
+            let scenes: [[String]] = await ChapterEvidenceBuilder.scenes(photos)
             guard !Task.isCancelled else { break }
             // The trip may have gone while its photos were looked at.
             guard !entry.trip.isDeleted, entry.trip.modelContext != nil,

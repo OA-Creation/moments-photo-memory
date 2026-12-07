@@ -112,6 +112,80 @@ final class MomentsFilmUITests: XCTestCase {
         XCTAssertTrue(exists(app, "film.player"), "The poster does not open the film")
         XCTAssertTrue(exists(app, "film.player.save"), "The film has no Save as Video…")
         capture(app, named: "film-08-player-evidence")
+
+        // "Change Style" offers the styles and goes back to the film.
+        tap(app, "film.player.restyle")
+        XCTAssertTrue(exists(app, "film.restyle.go"), "Change Style shows no styles")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "film.restyle.go").firstMatch.isEnabled,
+                       "The style the film has now is not a change")
+        capture(app, named: "film-09-restyle-evidence")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(exists(app, "film.player.revise"), "Cancel does not go back to the film")
+
+        // "Change It": a sentence and one shot, then a second version comes in.
+        tap(app, "film.player.revise")
+        let wish = app.descendants(matching: .any).matching(identifier: "film.revise.wish").firstMatch
+        XCTAssertTrue(wish.waitForExistence(timeout: launchTimeout), "Change It has nowhere to write")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "film.revise.go").firstMatch.isEnabled,
+                       "Change It starts without a sentence")
+        wish.click()
+        wish.typeText("Make the cat a little rounder")
+        tap(app, "film.revise.shot.s03")
+        capture(app, named: "film-10-revise-evidence")
+        tap(app, "film.revise.go")
+        let steps = app.descendants(matching: .any).matching(identifier: "film.steps").firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: launchTimeout), "The change shows no progress")
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: steps)
+        waitForExpectations(timeout: 90)
+
+        // The earlier version can be played again.
+        tap(app, "film.poster")
+        tap(app, "film.player.versions")
+        // The open menu's items belong to its button, newest first.
+        let versions = app.descendants(matching: .any).matching(identifier: "film.player.versions").firstMatch
+        var items = versions.descendants(matching: .menuItem)
+        if !items.firstMatch.waitForExistence(timeout: 5) {
+            // Where the menu hangs off the app instead: its items read "Version 2 · Watercolour".
+            items = app.menuItems.matching(NSPredicate(format: "title CONTAINS %@ OR label CONTAINS %@", " · ", " · "))
+        }
+        XCTAssertTrue(items.firstMatch.waitForExistence(timeout: launchTimeout), "The versions menu doesn't open")
+        XCTAssertEqual(items.count, 2, "Both versions are kept")
+        capture(app, named: "film-11-versions-evidence")
+        items.element(boundBy: 1).click()
+        let first = NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", "1", "1")
+        expectation(for: first, evaluatedWith: versions)
+        waitForExpectations(timeout: launchTimeout)
+        app.terminate()
+    }
+
+    /// "In your own words": a sample comes first; "That's it" keeps the
+    /// style as a card and writes the script in it.
+    func testAStyleInOwnWordsIsSampledFirstThenKeptAsACard() {
+        let app = launch(["-MomentsUITestFilm", "owner", "-MomentsUITestFilmCharacters"])
+        openChapter(app)
+        tap(app, "film.button")
+        tap(app, "film.style.custom")
+        let go = app.descendants(matching: .any).matching(identifier: "film.start.go").firstMatch
+        XCTAssertTrue(go.waitForExistence(timeout: launchTimeout))
+        XCTAssertFalse(go.isEnabled, "A sample starts without any words")
+        let words = app.descendants(matching: .any).matching(identifier: "film.start.words").firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: launchTimeout), "In your own words has nowhere to write")
+        words.click()
+        words.typeText("Coloured pencils in a squared exercise book")
+        capture(app, named: "film-12-own-words-evidence")
+        tap(app, "film.start.go")
+
+        tap(app, "film.banner.sample", timeout: 60)
+        XCTAssertTrue(exists(app, "film.sample.understood"), "The sample doesn't say how Claude understood the words")
+        capture(app, named: "film-13-sample-evidence")
+        tap(app, "film.sample.words")
+        XCTAssertTrue(exists(app, "film.start.words"), "Change the Words does not go back to the words")
+        app.typeKey(.escape, modifierFlags: [])
+
+        tap(app, "film.banner.sample")
+        tap(app, "film.sample.take")
+        tap(app, "film.banner.script", timeout: 60)
+        XCTAssertTrue(exists(app, "film.script.draw"), "The script in the kept style didn't come")
         app.terminate()
     }
 

@@ -32,6 +32,7 @@ public final class FilmRelayStandIn: @unchecked Sendable {
         var title: String?
         var style: String?
         var chapter: String?
+        var note: String?
         var error: String?
         var autoConfirmed = false
         var share = false
@@ -103,6 +104,12 @@ public final class FilmRelayStandIn: @unchecked Sendable {
     public func package(of jobID: String) -> Data? {
         lock.lock(); defer { lock.unlock() }
         return jobs[jobID]?.package
+    }
+
+    /// What a job was asked for: its kind, style and note.
+    public func request(of jobID: String) -> (kind: FilmJob.Kind, style: String?, note: String?)? {
+        lock.lock(); defer { lock.unlock() }
+        return jobs[jobID].map { ($0.kind, $0.style, $0.note) }
     }
 
     public func status(of jobID: String) -> FilmJob.Status? {
@@ -256,6 +263,7 @@ public final class FilmRelayStandIn: @unchecked Sendable {
                           status: .new, steps: Self.steps(kind), created: clock,
                           title: object["title"] as? String, style: object["style"] as? String, chapter: object["chapter"] as? String)
             job.share = object["share"] as? Bool ?? false
+            job.note = object["note"] as? String
             jobs[job.id] = job
             return json(publicJob(job, owner: device.isOwner, device: device.id))
         case ("GET", ["v1", "jobs"]):
