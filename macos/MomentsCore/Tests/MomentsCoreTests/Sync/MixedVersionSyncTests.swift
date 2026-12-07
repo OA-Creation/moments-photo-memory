@@ -389,6 +389,13 @@ final class MixedVersionSyncTests: XCTestCase {
         XCTAssertTrue(herMac.coordinator.pending.isEmpty)
 
         try herMac.relaunch(reads: 2)
+        // Updated, before the refused records are read again: an engine
+        // fetch that ended marks the zone complete, which it is not yet.
+        herMac.coordinator.zoneIsComplete = true
+        XCTAssertFalse(herMac.coordinator.zoneIsComplete)
+        XCTAssertFalse(try herMac.finishCatchingUp())
+        XCTAssertEqual(herMac.text(of: "mem1"), "his words")
+
         herMac.driver.fetch()
         XCTAssertTrue(herMac.coordinator.zoneIsComplete)
         try herMac.finishCatchingUp()

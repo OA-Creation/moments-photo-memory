@@ -61,7 +61,6 @@ public final class InMemorySyncServer {
     /// The token a fetch of every change so far ends at.
     public var latestToken: Int { sequence }
 
-
     /// The records of one type the zone holds.
     public func records(of type: SyncRecordType) -> [SyncRecord] {
         stored.values.map(\.record).filter { $0.type == type }

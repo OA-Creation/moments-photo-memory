@@ -881,9 +881,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var token: CKServerChangeToken?
         var listed: [CKRecord] = []
         var present = Set<String>()
+        // With a device list, each record's sync format comes with the list.
+        let keys: [CKRecord.FieldKey] = formats == nil ? [] : [SyncSchema.formatField]
         do {
             while true {
-                let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token, desiredKeys: [])
+                let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token, desiredKeys: keys)
                 listed += page.modifications
                 present.formUnion(page.presentIDs.map(\.recordName))
                 token = page.token
@@ -896,38 +898,41 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // such (and the share as ended) rather than record by record.
             let deletions = directReadToken.expired ? [] : deletionsMissing(present: present)
             var fetched: [CKRecord] = []
-            // Records listed that could not be read in full (gone since the
-            // list was made is fine: the engine brings that deletion).
-            var missing = 0
+            // Records that could not be read, in the list or in full, that
+            // the device list needs (``readsLeftOut(listed:present:failed:)``).
+            var failed: [CKRecord.ID] = []
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
                 let results = try await database.records(for: ids)
-                for result in results.values {
+                for (id, result) in results {
                     switch result {
                     case .success(let record):
                         fetched.append(record)
                     case .failure(let error):
-                        if (error as? CKError)?.code != .unknownItem { missing += 1 }
+                        // Gone since the list was made: the engine brings
+                        // that deletion.
+                        if (error as? CKError)?.code != .unknownItem { failed.append(id) }
                     }
                 }
             }
+            let missing = readsLeftOut(listed: listed, present: present, failed: failed)
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
             if !fetched.isEmpty || !deletions.isEmpty {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
                 applyFetched(modifications: fetched, deletions: deletions)
                 fetchFinished()
             }
-            // Some records could not be read: the zone is listed again next
-            // time, and the token is not taken, so none of them is passed
-            // over for good.
-            guard missing == 0 else {
+            if missing == 0 {
+                // Every record in the zone was listed, and what this Mac
+                // lacked or held an older copy of was read in full: device
+                // entries and records refused for their format among them.
+                zoneReadToTheEnd(fromStart: true)
+            } else {
+                // The device list may lack an entry, or a refused record is
+                // still not here: the zone is listed again on the next pass.
+                // The token is taken all the same; that read ignores it.
                 MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing)
-                return
             }
-            // Every record in the zone was listed, and what this Mac lacked
-            // or held an older copy of was read in full: device entries and
-            // records refused for their format among them.
-            zoneReadToTheEnd(fromStart: true)
         } catch {
             MomentsLog.notice(.sharing, "direct-read-token-not-taken")
             return
@@ -938,6 +943,26 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } catch {
             MomentsLog.error(.sharing, "direct-read-token-not-saved", error: error, count: 0)
         }
+    }
+
+    /// How many records a listing of the whole zone could not read that
+    /// keep it from counting as a read from the zone's start: any it could
+    /// not list (`present` but not `listed`: their type is unknown), and of
+    /// those it could not read in full, device entries and, while records
+    /// refused for their format wait, any written in a format above the
+    /// first (which every build reads). Others are left to the engine, as
+    /// before. None without a device list.
+    private func readsLeftOut(listed: [CKRecord], present: Set<String>, failed: [CKRecord.ID]) -> Int {
+        guard let formats else { return 0 }
+        var byID: [CKRecord.ID: CKRecord] = [:]
+        for record in listed { byID[record.recordID] = record }
+        let unlisted = present.subtracting(listed.map(\.recordID.recordName)).count
+        let needed = failed.filter { (id: CKRecord.ID) -> Bool in
+            guard let record = byID[id] else { return true }
+            if record.recordType == SyncSchema.deviceRecordType { return true }
+            return formats.hasRefusedRecords && CloudKitRecordCoding.format(of: record) > 1
+        }
+        return unlisted + needed.count
     }
 
     /// Records this Mac holds a server copy of that a complete list of the
@@ -1067,6 +1092,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
              .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .operationCancelled:
             // The engine tries again by itself.
+            break
+        case .zoneNotFound:
+            // The records' own failures make the zone again (or end the
+            // share); the entry goes with the next send.
             break
         default:
             // Not tried again for an hour, so a refusal that does not clear
