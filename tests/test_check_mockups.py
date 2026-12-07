@@ -211,13 +211,18 @@ class PhoneListTests(unittest.TestCase):
         code, out = self.fixture.run('--base', 'main', body=body)
         self.assertEqual(code, 0, out)
 
-    def test_the_release_check_leaves_iphone_rows_to_the_iphone_tour(self):
+    def test_the_release_check_compares_iphone_rows_with_the_iphone_tour(self):
         rows = check_mockups.pairs(self.fixture.root)
         self.assertEqual({r['id']: r['phone'] for r in rows},
                          {'first-launch.importing': False, 'first-launch.empty': False, 'iphone-chapters.list': True})
         with tempfile.TemporaryDirectory() as tmp:
+            # Only the Mac tour's shots: an iPhone row finds none of them.
+            (Path(tmp) / 'shots' / 'zh-Hans').mkdir(parents=True)
+            (Path(tmp) / 'shots' / 'zh-Hans' / '03-01.jpg').write_bytes(b'x')
             lines = preflight.compare_mockups(Path(tmp), [r for r in rows if r['phone']])
-        self.assertEqual(lines, [])
+            page = (Path(tmp) / 'mockups.md').read_text()
+        self.assertEqual(len(lines), 1)
+        self.assertIn('巡检没截到这一站', page)
 
     def test_an_iphone_list_may_name_a_page_folder_not_built_yet(self):
         stub = self.PHONE_APPROVED.replace('| 03-01 |', '| — iPhone 巡检还没建 |')
@@ -524,6 +529,13 @@ class ThisRepositoryTests(unittest.TestCase):
         step = guard[guard.index('Approved mock-ups are kept'):]
         self.assertIn('PR_BODY: ${{ github.event.pull_request.body }}', step)
 
+
+
+class TourGroupLetterTests(unittest.TestCase):
+    def test_a_group_with_a_letter_is_a_stop(self):
+        text = 'begin("09c", "做动画", arguments: [])\n        shot("05", "做动画：进度")\n'
+        self.assertEqual(check_mockups.stops_in(text), {'09c-05'})
+        self.assertEqual(check_mockups.TOUR_ID.findall('09c-05、12-02'), ['09c-05', '12-02'])
 
 if __name__ == '__main__':
     unittest.main()
