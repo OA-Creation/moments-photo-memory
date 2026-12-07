@@ -293,12 +293,12 @@ final class ChapterCoverRunner {
                 }
                 guard !stopped() else { break }
                 let look = tools.look
-                let pairs: [(String, CGImage)] = images.map { ($0.key, $0.value) }
-                let looks: [String: CoverLook] = await Task.detached(priority: .utility) { () -> [String: CoverLook] in
-                    var looks: [String: CoverLook] = [:]
-                    for (id, image) in pairs where !Task.isCancelled { looks[id] = look(image) }
-                    return looks
-                }.value
+                // On Vision's lane, one photo at a time, so a waiting look
+                // holds no task's thread (`VisionLane`).
+                var looks: [String: CoverLook] = [:]
+                for (id, image) in images where !stopped() {
+                    looks[id] = await VisionLane.run { look(image) }
+                }
                 guard !stopped(), var latest = self.book else { break }
                 let list: [String] = CoverRanking.shortlist(looked, looks: looks)
                 if latest.record(shortlist: list, for: trip.id, photoIDs: ids) == nil {
@@ -334,7 +334,7 @@ final class ChapterCoverRunner {
                     if image == nil { image = await tools.thumbnail(item) }
                     if let image {
                         let focus = tools.focus
-                        let found: CoverFocus? = await Task.detached(priority: .utility, operation: { focus(image) }).value
+                        let found: CoverFocus? = await VisionLane.run { focus(image) }
                         // Nothing stands out: the middle, not looked for again.
                         self.book?.focus[cover] = found ?? CoverFocus(x: 0.5, y: 0.5)
                     }

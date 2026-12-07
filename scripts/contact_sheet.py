@@ -220,7 +220,7 @@ TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 
 
 # The only names print_folder writes: an overview, or one shot of a language.
-PRINTED_NAME = re.compile(r"overview-[A-Za-z-]+\.jpg|shots/[A-Za-z-]+/[0-9]{2}-[0-9]{2}\.jpg")
+PRINTED_NAME = re.compile(r"overview-[A-Za-z-]+\.jpg|shots/[A-Za-z-]+/[0-9]{2}[a-z]?-[0-9]{2}\.jpg")
 
 
 def read_printed(log: str) -> tuple[dict, dict[str, bytes]]:

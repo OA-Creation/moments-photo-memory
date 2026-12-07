@@ -146,4 +146,39 @@ final class FilmPartnerAskTests: XCTestCase {
         await director.lookForPartnersFilms()
         XCTAssertNil(director.records["c2"])
     }
+
+    // MARK: Change it, change back
+
+    /// A director that finds two films of chapter c1 on this Mac, as after a relaunch.
+    private func withTwoVersions(_ director: FilmDirector) throws -> FilmDirector {
+        var record = FilmChapterRecord(chapterID: "c1", title: "Rain", style: "flat")
+        for (index, id) in ["j1", "j2"].enumerated() {
+            let version = FilmChapterRecord.Version(id: id, style: "flat", madeAt: Date(timeIntervalSince1970: Double(index)))
+            record = try director.folder.addVersion(version, files: ["film.mp4": Data([UInt8(index)])], to: record)
+        }
+        return FilmDirector(studio: director.studio, folder: director.folder, pollInterval: .milliseconds(10))
+    }
+
+    func testAnEarlierVersionPlaysAgainAndTheNewestIsTheDefault() async throws {
+        let director = try withTwoVersions(try await setUp().director)
+        XCTAssertEqual(director.latestFilm("c1")?.version.id, "j2")
+        director.show("j1", of: "c1")
+        XCTAssertEqual(director.latestFilm("c1")?.version.number, 1)
+        XCTAssertEqual(director.folder.record("c1")?.shown, "j1", "the pick is kept between launches")
+        director.show("j2", of: "c1")
+        XCTAssertNil(director.records["c1"]?.shown)
+        director.show("gone", of: "c1")
+        XCTAssertEqual(director.latestFilm("c1")?.version.id, "j2")
+    }
+
+    func testChangingAFilmWhoseSourcesAreGoneSaysSoAndStartsNothing() async throws {
+        let fresh = try await setUp().director
+        let director = try withTwoVersions(fresh)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let trip = TimelineTrip(id: "c1", name: "Rain", days: [], startDate: nil)
+        await director.revise(trip, wish: "猫再胖一点。", shots: [], container: container)
+        XCTAssertNotNil(director.problems["c1"])
+        XCTAssertNil(director.records["c1"]?.jobID, "nothing started")
+        XCTAssertNil(director.records["c1"]?.jobKind)
+    }
 }

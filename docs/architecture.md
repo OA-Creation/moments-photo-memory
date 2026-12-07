@@ -41,6 +41,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | The library's photos, faces and places for every page | `LibraryStore`: fetched once for all pages, then patched from each save | `macos/Sources/Moments/Library/LibraryStore.swift` |
 | Reading photos to build a page off the main thread | the photo replica's records and snapshots; pages only read it, and a missing field is added there | `macos/Sources/Moments/Library/PhotoReplica.swift`, `ReplicaRecords.swift`, `ReplicaSnapshotFile.swift` |
 | Background work on the main thread | ask the shared turn budget before each unit of work | `macos/Sources/Moments/MainThreadTurns.swift`, `macos/MomentsCore/Sources/MomentsCore/Scheduling/` |
+| Vision requests (chapter scenes, cover looks, stacks, screen images) | on `VisionLane`, two at a time on threads of its own, the task waiting through a continuation: a request run on a task's own thread holds it while Vision works, and once every task thread waited that way nothing in the app went on (12-07); the face scan still runs on its own actor and moves to the lane in its next change | `macos/MomentsCore/Sources/MomentsCore/Scheduling/VisionLane.swift` |
 | Background scans of photos (faces, stacks, screen images) | an error from Vision or the face model is not a result: the photo is tried again, up to three tries, and only its last try is recorded as read | `ScanRetry` in `macos/MomentsCore/Sources/MomentsCore/Scheduling/ScanRetry.swift` |
 | Images | decoded off the main thread; thumbnails from the cache; loads from Apple Photos through one source | `macos/Sources/Moments/Library/ImageDecoding.swift`, `ThumbnailCache.swift`, `macos/Sources/Moments/Import/Photos/PhotoKitAssetSource.swift` |
 | Deleting photos | every way of deleting goes through one place, into Recently Deleted | `macos/Sources/Moments/Library/DeletionViews.swift`, `RecentlyDeleted.swift` |
@@ -239,7 +240,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
 | `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules |
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
-| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again |
+| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again; the lane Vision's requests run on |
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
