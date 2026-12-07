@@ -7,8 +7,8 @@ A lane that works but has fallen behind (one of our jobs has waited 30
 minutes for it) also sends our jobs to GitHub's Macs until it catches up.
 
 UI tests (the window lane) also go to GitHub's Macs for two hours after a
-UI run on the Mac found its screen silent (locked or asleep,
-scripts/ui_screen_watch.py).
+UI run on the Mac found its session silent (the runner
+account's own background session, scripts/ui_screen_watch.py).
 
 Reachable means the newest finished heartbeat (mac-heartbeat.yml, a
 few-second job on the Mac that downloads 256 KB from the host every job's
@@ -188,8 +188,8 @@ def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
 
 
 def screen_silent(hub, now=None):
-    """A reason when the newest UI job on the Mac found its screen silent
-    (locked or asleep, scripts/ui_screen_watch.py) less than two hours ago;
+    """A reason when the newest UI job on the Mac found its session silent
+    (the runner account's own session, scripts/ui_screen_watch.py) less than two hours ago;
     else None. After two hours UI tests try the Mac again."""
     now = now or datetime.now(timezone.utc)
     newest = None
@@ -204,7 +204,7 @@ def screen_silent(hub, now=None):
     if newest and newest[1] == 'failure':
         age = minutes_since(newest[0], now)
         if age < SCREEN_PAUSE_MINUTES:
-            return f"the Mac's screen did not answer UI tests {age:.0f} minutes ago"
+            return f"the runner account's session on the Mac did not answer UI tests {age:.0f} minutes ago"
     return None
 
 
