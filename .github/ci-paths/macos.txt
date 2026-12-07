@@ -18,7 +18,6 @@ scripts/mac_pick.py
 scripts/trim_app_defaults.py
 scripts/already_passed.py
 scripts/check_localization.py
-scripts/check_ios_shared.sh
 scripts/apple_photos_bridge.swift
 scripts/apple_photos_host.swift
 tests/check-apple-host.py

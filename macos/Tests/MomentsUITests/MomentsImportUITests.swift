@@ -226,6 +226,81 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertEqual(waitForPhotoCount(bigCount, in: app), bigCount, "Not every photo of the folder came in")
     }
 
+    /// Review item 3, after photos are in: a folder of only screenshots
+    /// brings nothing in and says why, with no spinner and no 0/0; a folder
+    /// of 30 photos and 10 files that aren't pictures brings in the 30 and
+    /// names the 10, with View. In Chinese, to set beside the agreed picture.
+    func testAFolderWithNothingToImportSaysWhyAndUnreadableFilesStayOut() throws {
+        // Made by ui-tests.yml: small, shots (7 screenshots) and mixed (30
+        // synthetic photos and 10 files of random bytes named .jpg).
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let folders = URL(fileURLWithPath: root, isDirectory: true)
+        let small: URL = folders.appendingPathComponent("small", isDirectory: true)
+        let smallCount: Int = try photoFileCount(in: small)
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-errors-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans")
+
+        try importFolder(small, in: app, screenshotPrefix: "import-errors-00")
+        XCTAssertEqual(waitForPhotoCount(smallCount, in: app), smallCount, "The small folder did not come in whole")
+
+        try importFolder(folders.appendingPathComponent("shots", isDirectory: true), in: app, screenshotPrefix: "import-errors-01")
+        XCTAssertTrue(element(in: app, identifier: "import.leftOut").waitForExistence(timeout: 5), "No line says why nothing came in")
+        XCTAssertTrue(text(in: app, containing: "只有 7 张截图").exists, "The line does not say the folder holds only screenshots")
+        XCTAssertFalse(element(in: app, identifier: "import.progress").exists, "A progress line is still turning")
+        XCTAssertFalse(element(in: app, identifier: "import.failed").exists, "Only screenshots was said as a failure")
+        XCTAssertEqual(photoCount(in: app), smallCount, "Screenshots came in")
+        capture(app, named: "import-errors-01-screenshots-evidence")
+        element(in: app, identifier: "import.leftOut.close").click()
+        XCTAssertTrue(waitForDisappearance(element(in: app, identifier: "import.leftOut"), seconds: 5), "Closing the line did not close it")
+
+        try importFolder(folders.appendingPathComponent("mixed", isDirectory: true), in: app, screenshotPrefix: "import-errors-02")
+        XCTAssertEqual(waitForPhotoCount(smallCount + 30, in: app), smallCount + 30, "Not just the 30 photos came in")
+        XCTAssertTrue(element(in: app, identifier: "import.unreadable").waitForExistence(timeout: 5), "Nothing says some files couldn't be read")
+        XCTAssertTrue(text(in: app, containing: "10 个文件读不了").exists, "The line does not say 10 files couldn't be read")
+        XCTAssertTrue(element(in: app, identifier: "import.unreadable.view").exists, "The files that couldn't be read have no View")
+        capture(app, named: "import-errors-02-unreadable-evidence")
+        // The summary goes by itself; the files that couldn't be read stay.
+        XCTAssertTrue(waitForDisappearance(element(in: app, identifier: "import.summary"), seconds: 20), "The summary did not go by itself")
+        XCTAssertTrue(element(in: app, identifier: "import.unreadable").exists, "The files that couldn't be read went with the summary")
+    }
+
+    /// Review item 3 on a first import: a folder of 5 files that aren't
+    /// pictures brings nothing in, so the first-launch page stays, says the
+    /// page is still empty, and names the files, with View. In Chinese.
+    func testAFirstImportOfOnlyUnreadableFilesLeavesThePageEmptyAndSaysWhy() throws {
+        // Made by ui-tests.yml: junk holds 5 files of random bytes named .jpg.
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let junk: URL = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("junk", isDirectory: true)
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-junk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-moments.library.firstLaunchCompleted", "NO"])
+        let page = element(in: app, identifier: "library.firstLaunch")
+        XCTAssertTrue(page.waitForExistence(timeout: timeout), "The empty library does not open on the first-launch page")
+
+        try importFolder(junk, in: app, screenshotPrefix: "import-errors-03")
+        XCTAssertTrue(element(in: app, identifier: "import.leftOut").waitForExistence(timeout: 5), "No line says why nothing came in")
+        XCTAssertTrue(text(in: app, containing: "5 个文件都读不了").exists, "The line does not say the 5 files couldn't be read")
+        XCTAssertTrue(element(in: app, identifier: "import.leftOut.view").exists, "The files that couldn't be read have no View")
+        XCTAssertTrue(page.exists, "Files that aren't photos filled the library")
+        XCTAssertEqual(photoCount(in: app), 0, "Files that aren't photos came in")
+        // A Mac's text keeps its words in the value, not the label.
+        let line = element(in: app, identifier: "library.firstLaunch.line")
+        XCTAssertEqual(line.label + (line.value as? String ?? ""), "「时刻」页还是空的，可以再选一个文件夹。")
+        XCTAssertFalse(element(in: app, identifier: "import.progress").exists, "A progress line is still turning")
+        capture(app, named: "import-errors-03-junk-evidence")
+    }
+
     /// The Library's count once it reaches `expected`, or what it shows after
     /// `seconds`: the Library takes in a big save in slices, a moment after
     /// the import ends.
@@ -381,6 +456,11 @@ final class MomentsImportUITests: XCTestCase {
         attachment.name = "note"
         attachment.lifetime = .keepAlways
         activity.add(attachment)
+    }
+
+    /// A line of text in the window that holds `part`.
+    private func text(in app: XCUIApplication, containing part: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", part, part)).firstMatch
     }
 
     private func waitForDisappearance(_ element: XCUIElement, seconds: TimeInterval) -> Bool {

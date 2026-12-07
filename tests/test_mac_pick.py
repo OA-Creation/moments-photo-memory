@@ -406,6 +406,13 @@ class ApiBudget(unittest.TestCase):
         hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
         self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
 
+    def test_an_iphone_run_waiting_on_a_dead_lane_is_moved_too(self):
+        hub = FakeHub(runs=[run(9, path='.github/workflows/ios.yml')], jobs={9: [mac_job(minutes=25)]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/9/cancel', 'actions/runs/9/rerun'])
+        self.assertIn('iPhone', (ROOT / '.github/workflows/mac-rescue.yml').read_text())
+
     def test_a_rescue_scans_at_most_every_five_minutes(self):
         hub = FakeHub()
         hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
@@ -424,6 +431,14 @@ class ApiBudget(unittest.TestCase):
         err = mp.ApiError(e)
         self.assertTrue(err.out_of_budget)
         self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
+
+    def test_an_api_refusal_names_the_call(self):
+        import email.message, urllib.error
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', email.message.Message(),
+                                   io.BytesIO(b'{"message": "Resource not accessible by integration"}'))
+        err = mp.ApiError(e, 'POST actions/workflows/mac-heartbeat.yml/dispatches')
+        self.assertEqual(str(err), 'HTTP 403 Resource not accessible by integration '
+                                   '(POST actions/workflows/mac-heartbeat.yml/dispatches)')
 
 
 class MovedRun(unittest.TestCase):

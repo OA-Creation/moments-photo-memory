@@ -63,6 +63,14 @@ private struct PhoneSessionView: View {
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active { session.askAgain() }
         }
+        // The first shared chapter on show asks to send notifications.
+        .task(id: asksForNotifications) {
+            if asksForNotifications { await session.askForNotificationsIfUndecided() }
+        }
+    }
+
+    private var asksForNotifications: Bool {
+        scenePhase == .active && PhoneStatusRule.asksForNotifications(session.status.facts, hasChapters: !session.shelf.cards.isEmpty)
     }
 
     private var tabs: some View {

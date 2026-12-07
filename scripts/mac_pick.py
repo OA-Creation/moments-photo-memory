@@ -56,7 +56,7 @@ STRAGGLER_MINUTES = 240
 # rescue scans at most every RESCUE_EVERY_MINUTES. The workflows' token may
 # make 1,000 API calls an hour for the whole repository (12-06: a rescue on
 # every workflow start and end, reading every open run, used them all up).
-MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
+MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', 'ios.yml', HEARTBEAT)
 RESCUE_EVERY_MINUTES = 5
 # Longer than any of our jobs should run on that lane: native takes 15 to
 # 35 minutes; a UI part is meant to stay under about 30 but ran 54 and 67 on
@@ -86,7 +86,7 @@ def labels(lane):
 class ApiError(Exception):
     """An API refusal, with GitHub's reason and, when the token's hourly
     budget is spent, when it comes back."""
-    def __init__(self, e):
+    def __init__(self, e, call=''):
         try:
             message = json.loads(e.read() or b'{}').get('message', '')
         except ValueError:
@@ -95,7 +95,10 @@ class ApiError(Exception):
         self.out_of_budget = (e.headers.get('X-RateLimit-Remaining') == '0') if e.headers else False
         when = (' until ' + datetime.fromtimestamp(int(reset), timezone.utc).strftime('%H:%M UTC')
                 if self.out_of_budget and reset else '')
-        super().__init__(f'HTTP {e.code} {message}{when}'.strip())
+        # Which call: a 403 "not accessible by integration" (12-07, after the
+        # move to the organization) could be any of several reads or the
+        # heartbeat request.
+        super().__init__(f'HTTP {e.code} {message}{when}'.strip() + (f' ({call})' if call else ''))
 
 
 class GitHub:
@@ -112,7 +115,7 @@ class GitHub:
             with urllib.request.urlopen(req, timeout=30) as r:
                 body = r.read()
         except urllib.error.HTTPError as e:
-            raise ApiError(e) from None
+            raise ApiError(e, f'{method} {path.split("?")[0]}') from None
         return json.loads(body) if body else {}
 
     def get(self, path):

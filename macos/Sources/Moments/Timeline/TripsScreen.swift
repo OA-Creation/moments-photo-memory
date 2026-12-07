@@ -946,7 +946,7 @@ struct TripsScreen: View {
         let calendar: Calendar = inputs.calendar
         let built = await Task.detached(priority: priority) { () -> ChaptersBuildResult in
             let hinted = sourceItems.map { snapshot in
-                snapshot.withPlaceHint(Self.placeHint(for: snapshot, index: placeIndex))
+                snapshot.withPlaceHint(snapshot.chapterPlaceHint(in: placeIndex))
             }
             let byID = Dictionary(hinted.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let document = Self.buildDocument(hinted, sourceTrips: sourceTrips, calendar: calendar)
@@ -1052,17 +1052,6 @@ struct TripsScreen: View {
             grouped[photo.persistentModelID, default: []].append(memory)
         }
         return grouped
-    }
-
-    /// The place name a snapshot's photo would have been labelled with, from
-    /// its raw latitude and longitude: the same rule `nearestPlaceName(for:)`
-    /// applies, kept here so it can run off the main actor.
-    nonisolated private static func placeHint(
-        for snapshot: TimelineItemSnapshot,
-        index: NearestPlaceIndex
-    ) -> String? {
-        guard let latitude = snapshot.latitude, let longitude = snapshot.longitude else { return nil }
-        return index.nearestName(to: GeoPoint(latitude: latitude, longitude: longitude), within: 100_000)
     }
 
     /// Reduce Motion, unless a UI test plays the chapter motion anyway.

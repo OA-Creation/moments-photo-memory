@@ -301,11 +301,14 @@ jobs:
         # gives them today's, so a restored folder does too.
         if: steps.fixtures.outputs.cache-hit == 'true'
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
-      # The folders of two MomentsImportUITests tests: the import line test
+      # The folders of the MomentsImportUITests tests: the import line test
       # picks them one after another while the first still imports, and the
       # first-launch test imports the big one into an empty library. 40, 1,500
       # and 500 synthetic photos, each folder at its own size so no two files
-      # are the same, named like the folders in the review's picture. Only for
+      # are the same, named like the folders in the review's picture. The
+      # import problem tests (review item 3) add shots (7 copies named like
+      # screenshots, never read), junk (5 files of random bytes named .jpg)
+      # and mixed (30 synthetic photos and 10 such files). Only for
       # runs that include that class (the second part of the whole suite, or a
       # manual run naming one of its tests, the class or the whole target); the
       # core list does not. A partial match from an older script would be
@@ -320,7 +323,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
       - name: Make the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
         run: |
@@ -330,6 +333,17 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$root/small" 40 800 600
           swift scripts/make_synthetic_photo_folder.swift "$root/Camera 2024" 1500 640 480
           swift scripts/make_synthetic_photo_folder.swift "$root/Weekend" 500 720 540
+          swift scripts/make_synthetic_photo_folder.swift "$root/mixed" 30 600 450
+          mkdir -p "$root/junk" "$root/shots"
+          for i in 1 2 3 4 5 6 7 8 9 10; do head -c 30000 /dev/urandom > "$root/mixed/IMG_9$(printf %03d "$i").jpg"; done
+          for i in 1 2 3 4 5; do head -c 30000 /dev/urandom > "$root/junk/IMG_8$(printf %03d "$i").jpg"; done
+          i=0
+          for photo in "$root"/small/*.jpg; do
+            i=$((i + 1))
+            [ "$i" -le 7 ] || break
+            if [ "$i" -le 6 ]; then name="截屏2026-11-30 10.00.0$i.png"; else name="Screenshot 2026-11-30 at 10.00.0$i.png"; fi
+            cp "$photo" "$root/shots/$name"
+          done
           echo "made the import line folders in $(( $(date +%s) - start )) s"
           du -sh "$root"/*
       - name: Save the import line folders
@@ -337,7 +351,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
       # Test launches pile window-size keys into the app's defaults on the
       # owner's Mac; past 4 MB macOS refuses every write there (12-06).
       - name: Trim the app's saved window sizes on the owner's Mac

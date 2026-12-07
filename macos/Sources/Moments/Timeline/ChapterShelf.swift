@@ -187,8 +187,9 @@ final class ChapterShelf {
 
 extension TimelineItemSnapshot {
     /// The place a chapter build labels this photo with: the nearest known
-    /// place within 100 km of where it was taken. The same rule as the Mac's
-    /// Chapters build (`TripsScreen.placeHint`).
+    /// place within 100 km of where it was taken, from its raw latitude and
+    /// longitude, so it can run off the main actor. The same rule as
+    /// `nearestPlaceName(for:)`; both apps' Chapters builds use it.
     func chapterPlaceHint(in index: NearestPlaceIndex) -> String? {
         guard let latitude, let longitude else { return nil }
         return index.nearestName(to: GeoPoint(latitude: latitude, longitude: longitude), within: 100_000)
