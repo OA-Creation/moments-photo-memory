@@ -217,12 +217,15 @@ final class PhoneSession {
     /// launch made for it may still be asking iCloud or reading its share,
     /// so it waits for that first. The pass is asked for the way a save
     /// asks (`scheduleSync`), so a full iCloud's back-off holds, and
-    /// callers at the same time get one pass. False at once when nothing
-    /// is shared here, the phone is offline or sharing could not be read;
-    /// false when the pass did not end in time or the task was cancelled
-    /// (the system's time ran out).
+    /// callers at the same time get one pass. `readsZone`: also read the
+    /// zone directly, as Sync now does. The engine's own fetch asks the
+    /// server nothing unless a push came, and a refresh runs because no
+    /// push may have come. False at once when nothing is shared here, the
+    /// phone is offline or sharing could not be read; false when the pass
+    /// did not end in time or the task was cancelled (the system's time
+    /// ran out).
     @discardableResult
-    func syncOnce(within limit: Duration) async -> Bool {
+    func syncOnce(within limit: Duration, readsZone: Bool = false) async -> Bool {
         guard let sharing, network?.isOnline != false else { return false }
         let clock = ContinuousClock()
         let deadline: ContinuousClock.Instant = clock.now + limit
@@ -240,7 +243,7 @@ final class PhoneSession {
         }
         return await Self.waitForPass(
             within: deadline - clock.now,
-            start: { sharing.scheduleSync() },
+            start: { sharing.scheduleSync(readZone: readsZone) },
             passes: { (started: sharing.syncPassesStarted, ended: sharing.syncPassesEnded) }
         )
     }
@@ -388,7 +391,7 @@ final class PhoneApp {
         PhoneBackground.bookRefresh()
         await reopenIfFailed()
         await start()
-        await session?.syncOnce(within: PhoneBackground.refreshBudget)
+        await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
     }
 
     /// Opens a link from a notification: now if the chapters hold it, else
