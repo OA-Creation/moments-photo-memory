@@ -333,7 +333,7 @@ final class MomentsImportUITests: XCTestCase {
         capture(app, named: "import-errors-03-junk-evidence")
     }
 
-    /// Review item 16, behind its switch (on here): a camera's photos of a
+    /// Review item 16, as Moments comes (its switch on): a camera's photos of a
     /// trip already in Moments, imported after the phone's, go into that
     /// trip's chapter. An untouched chapter takes them in, and the summary
     /// says so with Undo, which gives them a chapter of their own again. A
@@ -370,7 +370,7 @@ final class MomentsImportUITests: XCTestCase {
         // about. Without it, on a hosted Mac the app answered no UI query for
         // minutes around that question (12-07, runs 47758724952 and
         // 47760911777; why is not known yet).
-        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITesting", "-MomentsJoinsSameTrip", "YES"])
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITesting"])
 
         try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
         XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")
