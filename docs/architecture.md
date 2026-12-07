@@ -118,11 +118,12 @@ code goes:
 | A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see Data compatibility in `AGENTS.md`) |
 | A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` (deployed to Production with the owner's go-ahead before a build that writes it ships) |
 | What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see Data compatibility in `AGENTS.md`) |
+| What goes into each person's own zone, and which spaces a record type may reach | `macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift` |
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
 | What the owner approved in a mock-up, row by row | `docs/design/approved/` (one list per mock-up; how in its `README.md`) |
-| A stop in the release tour (a new page, sheet, menu or empty state) | `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; `scripts/preflight.py` runs it before a release and `scripts/contact_sheet.py` lays out its overview |
+| A stop in the release tour (a new page, sheet, menu or empty state) | Mac: `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; iPhone: the page's `<Page>TourUITests.swift` in macos/Tests/MomentsPhoneUITests/ (on `PhoneTourCase`); `scripts/preflight.py` runs both before a release and `scripts/contact_sheet.py` lays out their overviews |
 | A CI job | `.github/workflows/`, and the CI table in `AGENTS.md` |
 | A page probe phase or measurement | `macos/Sources/Moments/PageProbe.swift`, `scripts/page_probe_summary.py` |
 
@@ -238,7 +239,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
-| `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, an in-memory server for tests |
+| `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, an in-memory server for tests |
 <!-- end directories -->
 
 ## Top-level folders
