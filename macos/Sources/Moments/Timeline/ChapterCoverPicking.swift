@@ -114,12 +114,28 @@ enum ChapterCoverAI {
     }
 
     /// The model's text, read the way every question's answer is
-    /// (`AIService`). An answer without a choice in it comes back empty,
-    /// so the chapter keeps the device's pick.
-    static func send(_ prompt: CoverPrompt, jpegs: [Data], to endpoint: AIEndpoint) async throws -> String {
+    /// (`AIService`), asked as background work through the app's throttle
+    /// (`AIThrottle`): a slow-down is waited out and the request sent again.
+    /// An answer without a choice in it comes back empty, at once, so the
+    /// chapter keeps the device's pick: asked again, the model would say the
+    /// same, and each question carries the thumbnails.
+    static func send(
+        _ prompt: CoverPrompt,
+        jpegs: [Data],
+        to endpoint: AIEndpoint,
+        throttle: AIThrottle = .shared,
+        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { (request: URLRequest) async throws -> (Data, URLResponse) in
+            try await URLSession.shared.data(for: request)
+        }
+    ) async throws -> String {
         do {
-            return try await AIService.answer(to: try request(prompt, jpegs: jpegs, endpoint: endpoint), of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
-                try await URLSession.shared.data(for: request)
+            let written: URLRequest = try Self.request(prompt, jpegs: jpegs, endpoint: endpoint)
+            return try await throttle.ask(endpoint, .background) {
+                do {
+                    return try await AIService.answer(to: written, of: endpoint, send: transport)
+                } catch let error as AIFailure where failure(error) == nil {
+                    return ""
+                }
             }
         } catch let error as AIFailure {
             guard let meaning = failure(error) else { return "" }
