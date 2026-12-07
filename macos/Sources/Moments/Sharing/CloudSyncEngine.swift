@@ -539,7 +539,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             for failure in sent.failedRecordSaves {
                 if failure.record.recordType == SyncSchema.deviceRecordType {
-                    registrationFailed(failure.error)
+                    registrationFailed(failure.error, engine: syncEngine)
                     continue
                 }
                 let name = failure.record.recordID.recordName
@@ -898,8 +898,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // such (and the share as ended) rather than record by record.
             let deletions = directReadToken.expired ? [] : deletionsMissing(present: present)
             var fetched: [CKRecord] = []
-            // Records that could not be read, in the list or in full, that
-            // the device list needs (``readsLeftOut(listed:present:failed:)``).
+            // Records listed that could not be read in full; with those it
+            // could not list, the device list decides which matter
+            // (`SyncDeviceRegistry.missedByListing`).
             var failed: [CKRecord.ID] = []
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
@@ -915,7 +916,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 }
             }
-            let missing = readsLeftOut(listed: listed, present: present, failed: failed)
+            let missing: Int = formats.map { (registry: SyncDeviceRegistry) -> Int in
+                let names: [SyncDeviceRegistry.ListedRecord] = listed.map { (record: CKRecord) -> SyncDeviceRegistry.ListedRecord in
+                    SyncDeviceRegistry.ListedRecord(
+                        recordName: record.recordID.recordName,
+                        recordType: record.recordType,
+                        format: CloudKitRecordCoding.format(of: record)
+                    )
+                }
+                return registry.missedByListing(present: present, listed: names, failed: Set(failed.map(\.recordName)))
+            } ?? 0
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
             if !fetched.isEmpty || !deletions.isEmpty {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
@@ -943,26 +953,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } catch {
             MomentsLog.error(.sharing, "direct-read-token-not-saved", error: error, count: 0)
         }
-    }
-
-    /// How many records a listing of the whole zone could not read that
-    /// keep it from counting as a read from the zone's start: any it could
-    /// not list (`present` but not `listed`: their type is unknown), and of
-    /// those it could not read in full, device entries and, while records
-    /// refused for their format wait, any written in a format above the
-    /// first (which every build reads). Others are left to the engine, as
-    /// before. None without a device list.
-    private func readsLeftOut(listed: [CKRecord], present: Set<String>, failed: [CKRecord.ID]) -> Int {
-        guard let formats else { return 0 }
-        var byID: [CKRecord.ID: CKRecord] = [:]
-        for record in listed { byID[record.recordID] = record }
-        let unlisted = present.subtracting(listed.map(\.recordID.recordName)).count
-        let needed = failed.filter { (id: CKRecord.ID) -> Bool in
-            guard let record = byID[id] else { return true }
-            if record.recordType == SyncSchema.deviceRecordType { return true }
-            return formats.hasRefusedRecords && CloudKitRecordCoding.format(of: record) > 1
-        }
-        return unlisted + needed.count
     }
 
     /// Records this Mac holds a server copy of that a complete list of the
@@ -1079,7 +1069,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// (an older save whose answer was lost) is replaced by the next try;
     /// one that is gone is made afresh. A full iCloud holds it back with
     /// the rest; the engine retries what CloudKit may clear by itself.
-    private func registrationFailed(_ error: CKError) {
+    private func registrationFailed(_ error: CKError, engine: CKSyncEngine) {
         registrationInFlight = nil
         switch error.code {
         case .serverRecordChanged:
@@ -1094,9 +1084,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // The engine tries again by itself.
             break
         case .zoneNotFound:
-            // The records' own failures make the zone again (or end the
-            // share); the entry goes with the next send.
-            break
+            // As for a record: the owner makes the zone again, and on the
+            // partner's Mac the share has ended.
+            if scope == .privateDatabase {
+                engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+            } else {
+                shareEnded()
+            }
         default:
             // Not tried again for an hour, so a refusal that does not clear
             // by itself (a schema the server lacks, say) is not sent over
@@ -1233,6 +1227,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     #endif
 
     private func shareEnded() {
+        // Once: several failures of one send can each say the zone is gone.
+        guard !forgotten else { return }
         letGoOfEngine()
         clearStorageHold()
         status.catchingUp = false

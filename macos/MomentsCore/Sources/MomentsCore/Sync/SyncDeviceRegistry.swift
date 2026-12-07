@@ -32,6 +32,11 @@ public struct SyncDeviceRegistration: Equatable, Sendable, Codable {
 
     static let recordNamePrefix = "device-"
 
+    /// Whether a record name is that of a device entry.
+    public static func isEntryName(_ recordName: String) -> Bool {
+        recordName.hasPrefix(recordNamePrefix)
+    }
+
     /// The entry's record name: one per device, the same in every zone.
     public var recordName: String { Self.recordNamePrefix + deviceID }
 
@@ -303,6 +308,43 @@ public final class SyncDeviceRegistry {
         guard !needsUpdate, saved.refusedRecords else { return }
         saved.refusedRecords = false
         dirty = true
+    }
+
+    /// A record a listing of the whole zone named, with its type and the
+    /// format it says it was written in.
+    public struct ListedRecord: Equatable, Sendable {
+        public var recordName: String
+        public var recordType: String
+        public var format: Int
+
+        public init(recordName: String, recordType: String, format: Int) {
+            self.recordName = recordName
+            self.recordType = recordType
+            self.format = format
+        }
+    }
+
+    /// How many records a listing of the whole zone missed that keep it
+    /// from counting as a read from the zone's start
+    /// (``fetchFromStartCompleted()``): `present` is every record name the
+    /// listing named, `listed` those it could list, `failed` those it then
+    /// could not read in full (one gone meanwhile does not count). A device
+    /// entry always counts: the list must be whole. While refused records
+    /// wait, so does a record written above format 1 (which every build
+    /// reads), and one named but not listed, whose format is unknown. Any
+    /// other record is left to the engine's fetches, as a library record
+    /// always was.
+    public func missedByListing(present: Set<String>, listed: [ListedRecord], failed: Set<String>) -> Int {
+        let byName: [String: ListedRecord] = Dictionary(listed.map { ($0.recordName, $0) }, uniquingKeysWith: { (first: ListedRecord, _: ListedRecord) -> ListedRecord in first })
+        var missed = 0
+        for name in present where byName[name] == nil {
+            if SyncDeviceRegistration.isEntryName(name) || saved.refusedRecords { missed += 1 }
+        }
+        for name in failed {
+            guard let record = byName[name] else { continue }
+            if record.recordType == SyncSchema.deviceRecordType || (saved.refusedRecords && record.format > 1) { missed += 1 }
+        }
+        return missed
     }
 
     private func noteFormat(_ format: Int) {
