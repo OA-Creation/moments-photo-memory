@@ -180,8 +180,8 @@ public struct AILanes: Equatable, Sendable {
 
     /// A request came back, or went nowhere. Returns the wait a slow-down
     /// asks of background requests. A request asked under an earlier setup
-    /// (`setup`; nil: the setup now) proves nothing and changes no lanes; a
-    /// slow-down still pauses.
+    /// (`setup`; nil: the setup now) says nothing of the setup now: it
+    /// proves nothing, and its slow-down neither halves nor pauses.
     @discardableResult
     public mutating func ended(_ priority: AIPriority, sentAt: Date, setup asked: Int? = nil, outcome: Outcome, now: Date) -> TimeInterval? {
         switch priority {
@@ -206,12 +206,13 @@ public struct AILanes: Equatable, Sendable {
             grow(now: now)
             return nil
         case .slowDown(let named):
+            guard current else { return nil }
             slowedAt = now
             fullSince = nil
             // It took the setup; only the pace was wrong. Requests sent
             // before the last change were counted in it.
-            if current { proven = true }
-            if current, sentAt >= changedAt {
+            proven = true
+            if sentAt >= changedAt {
                 if lanes == 1 { refusedAtOneLane = true }
                 slowDowns += 1
                 lanes = max(1, lanes / 2)
@@ -243,11 +244,17 @@ public struct AILanes: Equatable, Sendable {
     }
 
     /// The person changed the address, the model or the key: back to the
-    /// start, with no pause, to be proven again. What is out stays counted.
+    /// start, with no pause, to be proven again. What is out stays counted,
+    /// and says nothing of the new setup when it comes back.
     public mutating func startOver(now: Date) {
+        setup += 1
+        forgetPace()
+    }
+
+    /// Back to the start, to be proven again.
+    private mutating func forgetPace() {
         lanes = Self.start
         proven = false
-        setup += 1
         learnedAt = nil
         pausedUntil = nil
         lastPause = 0
@@ -258,10 +265,13 @@ public struct AILanes: Equatable, Sendable {
         slowedAt = nil
     }
 
+    /// What was learned a day ago or more is forgotten. The setup is the
+    /// same, and nothing is out, so nothing asked before can come back: the
+    /// request that comes now counts.
     private mutating func startOverIfOld(now: Date) {
         guard let learnedAt, now.timeIntervalSince(learnedAt) >= Self.kept,
               background == 0, person == 0, !isPaused(now: now) else { return }
-        startOver(now: now)
+        forgetPace()
     }
 
     /// A quarter more, once every background lane has been busy for a

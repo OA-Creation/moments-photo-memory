@@ -33,6 +33,14 @@ public final class AIBatchPermit: @unchecked Sendable {
         onItsWay = false
     }
 
+    /// The batch stopped: a question back from the service is not sent
+    /// again (`AIThrottle`).
+    public var isWithdrawn: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return withdrawn
+    }
+
     /// The batch stopped: true when the question is not on its way now
     /// (never sent, or waiting to go again), so it may be called off.
     func withdraw() -> Bool {

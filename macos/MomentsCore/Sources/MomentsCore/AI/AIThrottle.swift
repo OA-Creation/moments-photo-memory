@@ -31,9 +31,10 @@ public struct AIThrottleStatus: Equatable, Sendable {
 ///
 /// A service is its address and its model. Its key is never kept: a new key
 /// (told apart by its hash, in memory only) starts the service over, as
-/// `forget()` does when the person changes the setup. A request is counted
-/// under the setup it was asked with: one asked with a key since replaced
-/// still goes as asked, and says nothing of the setup now.
+/// `forget(setUp:)` does when the person changes the setup. A request is
+/// counted under the setup it was asked with: one asked before a change (a
+/// key since replaced, say) goes once, as asked, says nothing of the setup
+/// now, and what it meets is its caller's.
 public actor AIThrottle {
     /// The lanes learned for each service, and when, kept between launches.
     public struct Memory: Sendable {
@@ -107,10 +108,12 @@ public actor AIThrottle {
     private let memory: Memory?
     private var services: [String: AILanes] = [:]
     private var keys: [String: Int] = [:]
-    /// Keys each service had before its key now, since the setup was last
-    /// changed in Settings: a request still asked with one of them (made
-    /// before the change) is an old one, not a new setup.
+    /// Keys each service had before its key now: a request still asked with
+    /// one of them (made before the change) is an old one, not a new setup.
     private var retired: [String: Set<Int>] = [:]
+    /// Services whose key now Settings set up (`forget(setUp:)`): any other
+    /// key is an old one, until Settings sets up another.
+    private var pinned: Set<String> = []
     private var waiting: [AILanes.Ticket: CheckedContinuation<TimeInterval, Error>] = [:]
     private var lastTicket: AILanes.Ticket = 0
     private var wakeAt: [String: Date] = [:]
@@ -156,14 +159,22 @@ public actor AIThrottle {
     }
 
     /// Every service starts over: the person changed the address, the model
-    /// or the key.
-    public func forget() {
+    /// or the key. `setUp`, the service and key Settings set up now: that
+    /// key is its service's from here on, and any other an old one, however
+    /// long something made before the change goes on asking with it.
+    public func forget(setUp endpoint: AIEndpoint? = nil) {
         held = [:]
-        // Any key may be the one set up now.
-        retired = [:]
         for id in services.keys {
             services[id]?.startOver(now: now())
             serve(id)
+        }
+        if let endpoint {
+            let id = Self.service(of: endpoint)
+            let key = endpoint.apiKey.hashValue
+            if let known = keys[id], known != key { retired[id, default: []].insert(known) }
+            retired[id]?.remove(key)
+            keys[id] = key
+            pinned.insert(id)
         }
         memory?.forgetAll()
     }
@@ -188,16 +199,18 @@ public actor AIThrottle {
     // MARK: - Asking
 
     /// The service a request is for, and the setup it is asked under: a key
-    /// new to the service starts it over; one it had before the key now
-    /// (a request made before the change) is no setup of now (-1).
+    /// new to the service starts it over; one it had before the key now, or
+    /// any but the one Settings set up (a request made before the change),
+    /// is no setup of now (-1).
     private func enter(_ endpoint: AIEndpoint) -> (id: String, setup: Int) {
         let id = Self.service(of: endpoint)
         let key = endpoint.apiKey.hashValue
         if services[id] == nil {
             let learned = memory?.load(id)
             services[id] = AILanes(now: now(), learned: learned?.lanes, learnedAt: learned?.at)
-        } else if let known = keys[id], known != key {
-            if retired[id]?.contains(key) == true { return (id, -1) }
+        }
+        if let known = keys[id], known != key {
+            if pinned.contains(id) || retired[id]?.contains(key) == true { return (id, -1) }
             retired[id, default: []].insert(known)
             services[id]?.startOver(now: now())
             held[id] = nil
@@ -255,20 +268,27 @@ public actor AIThrottle {
                 return answer
             } catch let failure as AIFailure {
                 let wait = finish(id, .background, sentAt: sentAt, setup: setup, outcome: Self.outcome(of: failure), failure: failure)
+                let slowDown: Bool
                 switch failure.kind {
-                case .rateLimited, .overloaded:
+                case .rateLimited, .overloaded: slowDown = true
+                case .serverError, .timedOut, .badAnswer: slowDown = false
+                default: throw failure
+                }
+                // Asked under a setup since changed: it went once, as asked.
+                guard setup == services[id]?.setup else { throw failure }
+                // The batch stopped while it was on its way: called off.
+                if permit?.isWithdrawn == true { throw CancellationError() }
+                if slowDown {
                     // Waited out in line, then sent again as it was; not
                     // when the service asked for longer than `longestWait`.
                     waited += wait ?? 0
                     if let held = heldFailure(id) { throw held }
                     if waited > Self.patience { throw failure }
-                case .serverError, .timedOut, .badAnswer:
+                } else {
                     guard troubles < Self.troubleWaits.count else { throw failure }
                     let pause = Self.troubleWaits[troubles] * (1 + random() / 4)
                     troubles += 1
                     try await sleep(pause)
-                default:
-                    throw failure
                 }
             } catch {
                 finish(id, .background, sentAt: sentAt, setup: setup, outcome: .other)
@@ -388,9 +408,9 @@ public actor AIThrottle {
         let wait = lanes.ended(priority, sentAt: sentAt, setup: setup, outcome: outcome, now: current)
         services[id] = lanes
         if lanes.lanes != before, let at = lanes.learnedAt { memory?.save(id, lanes.lanes, at) }
-        if let failure, case .slowDown = outcome, let until = lanes.pausedUntil,
+        if let failure, case .slowDown = outcome, setup == lanes.setup, let until = lanes.pausedUntil,
            until.timeIntervalSince(current) > Self.longestWait {
-            // Whoever met it, a person's request too.
+            // Whoever met it with the setup now, a person's request too.
             hold(id, failure)
         } else if held[id] != nil, !lanes.isPaused(now: current) {
             held[id] = nil

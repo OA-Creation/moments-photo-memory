@@ -255,17 +255,17 @@ final class AILanesTests: XCTestCase {
         XCTAssertEqual(lanes.serve(now: at(2)).tickets, [], "the new setup is tried alone")
         // What was asked under the old setup says nothing of the new one,
         // even when it comes back from a request sent after the change: an
-        // answer doesn't prove it, a slow-down halves nothing (but still
-        // pauses).
+        // answer doesn't prove it, a slow-down neither halves nor pauses.
         for _ in 0..<16 { lanes.ended(.background, sentAt: at(3), setup: old, outcome: .answered, now: at(3)) }
         XCTAssertFalse(lanes.proven)
-        lanes.ended(.background, sentAt: at(3), setup: old, outcome: .slowDown(wait: 1), now: at(3))
+        let oldWait = lanes.ended(.background, sentAt: at(3), setup: old, outcome: .slowDown(wait: 600), now: at(3))
+        XCTAssertNil(oldWait)
         XCTAssertEqual(lanes.lanes, 20)
-        XCTAssertEqual(lanes.pausedUntil, at(4))
-        XCTAssertEqual(lanes.serve(now: at(4)).tickets, [19], "one request tries the new setup")
-        lanes.ended(.background, sentAt: at(4), setup: lanes.setup, outcome: .answered, now: at(5))
+        XCTAssertNil(lanes.pausedUntil)
+        XCTAssertEqual(lanes.serve(now: at(3)).tickets, [19], "one request tries the new setup")
+        lanes.ended(.background, sentAt: at(3), setup: lanes.setup, outcome: .answered, now: at(4))
         XCTAssertTrue(lanes.proven)
-        XCTAssertEqual(lanes.serve(now: at(5)).tickets, [20])
+        XCTAssertEqual(lanes.serve(now: at(4)).tickets, [20])
     }
 
     func testTheChaptersPageHearsOfAWaitOnlyWhenEverythingWaitsTenSecondsOrMore() {

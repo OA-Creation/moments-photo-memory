@@ -675,10 +675,112 @@ final class AIThrottleTests: XCTestCase {
         XCTAssertEqual(kept?.lanes, 10, "the old key started the service over")
         XCTAssertEqual(kept?.proven, true)
         // The person sets the old key up again in Settings: it is the setup now.
-        await throttle.forget()
+        await throttle.forget(setUp: old)
         _ = try await throttle.ask(old, .background) { "old, set up again" }
         let again = await throttle.lanes(of: old)
         XCTAssertEqual(again?.proven, true, "the old key, set up again, was taken for a request made before")
+    }
+
+    func testTheKeySettingsSetUpStaysTheKeyWhateverOldRequestsCome() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let old = endpoint
+        var replaced = endpoint
+        replaced.apiKey = "test-key-2"
+        let new = replaced
+        _ = try await throttle.ask(old, .background) { "old" }
+        // Settings: the key changed and was tested, then another field was
+        // edited and tested again.
+        await throttle.forget(setUp: new)
+        _ = try await throttle.ask(new, .person) { "test" }
+        await throttle.forget(setUp: new)
+        _ = try await throttle.ask(new, .person) { "test" }
+        // A page that read the key before the change asks once more with it:
+        // the old key was taken back, which is why it was replaced.
+        let tally = Tally()
+        do {
+            _ = try await throttle.ask(old, .background) {
+                tally.arrive()
+                throw AIFailure.http(status: 401, body: Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8))
+            }
+            XCTFail("the old key was taken")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .badKey)
+        }
+        XCTAssertEqual(tally.sent, 1)
+        let lanes = await throttle.lanes(of: new)
+        XCTAssertEqual(lanes?.proven, true, "the old key's refusal closed the lanes of the key set up now")
+        // The setup's own work goes many at once, and its slow-down halves the lanes.
+        let refusal = limited(["Retry-After": "1"])
+        let work = Tally()
+        _ = try await throttle.ask(new, .background) {
+            if work.arrive() == 1 { throw refusal }
+            return "kind"
+        }
+        let halved = await throttle.lanes(of: new)
+        XCTAssertEqual(halved?.lanes, 10)
+    }
+
+    func testARequestWithAnOldKeyGoesOnceAndItsLongWaitHoldsNothingOfTheNewKey() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let old = endpoint
+        var replaced = endpoint
+        replaced.apiKey = "test-key-2"
+        let new = replaced
+        _ = try await throttle.ask(old, .background) { "old" }
+        await throttle.forget(setUp: new)
+        _ = try await throttle.ask(new, .person) { "test" }
+        // The old account's daily limit is used up: an hour to wait.
+        let tally = Tally()
+        do {
+            _ = try await throttle.ask(old, .background) {
+                tally.arrive()
+                throw AIFailure.http(status: 429, headers: ["Retry-After": "3600"], body: Data(#"{"error":{"message":"Too fast","code":"rate_limit_exceeded"}}"#.utf8))
+            }
+            XCTFail("an hour is not waited for")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .rateLimited)
+        }
+        // Not sent again with the old key, and not a word to the new one.
+        let busy = Tally()
+        do {
+            _ = try await throttle.ask(old, .background) {
+                busy.arrive()
+                throw AIFailure.http(status: 503, body: Data())
+            }
+            XCTFail("a server error with the old key went back to its caller")
+        } catch let failure as AIFailure {
+            XCTAssertEqual(failure.kind, .overloaded)
+        }
+        XCTAssertEqual(tally.sent, 1)
+        XCTAssertEqual(busy.sent, 1)
+        let answer = try await throttle.ask(new, .background) { "new" }
+        XCTAssertEqual(answer, "new")
+        let lanes = await throttle.lanes(of: new)
+        XCTAssertNil(lanes?.pausedUntil)
+        XCTAssertEqual(lanes?.lanes, 20)
+        XCTAssertEqual(time.waits, [])
+    }
+
+    func testTheFirstRequestADayOnProvesTheServiceAgain() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "1"])
+        _ = try await throttle.ask(endpoint, .background) {
+            if tally.arrive() == 1 { throw refusal }
+            return "kind"
+        }
+        let learned = await throttle.lanes(of: endpoint)
+        XCTAssertNotNil(learned?.learnedAt)
+        XCTAssertEqual(learned?.lanes, 10)
+        // A day on: from the start, tried alone, and its answer proves it.
+        time.advance(AILanes.kept + 60)
+        _ = try await throttle.ask(endpoint, .background) { "a day on" }
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.lanes, 20)
+        XCTAssertEqual(lanes?.proven, true, "the first answer a day on proved nothing")
     }
 
     func testEveryLaneBusyForAMinuteGivesAQuarterMore() async throws {

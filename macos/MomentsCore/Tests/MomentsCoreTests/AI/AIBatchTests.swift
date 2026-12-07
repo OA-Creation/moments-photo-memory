@@ -470,4 +470,51 @@ final class AIBatchTests: XCTestCase {
         XCTAssertEqual(lanes?.line, [])
         XCTAssertEqual(lanes?.background, 0)
     }
+
+    func testAQuestionOnItsWayWhenTheBatchStopsIsNotSentAgainAfterASlowDown() async throws {
+        // The world's own clock, as above.
+        let throttle = AIThrottle(random: { 0.5 })
+        let endpoint = endpoint
+        _ = try await throttle.ask(endpoint, .background) { "proven" }
+        let service = Service()
+        let first = Hold()
+        let second = Hold()
+        let desk = Desk()
+        let run = Task {
+            await desk.run(count: 3) { question in
+                try await throttle.ask(endpoint, .background) {
+                    service.arrive(question)
+                    defer { service.leave() }
+                    switch question {
+                    case "chapter 1":
+                        // Still on its way when the batch stops; then turned
+                        // down, with ten minutes to wait.
+                        await first.pass()
+                        throw AIFailure.http(status: 429, headers: ["Retry-After": "600"], body: Data(#"{"error":{"message":"Too fast","code":"rate_limit_exceeded"}}"#.utf8))
+                    case "chapter 2":
+                        await second.pass()
+                        throw AIFailure.http(status: 401, body: Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8))
+                    default:
+                        return "kind of \(question)"
+                    }
+                }
+            }
+        }
+        await eventually("chapters 1 and 2 on their way") { service.out == 2 }
+        await second.open()
+        await eventually("the batch stopped") { await desk.stops == 1 }
+        await first.open()
+        await eventually("chapter 1 called off, not waited for") {
+            await desk.notAsked.keys.contains(1)
+        }
+        // Never left waiting for the ten minutes, whatever happened above.
+        run.cancel()
+        await run.value
+        let failures = await desk.failures
+        XCTAssertEqual(failures, [2: .badKey])
+        XCTAssertEqual(service.sent.filter { $0 == "chapter 1" }.count, 1, "sent again after the batch stopped")
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.line, [])
+        XCTAssertEqual(lanes?.background, 0)
+    }
 }
