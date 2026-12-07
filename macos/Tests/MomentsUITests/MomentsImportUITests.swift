@@ -464,7 +464,16 @@ final class MomentsImportUITests: XCTestCase {
     private func importFolder(_ folder: URL, in app: XCUIApplication, screenshotPrefix: String, holdsSummary: Bool = false) throws {
         // The app counts the folder imports that ran to the end.
         let probe = element(in: app, identifier: "import.finished")
-        XCTAssertTrue(probe.waitForExistence(timeout: timeout), "The app does not say when an import ends")
+        guard probe.waitForExistence(timeout: timeout) else {
+            // What the window shows instead, printed in the job log.
+            capture(app, named: "\(screenshotPrefix)-no-probe-evidence")
+            let cards: Int = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card.")).count
+            let onMoments: Bool = element(in: app, identifier: "library.photoCount").exists
+            let viewer: Bool = element(in: app, identifier: "viewer").exists
+            XCTFail("The app does not say when an import ends (Moments page: \(onMoments), viewer: \(viewer), chapter cards: \(cards))")
+            return
+        }
         let before = probe.label
         guard openImportPanel(folder, in: app) else {
             XCTFail("The folder import panel could not be opened")
