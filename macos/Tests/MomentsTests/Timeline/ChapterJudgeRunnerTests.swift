@@ -49,9 +49,14 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         var made: [Trip] = []
         for index in 0..<count {
             let start: Double = 1_700_000_000 + Double(index) * 604_800
-            let trip = Trip(id: "synthetic-trip-\(index)", name: "Synthetic trip \(index)")
+            let photoCount: Int = index < photos.count ? photos[index] : 3
+            // The dates the grouping gives a chapter: the runner asks the
+            // newest first by them.
+            let trip = Trip(id: "synthetic-trip-\(index)", name: "Synthetic trip \(index)",
+                            startDate: Date(timeIntervalSince1970: start),
+                            endDate: Date(timeIntervalSince1970: start + Double(max(photoCount - 1, 0)) * 86_400))
             context.insert(trip)
-            for photo in 0..<(index < photos.count ? photos[index] : 3) {
+            for photo in 0..<photoCount {
                 let date = Date(timeIntervalSince1970: start + Double(photo) * 86_400)
                 context.insert(MediaItem(id: "synthetic-\(index)-\(photo)", captureDate: date, kind: .photo, trip: trip))
             }
