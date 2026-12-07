@@ -4,7 +4,8 @@
 # Runs inside a macOS user set aside for the lab, signed in to the Apple
 # Account that plays one side (owner or partner). The lab script, running in
 # the Mac owner's own user, asks it through files in the lab's shared folder
-# to start Moments from a fresh library, to quit it, or to save its log.
+# to start Moments from a fresh library, to start it again with its
+# library as it is, to quit it, or to save its log.
 #
 #   bash /Users/Shared/MomentsLab/helper.sh install owner|partner
 #       (once, in the test user: installs a login agent that runs `serve`)
@@ -156,7 +157,7 @@ quit_app() {
 # sync state, listening to this role's mailbox. The last run's library is
 # kept aside (one copy), never just deleted.
 launch_app() {
-  local role="$1" i=0 problem
+  local role="$1" problem
   problem="$(lab_problem)"
   if [ -n "$problem" ]; then
     echo "error: $problem"
@@ -180,12 +181,41 @@ launch_app() {
     echo "error: could not copy the build"
     return
   fi
-  # Not hidden (-j), so its window loads as a user's would; the lab itself
-  # starts at launch, window or not. Nobody sees it: this session is in the
-  # background. When the main thread stops answering for 3 s, the app
-  # writes where it was to stuck.log, which the run copies to its results.
-  mkdir -p "$SHARED/$role/logs"
   rm -f "$SHARED/$role/logs/stuck.log"
+  start_app "$role"
+}
+
+# Quits Moments and starts it again with its library, settings and sync
+# state as they are, as when the person opens it again later. The sync
+# engine fetches at launch, so a change whose push has not come arrives
+# then (sharing_lab.py asks for this only after waiting for the push).
+reopen_app() {
+  local role="$1" problem
+  problem="$(lab_problem)"
+  if [ -n "$problem" ]; then
+    echo "error: $problem"
+    return
+  fi
+  if [ ! -d "$HOME/Applications/Moments.app" ]; then
+    echo "error: Moments was never launched in this user"
+    return
+  fi
+  quit_app >/dev/null
+  # Quit by a signal, the app leaves its window state behind, and macOS
+  # would then ask whether to reopen its windows, which blocks the launch
+  # with nobody in this session to answer. The library stays as it is.
+  rm -rf "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState"
+  start_app "$role"
+}
+
+# Opens the copied build, listening to this role's mailbox. Not hidden
+# (-j), so its window loads as a user's would; the lab itself starts at
+# launch, window or not. Nobody sees it: this session is in the
+# background. When the main thread stops answering for 3 s, the app writes
+# where it was to stuck.log, which the run copies to its results.
+start_app() {
+  local role="$1" i=0
+  mkdir -p "$SHARED/$role/logs"
   open -n -g "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role" \
     -MomentsUITestStuckLog "$SHARED/$role/logs/stuck.log"
   while [ -z "$(app_pid)" ] && [ "$i" -lt 30 ]; do
@@ -271,6 +301,7 @@ serve() {
         beating=$!
         case "$name" in
           launch) result="$(launch_app "$role" 2>&1)" ;;
+          reopen) result="$(reopen_app "$role" 2>&1)" ;;
           quit) result="$(quit_app 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
           crashes) result="$(save_crashes "$role" "$argument" 2>&1)" ;;
