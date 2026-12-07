@@ -107,5 +107,64 @@ class SharedSourcesTests(unittest.TestCase):
         self.assertEqual(gen.main(['--check']), 0)
 
 
+class TourTestsTests(unittest.TestCase):
+    """ios.yml's tour job runs the classes `tour-tests` lists."""
+
+    def test_every_page_tour_class_and_nothing_else(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / ci.TOUR_FOLDER
+            folder.mkdir(parents=True)
+            (folder / 'PhoneTourCase.swift').write_text('class PhoneTourCase: PhoneUITestCase {}\n')
+            (folder / 'ChaptersTourUITests.swift').write_text('final class ChaptersTourUITests: PhoneTourCase {\n}\n')
+            (folder / 'ChaptersUITests.swift').write_text('final class ChaptersUITests: PhoneTourCase {}\n')
+            (folder / 'WelcomeTourUITests.swift').write_text('// class Old: PhoneTourCase\nclass WelcomeTourUITests : PhoneTourCase {}\n')
+            self.assertEqual(ci.tour_tests(root), ['MomentsPhoneUITests/ChaptersTourUITests',
+                                                   'MomentsPhoneUITests/WelcomeTourUITests'])
+
+    def test_the_repository_has_one_tour_class_per_page_file(self):
+        tests = ci.tour_tests()
+        files = [p for p in (ROOT / ci.TOUR_FOLDER).glob('*TourUITests.swift')]
+        self.assertEqual(len(tests), len(files))
+        self.assertTrue(all(t.startswith('MomentsPhoneUITests/') for t in tests))
+
+
+class TourJobTests(unittest.TestCase):
+    WORKFLOW = (ROOT / '.github/workflows/ios.yml').read_text()
+
+    def job(self, name):
+        start = self.WORKFLOW.index(f'\n  {name}:\n')
+        rest = self.WORKFLOW[start + 1:]
+        end = rest.find('\n  ', 1)
+        while end != -1 and rest[end + 3] == ' ':
+            end = rest.find('\n  ', end + 1)
+        return rest if end == -1 else rest[:end]
+
+    def test_the_tour_runs_only_by_hand_and_only_on_a_github_mac(self):
+        tour = self.job('tour')
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.suite == 'tour'", tour)
+        self.assertIn('runs-on: macos-latest', tour)
+        self.assertIn('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE', tour)
+        self.assertIn('TEST_RUNNER_MOMENTS_TOUR_APPEARANCE', tour)
+        self.assertIn('ios_ci.py tour-tests', tour)
+        self.assertIn('cache-dependency-path: scripts/tour-requirements.txt', tour)
+        steps = [line.strip()[len('- name: '):] for line in tour.splitlines() if line.strip().startswith('- name: ')]
+        self.assertEqual(steps[-1], 'Print the overviews')
+        # The tour reads the build cache but never saves it.
+        self.assertNotIn('actions/cache/save', tour)
+
+    def test_a_tour_run_skips_the_regular_check(self):
+        for name in ('changes', 'result'):
+            self.assertIn("inputs.suite != 'tour'", self.job(name), name)
+
+    def test_only_the_tour_job_takes_tour_shots(self):
+        self.assertNotIn('MOMENTS_TOUR', self.job('iphone'))
+        self.assertEqual(self.WORKFLOW.count('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE'), 1)
+
+    def test_the_tour_fails_without_all_four_overviews(self):
+        self.assertIn('[ "$made" = 4 ]', self.job('tour'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -353,6 +353,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/import-line
           key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+      # Test launches pile window-size keys into the app's defaults on the
+      # owner's Mac; past 4 MB macOS refuses every write there (12-06).
+      - name: Trim the app's saved window sizes on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        run: python3 -u scripts/trim_app_defaults.py
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
       # Debug and Release builds differ in one default: the photo replica is
