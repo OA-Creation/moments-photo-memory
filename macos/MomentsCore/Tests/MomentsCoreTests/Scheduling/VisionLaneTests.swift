@@ -9,7 +9,10 @@ final class VisionLaneTests: XCTestCase {
     /// a task's own thread would hold every one of those threads, so the
     /// task that lets the jobs go could never run, and each job would give up
     /// after its time ran out. On the lane the callers wait without a thread
-    /// and every job is let go.
+    /// and every job is let go. Only Apple platforms catch that regression:
+    /// their task threads are a fixed pool, one per core. On Linux, tasks
+    /// run on dispatch queues that add a thread when one blocks, so there the
+    /// test checks only that every job comes back.
     func testWaitingJobsHoldNoTaskThread() async {
         let callers: Int = ProcessInfo.processInfo.activeProcessorCount + 2
         let gate = DispatchSemaphore(value: 0)
