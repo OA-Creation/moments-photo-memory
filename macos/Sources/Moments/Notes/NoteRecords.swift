@@ -15,7 +15,9 @@ public final class PhotoNote {
     public var updatedAt: Date
     public var statusRaw: String
     public var suggestionsData: Data?
-    /// Which model organized the note, shown next to the suggestions.
+    /// Which model organized the note (its label). While the note waits,
+    /// `PhotoNote.onDeviceMark` once Apple's on-device model was given its
+    /// words: no other model is ever given them (`PhotoNote.staysOnDevice`).
     public var organizerLabel: String?
     /// Why organizing failed: an `AIFailure` as JSON (see `PhotoNote.failure`).
     public var failureReason: String?

@@ -78,6 +78,13 @@ struct MomentsApp: App {
               index + 1 < ProcessInfo.processInfo.arguments.count else { return 120 }
         return TimeInterval(ProcessInfo.processInfo.arguments[index + 1]) ?? 120
     }
+
+    /// The launch argument after `flag`, if any.
+    private static func launchValue(after flag: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
     #endif
 
     init() {
@@ -93,7 +100,16 @@ struct MomentsApp: App {
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.storageKey)
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.legacyLevelKey)
-            AISettings.emptyTestStore()
+            // A test that relaunches the app reads what the first launch
+            // left in the test's own AI settings.
+            if !ProcessInfo.processInfo.arguments.contains("-MomentsUITestKeepAISettings") {
+                AISettings.emptyTestStore()
+            }
+            // A made-up key for the test's own service on this Mac, kept in
+            // memory like every key under UI testing.
+            if let key = Self.launchValue(after: "-MomentsUITestAIKey") {
+                AIKeychain.setKey(key, for: .openAICompatible)
+            }
         }
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()
@@ -118,8 +134,10 @@ struct MomentsApp: App {
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
-        // UI tests write synthetic memories; none of them goes to a model.
-        let noteService = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
+        // UI tests write synthetic memories; none of them goes to a model,
+        // except to the test's own service on this Mac when it asks.
+        let arguments = ProcessInfo.processInfo.arguments
+        let noteService = arguments.contains("-MomentsUITesting") && !arguments.contains("-MomentsUITestOrganizeWithAI")
             ? PhotoNoteService(makeOrganizers: { [] })
             : PhotoNoteService()
         #else
@@ -209,6 +227,13 @@ struct MomentsApp: App {
             PhotoNoteService.writeEarlierWords(context: container.mainContext)
             #endif
             noteService.loadPlaceFixes(context: container.mainContext)
+            // Words the AI couldn't organize before are tried again; the
+            // unit-test host's tests start services of their own.
+            #if DEBUG
+            if !UnitTestHostDelegate.isUnitTestHost { noteService.start(context: container.mainContext) }
+            #else
+            noteService.start(context: container.mainContext)
+            #endif
             modelContainer = container
             // The store is ready before the first page body runs, so no page
             // sees an empty library (which would flash the import screen and

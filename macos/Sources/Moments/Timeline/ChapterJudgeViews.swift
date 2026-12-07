@@ -641,6 +641,14 @@ struct ChapterJudgeSettingsSection: View {
             try? await Task.sleep(for: .milliseconds(300))
             engine = ChapterJudgeEngine.current()
         }
+        // The key lives in the keychain, outside the settings above: read
+        // again once it is saved, and when the setup is found working.
+        .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { _ in
+            engine = ChapterJudgeEngine.current()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
+            engine = ChapterJudgeEngine.current()
+        }
     }
 
     private func change(_ edit: (inout ChapterJudgeBook) -> Void) {
