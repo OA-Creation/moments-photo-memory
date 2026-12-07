@@ -169,9 +169,12 @@ public actor AIThrottle {
         status(Self.service(of: endpoint))
     }
 
-    /// Told each time a service's status changes.
+    /// Told each time a service's status changes, and at once of every
+    /// service asked so far.
     public func observe(_ observer: @escaping @Sendable (_ service: String, _ status: AIThrottleStatus) -> Void) {
         self.observer = observer
+        told = [:]
+        for id in services.keys.sorted() { publish(id) }
     }
 
     // MARK: - Asking

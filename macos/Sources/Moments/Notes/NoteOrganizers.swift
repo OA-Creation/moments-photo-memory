@@ -420,7 +420,7 @@ enum AIConnection {
     static let judging = session(silence: judgingWait, whole: longest)
     static let testing = session(silence: testingWait, whole: testingWait)
 
-    private static func session(silence: Double, whole: Double) -> URLSession {
+    static func session(silence: Double, whole: Double) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = silence
         configuration.timeoutIntervalForResource = whole

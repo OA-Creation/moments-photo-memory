@@ -222,6 +222,8 @@ struct AISettingsSections: View {
             status = .idle
             return
         }
+        // A changed setup starts every service's pace over (`AIThrottle`).
+        await AIThrottle.shared.forget()
         status = .testing
         // A failure that comes right by itself is tested again after the
         // wait the service asked for (or 20 seconds); any edit here starts over.

@@ -40,6 +40,12 @@ public final class AIBatchPermit: @unchecked Sendable {
 /// questions are out at once is the service's throttle's to say
 /// (`AIThrottle`); `oneAtATime` asks the next only once the last is
 /// answered (the on-device model).
+///
+/// Until a question comes back answered, the batch goes one at a time too,
+/// with one made ready ahead: a wrong key or an empty balance costs one
+/// request and next to no photos looked at, however open the service's
+/// lanes were, and an answer in the wrong form is met a second time before
+/// the rest are asked (the caller may take two in a row for the setup's).
 public enum AIBatch {
     /// After an answer: go on, or stop asking (trouble with the setup or the
     /// service). Stopped, the questions not sent yet are called off and come
@@ -47,9 +53,10 @@ public enum AIBatch {
     /// answered as usual.
     public enum Next: Sendable { case goOn, stop }
 
-    /// Questions made ready and not answered yet, at most: as many as a
-    /// service ever has lanes, so the look ahead never holds the lanes back,
-    /// and no more photos looked at for nothing when a batch stops early.
+    /// Questions made ready and not answered yet, at most, once one was
+    /// answered: as many as a service ever has lanes, so the look ahead
+    /// never holds the lanes back, and no more photos looked at for nothing
+    /// when a batch stops early. One at a time, two.
     public static let mostAhead = AILanes.most
 
     private enum Event<Question: Sendable, Answer: Sendable>: Sendable {
@@ -84,18 +91,22 @@ public enum AIBatch {
         notAsked: (_ index: Int, _ question: Question?) async -> Void
     ) async {
         guard count > 0 else { return }
-        // One at a time, the next is made ready while the last is asked.
-        let ahead = oneAtATime ? 2 : mostAhead
         await withTaskGroup(of: Event<Question, Answer>.self) { group in
             var nextIndex = 0
             var preparing = false
             var stopped = false
+            /// A question came back answered: the setup works, and the rest
+            /// may go as the throttle lets them.
+            var answeredOnce = false
             /// Made ready and not answered yet: out, or waiting for the one out.
             var unanswered = 0
             var out: [Int: Out<Answer>] = [:]
             var waiting: [(index: Int, question: Question)] = []
 
+            /// One out at a time, the next made ready while the last is asked.
+            func oneByOne() -> Bool { oneAtATime || !answeredOnce }
             func prepareNext() {
+                let ahead = oneByOne() ? 2 : mostAhead
                 guard !stopped, !preparing, nextIndex < count, unanswered < ahead else { return }
                 preparing = true
                 let index = nextIndex
@@ -133,7 +144,7 @@ public enum AIBatch {
                         await notAsked(index, question)
                     } else {
                         unanswered += 1
-                        if oneAtATime, !out.isEmpty {
+                        if oneByOne(), !out.isEmpty {
                             waiting.append((index, question))
                         } else {
                             send(index, question)
@@ -142,6 +153,7 @@ public enum AIBatch {
                 case let .answered(index, question, result):
                     out[index] = nil
                     unanswered -= 1
+                    if case .success = result { answeredOnce = true }
                     if stopped, case .failure(let error) = result, error is CancellationError {
                         await notAsked(index, question)
                     } else if await answered(index, question, result) == .stop, !stopped {
@@ -162,7 +174,9 @@ public enum AIBatch {
                             await notAsked(index, nil)
                         }
                     }
-                    if !stopped, out.isEmpty, !waiting.isEmpty {
+                    // One at a time, the next once none is out; else all
+                    // that waited for the first answer.
+                    while !stopped, !waiting.isEmpty, out.isEmpty || !oneByOne() {
                         let next = waiting.removeFirst()
                         send(next.index, next.question)
                     }

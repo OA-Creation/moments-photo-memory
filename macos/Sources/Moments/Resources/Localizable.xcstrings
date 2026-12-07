@@ -33554,6 +33554,58 @@
           }
         }
       }
+    },
+    "The service asked to slow down. Continuing in %lld seconds." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Der Dienst bittet um eine kurze Pause. Weiter in %lld Sekunde."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Der Dienst bittet um eine kurze Pause. Weiter in %lld Sekunden."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The service asked to slow down. Continuing in %lld second."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "The service asked to slow down. Continuing in %lld seconds."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "服务商让慢一点，%lld 秒后继续。"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

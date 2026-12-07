@@ -37,16 +37,20 @@ private final class Service: @unchecked Sendable {
     private var questions: [String] = []
     private var outNow = 0
     private var mostOut = 0
+    private var outAt: [Int] = []
 
     var sent: [String] { lock.lock(); defer { lock.unlock() }; return questions }
     var out: Int { lock.lock(); defer { lock.unlock() }; return outNow }
     var most: Int { lock.lock(); defer { lock.unlock() }; return mostOut }
+    /// How many were out, this one with them, as each arrived.
+    var outAtArrival: [Int] { lock.lock(); defer { lock.unlock() }; return outAt }
 
     func arrive(_ question: String) {
         lock.lock()
         questions.append(question)
         outNow += 1
         mostOut = max(mostOut, outNow)
+        outAt.append(outNow)
         lock.unlock()
     }
 
@@ -100,10 +104,13 @@ private actor Desk {
         return leavingOut.contains(index) ? nil : "chapter \(index)"
     }
 
+    /// A failure of a kind in `goingOnAfter` is one chapter's own: the
+    /// batch goes on; any other stops it.
     func run(
         count: Int,
         oneAtATime: Bool = false,
         leavingOut: Set<Int> = [],
+        goingOnAfter: Set<AIFailure.Kind> = [],
         ask: @escaping @Sendable (String) async throws -> String
     ) async {
         await AIBatch.run(
@@ -122,7 +129,9 @@ private actor Desk {
                     self.answers[index] = answer
                     return .goOn
                 case .failure(let error):
-                    self.failures[index] = (error as? AIFailure)?.kind ?? .other
+                    let kind: AIFailure.Kind = (error as? AIFailure)?.kind ?? .other
+                    self.failures[index] = kind
+                    if goingOnAfter.contains(kind) { return .goOn }
                     // Trouble with the setup: ask nothing more.
                     self.stops += 1
                     return .stop
@@ -170,16 +179,18 @@ final class AIBatchTests: XCTestCase {
             await desk.run(count: 200) { question in
                 try await throttle.ask(endpoint, .background) {
                     service.arrive(question)
-                    await hold.pass()
+                    // The first is answered at once; the rest wait.
+                    if question != "chapter 0" { await hold.pass() }
                     service.leave()
                     return "kind of \(question)"
                 }
             }
         }
-        // Eighteen out, and made ready ahead no further than a service's most lanes.
-        await eventually("eighteen out, sixty-four made ready") {
+        // Once the first is answered, eighteen out, and made ready ahead no
+        // further than a service's most lanes.
+        await eventually("eighteen out, sixty-four made ready past the first") {
             let prepared = await desk.prepared.count
-            return service.out == 18 && prepared == AIBatch.mostAhead
+            return service.out == 18 && prepared == AIBatch.mostAhead + 1
         }
         let line = await throttle.lanes(of: endpoint)?.line.count
         XCTAssertEqual(line, AIBatch.mostAhead - 18)
@@ -199,6 +210,7 @@ final class AIBatchTests: XCTestCase {
         XCTAssertEqual(service.sent.count, 200)
         XCTAssertEqual(Set(service.sent).count, 200, "each asked once")
         XCTAssertEqual(service.most, 18)
+        XCTAssertEqual(service.outAtArrival.first, 1, "the first went alone")
         let lanes = await throttle.lanes(of: endpoint)
         XCTAssertEqual(lanes?.background, 0)
     }
@@ -214,11 +226,12 @@ final class AIBatchTests: XCTestCase {
                 try await throttle.ask(endpoint, .background) {
                     service.arrive(question)
                     defer { service.leave() }
-                    // The key stopped working: this one hears it at once.
+                    // The key stopped working after the first answer: this
+                    // one hears it at once.
                     if question == "chapter 3" {
                         throw AIFailure.http(status: 401, body: Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8))
                     }
-                    await hold.pass()
+                    if question != "chapter 0" { await hold.pass() }
                     return "kind of \(question)"
                 }
             }
@@ -318,24 +331,83 @@ final class AIBatchTests: XCTestCase {
             await desk.run(count: 100) { question in
                 try await throttle.ask(endpoint, .background) {
                     service.arrive(question)
-                    await hold.pass()
+                    if question != "chapter 0" { await hold.pass() }
                     service.leave()
                     return "kind of \(question)"
                 }
             }
         }
-        await eventually("eighteen out") { service.out == 18 }
+        await eventually("eighteen out after the first") { service.out == 18 }
         run.cancel()
         await eventually("the line empty") { await throttle.lanes(of: endpoint)?.line.isEmpty == true }
         await hold.open()
         await run.value
-        XCTAssertEqual(service.sent.count, 18, "nothing more was sent")
+        XCTAssertEqual(service.sent.count, 19, "nothing more was sent")
         let handled = await desk.handled
         let notAsked = await desk.notAsked
-        XCTAssertEqual(handled, 0, "nothing more is said")
+        XCTAssertEqual(handled, 1, "nothing more is said than the first answer")
         XCTAssertTrue(notAsked.isEmpty)
         let lanes = await throttle.lanes(of: endpoint)
         XCTAssertEqual(lanes?.background, 0)
+    }
+
+    func testAWrongKeyCostsOneRequestHoweverOpenTheLanes() async throws {
+        let throttle = try await provenThrottle()
+        let endpoint = endpoint
+        let service = Service()
+        let desk = Desk()
+        await desk.run(count: 40) { question in
+            try await throttle.ask(endpoint, .background) {
+                service.arrive(question)
+                defer { service.leave() }
+                // Slow to say no: the rest would have gone meanwhile.
+                for _ in 0..<20 { await Task.yield() }
+                throw AIFailure.http(status: 401, body: Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8))
+            }
+        }
+        XCTAssertEqual(service.sent, ["chapter 0"])
+        let failures = await desk.failures
+        XCTAssertEqual(failures, [0: .badKey])
+        let notAsked = await desk.notAsked
+        XCTAssertEqual(Set(notAsked.keys), Set(1..<40))
+        let prepared = await desk.prepared
+        XCTAssertLessThanOrEqual(prepared.count, 2, "one made ready ahead, no more photos looked at")
+        let lanes = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(lanes?.line, [])
+    }
+
+    func testOnlyAnAnswerOpensTheBatchAFailureThatGoesOnKeepsItOneAtATime() async throws {
+        let throttle = try await provenThrottle()
+        let endpoint = endpoint
+        let service = Service()
+        let hold = Hold()
+        let desk = Desk()
+        let run = Task {
+            await desk.run(count: 20, goingOnAfter: [.refused]) { question in
+                try await throttle.ask(endpoint, .background) {
+                    service.arrive(question)
+                    defer { service.leave() }
+                    for _ in 0..<5 { await Task.yield() }
+                    // The first two chapters are declined; the third answered.
+                    if question == "chapter 0" || question == "chapter 1" {
+                        throw AIFailure(.refused)
+                    }
+                    if question != "chapter 2" { await hold.pass() }
+                    return "kind of \(question)"
+                }
+            }
+        }
+        await eventually("the other seventeen out once one was answered") { service.out == 17 }
+        XCTAssertEqual(Array(service.sent.prefix(3)), ["chapter 0", "chapter 1", "chapter 2"])
+        XCTAssertEqual(Array(service.outAtArrival.prefix(3)), [1, 1, 1], "one at a time until an answer")
+        await hold.open()
+        await run.value
+        let failures = await desk.failures
+        XCTAssertEqual(failures, [0: .refused, 1: .refused])
+        let answers = await desk.answers
+        XCTAssertEqual(Set(answers.keys), Set(2..<20))
+        let notAsked = await desk.notAsked
+        XCTAssertTrue(notAsked.isEmpty)
     }
 
     func testNoChaptersNothingHappens() async {

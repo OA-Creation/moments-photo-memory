@@ -519,6 +519,15 @@ final class AIThrottleTests: XCTestCase {
         }
         XCTAssertEqual(heard.all.count, before, "five seconds: nothing to say")
     }
+
+    func testAPageThatStartsListeningLateIsToldAtOnce() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        try await prove(throttle)
+        let heard = Heard()
+        await throttle.observe { _, status in heard.add(status) }
+        XCTAssertEqual(heard.all, [AIThrottleStatus()], "the service asked so far, as it stands")
+    }
 }
 
 private final class Heard: @unchecked Sendable {

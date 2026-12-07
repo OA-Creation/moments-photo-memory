@@ -482,7 +482,13 @@ struct TripsScreen: View {
                                 onLater: { answer(place, role: nil) }
                             )
                         } else if judge.isRunning {
-                            ChapterJudgeProgressBanner(done: judge.done, total: judge.total)
+                            let wait = AIThrottleWatch.shared.wait
+                            ChapterJudgeProgressBanner(
+                                done: judge.done,
+                                total: judge.total,
+                                waitingUntil: wait?.until,
+                                refusedAtOneLane: wait?.refusedAtOneLane ?? false
+                            )
                         } else {
                             // Why the kinds are the rules' for now, above any question.
                             if let misses {
