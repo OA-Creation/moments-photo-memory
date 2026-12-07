@@ -61,4 +61,16 @@ final class PhoneStatusRuleTests: XCTestCase {
         let offline = SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 1, needsUpdate: true)
         XCTAssertEqual(PhoneStatusRule.notices(offline), [.updateNeeded, .offline(unsent: 1)])
     }
+
+    func testNotificationsAreAskedForOnlyOnceASharedChapterIsHere() {
+        let shared = SyncStatusFacts(account: .signedIn, sharing: .joined)
+        XCTAssertTrue(PhoneStatusRule.asksForNotifications(shared, hasChapters: true))
+        XCTAssertFalse(PhoneStatusRule.asksForNotifications(shared, hasChapters: false), "not before the first chapter is here")
+        XCTAssertTrue(PhoneStatusRule.asksForNotifications(SyncStatusFacts(account: .signedIn, sharing: .joining), hasChapters: true))
+        XCTAssertTrue(PhoneStatusRule.asksForNotifications(SyncStatusFacts(account: .signedIn, sharing: .invited), hasChapters: true))
+        XCTAssertFalse(PhoneStatusRule.asksForNotifications(SyncStatusFacts(account: .signedIn, sharing: .none), hasChapters: true), "nothing shared")
+        XCTAssertFalse(PhoneStatusRule.asksForNotifications(SyncStatusFacts(account: .signedOut, sharing: .joined), hasChapters: true))
+        XCTAssertFalse(PhoneStatusRule.asksForNotifications(SyncStatusFacts(account: .unavailableInThisBuild, sharing: .joined), hasChapters: true))
+        XCTAssertFalse(PhoneStatusRule.asksForNotifications(SyncStatusFacts(account: .checking, sharing: .joined), hasChapters: true))
+    }
 }
