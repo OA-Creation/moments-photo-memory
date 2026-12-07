@@ -31595,6 +31595,50 @@
         }
       }
     },
+    "Connect to the internet to get the original from iCloud" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für das Original aus iCloud mit dem Internet verbinden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to the internet to get the original from iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要联网才能从 iCloud 取原图"
+          }
+        }
+      }
+    },
+    "No access to Apple Photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein Zugriff auf Apple Fotos"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No access to Apple Photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有「照片」App 的权限"
+          }
+        }
+      }
+    },
     "The file in “%@” can't be read (it isn't a photo, or it's damaged), so nothing was imported." : {
       "localizations" : {
         "de" : {

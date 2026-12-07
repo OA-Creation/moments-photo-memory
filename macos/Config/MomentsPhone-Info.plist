@@ -12,6 +12,18 @@
 	     committed builds, set in Local.xcconfig. -->
 	<key>MomentsFeedbackHost</key>
 	<string>$(MOMENTS_FEEDBACK_HOST)</string>
+	<!-- In the background: iCloud's silent pushes wake the sync engine
+	     (CKSyncEngine needs remote notifications), and a booked refresh
+	     catches what a held-back push missed (PhoneBackground.swift). -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+	</array>
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>

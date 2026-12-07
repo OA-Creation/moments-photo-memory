@@ -109,6 +109,9 @@ def allowed(name):
     # mock-up pictures stay in the project folder.
     if len(path.parts) == 4 and path.parts[:3] == ('docs', 'design', 'approved') and path.suffix == '.md':
         return True
+    # The lists of files each Mac workflow uses: globs, one per line.
+    if len(path.parts) == 3 and path.parts[:2] == ('.github', 'ci-paths') and path.suffix == '.txt':
+        return True
     if len(path.parts) == 4 and path.parts[:2] == ('.github', 'actions') and path.name in {'action.yml', 'action.yaml'}:
         return True
     return (len(path.parts)==2 and path.parts[0] in {'src','scripts','tests'}
