@@ -99,17 +99,20 @@ public struct ModelMiss: Codable, Equatable, Sendable {
     /// True when the failure is the setup's or the service's, not this
     /// chapter's: every chapter after it in a pass would meet it too, so
     /// they aren't asked (one request, not one for each chapter) and wait
-    /// with the same reason. A refusal, an answer in the wrong form, a
-    /// request not accepted as sent, or anything else (such as the
-    /// on-device model's own errors) can be this chapter's alone, so the
-    /// chapters after it are still asked.
-    public static func holdsUpThePass(_ failure: AIFailure) -> Bool {
+    /// with the same reason. A request not accepted as sent, an answer in
+    /// the wrong form or an error nobody named can be this chapter's alone:
+    /// the next chapter is still asked, and only when it fails the same way
+    /// (`previous`, the chapter asked just before, in this pass) is it taken
+    /// for the setup's. A refusal is the chapter's own, however many there are.
+    public static func holdsUpThePass(_ failure: AIFailure, after previous: AIFailure? = nil) -> Bool {
         switch failure.kind {
         case .notSetUp, .unavailable, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
              .modelNotFound, .addressNotFound, .insecureAddress, .cannotConnect, .offline, .timedOut,
              .rateLimited, .serverError, .overloaded:
             return true
-        case .badRequest, .badAnswer, .refused, .other:
+        case .badRequest, .badAnswer, .other:
+            return previous?.kind == failure.kind
+        case .refused:
             return false
         }
     }
@@ -231,6 +234,13 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         askAgainTimes(among: ids).first { $0 > now }
     }
 
+    /// True when one of these chapters came due after `start`, by `now`:
+    /// while a pass ran, so it is asked by one more pass. One due before
+    /// the pass started was that pass's to ask.
+    public func cameDue(among ids: [String], after start: Date, by now: Date) -> Bool {
+        askAgainTimes(among: ids).contains { $0 > start && $0 <= now }
+    }
+
     /// True when the chapter waits for the person's answer now.
     public func isQuestion(_ id: String, now: Date) -> Bool {
         guard let stored = verdicts[id], action(for: id) == .ask else { return false }
@@ -263,8 +273,10 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     // MARK: Changing
 
     /// Keeps the judge's verdict for a chapter. `missed`: the model was
-    /// asked and gave no answer, so this is the rules' verdict alone.
-    public mutating func record(_ verdict: ChapterVerdict, for id: String, signature: String, now: Date, missed: AIFailure? = nil) {
+    /// asked and gave no answer, so this is the rules' verdict alone;
+    /// `missedAt` when (one time for all a pass missed, so they are asked
+    /// again together; `now` otherwise).
+    public mutating func record(_ verdict: ChapterVerdict, for id: String, signature: String, now: Date, missed: AIFailure? = nil, missedAt: Date? = nil) {
         guard let kind = verdict.kind.normalized else { return }
         var verdict = verdict
         verdict.kind = kind
@@ -284,7 +296,7 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         }
         if let missed {
             let before = earlier?.verdict.source == .person ? 0 : earlier?.modelMiss?.count ?? 0
-            stored.modelMiss = ModelMiss(missed, at: now, count: before + 1)
+            stored.modelMiss = ModelMiss(missed, at: missedAt ?? now, count: before + 1)
         }
         verdicts[id] = stored
     }

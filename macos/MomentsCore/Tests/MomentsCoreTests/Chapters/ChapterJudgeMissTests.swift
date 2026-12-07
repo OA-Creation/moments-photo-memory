@@ -75,6 +75,30 @@ final class ChapterJudgeMissTests: XCTestCase {
         XCTAssertTrue(ModelMiss.holdsUpThePass(AIFailure.http(status: 401)))
         XCTAssertTrue(ModelMiss.holdsUpThePass(AIFailure.http(status: 429, headers: ["Retry-After": "20"])))
         XCTAssertFalse(ModelMiss.holdsUpThePass(AIFailure.http(status: 422)))
+
+        // The same way twice in a row: the setup's after all (a provider that
+        // takes no such request, a model that never answers in the form).
+        for kind: AIFailure.Kind in [.badRequest, .badAnswer, .other] {
+            XCTAssertTrue(ModelMiss.holdsUpThePass(AIFailure(kind), after: AIFailure(kind)), "\(kind)")
+            XCTAssertFalse(ModelMiss.holdsUpThePass(AIFailure(kind), after: AIFailure(.refused)), "\(kind)")
+        }
+        XCTAssertFalse(ModelMiss.holdsUpThePass(AIFailure(.badAnswer), after: AIFailure(.other)))
+        // Refusals are each chapter's own.
+        XCTAssertFalse(ModelMiss.holdsUpThePass(AIFailure(.refused), after: AIFailure(.refused)))
+    }
+
+    func testAPassMarksItsMissesWithOneTimeAndAsksAgainWhatCameDueWhileItRan() {
+        var book = ChapterJudgeBook()
+        book.record(rules, for: "a", signature: "s", now: minutes(1), missed: AIFailure(.offline), missedAt: friday)
+        book.record(rules, for: "b", signature: "s", now: minutes(3), missed: AIFailure(.offline), missedAt: friday)
+        XCTAssertEqual(book.verdicts["a"]?.modelMiss?.at, friday)
+        XCTAssertEqual(book.verdicts["b"]?.judgedAt, minutes(3), "the verdict keeps its own time")
+        XCTAssertEqual(book.askAgainTimes(among: ["a", "b"]), [minutes(1)])
+        // A pass from 0:30 to 1:30 saw them come due; one from 1:30 on was
+        // started after, and asked them itself.
+        XCTAssertTrue(book.cameDue(among: ["a", "b"], after: minutes(0.5), by: minutes(1.5)))
+        XCTAssertFalse(book.cameDue(among: ["a", "b"], after: minutes(1.5), by: minutes(2)))
+        XCTAssertFalse(book.cameDue(among: ["a", "b"], after: minutes(0), by: minutes(0.9)))
     }
 
     func testAChapterTheModelDeclinedWaitsForTheSetup() {

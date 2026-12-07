@@ -61,11 +61,12 @@ public struct AISettings: Equatable, Sendable {
 
     public static var setupWorksAt: Date? { store.object(forKey: setupWorksAtKey) as? Date }
 
-    /// Settings › AI found the setup working: noted for later, and said to
-    /// whatever is open now.
+    /// Settings › AI found the setup working: noted for later (only while
+    /// chapters the model missed are asked again, `ChapterJudgeMisses`), and
+    /// said to whatever is open now.
     @MainActor
     public static func noteSetupWorks(now: Date = .now) {
-        store.set(now, forKey: setupWorksAtKey)
+        if ChapterJudgeMisses.isEnabled { store.set(now, forKey: setupWorksAtKey) }
         NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
     }
 
