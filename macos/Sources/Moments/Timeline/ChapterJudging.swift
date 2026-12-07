@@ -392,10 +392,10 @@ final class ChapterJudgeRunner {
     ///
     /// With `ChapterJudgeMisses` on, a trip the model gave no answer for
     /// keeps the rules' verdict, marked, and is asked again when that can
-    /// help (`ModelMiss`); misses within a minute of each other carry one
-    /// time, so they are asked again together, and a hold-up by the setup
-    /// or the service starts a new one, so a wait it asked for counts from
-    /// then. Once trouble with the setup or the service (a
+    /// help (`ModelMiss`); misses within a minute of the first one share its
+    /// time, so they are asked again together, and a later miss or a hold-up
+    /// by the setup or the service starts a new one, so a wait the service
+    /// asked for counts from then. Once trouble with the setup or the service (a
     /// key, a balance, the network, a busy service) holds up a pass, the
     /// trips after it are not asked: they wait with the same reason, so a
     /// wrong key costs one request, not one for each chapter, and the ones

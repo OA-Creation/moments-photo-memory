@@ -308,8 +308,9 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(book.nextAskAgain(among: ids, after: clock), clock.addingTimeInterval(50))
 
-        // Due: the newer chapter is asked; the older one, held up, is marked
-        // again as it was, without being asked, and both wait longer now.
+        // Due: the chapter held up last time is asked first and fails the
+        // same way; the other is marked again as it was, without being
+        // asked, and both wait longer now.
         clock = clock.addingTimeInterval(50)
         await pass(runner, trips)
         XCTAssertEqual(calls, 2)
