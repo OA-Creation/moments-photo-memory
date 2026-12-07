@@ -32446,6 +32446,28 @@
           }
         }
       }
+    },
+    "Syncing everything with your partner again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alles wird noch einmal mit deinem Partner abgeglichen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncing everything with your partner again"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在和对方重新对一遍"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

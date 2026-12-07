@@ -1,3 +1,4 @@
+// high-risk: sharing: the fields of each synced record (macos/Config/CloudKitSchema.ckdb is generated from it)
 import Foundation
 
 public enum SyncFieldKind: String, Sendable, Codable, Equatable {

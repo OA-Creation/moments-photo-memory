@@ -1,3 +1,4 @@
+// not-high-risk: a copy of the store kept in memory; the launch snapshot it writes has its format in ReplicaSnapshotFile.swift (high-risk), and one that does not fit is dropped
 import Foundation
 import Observation
 import QuartzCore

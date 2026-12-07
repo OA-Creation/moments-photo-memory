@@ -7,7 +7,7 @@ public enum PhotoNoteStatus: String, Codable, Sendable {
     /// The model's suggestions came back, but writing them stopped part
     /// way; they are normally all written at once (`done`).
     case ready
-    /// Every suggestion was decided.
+    /// Every suggestion is written (or, in an older library, was turned down).
     case done
     /// The model found nothing to organize; only the original words are kept.
     case nothingFound

@@ -1,3 +1,4 @@
+// high-risk: sharing: the stand-in CloudKit zone the sync tests and the synthetic library run against
 import Foundation
 
 /// A stand-in for one CloudKit zone, for tests and for the app's synthetic
@@ -39,6 +40,14 @@ public final class InMemorySyncServer {
 
     public var recordCount: Int { stored.count }
 
+    /// The token a fetch of every change so far ends at.
+    public var latestToken: Int { sequence }
+
+    /// The records of one type the zone holds.
+    public func records(of type: SyncRecordType) -> [SyncRecord] {
+        stored.values.map(\.record).filter { $0.type == type }
+    }
+
     public func record(type: SyncRecordType, recordName: String) -> SyncRecord? {
         stored[Self.slot(type, recordName)]?.record
     }
@@ -73,8 +82,10 @@ public final class InMemorySyncServer {
         return true
     }
 
-    /// Changes after `token`, each record's latest state once, and the new token.
-    public func changes(since token: Int) -> (changes: [Change], token: Int)? {
+    /// Changes after `token`, each record's latest state once, and the new
+    /// token. With a `limit`, only the first changes, and a token that picks
+    /// up after them, as a fetch that stopped partway.
+    public func changes(since token: Int, limit: Int? = nil) -> (changes: [Change], token: Int)? {
         guard isReachable else { return nil }
         var latest: [String: (Int, Change)] = [:]
         for entry in log where entry.sequence > token {
@@ -85,8 +96,12 @@ public final class InMemorySyncServer {
             }
             latest[slot] = (entry.sequence, entry.change)
         }
-        let ordered = latest.values.sorted { $0.0 < $1.0 }.map { $0.1 }
-        return (ordered, sequence)
+        let ordered = latest.values.sorted { $0.0 < $1.0 }
+        if let limit, ordered.count > limit {
+            let part = ordered.prefix(max(0, limit))
+            return (part.map { $0.1 }, part.last?.0 ?? token)
+        }
+        return (ordered.map { $0.1 }, sequence)
     }
 
     private func append(_ change: Change) {
@@ -192,10 +207,13 @@ public final class InMemorySyncDriver {
         return merges
     }
 
+    /// Fetches what changed since the last fetch. With a `limit`, stops
+    /// after that many changes, as a fetch the app quit in the middle of:
+    /// the zone is then not all here (``SyncCoordinator/zoneIsComplete``).
     @discardableResult
-    public func fetch() -> [SyncMergeResult] {
+    public func fetch(limit: Int? = nil) -> [SyncMergeResult] {
         lastArrivals = []
-        guard let result = server.changes(since: token) else { return [] }
+        guard let result = server.changes(since: token, limit: limit) else { return [] }
         var merges: [SyncMergeResult] = []
         for change in result.changes {
             switch change {
@@ -210,7 +228,7 @@ public final class InMemorySyncDriver {
             }
         }
         token = result.token
-        coordinator.zoneIsComplete = true
+        coordinator.zoneIsComplete = result.token == server.latestToken
         return merges
     }
 

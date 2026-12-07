@@ -1,3 +1,4 @@
+// high-risk: sharing: the other person's own photos of a shared trip
 import Foundation
 
 // Her own photos of a trip he shared with her.

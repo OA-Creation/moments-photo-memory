@@ -1,3 +1,4 @@
+// high-risk: the stored data as it was at schema version 7, which migrations start from
 import Foundation
 import SwiftData
 

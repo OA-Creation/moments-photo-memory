@@ -6,8 +6,8 @@ name: macOS
 # tests and repository checks run on Linux (linux.yml); the UI suite is
 # ui-tests.yml. With `daily_check` and runner macos-15 it runs the app's
 # unit tests and the MomentsCore tests on GitHub's macOS 15 image, the
-# oldest macOS the app supports: by hand for now, and from main's batch
-# once DAILY_STARTED in scripts/main_batch_gate.py lists it.
+# oldest macOS the app supports, once a day from main's batch
+# (DAILY_STARTED in scripts/main_batch_gate.py) and by hand.
 # The daily check's runs carry their own title, so the batch and a reader of
 # the run list tell them from the regular runs.
 run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}"
@@ -42,7 +42,7 @@ on:
         required: false
         default: ''
       daily_check:
-        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml does not start it yet): only what can behave differently there, i.e. the app''s unit tests, the MomentsCore tests and the Apple Photos checks; the source checks, the Release build, the iPhone checks and the translations are left out'
+        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml starts it once a day): only what can behave differently there, i.e. the app''s unit tests, the MomentsCore tests and the Apple Photos checks; the source checks, the Release build, the iPhone checks and the translations are left out'
         type: boolean
         default: false
 
@@ -275,8 +275,10 @@ jobs:
       - name: Test MomentsCore package on macOS
         id: core-test
         run: swift test ${MAPLE_MAC_CORES:+--jobs "$MAPLE_MAC_CORES"} --package-path macos/MomentsCore
+      # The daily check (another macOS) only restores it: it is the regular
+      # runs' cache, and a daily run a day would otherwise become its writer.
       - name: Save the MomentsCore build
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && !inputs.daily_check }}
         uses: actions/cache/save@v4.2.4
         with:
           path: macos/MomentsCore/.build
