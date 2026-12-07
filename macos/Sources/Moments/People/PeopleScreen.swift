@@ -292,6 +292,9 @@ final class PeopleScanController {
             guard activeScanID == scanID else { return }
             let descriptors = try await Self.pendingDescriptors(container: container)
             let total = descriptors.count
+            #if DEBUG
+            PageProbe.event("faces: scan of \(total) photos starts")
+            #endif
             progress = PeopleScanDisplayProgress(completed: 0, total: total, skippedUnavailable: 0, isPaused: false)
             let pipeline = PeopleScanPipeline(embedder: embedder)
             activePipeline = pipeline
@@ -336,13 +339,22 @@ final class PeopleScanController {
             guard !Task.isCancelled else { throw CancellationError() }
             var snapshot: PeopleStoreAssignmentSnapshot
             var assignments: PeopleAssignmentResult
+            #if DEBUG
+            PageProbe.event("faces: grouping starts")
+            #endif
             repeat {
                 // In Low Power Mode or on a hot Mac the grouping waits, checking
                 // every 30 seconds like the face scan, and then runs, instead of
                 // giving up until the next launch or import.
                 while FaceClustering.isPowerPaused {
+                    #if DEBUG
+                    PageProbe.event("faces: grouping waits (Low Power Mode or a hot Mac)")
+                    #endif
                     try await Task.sleep(nanoseconds: 30_000_000_000)
                 }
+                #if DEBUG
+                let groupingStarted: Date = Date()
+                #endif
                 let current = try await Self.assignmentSnapshot(container: container)
                 snapshot = current
                 let assignmentTask = Task.detached(priority: .utility) {
@@ -359,6 +371,10 @@ final class PeopleScanController {
                 }, onCancel: {
                     assignmentTask.cancel()
                 })
+                #if DEBUG
+                let groupingMilliseconds: Int = Int(Date().timeIntervalSince(groupingStarted) * 1000)
+                PageProbe.event("faces: grouping of \(current.faces.count) faces done off the main thread (\(groupingMilliseconds) ms)")
+                #endif
                 try Task.checkCancellation()
             } while assignments.clusteringStopped && FaceClustering.isPowerPaused
             guard !assignments.clusteringStopped else {
@@ -368,6 +384,9 @@ final class PeopleScanController {
                 return
             }
             try await Self.apply(container: container, assignments: assignments.assignments, snapshots: snapshot.faces)
+            #if DEBUG
+            PageProbe.event("faces: grouping written")
+            #endif
             // Keep the remaining questions for the screen that asks them.
             PeopleStoreActions.storeQuestions(assignments.questions)
             // The grouping version moves only after the write-back succeeded,

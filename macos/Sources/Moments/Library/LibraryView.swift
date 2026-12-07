@@ -1788,6 +1788,10 @@ private struct FirstLaunchImportView: View {
             if !progress.message.isEmpty { return progress.message }
         } else if photosImporting, !photos.progress.message.isEmpty {
             return photos.progress.message
+        } else if !folders.line.leftOut.isEmpty || !folders.line.failed.isEmpty {
+            // A folder brought nothing in: the line above the buttons says
+            // why (review item 3).
+            return String(localized: "Moments is still empty. You can choose another folder.")
         }
         return String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter.")
     }
@@ -2343,6 +2347,9 @@ struct PhotoMemories: View {
                         .lineLimit(1)
                 }
                 MemoryEditor(item: item, state: state, isLarge: isLarge)
+                // Why the AI couldn't organize what was written here, once
+                // for each reason (12-05 review, item 5).
+                AINotOrganizedLine(item: item)
                 if let own = item.ownMemory {
                     MemoryComments(memory: own, isLarge: isLarge)
                         .padding(.leading, isLarge ? 12 : 0)

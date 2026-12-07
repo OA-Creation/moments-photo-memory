@@ -8,6 +8,11 @@ name: Guard
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
+  # In a merge-queue group the job is skipped, which counts as passed: it
+  # reads the pull request's description, and the group has none. It
+  # already passed on the pull request.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
 
@@ -21,6 +26,7 @@ permissions:
 jobs:
   guard:
     name: Docs and design guard
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

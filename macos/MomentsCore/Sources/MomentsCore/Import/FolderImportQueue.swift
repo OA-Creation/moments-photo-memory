@@ -6,9 +6,13 @@ import Foundation
 /// its turn at the end of the line instead of stopping it. Each import ends
 /// its own way: its photos are in (counted in the summary of the imports
 /// since the line last started), the person stopped it (Resume runs that
-/// one again), or it could not be imported (Try Again runs that one again).
-/// A stopped or failed import keeps its line until it runs again or the
-/// line is closed; choosing its folder again also runs it again.
+/// one again), it could not be imported (Try Again runs that one again), or
+/// it held nothing to bring in: only screenshots, which Moments doesn't
+/// import, or only files it could not read. Files it could not read in a
+/// folder that did bring photos in are said apart from the summary.
+/// A stopped, failed or left-out import, and the files that could not be
+/// read, keep their line until it is closed or the folder runs again;
+/// choosing its folder again also runs it again.
 ///
 /// Only the bookkeeping: the app runs the imports and says how each ended.
 public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
@@ -30,6 +34,24 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
         public let alreadyThere: Int
         /// The photos it brought in, for "show them".
         public let itemIDs: [String]
+        /// Screenshots it left out: Moments doesn't import them.
+        public let screenshots: Int
+    }
+
+    /// An import that ran to its end with nothing to bring in: its files
+    /// are only screenshots, or files Moments could not read (not photos,
+    /// or damaged), or both.
+    public struct LeftOut: Identifiable, Equatable, Sendable {
+        public let entry: Entry
+        public let screenshots: Int
+        public let unreadable: [URL]
+        public var id: Int { entry.id }
+    }
+
+    /// Files an import that brought photos in could not read.
+    public struct Unreadable: Equatable, Sendable {
+        public let entry: Entry
+        public let files: [URL]
     }
 
     /// An import the person stopped. Nothing of it is in Moments yet.
@@ -60,6 +82,11 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
     public private(set) var stopped: [Stopped] = []
     /// Imports that could not be done, oldest first.
     public private(set) var failed: [Failed] = []
+    /// Imports that held nothing to bring in, oldest first.
+    public private(set) var leftOut: [LeftOut] = []
+    /// Files imports that brought photos in could not read, oldest first,
+    /// until the person closes their line.
+    public private(set) var unreadable: [Unreadable] = []
     private var nextID = 1
 
     public init() {}
@@ -75,6 +102,12 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
     /// Files those imports found already in Moments.
     public var alreadyThereCount: Int { imported.reduce(0) { $0 + $1.alreadyThere } }
 
+    /// Screenshots those imports left out.
+    public var screenshotCount: Int { imported.reduce(0) { $0 + $1.screenshots } }
+
+    /// Files imports that brought photos in could not read.
+    public var unreadableFiles: [URL] { unreadable.flatMap(\.files) }
+
     /// Adds imports at the end of the line and returns the one to start now:
     /// `nil` while one is running (the new ones wait) or when nothing was
     /// added. An import already running or waiting is not added twice; one
@@ -86,16 +119,26 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
             guard running?.job != job, !waiting.contains(where: { $0.job == job }) else { continue }
             stopped.removeAll { $0.entry.job == job }
             failed.removeAll { $0.entry?.job == job }
+            leftOut.removeAll { $0.entry.job == job }
+            unreadable.removeAll { $0.entry.job == job }
             waiting.append(Entry(id: takeID(), job: job, name: name))
         }
         if wasIdle, !waiting.isEmpty { imported = [] }
         return startNext()
     }
 
-    /// The running import's photos are in. Returns the next one to start.
-    public mutating func finish(count: Int, alreadyThere: Int, itemIDs: [String]) -> Entry? {
+    /// The running import ran to its end: its photos are in, and
+    /// `screenshots` and the `unreadable` files were left out. One that
+    /// found nothing but those has a line of its own instead of a place in
+    /// the summary. Returns the next one to start.
+    public mutating func finish(count: Int, alreadyThere: Int, itemIDs: [String], screenshots: Int = 0, unreadable files: [URL] = []) -> Entry? {
         guard let entry = running else { return nil }
-        imported.append(Imported(entry: entry, count: count, alreadyThere: alreadyThere, itemIDs: itemIDs))
+        if count == 0, alreadyThere == 0, screenshots > 0 || !files.isEmpty {
+            leftOut.append(LeftOut(entry: entry, screenshots: screenshots, unreadable: files))
+        } else {
+            imported.append(Imported(entry: entry, count: count, alreadyThere: alreadyThere, itemIDs: itemIDs, screenshots: screenshots))
+            if !files.isEmpty { unreadable.append(Unreadable(entry: entry, files: files)) }
+        }
         running = nil
         return startNext()
     }
@@ -151,6 +194,16 @@ public struct FolderImportQueue<Job: Hashable & Sendable>: Sendable {
     /// Closes a problem's line.
     public mutating func dismissFailed(_ id: Int) {
         failed.removeAll { $0.id == id }
+    }
+
+    /// Closes the line of an import that held nothing to bring in.
+    public mutating func dismissLeftOut(_ id: Int) {
+        leftOut.removeAll { $0.id == id }
+    }
+
+    /// Closes the line of the files that could not be read.
+    public mutating func dismissUnreadable() {
+        unreadable = []
     }
 
     /// Forgets the summary of the last imports, once it has been shown.

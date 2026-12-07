@@ -27,8 +27,10 @@ class FakeHub:
         # What a requested heartbeat does: None = never runs, else a conclusion.
         self.answers = answers
         self.posts = []
+        self.reads = []
 
     def get(self, path):
+        self.reads.append(path)
         if self.fail:
             raise OSError('offline')
         if path.startswith('actions/workflows/mac-heartbeat.yml/runs'):
@@ -155,14 +157,15 @@ class Pick(unittest.TestCase):
         self.assertEqual(self.pick(FakeHub(), MANUAL='macos-15')[0], 1)
 
 
-def ui_job(conclusion, minutes, runner='OAMacBook-Pro-moments-photo-memory'):
+def ui_job(conclusion, minutes, runner='OAMacBook-Pro-moments-photo-memory', suite=None):
+    suite = suite or ('success' if conclusion == 'success' else 'failure')
     return dict(status='completed', runner_name=runner, completed_at=ago(minutes),
-                steps=[dict(name=mp.SCREEN_STEP, conclusion=conclusion)])
+                steps=[dict(name=mp.SUITE_STEP, conclusion=suite), dict(name=mp.SCREEN_STEP, conclusion=conclusion)])
 
 
 class SilentScreen(unittest.TestCase):
     def pick_window(self, ui_jobs):
-        hub = FakeHub([beat(1)], ui_runs=[run(20 + i) for i in range(len(ui_jobs))],
+        hub = FakeHub([beat(1)], ui_runs=[run(20 + i, status='completed') for i in range(len(ui_jobs))],
                       jobs={20 + i: [j] for i, j in enumerate(ui_jobs)})
         out = io.StringIO()
         mp.pick('window', {}, hub, out, **NO_SLEEP)
@@ -177,6 +180,32 @@ class SilentScreen(unittest.TestCase):
     def test_the_newest_ui_job_decides(self):
         self.assertIn('mac-window', self.pick_window([ui_job('success', 10), ui_job('failure', 40)]))
         self.assertEqual(self.pick_window([ui_job('failure', 10), ui_job('success', 40)]), '"macos-latest"')
+
+    def test_a_job_that_stopped_early_does_not_end_the_pause(self):
+        # Exit 64 or a cancel: the screen step says "no sign" but no test ran.
+        self.assertEqual(self.pick_window([ui_job('success', 10, suite='failure'), ui_job('failure', 40)]), '"macos-latest"')
+        self.assertEqual(self.pick_window([ui_job('success', 10, suite='cancelled'), ui_job('failure', 40)]), '"macos-latest"')
+
+    def test_finds_a_re_run_below_newer_queued_runs(self):
+        # 12-06 night: the 23:17 stop came from an older run's re-run.
+        queued = [dict(run(40 + i), status='queued', updated_at=ago(1)) for i in range(12)]
+        old_untouched = [dict(run(60 + i, status='completed'), updated_at=ago(300)) for i in range(5)]
+        rerun = dict(run(20, status='completed'), updated_at=ago(76))
+        hub = FakeHub([beat(1)], ui_runs=queued + old_untouched + [rerun], jobs={20: [ui_job('failure', 76)]})
+        out = io.StringIO()
+        mp.pick('window', {}, hub, out, **NO_SLEEP)
+        self.assertIn('macos-latest', out.getvalue())
+
+    def test_finds_the_stop_in_an_earlier_attempt_of_a_queued_re_run(self):
+        # 12-07 02:19: the rescue ran the stopped run again at once; its new
+        # attempt was queued and the default job list showed only that one.
+        rerun = dict(run(20, status='queued'), updated_at=ago(1))
+        busy = [dict(run(40 + i, status='in_progress'), updated_at=ago(30 + i)) for i in range(25)]
+        hub = FakeHub([beat(1)], ui_runs=busy + [rerun], jobs={20: [ui_job('failure', 8)]})
+        out = io.StringIO()
+        mp.pick('window', {}, hub, out, **NO_SLEEP)
+        self.assertIn('macos-latest', out.getvalue())
+        self.assertIn('actions/runs/20/jobs?filter=all&per_page=100', hub.reads)
 
     def test_github_jobs_and_the_build_lane_are_not_affected(self):
         self.assertIn('mac-window', self.pick_window([ui_job('failure', 10, runner='GitHub Actions 7')]))
@@ -194,6 +223,16 @@ class Rescue(unittest.TestCase):
         hub = FakeHub([beat(1)], ui_runs=[stopped, older], jobs={30: [ui_job('failure', 10)], 31: [ui_job('failure', 50)]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, ['actions/runs/30/rerun'])
+
+    def test_leaves_merge_queue_runs_alone(self):
+        stopped = dict(run(30, status='completed'), conclusion='failure', event='merge_group',
+                       head_branch='gh-readonly-queue/main/pr-1-abc', updated_at=ago(10))
+        hub = FakeHub([beat(1)], ui_runs=[stopped], jobs={30: [ui_job('failure', 10)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+        hub = FakeHub(runs=[dict(run(7), event='merge_group')], jobs={7: [mac_job(minutes=25)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
 
     def test_leaves_other_failed_ui_runs(self):
         failed = dict(run(30, status='completed'), conclusion='failure', event='pull_request',
@@ -367,6 +406,13 @@ class ApiBudget(unittest.TestCase):
         hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
         self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
 
+    def test_an_iphone_run_waiting_on_a_dead_lane_is_moved_too(self):
+        hub = FakeHub(runs=[run(9, path='.github/workflows/ios.yml')], jobs={9: [mac_job(minutes=25)]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/9/cancel', 'actions/runs/9/rerun'])
+        self.assertIn('iPhone', (ROOT / '.github/workflows/mac-rescue.yml').read_text())
+
     def test_a_rescue_scans_at_most_every_five_minutes(self):
         hub = FakeHub()
         hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
@@ -385,6 +431,14 @@ class ApiBudget(unittest.TestCase):
         err = mp.ApiError(e)
         self.assertTrue(err.out_of_budget)
         self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
+
+    def test_an_api_refusal_names_the_call(self):
+        import email.message, urllib.error
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', email.message.Message(),
+                                   io.BytesIO(b'{"message": "Resource not accessible by integration"}'))
+        err = mp.ApiError(e, 'POST actions/workflows/mac-heartbeat.yml/dispatches')
+        self.assertEqual(str(err), 'HTTP 403 Resource not accessible by integration '
+                                   '(POST actions/workflows/mac-heartbeat.yml/dispatches)')
 
 
 class MovedRun(unittest.TestCase):
