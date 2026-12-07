@@ -6,6 +6,7 @@ import UIKit
 import CoreImage
 import CoreML
 import Foundation
+import MomentsCore
 import Vision
 
 public struct FaceCandidate: Sendable, Equatable {
@@ -449,43 +450,53 @@ public actor PeopleScanPipeline {
             if cancelled || Task.isCancelled { break }
             let detect = self.detect
             let embedder = self.embedder
-            let result: PeopleScanResult = autoreleasepool {
-                // An error is not "no faces": the photo is marked failed and
-                // tried again, instead of being recorded as having none.
-                let faces: [FaceCandidate]
-                do {
-                    faces = try detect(item.image)
-                } catch {
-                    return PeopleScanResult(mediaID: item.id, faces: [], failed: true)
-                }
-                var drafts: [FaceObservationDraft] = []
-                var failed = false
-                for face in faces {
-                    guard let crop = FaceAlignment.alignedCrop(item.image, points: face.points) else { continue }
-                    let vector: [Float]
-                    do {
-                        vector = try embedder.embedding(for: crop)
-                    } catch {
-                        failed = true
-                        continue
-                    }
-                    guard let cropData = Self.jpegData(crop) else { continue }
-                    var embedding = Data(capacity: vector.count * MemoryLayout<Float>.size)
-                    vector.withUnsafeBytes { embedding.append(contentsOf: $0) }
-                    drafts.append(FaceObservationDraft(
-                        rect: (Double(face.rect.minX), Double(face.rect.minY), Double(face.rect.width), Double(face.rect.height)),
-                        quality: face.quality,
-                        embedding: embedding,
-                        cropData: cropData
-                    ))
-                }
-                return PeopleScanResult(mediaID: item.id, faces: drafts, failed: failed)
+            // Vision and the face model wait on their own queues; run on the
+            // lane, that wait never holds one of the task threads (`VisionLane`).
+            let result: PeopleScanResult = await VisionLane.run { () -> PeopleScanResult in
+                Self.scanOne(item, detect: detect, embedder: embedder)
             }
             values.append(result)
             onProgress(PeopleScanProgress(completed: index + 1, total: items.count, isPaused: false))
             await Task.yield()
         }
         return values
+    }
+
+    /// One photo's faces: detection, then each face's embedding. Blocks
+    /// while Vision and Core ML work, so it runs on `VisionLane` only.
+    private static func scanOne(_ item: PeopleScanItem, detect: @Sendable (CGImage) throws -> [FaceCandidate], embedder: any FaceEmbedder) -> PeopleScanResult {
+        autoreleasepool {
+            // An error is not "no faces": the photo is marked failed and
+            // tried again, instead of being recorded as having none.
+            let faces: [FaceCandidate]
+            do {
+                faces = try detect(item.image)
+            } catch {
+                return PeopleScanResult(mediaID: item.id, faces: [], failed: true)
+            }
+            var drafts: [FaceObservationDraft] = []
+            var failed = false
+            for face in faces {
+                guard let crop = FaceAlignment.alignedCrop(item.image, points: face.points) else { continue }
+                let vector: [Float]
+                do {
+                    vector = try embedder.embedding(for: crop)
+                } catch {
+                    failed = true
+                    continue
+                }
+                guard let cropData = Self.jpegData(crop) else { continue }
+                var embedding = Data(capacity: vector.count * MemoryLayout<Float>.size)
+                vector.withUnsafeBytes { embedding.append(contentsOf: $0) }
+                drafts.append(FaceObservationDraft(
+                    rect: (Double(face.rect.minX), Double(face.rect.minY), Double(face.rect.width), Double(face.rect.height)),
+                    quality: face.quality,
+                    embedding: embedding,
+                    cropData: cropData
+                ))
+            }
+            return PeopleScanResult(mediaID: item.id, faces: drafts, failed: failed)
+        }
     }
 
     private static var shouldPause: Bool { FaceClustering.isPowerPaused }
