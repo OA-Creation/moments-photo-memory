@@ -177,6 +177,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal), date comparison helpers, the title bar's double click |
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
+| `macos/Sources/Moments/Film` | Chapter films: this Mac's link to the film relay (the device key in the Keychain), the Settings section, packing a chapter, starting and following runs, and the chapter page's film button, progress line, panels (characters, style, script) and poster |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
 | `macos/Sources/Moments/Import` | Folder import (one folder at a time, the rest waiting their turn) and its status rows, metadata reading, organizing photos into trips after an import, duplicates, screenshots and screen images, filling in place names |
 | `macos/Sources/Moments/Import/Photos` | Importing from Apple Photos, image loads from Photos, catching up with Photos' changes, the import status rows |
@@ -225,7 +226,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
 | `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
-| `macos/MomentsCore/Sources/MomentsCore/Film` | Chapter films: the relay invite, device-signed requests to the relay, the chapter package (what goes in, which photos get a clear copy, the zip) the script the two people edit before drawing, and an in-memory relay for tests |
+| `macos/MomentsCore/Sources/MomentsCore/Film` | Chapter films: the relay invite, device-signed requests to the relay, the chapter package (what goes in, which photos get a clear copy, the zip) the script the two people edit before drawing, the progress steps, where films are kept on the Mac, and an in-memory relay for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |

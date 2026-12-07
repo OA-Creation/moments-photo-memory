@@ -530,5 +530,12 @@ class ThisRepositoryTests(unittest.TestCase):
         self.assertIn('PR_BODY: ${{ github.event.pull_request.body }}', step)
 
 
+
+class TourGroupLetterTests(unittest.TestCase):
+    def test_a_group_with_a_letter_is_a_stop(self):
+        text = 'begin("09c", "做动画", arguments: [])\n        shot("05", "做动画：进度")\n'
+        self.assertEqual(check_mockups.stops_in(text), {'09c-05'})
+        self.assertEqual(check_mockups.TOUR_ID.findall('09c-05、12-02'), ['09c-05', '12-02'])
+
 if __name__ == '__main__':
     unittest.main()
