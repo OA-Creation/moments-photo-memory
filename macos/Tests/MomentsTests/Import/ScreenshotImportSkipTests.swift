@@ -132,19 +132,21 @@ final class ScreenshotImportSkipTests: XCTestCase {
         XCTAssertFalse(items[0].isScreenshot)
     }
 
-    func testAFolderOfOnlyScreenshotsHasNothingToImport() async throws {
+    func testAFolderOfOnlyScreenshotsBringsNothingInAndCountsThem() async throws {
         let folder = try SyntheticMediaFixture.makeFolder()
         defer { SyntheticMediaFixture.removeFolder(folder) }
         try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("Screenshot_2026-01-01.jpg"), date: date, marker: 1)
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("截屏2026-01-01 10.01.00.jpg"), date: date, marker: 2)
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = FolderImporter(geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
 
-        do {
-            _ = try await importer.importFolder(folder, container: container)
-            XCTFail("expected nothing to import")
-        } catch FolderImportError.noSupportedMedia {
-        }
+        // Not a failure: nothing to try again, the status line says why.
+        let summary = try await importer.importFolder(folder, container: container)
+        XCTAssertEqual(summary.importedCount, 0)
+        XCTAssertEqual(summary.screenshotCount, 2)
+        XCTAssertEqual(summary.unreadableFiles, [])
         XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<MediaItem>()).isEmpty)
+        XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<ImportSource>()).isEmpty, "a folder nothing came from is not a source")
     }
 
     private func waitFor(_ predicate: @escaping () -> Bool) async throws {

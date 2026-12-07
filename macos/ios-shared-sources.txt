@@ -1,6 +1,6 @@
 # App sources the iPhone app will share with the Mac app (paths relative to
-# macos/Sources/Moments). scripts/check_ios_shared.sh type-checks exactly
-# these files against the iOS SDK, so none of them may use a Mac-only API
+# macos/Sources/Moments). ios.yml builds exactly these files into the iPhone
+# app (Debug and Release), so none of them may use a Mac-only API
 # outside `#if os(macOS)`, or name a type from a file that is not listed.
 #
 # Add a file once it and everything it uses type-check for iOS; take one off
