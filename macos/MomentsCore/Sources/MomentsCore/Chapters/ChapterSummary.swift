@@ -183,10 +183,12 @@ public enum ChapterDateRange {
     public static func text(from first: Date, to last: Date, locale: Locale, calendar: Calendar) -> String {
         let start: Date = min(first, last)
         let end: Date = max(first, last)
-        if locale.identifier.hasPrefix("zh") {
-            return spacedChinese(chinese(from: start, to: end, calendar: calendar))
+        guard locale.identifier.hasPrefix("zh") else {
+            return Formatters.shared.text(from: start, to: end, locale: locale, calendar: calendar)
         }
-        return Formatters.shared.text(from: start, to: end, locale: locale, calendar: calendar)
+        let written: String = chinese(from: start, to: end, calendar: calendar)
+            ?? Formatters.shared.text(from: start, to: end, locale: locale, calendar: calendar)
+        return spacedChinese(written)
     }
 
     /// Chinese as the approved after-image writes a run of days:
@@ -195,12 +197,16 @@ public enum ChapterDateRange {
     /// here rather than by the system, whose Chinese ranges differ from one
     /// system to the next: the long style gave 「2000/2/1 – 2000/2/7」 on a
     /// Mac and on Linux, and a GitHub-hosted Mac (macOS 26) joins the days
-    /// with 「 – 」 where Linux writes 「至」.
-    static func chinese(from first: Date, to last: Date, calendar: Calendar) -> String {
+    /// with 「 – 」 where Linux writes 「至」. Only on the Gregorian calendar,
+    /// the after-image's: another (Buddhist, Japanese, the Republic of
+    /// China's, the Chinese one) is left to the system, which writes its
+    /// eras and months (nil).
+    static func chinese(from first: Date, to last: Date, calendar: Calendar) -> String? {
+        guard calendar.identifier == .gregorian || calendar.identifier == .iso8601 else { return nil }
         let one: DateComponents = calendar.dateComponents([.year, .month, .day], from: first)
         let two: DateComponents = calendar.dateComponents([.year, .month, .day], from: last)
         guard let year = one.year, let month = one.month, let day = one.day,
-              let lastYear = two.year, let lastMonth = two.month, let lastDay = two.day else { return "" }
+              let lastYear = two.year, let lastMonth = two.month, let lastDay = two.day else { return nil }
         let start: String = "\(year)年\(month)月\(day)日"
         if year != lastYear { return start + "至\(lastYear)年\(lastMonth)月\(lastDay)日" }
         if month != lastMonth { return start + "至\(lastMonth)月\(lastDay)日" }
@@ -238,7 +244,8 @@ public enum ChapterDateRange {
         character.unicodeScalars.first?.properties.isIdeographic ?? false
     }
 
-    /// One formatter per language, calendar and time zone, kept: a chapter
+    /// One formatter per language, calendar and time zone, kept (Chinese on
+    /// the Gregorian calendar is written without one, see `chinese`): a chapter
     /// card lays its line out up to three times to fit its width, and making
     /// a formatter each time cost more than the formatting. The lock keeps
     /// the table whole and lets one formatter serve one caller at a time.

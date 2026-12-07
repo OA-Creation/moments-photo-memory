@@ -261,6 +261,18 @@ final class ChapterSummaryTests: XCTestCase {
             XCTAssertEqual(range(Self.day(1999, 12, 30), Self.day(2000, 1, 2)), "1999 年 12 月 30 日至 2000 年 1 月 2 日", identifier)
             XCTAssertEqual(range(Self.day(2000, 2, 1), Self.day(2000, 2, 1)), "2000 年 2 月 1 日", identifier)
         }
+        // The later day may come first; Chinese elsewhere reads the same.
+        let reversed: String = ChapterDateRange.text(from: Self.day(2000, 2, 7), to: Self.day(2000, 2, 1), locale: Locale(identifier: "zh-Hans"), calendar: Self.calendar)
+        XCTAssertEqual(reversed, "2000 年 2 月 1 日至 7 日")
+        let taiwan: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Locale(identifier: "zh_TW"), calendar: Self.calendar)
+        XCTAssertEqual(taiwan, "2000 年 2 月 1 日至 7 日")
+        // Another calendar is the system's, with its own years, not a
+        // Gregorian pattern over them (「2543 年 2 月 1 日至 7 日」).
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = Self.calendar.timeZone
+        let thai: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Locale(identifier: "zh-Hans"), calendar: buddhist)
+        XCTAssertNotEqual(thai, "2543 年 2 月 1 日至 7 日")
+        XCTAssertTrue(thai.contains("2543"), thai)
         // No digit touches a Chinese character.
         let chinese: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Locale(identifier: "zh-Hans"), calendar: Self.calendar)
         let pairs: [(Character, Character)] = Array(zip(chinese, chinese.dropFirst()))
