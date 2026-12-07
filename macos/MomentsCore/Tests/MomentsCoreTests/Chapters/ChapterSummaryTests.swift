@@ -248,9 +248,19 @@ final class ChapterSummaryTests: XCTestCase {
         XCTAssertEqual(ChapterDateRange.spacedChinese("2000年2月1日至7日"), "2000 年 2 月 1 日至 7 日")
         XCTAssertEqual(ChapterDateRange.spacedChinese("1999年12月30日至2000年1月2日"), "1999 年 12 月 30 日至 2000 年 1 月 2 日")
         XCTAssertEqual(ChapterDateRange.spacedChinese("2000 年 2 月"), "2000 年 2 月", "never a second space")
-        // On a Mac 「2000 年 2 月 1 日至 7 日」; Linux's Foundation writes
-        // Chinese ranges with slashes. Either way no digit touches a
-        // Chinese character.
+        // As the approved after-image writes it, on a Mac and on Linux (the
+        // long style wrote 「2000/2/1 – 2000/2/7」 on both).
+        for identifier in ["zh-Hans", "zh_CN", "zh-Hans_CN"] {
+            let locale = Locale(identifier: identifier)
+            let range: (Date, Date) -> String = { (first: Date, last: Date) -> String in
+                ChapterDateRange.text(from: first, to: last, locale: locale, calendar: Self.calendar)
+            }
+            XCTAssertEqual(range(Self.day(2000, 2, 1), Self.day(2000, 2, 7)), "2000 年 2 月 1 日至 7 日", identifier)
+            XCTAssertEqual(range(Self.day(2000, 2, 28), Self.day(2000, 3, 2)), "2000 年 2 月 28 日至 3 月 2 日", identifier)
+            XCTAssertEqual(range(Self.day(1999, 12, 30), Self.day(2000, 1, 2)), "1999 年 12 月 30 日至 2000 年 1 月 2 日", identifier)
+            XCTAssertEqual(range(Self.day(2000, 2, 1), Self.day(2000, 2, 1)), "2000 年 2 月 1 日", identifier)
+        }
+        // No digit touches a Chinese character.
         let chinese: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Locale(identifier: "zh-Hans"), calendar: Self.calendar)
         let pairs: [(Character, Character)] = Array(zip(chinese, chinese.dropFirst()))
         let touching: Bool = pairs.contains { (pair: (Character, Character)) -> Bool in
@@ -261,6 +271,10 @@ final class ChapterSummaryTests: XCTestCase {
         XCTAssertFalse(touching, chinese)
         let english: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Self.english, calendar: Self.calendar)
         XCTAssertFalse(english.contains("  "), english)
+        // English and German keep the month in full, as their long style.
+        XCTAssertTrue(english.hasPrefix("February 1") && english.hasSuffix("7, 2000"), english)
+        let german: String = ChapterDateRange.text(from: Self.day(2000, 2, 1), to: Self.day(2000, 2, 7), locale: Locale(identifier: "de_DE"), calendar: Self.calendar)
+        XCTAssertTrue(german.hasSuffix("7. Februar 2000"), german)
     }
 
     func testTheRangeOfChapterDaysIsItsFirstToLastDay() throws {
