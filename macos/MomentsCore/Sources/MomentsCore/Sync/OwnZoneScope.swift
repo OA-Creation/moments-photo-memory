@@ -1,3 +1,4 @@
+// high-risk: the own zone: what goes into each person's own zone, and which spaces each record type may reach
 import Foundation
 
 // Each person's own zone (iPhone plan, stage 2).
