@@ -1,3 +1,4 @@
+// high-risk: sharing: the order of leaving or ending a share: iCloud first, then this Mac's sync state
 import Foundation
 
 /// Leaving the other person's share, or ending one's own: iCloud first, then

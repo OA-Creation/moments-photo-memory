@@ -1653,8 +1653,18 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
         except OSError as error:
             scenario.report.notes.append(f"{device.name}: its log before reopen {reopens[0]} was not kept: {error}")
         device.reset()
-        lab.reopen(device.name)
-        device.wait_hello(timeout=180)
+        # In the transcript as a command of its own: the restore and
+        # offline steps reopen an app on purpose, which the notes leave out.
+        began = time.monotonic()
+        try:
+            lab.reopen(device.name)
+            device.wait_hello(timeout=180)
+        except (LabError, OSError) as error:
+            device.transcript.append({"op": "reopen", "args": {}, "ok": False, "error": str(error),
+                                      "seconds": round(time.monotonic() - began, 1)})
+            raise
+        device.transcript.append({"op": "reopen", "args": {}, "ok": True, "error": None,
+                                  "seconds": round(time.monotonic() - began, 1)})
 
     scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                         push_wait=args.push_wait, reopen=reopen)

@@ -463,12 +463,15 @@ class ScenarioTests(unittest.TestCase):
         device.reset()
         old = next(app for app in reversed(self.apps) if app.role == device.name)
         old.stopped.set()
-        old.join(timeout=2)
+        old.join(timeout=10)
+        # Never two apps on one mailbox: each would take the other's commands.
+        assert not old.is_alive(), f'{device.name}: the app before did not quit'
         app = FakeApp(old.mailbox, old.role, old.cloud, old.account, faults=old.faults, pid=old.pid + 1)
         app.carry_over(old)
         app.start()
         self.apps.append(app)
         device.wait_hello(timeout=5)
+        device.transcript.append({'op': 'reopen', 'args': {}, 'ok': True, 'error': None, 'seconds': 0.0})
 
     def test_the_whole_flow_passes(self):
         owner, partner = self.start()
@@ -1028,7 +1031,9 @@ class FakeLab:
         self._step('reopen', role)
         old = next(app for app in reversed(self.apps) if app.role == role)
         old.stopped.set()
-        old.join(timeout=2)
+        old.join(timeout=10)
+        # Never two apps on one mailbox: each would take the other's commands.
+        assert not old.is_alive(), f'{role}: the app before did not quit'
         self.start_app(role, carry_over=old)
 
     def start_app(self, role, carry_over=None):
@@ -1118,7 +1123,12 @@ class RunTests(unittest.TestCase):
         steps = {s['name']: s for s in report['steps']}
         self.assertRegex(steps['unshare']['detail'], r'partner: not without Lab Trip 2 after \d+ s, so Moments was '
                                                      r'reopened there')
-        self.assertIn(('reopen', 'partner'), self.lab.calls)
+        # Once for the missed push, besides the offline step's reopen.
+        self.assertGreater(self.lab.calls.count(('reopen', 'partner')), 1)
+        # Each reopen is in her transcript too.
+        transcript = json.loads((folder / 'transcript.json').read_text())
+        self.assertEqual(sum(1 for e in transcript['partner'] if e['op'] == 'reopen' and e['ok']),
+                         self.lab.calls.count(('reopen', 'partner')))
         # His app, which gets its pushes, is reopened only by the restore
         # step: a restore runs at a launch.
         self.assertEqual(self.lab.calls.count(('reopen', 'owner')), 1)

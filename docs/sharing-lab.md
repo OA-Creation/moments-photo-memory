@@ -169,7 +169,7 @@ python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports f
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 
-- `summary.md` (one line per step, with seconds; the first line is getting both users and apps ready), `report.json`, and `transcript.json` (every command and answer);
+- `summary.md` (one line per step, with seconds; the first line is getting both users and apps ready), `report.json`, and `transcript.json` (every command and answer, and each `reopen` of an app);
 - each app's log;
 - what macOS logged for each test user's Moments (`<role>-system.log`), read by the user that runs the lab, since a test user may not read the system log.
   That needs an administrator; otherwise the file says why.
@@ -205,6 +205,7 @@ So it is off by default (`--push-wait 0`), and a step fails when the change has 
 Showing the partner joined is never helped by a reopen: while the owner's Mac waits for the partner, it reads the share after every fetch it asks the engine for, even one that asks iCloud nothing.
 In the second 12-06 run the owner's Mac showed the partner joined 88 seconds after the invitation was accepted, with no push to the owner until about 9 minutes later.
 Before a reopen the lab keeps the app's stall log and asks for its own log (`<role>-stuck-before-reopen-<n>.log`, `<role>-app-before-reopen-<n>.log`, which came back empty on 12-06); `<role>-system.log` holds both processes' lines.
+`<n>` counts every reopen of the run, the restore and offline steps' too, while the summary's count of reopens is only those for a missed push.
 When a step waiting for the other Mac fails, read that Mac's `<role>-app.log` for its `direct-read-…` lines first (`applied`, `caught-up`, `wait`, `failed`, `zone-gone`, `token-expired`), then `pushes.log` and the summary's notes: no push only means iCloud did not tell that Mac by itself.
 
 `setup` (and each run) copies in the repository's helper, and a running
