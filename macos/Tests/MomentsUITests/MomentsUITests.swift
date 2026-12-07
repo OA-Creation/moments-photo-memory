@@ -113,17 +113,27 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: launchTimeout))
         Thread.sleep(forTimeInterval: 1)
         let window = app.windows.firstMatch.frame
-        let (frames, fields) = try photoAndMemoryFrames(in: app)
+        let (frames, fields, texts) = try photoAndMemoryFrames(in: app)
         let lineHeight = try XCTUnwrap(fields.values.map(\.height).filter { $0 > 4 }.min(), "No memory lines on screen")
         // A photo with another one right below it in the same column and a
         // second one beside it, in a row whose memories are one line each.
+        // Both photos written to have no memory yet: changing one that has
+        // adds its "Edit history" line over it, which rightly makes the row
+        // taller. The nearest such photo in the row, so the choice doesn't
+        // follow the dictionary's order, which changes from run to run.
+        func hasNoMemory(_ id: String) -> Bool { (texts[id] ?? "").isEmpty }
         func row(of frame: CGRect) -> [String] { frames.filter { abs($0.value.minY - frame.minY) < 2 }.map(\.key) }
         let visible = frames.filter { $0.value.minY > window.minY + 60 && $0.value.maxY < window.maxY - 260 }
         let pair = visible.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.lazy.compactMap { top -> (String, String, String)? in
             let mates = row(of: top.value)
-            guard mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
+            let blank: [String] = mates.filter { (id: String) -> Bool in id != top.key && hasNoMemory(id) }
+            let nearest: String? = blank.min { (a: String, b: String) -> Bool in
+                abs((frames[a]?.minX ?? 0) - top.value.minX) < abs((frames[b]?.minX ?? 0) - top.value.minX)
+            }
+            guard hasNoMemory(top.key),
+                  mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
                   let below = frames.filter({ abs($0.value.minX - top.value.minX) < 2 && $0.value.minY > top.value.maxY }).min(by: { $0.value.minY < $1.value.minY }),
-                  let mate = mates.first(where: { $0 != top.key }) else { return nil }
+                  let mate = nearest else { return nil }
             return (top.key, below.key, mate)
         }.first
         let (writtenID, belowID, mateID) = try XCTUnwrap(pair, "No one-line row with a photo below it on screen")
@@ -253,21 +263,24 @@ final class MomentsUITests: XCTestCase {
 
     /// Photo id to the frames of its photo and of your memory field, from one
     /// snapshot of the window.
-    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect]) {
+    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect], texts: [String: String]) {
         var photos: [String: CGRect] = [:]
         var memories: [String: CGRect] = [:]
+        var texts: [String: String] = [:]
         func walk(_ node: XCUIElementSnapshot) {
             let identifier = node.identifier
             if identifier.hasPrefix("library.photo."), node.frame.width > 20 {
                 photos[String(identifier.dropFirst("library.photo.".count))] = node.frame
             } else if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."),
                       !identifier.hasPrefix("library.memory.history"), node.frame.width > 20 {
-                memories[String(identifier.dropFirst("library.memory.".count))] = node.frame
+                let id: String = String(identifier.dropFirst("library.memory.".count))
+                memories[id] = node.frame
+                texts[id] = node.value as? String ?? ""
             }
             node.children.forEach(walk)
         }
         walk(try app.windows.firstMatch.snapshot())
-        return (photos, memories)
+        return (photos, memories, texts)
     }
 
     /// The photo grows out of the cell it was opened from and shrinks back
@@ -565,6 +578,77 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "⌘+ did not bring the print size back")
     }
 
+    /// When the original doesn't come, the viewer says why in one line where
+    /// "Disk not connected" sits, with "Try Again" where trying again can
+    /// help, for a video too (review item 13). Each launch tells the first
+    /// load it came back for one reason; trying again asks for real, and the
+    /// demo photos have no original anywhere, so then nothing is said.
+    func testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain() {
+        let reasons: [(problem: String, identifier: String, words: String, tryAgain: Bool)] = [
+            ("needsNetwork", "viewer.originalNeedsNetwork", "要联网才能从 iCloud 取原图", true),
+            ("noPhotosAccess", "viewer.noPhotosAccess", "没有「照片」App 的权限", true),
+            ("gone", "viewer.originalMissing", "找不到原图", false),
+        ]
+        for (index, reason) in reasons.enumerated() {
+            let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestOriginalProblem", reason.problem])
+            let first = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo.")).element(boundBy: 0)
+            XCTAssertTrue(first.waitForExistence(timeout: launchTimeout))
+            first.doubleClick()
+            let line = element(in: app, identifier: reason.identifier)
+            XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "No line saying why for \(reason.problem)")
+            XCTAssertTrue(says(line, reason.words), "The line for \(reason.problem) does not say \(reason.words)")
+            capture(app, named: "viewer-original-0\(index + 1)-\(reason.problem)-evidence")
+            let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+            if reason.tryAgain {
+                XCTAssertTrue(tryAgain.exists, "No Try Again for \(reason.problem)")
+                tryAgain.click()
+                expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+                waitForExpectations(timeout: launchTimeout)
+            } else {
+                XCTAssertFalse(tryAgain.exists, "A file that is gone stays gone: no Try Again")
+            }
+            app.terminate()
+        }
+
+        // A video, in German (the longest line) at the smallest window.
+        let app = launch(language: "de", smallWindow: true,
+                         extraArguments: ["-MomentsUITestOriginalProblem", "needsNetwork", "-MomentsUITestVideo"])
+        let video = element(in: app, identifier: "library.photo.demo-video-1")
+        XCTAssertTrue(video.waitForExistence(timeout: launchTimeout), "The synthetic video is not in the grid")
+        video.doubleClick()
+        let line = element(in: app, identifier: "viewer.originalNeedsNetwork")
+        XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "No line saying why the video doesn't play")
+        XCTAssertTrue(says(line, "Internet"))
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(window.contains(line.frame), "The line spills outside the small window")
+        // The viewer is a card over the whole window, and the accessibility
+        // hit test does not find its controls there (XCTest clicks Close and
+        // Make Postcard at their centre point too), so `isHittable` is false
+        // however they are drawn. Try Again sits whole inside the line, and
+        // a click on it takes.
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for the video")
+        XCTAssertTrue(tryAgain.frame.width > 0 && line.frame.insetBy(dx: -1, dy: -1).contains(tryAgain.frame),
+                      "Try Again is squeezed out of the line (\(tryAgain.frame) in \(line.frame))")
+        capture(app, named: "viewer-original-04-video-small-window-evidence")
+        tryAgain.click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+        waitForExpectations(timeout: launchTimeout)
+    }
+
+    /// Whether an element or one of its texts shows these words: a SwiftUI
+    /// text keeps them in its value as often as in its label.
+    /// A line made one element (`.combine`) can carry its words as its label,
+    /// title or value, depending on the system; one with Try Again keeps them
+    /// in a text inside it.
+    private func says(_ element: XCUIElement, _ words: String) -> Bool {
+        let value: String = element.value as? String ?? ""
+        if element.label.contains(words) || element.title.contains(words) || value.contains(words) { return true }
+        let shows = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", words, words, words)
+        return element.descendants(matching: .any).matching(shows).firstMatch.exists
+    }
+
     /// The viewer at the smallest window size: photo, column and header must not overlap.
     func testViewerFitsTheSmallWindow() {
         let app = launch(language: "en", smallWindow: true)
@@ -757,7 +841,7 @@ final class MomentsUITests: XCTestCase {
         let close = element(in: app, identifier: "window.back")
         close.click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "All photos did not leave the place")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// A place's photos go back to all photos with the window's back button
@@ -802,7 +886,7 @@ final class MomentsUITests: XCTestCase {
 
         back.click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "Back did not leave the place")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
         let returned = element(in: app, identifier: "library.section." + leftSectionID)
         XCTAssertTrue(returned.waitForExistence(timeout: launchTimeout), "The section that was at the top is gone")
         Thread.sleep(forTimeInterval: 0.5)
@@ -819,7 +903,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout))
         app.typeKey("[", modifierFlags: .command)
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "Command-[ did not go back to all photos")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// People are a row of faces over the photos, not a page. A face shows
@@ -882,7 +966,7 @@ final class MomentsUITests: XCTestCase {
         // only that person's photos, and the way back.
         let heading = element(in: app, identifier: "library.scope")
         XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout), "A face did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2, "Alex is in two synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertTrue(strip.waitForNonExistence(timeout: launchTimeout), "The row of faces should give way to the heading")
         capture(app, named: "\(prefix)-02-person-evidence")
 
@@ -904,7 +988,7 @@ final class MomentsUITests: XCTestCase {
 
         element(in: app, identifier: "window.back").click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout))
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
 
         // A group nobody has named: the name is typed in the heading.
         let unnamed = element(in: app, identifier: "library.person.unnamed")
@@ -912,7 +996,7 @@ final class MomentsUITests: XCTestCase {
         unnamed.click()
         let name = app.textFields["library.scope.name"]
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "The unnamed group has no name field")
-        XCTAssertEqual(libraryPhotoCount(app), 5, "The unnamed group is in five synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 5), 5, "The unnamed group is in five synthetic photos")
         // Its face is picked before it has a name, and keeps it after.
         let groupFace = element(in: app, identifier: "library.scope.face")
         XCTAssertTrue(groupFace.waitForExistence(timeout: launchTimeout), "An unnamed group's face is not a control")
@@ -944,7 +1028,7 @@ final class MomentsUITests: XCTestCase {
         // then shows both people's photos as one person's.
         alex.click()
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "Alex's heading has no name field")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
         name.click()
         name.typeKey("a", modifierFlags: .command)
         name.typeText("Robin\r")
@@ -1116,7 +1200,7 @@ final class MomentsUITests: XCTestCase {
     /// name and a key, tied to no one provider.
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {
         let app = launch(language: "en", extraArguments: ["-moments.ai.engine", "cloud"])
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let toggle = element(in: app, identifier: "settings.ai-enabled")
         XCTAssertTrue(toggle.waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
         let value: String = String(describing: toggle.value ?? "nil")
@@ -1160,7 +1244,7 @@ final class MomentsUITests: XCTestCase {
     /// store has no backups, so the row says so.
     func testSettingsShowAutomaticBackup() {
         let app = launch(language: "en", smallWindow: true)
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let status = element(in: app, identifier: "settings.backup-status")
         XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
         let restore = element(in: app, identifier: "settings.backup-restore")
@@ -1359,14 +1443,14 @@ final class MomentsUITests: XCTestCase {
         let alex = app.menuItems["Alex"].firstMatch
         XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout), "Person did not open its list")
         alex.click()
-        XCTAssertEqual(libraryPhotoCount(app), 2, "Alex is in two synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertEqual(libraryFilter.value as? String, "1", "Filter does not count the picked person")
         capture(app, named: "filters-02-person-evidence")
         popover = openFilters(app, libraryFilter)
         let clear = popover.descendants(matching: .any).matching(identifier: "filter.clear").firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: launchTimeout), "A picked filter shows no Clear")
         clear.click()
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
 
         // Trip: the Library, Chapters and the large map all narrow to it.
         popover = openFilters(app, libraryFilter)
@@ -1410,7 +1494,7 @@ final class MomentsUITests: XCTestCase {
         // A face on a card opens that person's photos.
         element(in: app, identifier: "trips.card.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the card did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
     /// A chapter shows who is in it and where it went. A face opens that
@@ -1448,7 +1532,7 @@ final class MomentsUITests: XCTestCase {
         // A face opens that person's photos in the Library.
         element(in: app, identifier: "trips.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the chapter did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
     /// "What were these days?": a photo in the question opens large among all
@@ -1810,10 +1894,17 @@ final class MomentsUITests: XCTestCase {
     func testEmptyChaptersOfferImportsAndDailyLifeOffersANewChapter() {
         let empty: URL = throwawayStore("empty-chapters")
         defer { try? FileManager.default.removeItem(at: empty) }
-        let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path])
-        element(in: app, identifier: "sidebar.trips").click()
+        // The first launch is over, as after any earlier test: Moments shows
+        // its empty page, not the first-launch screen, whatever ran before.
+        let app = launch(language: "en", extraArguments: [
+            "-MomentsUITestStoreDirectory", empty.path, "-moments.library.firstLaunchCompleted", "YES",
+        ])
+        let sidebarTrips = element(in: app, identifier: "sidebar.trips")
+        XCTAssertTrue(sidebarTrips.isHittable, "Moments' empty page pushed the sidebar out of reach")
+        sidebarTrips.click()
         let page = element(in: app, identifier: "trips.empty")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Chapters without photos shows no empty page")
+        XCTAssertTrue(element(in: app, identifier: "sidebar.library").isHittable, "The empty Chapters page pushed the sidebar out of reach")
         XCTAssertTrue(hasText(page, "Chapters appear here on their own once you import photos."), "The empty page does not say what happens")
         XCTAssertFalse(hasText(page, "+"), "The empty page points at a + it does not have")
         let photos = element(in: app, identifier: "trips.empty.importPhotos")
@@ -2018,7 +2109,7 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "sidebar.library").click()
         XCTAssertTrue(element(in: app, identifier: "library.photoCount").waitForExistence(timeout: launchTimeout))
         XCTAssertFalse(chip.exists, "The place's photos stayed in the Library")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// A chapter opened from the Library: Back returns to the Library, not
@@ -2046,7 +2137,7 @@ final class MomentsUITests: XCTestCase {
 
         back.click()
         XCTAssertTrue(count.waitForExistence(timeout: launchTimeout), "Back did not return to the Library the chapter was opened from")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
         XCTAssertTrue(back.waitForNonExistence(timeout: launchTimeout), "All photos have nothing to go back to, yet show Back")
         capture(app, named: "back-02-library-again-evidence")
     }
@@ -2202,6 +2293,17 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(count.waitForExistence(timeout: launchTimeout))
         // Let a regroup after a scope change publish its count.
         Thread.sleep(forTimeInterval: 0.5)
+        return Int(count.value as? String ?? "") ?? -1
+    }
+
+    /// The Library's photo count once it shows `expected`, or what it shows
+    /// when the wait runs out: a regroup on a busy Mac can take longer
+    /// than any fixed pause.
+    private func libraryPhotoCount(_ app: XCUIApplication, becomes expected: Int) -> Int {
+        let count = element(in: app, identifier: "library.photoCount")
+        XCTAssertTrue(count.waitForExistence(timeout: launchTimeout))
+        let shows = NSPredicate(format: "value == %@", String(expected))
+        _ = XCTWaiter.wait(for: [expectation(for: shows, evaluatedWith: count)], timeout: launchTimeout)
         return Int(count.value as? String ?? "") ?? -1
     }
 

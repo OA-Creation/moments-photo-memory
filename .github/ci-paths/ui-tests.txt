@@ -1,0 +1,29 @@
+# Files ui-tests.yml uses: a pull request or merge-queue group that changes none
+# of them skips its Mac jobs (scripts/already_passed.py), and main's batch
+# starts it only when a waiting merge matches (scripts/main_batch_gate.py).
+# One glob per line; "dir/**" is everything under dir.
+# What the app under test is built from (every file in its targets),
+# the UI tests, their fixtures and core list, and this workflow. Left
+# out: the package's own tests, which the app does not build.
+.github/ci-paths/ui-tests.txt
+macos/Sources/**
+macos/MomentsCore/Package.swift
+macos/MomentsCore/Package.resolved
+macos/MomentsCore/Sources/**
+macos/Tests/MomentsUITests/**
+macos/project.yml
+macos/Config/**
+demo/sample-data.json
+scripts/make_synthetic_import_fixtures.swift
+scripts/make_synthetic_photo_folder.swift
+scripts/release_mac.sh
+scripts/ui_core_tests.txt
+scripts/check_ui_core_tests.py
+scripts/check_high_risk.py
+scripts/mac_pick.py
+scripts/trim_app_defaults.py
+scripts/ui_screen_watch.py
+scripts/mac_session_state.py
+scripts/already_passed.py
+.github/workflows/ui-tests.yml
+.github/actions/**

@@ -1,30 +1,52 @@
+import MomentsCore
 import SwiftUI
 
-/// The iPhone app. It shares everything below the screens with the Mac app
+/// The iPhone app. It shares everything below the pages with the Mac app
 /// (`MomentsCore` and the files listed in `macos/ios-shared-sources.txt`);
-/// only the screens in `macos/Sources/MomentsPhone` are its own.
+/// only the pages in `macos/Sources/MomentsPhone` are its own. At launch it
+/// opens one session (`PhoneSession`): the person's library, or in Debug
+/// builds a synthetic state (`PhoneLaunch`). The system's calls arrive in
+/// `PhoneAppDelegate`.
 @main
 struct MomentsPhoneApp: App {
-    #if DEBUG
-    /// The test app opens on its self-check when the Mac has asked for one
-    /// (`Debug/SelfCheck.swift`).
-    private let selfCheck: Bool = {
-        SelfCheck.prepareFolder()
-        return SelfCheck.isRequested
-    }()
-    #endif
+    @UIApplicationDelegateAdaptor private var delegate: PhoneAppDelegate
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
+        let app: PhoneApp = delegate.app
+        // The self-check keeps the library shut, in the background too.
+        let refreshes: Bool = !delegate.opensSelfCheck
         WindowGroup {
             #if DEBUG
-            if selfCheck {
+            if delegate.opensSelfCheck {
                 SelfCheckView()
             } else {
-                PhoneRootView()
+                root
             }
             #else
-            PhoneRootView()
+            root
             #endif
         }
+        // Leaving for the background books the next refresh; coming back
+        // opens a launch that could not open in the background.
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            guard refreshes else { return }
+            switch phase {
+            case .background: PhoneBackground.bookRefresh()
+            case .active: Task { await app.cameToFront() }
+            default: break
+            }
+        }
+        .backgroundTask(.appRefresh(PhoneBackground.refreshIdentifier)) {
+            guard refreshes else { return }
+            await app.refreshInBackground()
+        }
+    }
+
+    /// The app's pages, once the session has opened (the delegate starts
+    /// it; this waits for the same opening).
+    private var root: some View {
+        PhoneRootView(app: delegate.app)
+            .task { await delegate.app.start() }
     }
 }

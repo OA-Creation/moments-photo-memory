@@ -28,7 +28,7 @@
   "image-decode": {
    "macos/Sources/Moments/Export/MemoryBookPDF.swift": 2,
    "macos/Sources/Moments/Import/MediaMetadataReader.swift": 1,
-   "macos/Sources/Moments/People/PeopleScreen.swift": 1,
+   "macos/Sources/Moments/People/PeopleScanning.swift": 1,
    "macos/Sources/Moments/Sharing/SharedPreviewProducer.swift": 1,
    "macos/Sources/Moments/Stacks/PhotoStackAnalysis.swift": 1
   },

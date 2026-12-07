@@ -116,9 +116,10 @@ final class CountingLocalStore: SyncLocalStore {
         records[record.key] = record
     }
 
-    func applyDeletion(_ key: SyncRecordKey) {
+    @discardableResult
+    func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
         writes += 1
-        records[key] = nil
+        return records.removeValue(forKey: key) == nil ? [] : [key]
     }
 
     /// A local edit, as the app would make it (not counted).

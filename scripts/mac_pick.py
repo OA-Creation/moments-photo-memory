@@ -7,8 +7,8 @@ A lane that works but has fallen behind (one of our jobs has waited 30
 minutes for it) also sends our jobs to GitHub's Macs until it catches up.
 
 UI tests (the window lane) also go to GitHub's Macs for two hours after a
-UI run on the Mac found its screen silent (locked or asleep,
-scripts/ui_screen_watch.py).
+UI run on the Mac found its session silent (the runner
+account's own background session, scripts/ui_screen_watch.py).
 
 Reachable means the newest finished heartbeat (mac-heartbeat.yml, a
 few-second job on the Mac that downloads 256 KB from the host every job's
@@ -22,11 +22,12 @@ this repository's own jobs counts as reachable either way.
       (env: FORK=true|false, MANUAL=<runner input>, SWITCH=<MAC_RUNNER or
       MAC_UI_RUNNER>, ALLOW_IMAGE=true|false)
   mac_pick.py rescue                     cancels runs waiting on a lane that
-      took none of our jobs for 20 minutes, or that one of our jobs has
-      waited 30 minutes for (unless the run has a job running on the Mac),
+      started none of ours while one waited 20 minutes, or that one of our
+      jobs has waited 30 minutes for (never a run with a job running on the Mac),
       and runs them again, so their pick job sends them to GitHub's Macs;
       also runs again a UI run that a
-      silent screen stopped in the last hour
+      silent screen stopped in the last hour, and a run whose job could not
+      set up (download its actions) on the Mac in the last hour
 
 Needs GH_TOKEN (actions: write, to ask for a heartbeat) and GITHUB_REPOSITORY.
 """
@@ -55,16 +56,27 @@ STRAGGLER_MINUTES = 240
 # rescue scans at most every RESCUE_EVERY_MINUTES. The workflows' token may
 # make 1,000 API calls an hour for the whole repository (12-06: a rescue on
 # every workflow start and end, reading every open run, used them all up).
-MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
+MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', 'ios.yml', HEARTBEAT)
 RESCUE_EVERY_MINUTES = 5
-# Longer than any of our jobs should run on that lane (window jobs are kept
-# under about 30 minutes; native takes 15 to 35).
-RUN_LIMIT_MINUTES = {'build': 60, 'window': 50}
+# Longer than any of our jobs should run on that lane: native takes 15 to
+# 35 minutes; a UI part is meant to stay under about 30 but ran 54 and 67 on
+# 12-06, and its timeout is 90.
+RUN_LIMIT_MINUTES = {'build': 60, 'window': 90}
 LANE_STEP = {'build': 'Parallel lane was stuck', 'window': 'Window lane was stuck'}
 HEARTBEAT_REF = 'main'
 REFRESH_SECONDS = 240
 SCREEN_STEP = "Check that the Mac's screen answered UI tests"
 SCREEN_PAUSE_MINUTES = 120
+SUITE_STEP = 'Run UI smoke suite and import check'
+SCREEN_RUNS_READ = 20
+# A job on the Mac that failed in "Set up job" could not download its
+# actions (12-06 evening: codeload.github.com timed out after 100 s three
+# times on both lanes, so every job sent there failed before a test ran).
+# New jobs then go to GitHub's Macs for a while, and the rescue runs such
+# failed jobs again.
+SETUP_STEP = 'Set up job'
+SETUP_PAUSE_MINUTES = 30
+SETUP_RUNS_READ = 8
 
 
 def labels(lane):
@@ -74,7 +86,7 @@ def labels(lane):
 class ApiError(Exception):
     """An API refusal, with GitHub's reason and, when the token's hourly
     budget is spent, when it comes back."""
-    def __init__(self, e):
+    def __init__(self, e, call=''):
         try:
             message = json.loads(e.read() or b'{}').get('message', '')
         except ValueError:
@@ -83,7 +95,10 @@ class ApiError(Exception):
         self.out_of_budget = (e.headers.get('X-RateLimit-Remaining') == '0') if e.headers else False
         when = (' until ' + datetime.fromtimestamp(int(reset), timezone.utc).strftime('%H:%M UTC')
                 if self.out_of_budget and reset else '')
-        super().__init__(f'HTTP {e.code} {message}{when}'.strip())
+        # Which call: a 403 "not accessible by integration" (12-07, after the
+        # move to the organization) could be any of several reads or the
+        # heartbeat request.
+        super().__init__(f'HTTP {e.code} {message}{when}'.strip() + (f' ({call})' if call else ''))
 
 
 class GitHub:
@@ -100,7 +115,7 @@ class GitHub:
             with urllib.request.urlopen(req, timeout=30) as r:
                 body = r.read()
         except urllib.error.HTTPError as e:
-            raise ApiError(e) from None
+            raise ApiError(e, f'{method} {path.split("?")[0]}') from None
         return json.loads(body) if body else {}
 
     def get(self, path):
@@ -178,35 +193,117 @@ def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
 
 
 def screen_silent(hub, now=None):
-    """A reason when the newest UI job on the Mac found its screen silent
-    (locked or asleep, scripts/ui_screen_watch.py) less than two hours ago;
-    else None. After two hours UI tests try the Mac again."""
+    """A reason when the newest UI job on the Mac found the runner account's
+    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again.
+
+    Reads the UI runs that changed in those two hours, newest change first,
+    not the newest few by creation: a re-run of an older run (12-06 night:
+    23:17) sits below newer queued runs, and the pause was missed. Only a Mac job whose tests ran and
+    passed shows the session answered; one that stopped early or was
+    cancelled says nothing either way."""
     now = now or datetime.now(timezone.utc)
-    newest = None
-    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=10').get('workflow_runs', []):
-        for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
+    runs = [run for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=100').get('workflow_runs', [])
+            if not run.get('updated_at') or minutes_since(run['updated_at'], now) <= SCREEN_PAUSE_MINUTES]
+    # Newest change first; a run's jobs all ended before its last change, so
+    # once a verdict is newer than the next run's change, nothing later can
+    # be newer.
+    runs.sort(key=lambda run: run.get('updated_at') or '', reverse=True)
+    newest, read = None, 0
+    for run in runs:
+        if newest and run.get('updated_at') and run['updated_at'] < newest[0]:
+            break
+        if read >= SCREEN_RUNS_READ:
+            break
+        read += 1
+        # All attempts: the rescue runs a stopped run again at once, and its
+        # new attempt (queued, 12-07 02:19) hides the stop from the default list.
+        for job in hub.get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100").get('jobs', []):
             if not (job.get('runner_name') or '').startswith(RUNNER_PREFIX) or not job.get('completed_at'):
                 continue
-            for step in job.get('steps', []):
-                if step['name'] == SCREEN_STEP and step.get('conclusion') in ('success', 'failure'):
-                    if newest is None or job['completed_at'] > newest[0]:
-                        newest = (job['completed_at'], step['conclusion'])
+            steps = {step['name']: step.get('conclusion') for step in job.get('steps', [])}
+            if steps.get(SCREEN_STEP) == 'failure':
+                verdict = 'failure'
+            elif steps.get(SCREEN_STEP) == 'success' and steps.get(SUITE_STEP) == 'success':
+                verdict = 'success'
+            else:
+                continue
+            if newest is None or job['completed_at'] > newest[0]:
+                newest = (job['completed_at'], verdict)
     if newest and newest[1] == 'failure':
         age = minutes_since(newest[0], now)
         if age < SCREEN_PAUSE_MINUTES:
-            return f"the Mac's screen did not answer UI tests {age:.0f} minutes ago"
+            return f"the runner account's session on the Mac did not answer UI tests {age:.0f} minutes ago"
     return None
+
+
+def setup_failures(hub, within, now=None, newest_only=False):
+    """(run, job, minutes ago) for finished, failed Mac-workflow runs with a
+    job that failed in "Set up job" on the owner's Mac in the last `within`
+    minutes. Only finished runs are seen, so a set-up failure in a run whose
+    other jobs still run counts once that run ends. newest_only keeps the
+    newest run per workflow, event and branch, and leaves out merge-queue
+    runs and heartbeats: the runs worth running again (an older run, re-run,
+    would cancel the newer one through the workflow's concurrency group).
+    Reads the jobs of at most SETUP_RUNS_READ runs."""
+    now = now or datetime.now(timezone.utc)
+    found, seen, read = [], set(), 0
+    for run in hub.get('actions/runs?per_page=30').get('workflow_runs', []):
+        if not mac_workflow(run):
+            continue
+        key = (run.get('path'), run.get('event'), run.get('head_branch'))
+        newer = key in seen
+        seen.add(key)
+        if newest_only and (newer or run.get('event') == 'merge_group' or run.get('path', '').endswith(HEARTBEAT)
+                            or run.get('run_attempt', 1) >= 3):
+            continue
+        if (run.get('status') != 'completed' or run.get('conclusion') != 'failure'
+                or minutes_since(run['updated_at'], now) > within):
+            continue
+        if read >= SETUP_RUNS_READ:
+            break
+        read += 1
+        job = setup_failed_job(hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []))
+        if job:
+            age = minutes_since(job.get('completed_at') or run['updated_at'], now)
+            if age <= within:
+                found.append((run, job, age))
+    return found
+
+
+def setup_failed_job(jobs):
+    """The first job that failed in "Set up job" on the owner's Mac, or None."""
+    for job in jobs:
+        if lane_of_runner(job.get('runner_name')) and any(
+                st['name'] == SETUP_STEP and st.get('conclusion') == 'failure' for st in job.get('steps', [])):
+            return job
+    return None
+
+
+def setup_failed(hub, now=None):
+    """A reason when a job on the Mac could not set up (download its
+    actions) in the last SETUP_PAUSE_MINUTES."""
+    failures = setup_failures(hub, SETUP_PAUSE_MINUTES, now)
+    if not failures:
+        return None
+    age = min(age for _, _, age in failures)
+    return f'a job on the Mac could not download its actions {age:.0f} minutes ago'
 
 
 def moved_off_mac(hub, env):
     """A reason when this run is a re-run of a try that was stopped (a rescue
     cancels a waiting run and runs it again, and by then the queue it waited
-    in may look empty, 12-06)."""
+    in may look empty, 12-06), or of a try whose job could not set up on the
+    Mac (by now that failure may be older than the pause)."""
     run_id, attempt = env.get('GITHUB_RUN_ID'), int(env.get('GITHUB_RUN_ATTEMPT') or 1)
     if not run_id or attempt < 2:
         return None
-    if hub.get(f'actions/runs/{run_id}/attempts/{attempt - 1}').get('conclusion') == 'cancelled':
+    conclusion = hub.get(f'actions/runs/{run_id}/attempts/{attempt - 1}').get('conclusion')
+    if conclusion == 'cancelled':
         return 'the previous try of this run was stopped while it waited, so this try goes elsewhere'
+    if conclusion == 'failure' and setup_failed_job(
+            hub.get(f'actions/runs/{run_id}/attempts/{attempt - 1}/jobs?per_page=100').get('jobs', [])):
+        return 'the previous try of this run could not download its actions on the Mac'
     return None
 
 
@@ -243,9 +340,10 @@ def pick(lane, env, hub, out, sleep=time.sleep):
         if up:
             pairs = open_jobs(hub)
             stuck, crowded = stuck_lanes(pairs).get(lane), crowded_lanes(pairs).get(lane)
-            problem = (f'its {lane} lane has taken none of our jobs for {stuck[0]:.0f} minutes' if stuck
+            problem = (f'its {lane} lane has started none of our jobs while one waited {stuck[0]:.0f} minutes' if stuck
                        else f'one of our jobs has waited {crowded[0]:.0f} minutes for its {lane} lane' if crowded
-                       else lane_paused(hub, lane) or (screen_silent(hub) if lane == 'window' else None))
+                       else lane_paused(hub, lane) or setup_failed(hub)
+                       or (screen_silent(hub) if lane == 'window' else None))
             if problem:
                 up, reason = False, problem
     except Exception as e:  # an unreadable API never strands a job
@@ -299,6 +397,11 @@ def stuck_lanes(pairs, now=None):
     busy = {lane_of_runner(job.get('runner_name')) for _, job in pairs
             if job['status'] == 'in_progress' and job.get('started_at')
             and minutes_since(job['started_at'], now) < RUN_LIMIT_MINUTES.get(lane_of_runner(job.get('runner_name')), 0)}
+    # A lane that finished one of our jobs lately is working too.
+    busy |= {lane_of_runner(job.get('runner_name')) for _, job in pairs
+             if job['status'] == 'completed' and job.get('completed_at')
+             and minutes_since(job['completed_at'], now) < WAIT_MINUTES}
+    on_mac = runs_on_mac(pairs)
     stuck = {}
     for run, job in pairs:
         lane = lane_of_job(job)
@@ -307,10 +410,18 @@ def stuck_lanes(pairs, now=None):
         waited = minutes_since(job['created_at'], now)
         if waited >= WAIT_MINUTES:
             longest, runs = stuck.get(lane, (0, []))
-            if all(r['id'] != run['id'] for r in runs):
+            # Never a run with a job running on the Mac: cancelling it stops
+            # that job too (12-06: a UI part 54 minutes in).
+            if run['id'] not in on_mac and all(r['id'] != run['id'] for r in runs):
                 runs.append(run)
             stuck[lane] = (max(longest, waited), runs)
     return stuck
+
+
+def runs_on_mac(pairs):
+    """Ids of the runs with a job running on the owner's Mac now."""
+    return {run['id'] for run, job in pairs
+            if job['status'] == 'in_progress' and lane_of_runner(job.get('runner_name'))}
 
 
 def hosted_behind(pairs, now=None):
@@ -333,8 +444,7 @@ def crowded_lanes(pairs, now=None):
     now = now or datetime.now(timezone.utc)
     if hosted_behind(pairs, now):
         return {}
-    on_mac = {run['id'] for run, job in pairs
-              if job['status'] == 'in_progress' and lane_of_runner(job.get('runner_name'))}
+    on_mac = runs_on_mac(pairs)
     crowded = {}
     for run, job in pairs:
         lane = lane_of_job(job)
@@ -373,7 +483,7 @@ def silent_screen_runs(hub, now=None):
             continue
         seen.add(key)
         if (run['status'] != 'completed' or run.get('conclusion') != 'failure' or run.get('run_attempt', 1) >= 3
-                or minutes_since(run['updated_at'], now) > 60):
+                or run.get('event') == 'merge_group' or minutes_since(run['updated_at'], now) > 60):
             continue
         jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
         if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
@@ -400,6 +510,13 @@ def rescue(hub, sleep=time.sleep, out=None):
     for run in silent_screen_runs(hub):
         print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
         hub.post(f"actions/runs/{run['id']}/rerun")
+    for run, job, _ in setup_failures(hub, LANE_PAUSE_MINUTES, newest_only=True):
+        print(f"Running run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: "
+              f"{job.get('name')} could not download its actions on the Mac")
+        try:  # all jobs, so the pick runs again
+            hub.post(f"actions/runs/{run['id']}/rerun")
+        except ApiError as e:  # already running again (someone re-ran it)
+            print(f'::warning::Could not run it again: {e}')
     pairs = open_jobs(hub)
     stuck, crowded = stuck_lanes(pairs), crowded_lanes(pairs)
     if not stuck and not crowded:
@@ -408,7 +525,10 @@ def rescue(hub, sleep=time.sleep, out=None):
               f"No Mac lane is stuck; GitHub's Macs are behind too ({behind:.0f} minutes), so waiting runs stay.")
     moving = []
     for lane, (waited, runs) in stuck.items():
-        print(f"The owner's Mac took none of our jobs on its {lane} lane for {waited:.0f} minutes")
+        print(f"The owner's Mac has started none of our jobs on its {lane} lane while one waited {waited:.0f} minutes")
+        if not runs:
+            print(f"Every run waiting for it has a job running on the Mac, so none is moved")
+            continue
         if out:
             out.write(f'stuck_{lane}=true\n')
         moving += runs
@@ -418,9 +538,17 @@ def rescue(hub, sleep=time.sleep, out=None):
             moving += runs
     cancelled, seen = [], set()
     for run in moving:
-        if run['id'] in seen or run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3:
+        # A merge-queue run is never cancelled: the queue would drop its pull
+        # requests. Its pick already chose the lane when it started.
+        if (run['id'] in seen or run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3
+                or run.get('event') == 'merge_group'):
             continue
         seen.add(run['id'])
+        # Read its jobs again: one may have started on the Mac since the scan.
+        jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
+        if runs_on_mac([(run, job) for job in jobs]):
+            print(f"Leaving run {run['id']}: a job of it started on the Mac meanwhile")
+            continue
         print(f"Moving run {run['id']} ({run['name']}, {run.get('head_branch')}) to GitHub's Macs")
         hub.post(f"actions/runs/{run['id']}/cancel")
         cancelled.append(run)

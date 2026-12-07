@@ -36,6 +36,7 @@ class TouchesIPhoneTests(unittest.TestCase):
                      'macos/project.yml', 'macos/ios-shared-sources.txt',
                      'macos/Config/MomentsPhone.xcconfig',
                      'macos/Sources/Moments/Resources/Localizable.xcstrings',
+                     'demo/sample-data.json',
                      '.github/workflows/ios.yml', 'scripts/ios_ci.py']:
             self.assertTrue(self.check([name]), name)
 
@@ -104,6 +105,97 @@ class SharedSourcesTests(unittest.TestCase):
 
     def test_committed_file_matches_the_list(self):
         self.assertEqual(gen.main(['--check']), 0)
+
+
+class TourTestsTests(unittest.TestCase):
+    """ios.yml's tour job runs the classes `tour-tests` lists."""
+
+    def test_every_page_tour_class_and_nothing_else(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / ci.TOUR_FOLDER
+            folder.mkdir(parents=True)
+            (folder / 'PhoneTourCase.swift').write_text('class PhoneTourCase: PhoneUITestCase {}\n')
+            (folder / 'ChaptersTourUITests.swift').write_text('final class ChaptersTourUITests: PhoneTourCase {\n}\n')
+            (folder / 'ChaptersUITests.swift').write_text('final class ChaptersUITests: PhoneTourCase {}\n')
+            (folder / 'WelcomeTourUITests.swift').write_text('// class Old: PhoneTourCase\nclass WelcomeTourUITests : PhoneTourCase {}\n')
+            self.assertEqual(ci.tour_tests(root), ['MomentsPhoneUITests/ChaptersTourUITests',
+                                                   'MomentsPhoneUITests/WelcomeTourUITests'])
+
+    def test_the_repository_has_one_tour_class_per_page_file(self):
+        tests = ci.tour_tests()
+        files = [p for p in (ROOT / ci.TOUR_FOLDER).glob('*TourUITests.swift')]
+        self.assertEqual(len(tests), len(files))
+        self.assertTrue(all(t.startswith('MomentsPhoneUITests/') for t in tests))
+
+
+class TourJobTests(unittest.TestCase):
+    WORKFLOW = (ROOT / '.github/workflows/ios.yml').read_text()
+
+    def job(self, name):
+        start = self.WORKFLOW.index(f'\n  {name}:\n')
+        rest = self.WORKFLOW[start + 1:]
+        end = rest.find('\n  ', 1)
+        while end != -1 and rest[end + 3] == ' ':
+            end = rest.find('\n  ', end + 1)
+        return rest if end == -1 else rest[:end]
+
+    def test_the_tour_runs_only_by_hand_and_only_on_a_github_mac(self):
+        tour = self.job('tour')
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.suite == 'tour'", tour)
+        self.assertIn('runs-on: macos-latest', tour)
+        self.assertIn('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE', tour)
+        self.assertIn('TEST_RUNNER_MOMENTS_TOUR_APPEARANCE', tour)
+        self.assertIn('ios_ci.py tour-tests', tour)
+        self.assertIn('cache-dependency-path: scripts/tour-requirements.txt', tour)
+        steps = [line.strip()[len('- name: '):] for line in tour.splitlines() if line.strip().startswith('- name: ')]
+        self.assertEqual(steps[-1], 'Print the overviews')
+        # The tour reads the build cache but never saves it.
+        self.assertNotIn('actions/cache/save', tour)
+
+    def test_a_tour_run_skips_the_regular_check(self):
+        for name in ('changes', 'result'):
+            self.assertIn("inputs.suite != 'tour'", self.job(name), name)
+
+    def test_only_the_tour_job_takes_tour_shots(self):
+        self.assertNotIn('MOMENTS_TOUR', self.job('iphone'))
+        self.assertEqual(self.WORKFLOW.count('TEST_RUNNER_MOMENTS_TOUR_LANGUAGE'), 1)
+
+    def test_each_runner_on_the_owners_mac_keeps_its_own_build_folder(self):
+        # Two jobs on the parallel lane sharing one DerivedData lock its
+        # build database (12-06).
+        self.assertIn('keep="$HOME/ci/moments-photo-memory/$RUNNER_NAME/DerivedData-ios"', self.job('iphone'))
+
+    def test_the_tour_fails_without_all_four_overviews(self):
+        self.assertIn('[ "$made" = 4 ]', self.job('tour'))
+
+
+class BatchListTests(unittest.TestCase):
+    """main's batch starts ios.yml from .github/ci-paths/ios.txt; that list
+    must cover every file scripts/ios_ci.py counts as the iPhone app's."""
+
+    def test_the_batch_list_covers_what_the_workflow_counts(self):
+        gate = load('main_batch_gate')
+        kind, patterns = gate.ci_paths('ios.yml')
+        self.assertEqual(kind, 'paths')
+        samples = [prefix + ('x' if prefix.endswith('/') else '') for prefix in ci.IPHONE_PATHS]
+        samples = [s.replace('macos/Tests/MomentsPhone', 'macos/Tests/MomentsPhoneUITests/X.swift') if s == 'macos/Tests/MomentsPhone' else s
+                   for s in samples]
+        samples = [s + 'X.xcconfig' if s == 'macos/Config/MomentsPhone' else s for s in samples]
+        samples += ci.shared_sources((ROOT / ci.SHARED_LIST).read_text())
+        samples += ['macos/Tests/MomentsPhoneTests/X.swift', 'macos/Tests/MomentsPhoneSnapshots/X.swift']
+        for sample in samples:
+            self.assertTrue(any(gate.matches(sample, p) for p in patterns), sample)
+        self.assertIn('ios.yml', gate.WORKFLOWS)
+
+    def test_every_pull_request_and_queue_group_gets_a_result(self):
+        workflow = (ROOT / '.github/workflows/ios.yml').read_text()
+        trigger = workflow[workflow.index('\non:\n'):workflow.index('\n  workflow_dispatch:')]
+        self.assertNotIn('paths:', trigger)
+        self.assertIn('merge_group:', trigger)
+        self.assertIn('github.event.merge_group.base_sha', workflow)
+        self.assertIn("'iPhone'", (ROOT / '.github/workflows/main-batch.yml').read_text())
 
 
 if __name__ == '__main__':

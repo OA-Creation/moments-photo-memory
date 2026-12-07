@@ -1,3 +1,4 @@
+// high-risk: the person's choices about their library, kept in the store and its backups
 import Foundation
 import os
 import SwiftData

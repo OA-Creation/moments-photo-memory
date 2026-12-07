@@ -9,13 +9,13 @@ name: main batch
 #   pending to success or failure once its runs finish (a red batch also
 #   fails this job, and turns green when a re-run of its failed run passes);
 # - starts the next one on main, one batch at a time, once 3 merges are
-#   waiting or the oldest has waited 3 hours: macos.yml and the whole UI
-#   suite (ui-tests.yml), each only when its own pull_request path filter
-#   matches a waiting merge;
-# - about once a day, when it starts ui-tests.yml, also its daily check: the
-#   same workflow on GitHub's macOS 15 image (the oldest macOS the app
-#   supports) with daily_check, which the batch waits for too. macos.yml's
-#   daily check runs by hand until the gate's DAILY_STARTED lists it.
+#   waiting or the oldest has waited 3 hours: macos.yml, ios.yml and the whole UI
+#   suite (ui-tests.yml), each only when its own list of files
+#   (.github/ci-paths/) matches a waiting merge;
+# - about once a day, for each of ui-tests.yml and macos.yml it starts, also
+#   its daily check: the same workflow on GitHub's macOS 15 image (the
+#   oldest macOS the app supports) with daily_check, which the batch waits
+#   for too (DAILY_STARTED in the gate; ios.yml has none).
 # How a red batch is located: AGENTS.md, section CI.
 on:
   # GitHub's schedule can start late or skip runs (the first two hourly runs
@@ -24,7 +24,7 @@ on:
   push:
     branches: [main]
   workflow_run:
-    workflows: ['macOS', 'macOS UI tests']
+    workflows: ['macOS', 'macOS UI tests', 'iPhone']
     types: [completed]
     branches: [main]
   schedule:

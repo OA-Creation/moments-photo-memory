@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import Foundation
 import SwiftData
 
@@ -201,6 +205,32 @@ public enum DemoSeeder {
         newest.trip?.items.append(item)
         try context.save()
     }
+
+    /// UI tests: one synthetic video an hour after the newest demo photo, in
+    /// its chapter and place, with no file and no Photos item behind it.
+    public static func addSyntheticVideo(context: ModelContext) throws {
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        guard !items.contains(where: { $0.id == "demo-video-1" }),
+              let newest = items.filter({ $0.captureDate != nil }).max(by: { $0.captureDate! < $1.captureDate! }),
+              let date = newest.captureDate?.addingTimeInterval(3_600) else { return }
+        let item = MediaItem(
+            id: "demo-video-1",
+            captureDate: date,
+            latitude: newest.latitude,
+            longitude: newest.longitude,
+            kind: .video,
+            width: 1_920,
+            height: 1_080,
+            source: .demo,
+            title: "Synthetic video",
+            tripID: newest.tripID,
+            trip: newest.trip
+        )
+        context.insert(item)
+        item.place = newest.place
+        newest.trip?.items.append(item)
+        try context.save()
+    }
     #endif
 
     #if DEBUG
@@ -309,6 +339,7 @@ public enum DemoSeeder {
     }
 
     private static func syntheticFaceCrop(hue: Double) -> Data {
+        #if os(macOS)
         let image = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
             NSColor(calibratedHue: hue, saturation: 0.35, brightness: 0.85, alpha: 1).setFill()
             NSBezierPath(rect: rect).fill()
@@ -317,6 +348,13 @@ public enum DemoSeeder {
         guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
               let jpeg = bitmap.representation(using: .jpeg, properties: [:]) else { return Data() }
         return jpeg
+        #else
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64))
+        return renderer.jpegData(withCompressionQuality: 0.9) { (context: UIGraphicsImageRendererContext) in
+            UIColor(hue: hue, saturation: 0.35, brightness: 0.85, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        #endif
     }
     #endif
 

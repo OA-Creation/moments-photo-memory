@@ -1,3 +1,4 @@
+// high-risk: the stored data model, every older schema version and the migrations between them
 import Foundation
 import SQLite3
 import SwiftData
@@ -4373,9 +4374,13 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
     public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self]
 
     /// Legacy v1 stores are handled by the launch-time safety gate below.
-    /// Each post-v2 change is additive and therefore lightweight. V5 is a
-    /// frozen nested schema; V6 opens the top-level live entities and adds the
-    /// local person and face-observation tables.
+    /// Every later stage is lightweight: each version only adds tables,
+    /// optional fields or indexes (each schema's comment says which). The
+    /// shapes the live classes no longer match are frozen as nested copies:
+    /// V5 and V6 in this file, V7 in SchemaV7Frozen.swift, and the entities
+    /// that gained indexes in V11 as V8 to V10 had them, in
+    /// SchemaV10Frozen.swift. V11 is the live, top-level classes. A new
+    /// version freezes the shapes it changes and adds a stage here.
     public static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
         .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self),

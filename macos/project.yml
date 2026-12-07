@@ -147,9 +147,20 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+    # The synthetic demo seed, for the demo states and tests of the test
+    # app (`DemoScenario`); Release builds carry no seed.
+    postBuildScripts:
+      - name: Copy synthetic demo seed
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "${CONFIGURATION}" = "Debug" ]; then
+            mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+            cp "${SRCROOT}/../demo/sample-data.json" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/sample-data.json"
+          fi
     scheme:
       testTargets:
         - MomentsPhoneTests
+        - MomentsPhoneUITests
   MomentsPhoneTests:
     type: bundle.unit-test
     platform: iOS
@@ -162,6 +173,20 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneTests
+  # The iPhone UI tests and the iPhone release tour (one file per page; see
+  # PhoneTourCase.swift). They open the test app on synthetic data only.
+  MomentsPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/MomentsPhoneUITests
+    dependencies:
+      - target: MomentsPhone
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneUITests
 
 schemes:
   Moments:

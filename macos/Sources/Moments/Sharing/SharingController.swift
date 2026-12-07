@@ -1,3 +1,4 @@
+// high-risk: sharing: invitations, which trips are shared, joining and stopping
 #if os(macOS)
 import AppKit
 #endif
@@ -53,6 +54,12 @@ final class SharingController {
     /// Shown on the first screen, where a new library has nothing else.
     private(set) var joining: Joining?
     private var lastInvitation: CKShare.Metadata?
+    #if DEBUG
+    /// The last failure as thrown, for the sharing lab: it answers with
+    /// CloudKit's own words (code, "Retry after"), not the sentence shown
+    /// on the page, so it can tell a passing failure from a lasting one.
+    @ObservationIgnored private var labLastFailure: (any Error)?
+    #endif
 
     enum Joining: Equatable {
         case inProgress
@@ -68,12 +75,25 @@ final class SharingController {
     /// The engine's own context: its saves are fetched changes, not edits.
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
+    /// A pass asked to read the zone directly, kept when a later pass
+    /// replaces it before it ran.
+    private var readZoneOnNextPass = false
     private var pendingReconcile: Task<Void, Never>?
     /// Synced rows saved since the last reconcile was handed its changes,
     /// so the engine reads only those again.
     private var unsyncedChanges = SyncLocalChanges()
     /// The sync under way, if any.
     private var runningSync: Task<Void, Never>?
+    /// Asking whether the share is still there after a restore: one
+    /// question at a time.
+    private var confirmingShare = false
+    /// Sync passes handed to the engine so far, and how many have ended.
+    /// They run one after another, so pass number n has ended once
+    /// `syncPassesEnded >= n`: what the iPhone's background refresh waits
+    /// on (`PhoneSession.syncOnce`).
+    @ObservationIgnored private(set) var syncPassesStarted = 0
+    @ObservationIgnored private(set) var syncPassesEnded = 0
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -240,6 +260,9 @@ final class SharingController {
     private func noteFailure(_ error: any Error, file: StaticString = #fileID, line: UInt = #line) {
         lastError = error.localizedDescription
         lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+        #if DEBUG
+        labLastFailure = error
+        #endif
         MomentsLog.error(.sharing, "sharing-failed", error: error, file: file, line: line)
     }
 
@@ -289,8 +312,11 @@ final class SharingController {
             settings.role = .owner
             settings.scope = .selectedTrips(tripIDs)
             settings.zoneOwnerName = accounts.currentAccountID
+            settings.sharingSince = share.creationDate
             try store.saveSettings(settings)
             if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
+        } else {
+            noteSharingSince(share)
         }
         if phase != .shared(isOwner: true) { phase = .invited }
         try startEngine(folder: store.folder)
@@ -388,6 +414,7 @@ final class SharingController {
             await shareEnded()
             return
         }
+        noteSharingSince(share)
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             phase = .shared(isOwner: true)
@@ -401,6 +428,17 @@ final class SharingController {
         } else {
             phase = .invited
         }
+    }
+
+    /// When the share now in place was made, by the server's clock
+    /// (`SyncStateStore.Settings.sharingSince`): after a restore, what the
+    /// partner wrote since then and the zone no longer has leaves this Mac.
+    /// Kept for a share made before this was saved, too, once it is read.
+    private func noteSharingSince(_ share: CKShare) {
+        guard let made = share.creationDate else { return }
+        if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) < 1 { return }
+        settings.sharingSince = made
+        try? settingsStore?.saveSettings(settings)
     }
 
     /// After each fetch the owner's Mac reads the share again when it may
@@ -417,6 +455,33 @@ final class SharingController {
     }
 
     // MARK: Partner
+
+    /// After a restore from a backup the partner's Mac fetched the zone
+    /// without its saved state, which is what would have told it that the
+    /// owner stopped sharing meanwhile: a zone that is gone is simply not
+    /// listed. So once caught up it asks whether the share is still there,
+    /// and asks again after each fetch until it gets an answer (offline or
+    /// busy, nothing changes meanwhile).
+    private func confirmShareAfterRestore() async {
+        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName, let engine, !confirmingShare else { return }
+        confirmingShare = true
+        defer { confirmingShare = false }
+        let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
+        do {
+            _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
+            await engine.shareConfirmedAfterRestore()
+        } catch let error as CKError where Self.meansShareIsGone(error.code) {
+            await shareEnded()
+        } catch {
+            MomentsLog.error(.sharing, "share-check-after-restore-failed", error: error)
+        }
+    }
+
+    /// The answer CloudKit gives the partner for a share the owner ended.
+    nonisolated static func meansShareIsGone(_ code: CKError.Code) -> Bool {
+        let gone: [CKError.Code] = [.zoneNotFound, .unknownItem, .userDeletedZone]
+        return gone.contains(code)
+    }
 
     /// The partner opened the invitation link. Accepts it and starts syncing
     /// the shared zone.
@@ -524,7 +589,7 @@ final class SharingController {
             scope: role == .owner ? .privateDatabase : .sharedDatabase,
             zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
             accounts: accounts,
-            stateFolder: folder.appending(path: role.rawValue, directoryHint: .isDirectory),
+            stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role),
             previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
         )
         self.engine = engine
@@ -546,17 +611,22 @@ final class SharingController {
         let completed: @Sendable (Bool) -> Void = { [weak self] broughtShare in
             Task { @MainActor in await self?.fetchCompleted(broughtShare: broughtShare) }
         }
+        let confirmShare: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in await self?.confirmShareAfterRestore() }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
             await engine.setFetchCompletedHandler(completed)
+            await engine.setConfirmShareHandler(confirmShare)
             // A full iCloud's wait is over: one more pass tries the send.
             await engine.setStorageRetryHandler(settled)
             await engine.start()
         }
         observeSaves()
+        observeActivation()
         scheduleSync(after: 0)
     }
 
@@ -565,31 +635,49 @@ final class SharingController {
     /// together.
     private func observeSaves() {
         guard saveObserver == nil else { return }
-        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] note in
-            // Faces, scan records and the like never leave this Mac.
-            guard SyncSaveFilter.touchesSyncedRecords(note.userInfo) else { return }
-            let changes = SyncSaveFilter.changes(in: note.userInfo)
-            let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
-            Task { @MainActor [weak self] in
-                guard let self, source == nil || source != self.engineContextID else { return }
-                self.unsyncedChanges.merge(changes)
-                self.scheduleSync(after: 2)
-            }
+        saveObserver = SyncSaveFilter.observeSaves { [weak self] changes, source in
+            guard let self, source == nil || source != self.engineContextID else { return }
+            self.unsyncedChanges.merge(changes)
+            self.scheduleSync(after: 2)
         }
     }
 
     /// The Sync now button: also tries at once when a full iCloud is
-    /// holding sending back.
+    /// holding sending back, and reads the zone itself, as the engine's
+    /// fetch reads nothing when no push came (`CloudSyncEngine.readZoneDirectly()`).
     func syncNow() {
         guard let engine else { return }
         Task {
             await engine.tryNow()
-            scheduleSync(after: 0)
+            scheduleSync(after: 0, readZone: true)
         }
     }
 
-    func scheduleSync(after seconds: Double = 0) {
-        guard let engine else { return }
+    /// The app came to the front: read the zone, as Sync now does. The
+    /// engine fetches then too, but only zones a push marked as changed.
+    /// (The iPhone wires its own moments in when it adopts the engine.)
+    private func observeActivation() {
+        #if os(macOS)
+        guard activationObserver == nil else { return }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // Only the read: a pass follows if it brought anything.
+                guard let engine = self?.engine else { return }
+                await engine.readZoneDirectly()
+            }
+        }
+        #endif
+    }
+
+    /// `readZone`: also read the zone directly before the engine's pass
+    /// (Sync now); the read waits its turn there, at most one every few
+    /// seconds. Returns false when there is no engine to sync with.
+    @discardableResult
+    func scheduleSync(after seconds: Double = 0, readZone: Bool = false) -> Bool {
+        guard let engine else { return false }
+        if readZone { readZoneOnNextPass = true }
         let scope: SharingScope? = settings.role == .owner ? settings.scope : nil
         pendingReconcile?.cancel()
         pendingReconcile = Task {
@@ -606,14 +694,21 @@ final class SharingController {
             self.unsyncedChanges = SyncLocalChanges()
             await engine.reconcile(sharingScope: scope, localChanges: changes)
             guard !Task.isCancelled else { return }
+            // Taken only now: a pass that replaced this one meanwhile reads
+            // the zone instead.
+            let readZone = self.readZoneOnNextPass
+            self.readZoneOnNextPass = false
             let previous = runningSync
+            syncPassesStarted += 1
             let pass = Task {
                 await previous?.value
-                await engine.syncNow()
+                await engine.syncNow(readZone: readZone)
+                self.syncPassesEnded += 1
             }
             runningSync = pass
             await pass.value
         }
+        return true
     }
 }
 
@@ -693,8 +788,12 @@ extension SharingController {
                 }
             }
         }
+        labLastFailure = nil
         await accept(metadata)
         if case .failed(let message)? = joining {
+            if let failure = labLastFailure {
+                throw SharingLabError.refused(String(describing: failure))
+            }
             throw SharingLabError.refused(message ?? "joining failed")
         }
     }
@@ -711,7 +810,8 @@ extension SharingController {
         // back. Only the owner's page has it; on the partner's Mac this is
         // the pass any edit or arrival starts.
         if pressingSyncNow, settings.role == .owner, let engine { await engine.tryNow() }
-        scheduleSync(after: 0)
+        // Sync now reads the zone; the pass after an edit does not.
+        scheduleSync(after: 0, readZone: pressingSyncNow)
         // A save meanwhile replaces this pass with a later one: wait for
         // whichever is the last, then for the sync it started.
         var waited: Task<Void, Never>?
@@ -744,6 +844,15 @@ extension SharingController {
             await stopSharing()
         case .shared(isOwner: false):
             await leave()
+        default:
+            break
+        }
+        switch phase {
+        case .invited, .shared:
+            // Stopping or leaving failed, for one because an earlier wipe
+            // whose answer was lost already removed the zone: this Mac
+            // forgets the share all the same, and the zone goes below.
+            await shareEnded()
         default:
             break
         }

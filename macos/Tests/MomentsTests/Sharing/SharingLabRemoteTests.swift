@@ -15,15 +15,18 @@ final class SharingLabRemoteTests: XCTestCase {
     /// Held for the whole test: a ModelContext whose container is released crashes.
     private var container: ModelContainer?
     private var folder: URL?
+    private var libraryFolder: URL?
 
     override func tearDown() {
         container = nil
         if let folder { try? FileManager.default.removeItem(at: folder) }
+        if let libraryFolder { try? FileManager.default.removeItem(at: libraryFolder) }
         folder = nil
+        libraryFolder = nil
         super.tearDown()
     }
 
-    private func makeRemote(environment: String = "none") throws -> SharingLabRemote {
+    private func makeRemote(environment: String = "none", library: LibraryLocation? = nil) throws -> SharingLabRemote {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let folder: URL = FileManager.default.temporaryDirectory.appending(path: "lab-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -34,8 +37,24 @@ final class SharingLabRemoteTests: XCTestCase {
             container: container,
             originals: folder.appending(path: "originals"),
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
-            environment: { () -> String in environment }
+            environment: { () -> String in environment },
+            library: library
         )
+    }
+
+    /// A library on disk in a temporary folder, with one synthetic photo.
+    private func makeLibrary() throws -> LibraryLocation {
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: "lab-library-\(UUID().uuidString)", directoryHint: .isDirectory)
+        libraryFolder = folder
+        let library = LibraryLocation(
+            storeURL: folder.appending(path: "library/Moments.store"),
+            correctionLogURL: folder.appending(path: "library/trip-corrections.jsonl")
+        )
+        try FileManager.default.createDirectory(at: library.folder, withIntermediateDirectories: true)
+        let store: ModelContainer = try MomentsPersistence.makeContainer(url: library.storeURL)
+        store.mainContext.insert(MediaItem(id: "synthetic-lab-photo"))
+        try store.mainContext.save()
+        return library
     }
 
     private func run(_ remote: SharingLabRemote, _ op: String, _ args: [String: String] = [:]) async throws -> [String: SharingLabValue] {
@@ -95,6 +114,57 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertEqual(memory["photo"], .string("lab-trip-1-p1"))
         XCTAssertEqual(memory["text"], .string("Synthetic lab memory"))
         XCTAssertEqual(memory["mine"], .bool(true))
+    }
+
+    /// The restore step: a backup of the library as it is now, then the
+    /// restore asked for as Settings asks for it, carried out when the
+    /// helper starts the app again. Only a backup in the library's own
+    /// folder can be named. The status says whether sync is catching up.
+    func testTheLabBacksUpTheLibraryAndAsksForItsRestore() async throws {
+        let library: LibraryLocation = try makeLibrary()
+        let remote: SharingLabRemote = try makeRemote(library: library)
+        let made: [String: SharingLabValue] = try await run(remote, "backup")
+        guard case .string(let name)? = made["backup"] else { return XCTFail("no backup name") }
+        XCTAssertEqual(LibraryBackup.list(location: library).map(\.folderName), [name])
+        XCTAssertFalse(LibraryBackup.hasPendingRestore(location: library))
+
+        for wrong in ["synthetic-missing", "../\(name)", "/\(name)"] {
+            do {
+                _ = try await run(remote, "restoreBackup", ["backup": wrong])
+                XCTFail("\(wrong) should be refused")
+            } catch let error as SharingLabError {
+                XCTAssertEqual(error, .notFound("backup \(wrong)"))
+            }
+        }
+        XCTAssertFalse(LibraryBackup.hasPendingRestore(location: library))
+
+        let asked: [String: SharingLabValue] = try await run(remote, "restoreBackup", ["backup": name])
+        XCTAssertEqual(asked["restorePending"], .bool(true))
+        XCTAssertTrue(LibraryBackup.hasPendingRestore(location: library))
+        guard case .object(let sync)? = asked["sync"] else { return XCTFail("no sync status") }
+        XCTAssertEqual(sync["catchingUp"], .bool(false))
+    }
+
+    /// After the relaunch the script reads whether the restore ran.
+    func testTheStatusReportsTheLastRestore() {
+        XCTAssertEqual(SharingLabRemote.restoreValue(nil), .null)
+        let date = Date(timeIntervalSince1970: 1_790_000_000)
+        let restored: SharingLabValue = SharingLabRemote.restoreValue(BackupRestoreNotice(restoredBackupDate: date, failure: nil))
+        XCTAssertEqual(restored, .object(["backupDate": .string(ISO8601DateFormatter().string(from: date)), "failure": .null]))
+        let failed: SharingLabValue = SharingLabRemote.restoreValue(BackupRestoreNotice(restoredBackupDate: nil, failure: "synthetic failure"))
+        XCTAssertEqual(failed, .object(["backupDate": .null, "failure": .string("synthetic failure")]))
+    }
+
+    func testWithoutALibraryTheBackupStepsAreRefused() async throws {
+        let remote: SharingLabRemote = try makeRemote()
+        for op in ["backup", "restoreBackup"] {
+            do {
+                _ = try await run(remote, op, ["backup": "synthetic"])
+                XCTFail("\(op) should be refused")
+            } catch let error as SharingLabError {
+                XCTAssertEqual(error, .refused("this Mac has no library folder"))
+            }
+        }
     }
 
     func testUnknownPhotosAndOperationsAreErrors() async throws {
@@ -157,6 +227,15 @@ final class SharingLabRemoteTests: XCTestCase {
         let status: [String: SharingLabValue] = try await run(remote, "ping")
         guard case .object(let sync)? = status["sync"] else { return XCTFail("no sync in \(status)") }
         XCTAssertEqual(sync["storageFull"], .bool(false))
+    }
+
+    /// Every answer names the app's process: the script reads this app's
+    /// lines from the system log by it.
+    func testAnswersNameTheProcess() async throws {
+        let remote: SharingLabRemote = try makeRemote(environment: "development")
+        let status: [String: SharingLabValue] = try await run(remote, "ping")
+        let pid: Int = Int(ProcessInfo.processInfo.processIdentifier)
+        XCTAssertEqual(status["pid"], .int(pid))
     }
 
     /// Sharing a trip changes nothing on a Mac that does not own the share;
@@ -288,6 +367,18 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertTrue(CloudSyncEngine.isShare(recordType: CKRecord.SystemType.share, zoneID: ours, of: ours))
         XCTAssertFalse(CloudSyncEngine.isShare(recordType: CKRecord.SystemType.share, zoneID: other, of: ours))
         XCTAssertFalse(CloudSyncEngine.isShare(recordType: "Trip", zoneID: ours, of: ours))
+    }
+
+    /// After a restore the partner's Mac asks whether the share is still
+    /// there: only an answer that says it is gone ends sharing, never being
+    /// offline or iCloud being busy.
+    func testOnlyAGoneZoneOrShareEndsSharingAfterARestore() {
+        XCTAssertTrue(SharingController.meansShareIsGone(.zoneNotFound))
+        XCTAssertTrue(SharingController.meansShareIsGone(.unknownItem))
+        XCTAssertTrue(SharingController.meansShareIsGone(.userDeletedZone))
+        for code: CKError.Code in [.networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited, .notAuthenticated, .zoneBusy] {
+            XCTAssertFalse(SharingController.meansShareIsGone(code), "\(code)")
+        }
     }
 
     func testTheFolderComesFromAnAbsolutePathArgument() {

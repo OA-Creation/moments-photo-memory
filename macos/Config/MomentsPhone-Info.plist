@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- high-risk: the iPhone app's identity: its iCloud container and CloudKit sharing -->
 	<!-- Merged into the iPhone app's generated Info.plist. -->
 	<!-- The iCloud container the shared sync code reads. Empty unless the
 	     build is signed with the iCloud entitlement (MomentsPhone.xcconfig),
@@ -12,6 +13,18 @@
 	     committed builds, set in Local.xcconfig. -->
 	<key>MomentsFeedbackHost</key>
 	<string>$(MOMENTS_FEEDBACK_HOST)</string>
+	<!-- In the background: iCloud's silent pushes wake the sync engine
+	     (CKSyncEngine needs remote notifications), and a booked refresh
+	     catches what a held-back push missed (PhoneBackground.swift). -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+	</array>
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>

@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- high-risk: what the iPhone app may use: iCloud and push -->
 	<!-- CloudKit: the person's own devices and the shared chapters. Used only
 	     by signed builds (MomentsPhone.xcconfig). -->
 	<key>com.apple.developer.icloud-services</key>

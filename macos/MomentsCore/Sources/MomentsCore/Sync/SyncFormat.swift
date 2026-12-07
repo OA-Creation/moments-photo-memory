@@ -1,3 +1,4 @@
+// high-risk: the sync format: what each format version means, and when a device writes a newer one or stops syncing (old and new app versions share one zone)
 import Foundation
 
 // Old and new app versions side by side in one zone.
