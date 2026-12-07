@@ -83,6 +83,7 @@ jobs:
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
+      self: ${{ steps.pick.outputs.self }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,9 +104,12 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 120
-    env:
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    # The same environment and steps run again in iphone-again (YAML aliases).
+    env: &iphone-env
       DERIVED: macos/.derivedData-ios
-    steps:
+    steps: &iphone-steps
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
       - uses: actions/checkout@v4
@@ -196,6 +200,12 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build test 2>&1 | tee "$RUNNER_TEMP/iphone-build.log" \
             | grep -E "^Test (Suite|Case) '.*' (passed|failed)|Executed [0-9]+ test|error:|failed \(|\*\* (BUILD|TEST)"
+      # Tells iphone-again a failure of the code (the build and tests ran
+      # and gave a verdict) from a failure of the machine (no verdict).
+      - name: Note that the tests gave a verdict
+        id: verdict
+        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        run: echo "given=true" >> "$GITHUB_OUTPUT"
       - name: Launch the app in three languages, light and dark
         if: steps.build.outcome == 'success'
         env:
@@ -263,9 +273,25 @@ jobs:
 
   # The one result to wait for: green when the iPhone app built and passed,
   # or when this change does not touch it at all (the Mac stays free then).
+  # As native-again in macos.yml: an iPhone job that failed on the owner's
+  # Mac before its build and tests gave a verdict runs once more on
+  # GitHub's Macs; a failure of the code is not run again.
+  iphone-again:
+    name: iPhone app again on GitHub's Macs
+    needs: [pick, iphone]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch'
+      && needs.pick.outputs.self == 'true'
+      && (needs.iphone.result == 'failure' || needs.iphone.result == 'cancelled')
+      && needs.iphone.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env: *iphone-env
+    steps: *iphone-steps
+
   result:
     name: iPhone result
-    needs: [changes, pick, iphone]
+    needs: [changes, pick, iphone, iphone-again]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && inputs.suite != 'tour' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -274,10 +300,15 @@ jobs:
           TOUCHED: ${{ needs.changes.outputs.iphone }}
           CHANGES: ${{ needs.changes.result }}
           IPHONE: ${{ needs.iphone.result }}
+          AGAIN: ${{ needs.iphone-again.result }}
         run: |
-          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE"
+          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE, again on GitHub's Macs: $AGAIN"
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$TOUCHED" != true ]; then echo "not touched: nothing to check"; exit 0; fi
+          if [ "$IPHONE" != success ] && [ "$AGAIN" = success ]; then
+            echo "::warning::the iPhone job failed on the owner's Mac without a verdict and passed on GitHub's Macs"
+            exit 0
+          fi
           [ "$IPHONE" = success ]
 
   # The iPhone release tour: every page, notice and empty state once, on
