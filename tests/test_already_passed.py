@@ -75,10 +75,38 @@ class AlreadyPassed(unittest.TestCase):
         head = self.merge_main_into_pr()
         self.assertFalse(ap.decide('ui-tests.yml', head, self.main, PATHS, [(1, '0' * 40)])[0])
 
-    def test_reads_the_paths_filter(self):
-        paths = ap.workflow_paths(str(ROOT / '.github' / 'workflows' / 'ui-tests.yml'))
-        self.assertIn('macos/Sources/**', paths)
-        self.assertIn('.github/workflows/ui-tests.yml', paths)
+    def test_a_change_outside_the_paths_skips_without_an_earlier_pass(self):
+        r = self.repo
+        r.git('checkout', '-q', '-b', 'docs', self.main)
+        head = r.commit({'AGENTS.md': 'one\ntwo docs\n'})
+        skip, reason = ap.decide('ui-tests.yml', head, self.main, PATHS, [])
+        self.assertTrue(skip, reason)
+        self.assertIn('touches none', reason)
+
+    def test_reads_the_paths_list(self):
+        for workflow in ('ui-tests.yml', 'macos.yml'):
+            paths = ap.workflow_paths(workflow)
+            self.assertIn('.github/workflows/' + workflow, paths)
+            self.assertFalse([p for p in paths if p.startswith('#')])
+        self.assertIn('macos/Sources/**', ap.workflow_paths('ui-tests.yml'))
+        self.assertIn('macos/**', ap.workflow_paths('.github/workflows/macos.yml'))
+
+    def test_the_workflows_have_no_paths_filter(self):
+        # The merge queue's required checks must report on every pull request.
+        for workflow in ('ui-tests.yml', 'macos.yml'):
+            text = (ROOT / '.github' / 'workflows' / workflow).read_text()
+            self.assertNotIn('\n    paths:', text)
+            self.assertIn('\n  merge_group:', text)
+
+    def test_a_draft_run_never_passes(self):
+        # A draft's run would otherwise end green and count as an earlier
+        # pass, so the Mac jobs would skip once the PR is ready.
+        import yaml
+        for workflow in ('ui-tests.yml', 'macos.yml'):
+            jobs = yaml.safe_load((ROOT / '.github' / 'workflows' / workflow).read_text())['jobs']
+            self.assertIn('pull_request.draft', jobs['passed']['if'])
+            first = jobs['plan' if workflow == 'ui-tests.yml' else 'pick']
+            self.assertIn('pull_request.draft', first['if'])
 
 
 if __name__ == '__main__':

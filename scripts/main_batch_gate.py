@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check main's Mac workflows in batches of merges.
 
-main no longer runs the Mac workflows on every merge. This runs on Linux
+main no longer runs the Mac workflows (macos.yml, ui-tests.yml, ios.yml) on every merge. This runs on Linux
 (.github/workflows/main-batch.yml) on every merge, when a batch's Mac run
 ends, and hourly, and does three things:
 
@@ -12,20 +12,18 @@ ends, and hourly, and does three things:
    (once, for a runner loss or a flaky test) turns it green.
 2. Starts the next batch on main once 3 merges since the last batch touch
    the Mac workflows' files, or once the oldest of them has waited 3 hours.
-   Each workflow starts only when its own path filter (read from its
-   `pull_request` trigger) matches a waiting merge; ui-tests.yml runs its
+   Each workflow starts only when its own list of files
+   (.github/ci-paths/<workflow>.txt) matches a waiting merge; ui-tests.yml runs its
    whole suite. Only one batch runs at a time.
-3. Once a day, a batch that starts ui-tests.yml also runs it on GitHub's
-   image of the oldest macOS the app supports (macOS 15) with
-   `daily_check`: the core list with the app keeping the Release build's
-   defaults. The batch waits for this run too, and turns red when it
-   fails. Daily runs are told from the regular ones by their title
-   ("Daily check on macos-15: ..."). A daily run that could not be started
-   never holds up or fails a batch: the batch closes on its other runs,
-   and the next batch tries again. macos.yml takes `daily_check` as well
-   (the app's unit tests and the MomentsCore tests on macOS 15); it joins
-   DAILY_STARTED once every unit test passes there, and until then runs
-   only by hand.
+3. Once a day, a batch that starts ui-tests.yml or macos.yml also runs it
+   on GitHub's image of the oldest macOS the app supports (macOS 15) with
+   `daily_check`: for ui-tests.yml the core list with the app keeping the
+   Release build's defaults, for macos.yml the app's unit tests and the
+   MomentsCore tests. The batch waits for these runs too, and turns red
+   when one fails. Daily runs are told from the regular ones by their
+   title ("Daily check on macos-15: ..."). A daily run that could not be
+   started never holds up or fails a batch: the batch closes on its other
+   runs, and the next batch tries again.
 
 Usage: main_batch_gate.py [--dry-run] [--force]   (needs gh; GH_TOKEN in CI)
 """
@@ -36,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTEXT = 'batch-checks'
 BOT = 'github-actions[bot]'
-WORKFLOWS = {'macos.yml': [], 'ui-tests.yml': ['-f', 'suite=smoke']}
+WORKFLOWS = {'macos.yml': [], 'ui-tests.yml': ['-f', 'suite=smoke'], 'ios.yml': ['-f', 'suite=check']}
 MIN_MERGES = 3
 MAX_WAIT_HOURS = 3
 LOOKBACK = 50
@@ -46,11 +44,13 @@ LOOKBACK = 50
 # many hours ago or more (about once a day, as batches come every few hours).
 DAILY_IMAGE = 'macos-15'
 DAILY_HOURS = 20
-DAILY = {w: [*args, '-f', f'runner={DAILY_IMAGE}', '-f', 'daily_check=true'] for w, args in WORKFLOWS.items()}
-# The workflows whose daily check a batch starts. macos.yml's joins once
-# every unit test passes on macOS 15 (a batch would turn red every day
-# before that); until then it runs only by hand.
-DAILY_STARTED = ['ui-tests.yml']
+# The workflows that have a daily check (ios.yml has none: the iPhone app
+# has one minimum iOS, and its simulator runs the newest).
+DAILY = {w: [*args, '-f', f'runner={DAILY_IMAGE}', '-f', 'daily_check=true']
+         for w, args in WORKFLOWS.items() if w in ('macos.yml', 'ui-tests.yml')}
+# The workflows whose daily check a batch starts. macos.yml's joined once
+# every unit test passed on macOS 15 (the replica snapshot fix, #351).
+DAILY_STARTED = ['macos.yml', 'ui-tests.yml']
 # The title the workflows give a daily check's run (their run-name).
 DAILY_TITLE = 'Daily check'
 # How a batch's pending status names the daily runs it started.
@@ -70,7 +70,7 @@ def started_workflows(description):
 def daily_workflows(description):
     """The workflows whose daily check a batch also started."""
     _, found, tail = (description or '').partition(DAILY_LABEL)
-    return [w for w in WORKFLOWS if found and w in tail]
+    return [w for w in DAILY if found and w in tail]
 
 
 def is_daily(run):
@@ -120,24 +120,12 @@ def repo():
     return name
 
 
-def trigger_paths(text):
-    """The pull_request trigger's path filter of a workflow: ('paths' or
-    'paths-ignore', [patterns]). A small reader for this repo's layout."""
-    lines = text.splitlines()
-    start = next(i for i, l in enumerate(lines) if l.strip() == 'pull_request:')
-    kind, patterns = None, []
-    for line in lines[start + 1:]:
-        if line and not line.startswith('    '):
-            break
-        stripped = line.strip()
-        key = re.match(r'(paths|paths-ignore):(\s+&\S+)?$', stripped)
-        if key:
-            kind = key.group(1)
-        elif kind and stripped.startswith('- '):
-            patterns.append(stripped[2:].strip().strip('\'"'))
-        elif kind and stripped and not stripped.startswith('#'):
-            break
-    return kind, patterns
+def ci_paths(workflow):
+    """('paths', [globs]): the files a workflow uses, from
+    .github/ci-paths/<name>.txt (the workflows carry no `paths` filter, so
+    that the checks the merge queue requires report on every pull request)."""
+    text = (ROOT / '.github' / 'ci-paths' / (workflow.rsplit('.', 1)[0] + '.txt')).read_text()
+    return 'paths', [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith('#')]
 
 
 def matches(path, pattern):
@@ -230,7 +218,7 @@ def main(argv=None, hub=None):
     dry = '--dry-run' in argv
     force = '--force' in argv or os.environ.get('FORCE') == 'true'
     hub = hub or GitHub(repo(), dry)
-    filters = {w: trigger_paths((ROOT / '.github/workflows' / w).read_text()) for w in WORKFLOWS}
+    filters = {w: ci_paths(w) for w in WORKFLOWS}
     commits = hub.api(f'commits?sha=main&per_page={LOOKBACK}')
     head = commits[0]['sha']
     failed = False
@@ -300,7 +288,7 @@ def main(argv=None, hub=None):
 
     if is_due(len(app), waited, force):
         started = [w for w in WORKFLOWS if want.get(w)]
-        daily = [w for w in started if w in DAILY_STARTED and daily_due(hub, w)]
+        daily = [w for w in started if w in DAILY_STARTED and w in DAILY and daily_due(hub, w)]
         description = f"Mac batch started for {len(app)} merge(s): {', '.join(started)}"
         if daily:
             description += f"; {DAILY_LABEL}: {', '.join(daily)}"

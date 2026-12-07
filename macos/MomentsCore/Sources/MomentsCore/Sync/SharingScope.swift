@@ -1,3 +1,4 @@
+// high-risk: sharing: what is shared with the partner
 import Foundation
 
 /// What the owner shares with the partner.

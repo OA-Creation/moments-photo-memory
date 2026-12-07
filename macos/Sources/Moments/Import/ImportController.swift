@@ -219,6 +219,33 @@ final class ImportController {
         line.dismissFailed(failed.id)
     }
 
+    func dismiss(_ leftOut: Line.LeftOut) {
+        line.dismissLeftOut(leftOut.id)
+    }
+
+    /// Closes the line of the files that could not be read. Beside the
+    /// summary, its × closes the summary too.
+    func dismissUnreadable() {
+        line.dismissUnreadable()
+    }
+
+    /// Shows files Moments could not read in the Finder: at most the first
+    /// few folders' worth, as each folder opens a Finder window of its own.
+    func showInFinder(_ files: [URL]) {
+        NSWorkspace.shared.activateFileViewerSelecting(Self.toShowInFinder(files))
+    }
+
+    static func toShowInFinder(_ files: [URL], folders: Int = 5) -> [URL] {
+        var shown: [String] = []
+        return files.filter { (file: URL) -> Bool in
+            let folder: String = file.deletingLastPathComponent().standardizedFileURL.path
+            if shown.contains(folder) { return true }
+            guard shown.count < folders else { return false }
+            shown.append(folder)
+            return true
+        }
+    }
+
     /// The photos the last imports brought in.
     var importedItemIDs: [String] {
         line.imported.flatMap(\.itemIDs)
@@ -314,7 +341,13 @@ final class ImportController {
         let next: Line.Entry?
         switch outcome {
         case .imported(let summary):
-            next = line.finish(count: summary.importedCount, alreadyThere: summary.skippedCount, itemIDs: summary.importedItemIDs)
+            next = line.finish(
+                count: summary.importedCount,
+                alreadyThere: summary.skippedCount,
+                itemIDs: summary.importedItemIDs,
+                screenshots: summary.screenshotCount,
+                unreadable: summary.unreadableFiles
+            )
             lastOutcome = .finished
             endedOnItsOwn = true
             if case .relocate = entry.job { relocated = true }

@@ -4,6 +4,7 @@ cloud. No Mac, no iCloud: this checks the script's own logic on Linux."""
 from pathlib import Path
 from types import SimpleNamespace
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,7 +50,7 @@ class FakeApp(threading.Thread):
     """Answers lab commands like SharingLabRemote, with sync against FakeCloud.
     `faults` switches off one behaviour to see the script report it."""
 
-    def __init__(self, folder, role, cloud, account, faults=()):
+    def __init__(self, folder, role, cloud, account, faults=(), pid=None):
         super().__init__(daemon=True)
         self.mailbox = Path(folder)
         self.role = role
@@ -66,6 +68,54 @@ class FakeApp(threading.Thread):
         self.full_switch = False
         self.storage_full = False
         self.held = set()
+        # Backups of this library, a restore asked for (it runs when the
+        # app starts again) and the one the last start carried out.
+        self.backups = {}
+        self.pending_restore = None
+        self.restored = None
+        # Restored and not yet through the whole zone again.
+        self.catching_up = False
+        # The old way: the restore took the sharing settings with it.
+        self.sharing_off = False
+        self.pid = pid or (4242 if role == 'owner' else 4343)
+        # With the 'no-push' fault no push ever comes: like CKSyncEngine,
+        # the app brings in the other Mac's changes only at launch (its
+        # first fetch while shared), then never again.
+        self.launch_fetch = True
+        # Errors to answer a command with before doing it: op -> texts.
+        self.fail_next = {}
+
+    def carry_over(self, old):
+        """The library and settings of the app that quit, as a reopened
+        app finds them. A restore asked for runs first: sharing settings
+        are not part of a backup and stay; changes held for a full iCloud
+        belonged to the library that was replaced."""
+        self.trips = json.loads(json.dumps(old.trips))
+        self.memories = json.loads(json.dumps(old.memories))
+        self.shared = set(old.shared)
+        self.phase = old.phase
+        self.counter = old.counter
+        self.full_switch, self.storage_full, self.held = old.full_switch, old.storage_full, set(old.held)
+        self.backups = old.backups
+        if old.pending_restore and 'restore-ignored' not in self.faults:
+            backup = self.backups[old.pending_restore]
+            self.trips, self.memories = copy.deepcopy(backup['trips']), copy.deepcopy(backup['memories'])
+            self.restored = {'backupDate': backup['date'], 'failure': None}
+            self.held = set()
+            if 'restore-reshares' in self.faults:
+                # The trips shared when the backup was made, as if the
+                # settings came back with the library.
+                self.shared = set(backup['shared'])
+            if 'restore-stops-sharing' in self.faults:
+                self.shared, self.phase, self.sharing_off = set(), 'notShared', True
+            else:
+                self.catching_up = True
+
+    def may_fetch(self):
+        if 'no-push' not in self.faults:
+            return True
+        fetch, self.launch_fetch = self.launch_fetch, False
+        return fetch
 
     def run(self):
         (self.mailbox / 'inbox').mkdir(parents=True, exist_ok=True)
@@ -88,8 +138,9 @@ class FakeApp(threading.Thread):
         phase = 'checking' if 'stuck-checking' in self.faults else self.phase
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
-                         'lastError': 'quota' if self.storage_full else None},
-                'lastError': None}
+                         'lastError': 'quota' if self.storage_full else None, 'catchingUp': self.catching_up},
+                'pid': self.pid,
+                'lastError': None, 'restore': self.restored}
 
     def snapshot(self):
         result = self.status()
@@ -103,6 +154,10 @@ class FakeApp(threading.Thread):
         return result
 
     def perform(self, op, args):
+        if self.fail_next.get(op):
+            error = self.fail_next[op].pop(0)
+            if error is not None:
+                raise RuntimeError(error)
         c = self.cloud
         if op == 'ping':
             return self.status()
@@ -116,9 +171,16 @@ class FakeApp(threading.Thread):
         if op == 'writeMemory':
             if not any(args['photo'] in t['photos'] for t in self.trips.values()):
                 raise RuntimeError(f"not found: photo {args['photo']}")
-            self.counter += 1
-            mid = f'{self.role}-m{self.counter}'
-            self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
+            # As in the app: writing on a photo again adds a line to this
+            # person's memory there.
+            mid = next((k for k, m in self.memories.items() if m['photo'] == args['photo'] and m['by'] == self.role),
+                       None)
+            if mid:
+                self.memories[mid]['text'] += '\n' + args['text']
+            else:
+                self.counter += 1
+                mid = f'{self.role}-m{self.counter}'
+                self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
             if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
                 self.held.add(mid)
             return self.snapshot()
@@ -130,6 +192,8 @@ class FakeApp(threading.Thread):
                 (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
             return self.status()
         if op == 'invite':
+            # The owner's sync engine starts here and fetches once.
+            self.may_fetch()
             with c.lock:
                 c.zone, c.invited = True, args['account']
             self.shared |= set(args['trips'].split(','))
@@ -166,6 +230,20 @@ class FakeApp(threading.Thread):
             if 'retry-sends-nothing' not in self.faults:
                 self.sync(trying=True)
             return self.status()
+        if op == 'backup':
+            name = f'backup-{len(self.backups) + 1}'
+            self.backups[name] = {'trips': copy.deepcopy(self.trips), 'memories': copy.deepcopy(self.memories),
+                                  'shared': set(self.shared), 'date': f'2026-12-05T00:00:0{len(self.backups)}Z'}
+            result = self.status()
+            result['backup'] = name
+            return result
+        if op == 'restoreBackup':
+            if args['backup'] not in self.backups:
+                raise RuntimeError(f"not found: backup {args['backup']}")
+            self.pending_restore = args['backup']
+            result = self.status()
+            result['restorePending'] = True
+            return result
         if op == 'leave':
             with c.lock:
                 c.accepted = False
@@ -188,6 +266,8 @@ class FakeApp(threading.Thread):
 
     def sync(self, trying=False):
         c = self.cloud
+        if self.sharing_off:
+            return
         held = set(self.held)
         if self.held:
             if self.full_switch:
@@ -201,33 +281,59 @@ class FakeApp(threading.Thread):
                 self.storage_full = False
         with c.lock:
             if self.role == 'owner':
+                fetch = c.zone and self.may_fetch()
+                # Her joining shows at once (while invited the owner's Mac
+                # reads the share after any fetch it asks for), unless the
+                # 'join-needs-fetch' fault says it takes a real fetch; her
+                # leaving shows only with a real fetch.
                 if c.zone and c.accepted:
-                    self.phase = 'sharedOwner'
-                elif c.zone:
+                    if self.phase == 'sharedOwner' or fetch or 'join-needs-fetch' not in self.faults:
+                        self.phase = 'sharedOwner'
+                elif c.zone and (self.phase != 'sharedOwner' or fetch):
                     self.phase = 'invited'
                 if not c.zone:
                     return
+                if self.catching_up and 'restore-turns-back' not in self.faults:
+                    # The zone's copies are newer than the restored library's.
+                    for tid, t in c.trips.items():
+                        if tid in self.trips:
+                            self.trips[tid]['name'] = t['name']
                 c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
                            for tid in self.shared if tid in self.trips}
                 shared_photos = {p for t in c.trips.values() for p in t['photos']}
+                if self.catching_up and 'restore-deletes-after-backup' in self.faults:
+                    # The old way: what the restored library lacks reads as
+                    # deleted here and is deleted for her too.
+                    for mid in [k for k, m in c.memories.items() if m['by'] == 'owner' and k not in self.memories]:
+                        del c.memories[mid]
                 for mid, m in self.memories.items():
                     if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held:
                         c.memories[mid] = dict(m)
-                if 'drop-partner-memory' not in self.faults:
+                if 'drop-partner-memory' not in self.faults and fetch:
                     for mid, m in c.memories.items():
                         if m['by'] == 'partner':
                             self.memories[mid] = dict(m)
+                if self.catching_up:
+                    # A restored Mac goes over the whole zone again.
+                    if 'restore-forgets-zone' not in self.faults:
+                        for mid, m in c.memories.items():
+                            self.memories.setdefault(mid, dict(m))
+                    self.catching_up = False
             elif self.phase == 'sharedPartner' and c.accepted:
+                for mid, m in self.memories.items():
+                    if m['by'] == 'partner' and mid not in held:
+                        c.memories[mid] = dict(m)
+                if not self.may_fetch():
+                    return
                 for tid in [k for k, v in self.trips.items() if v['partner'] and k not in c.trips]:
                     del self.trips[tid]
                 for tid, t in c.trips.items():
                     self.trips[tid] = {'name': t['name'], 'photos': list(t['photos']), 'partner': True}
-                for mid, m in self.memories.items():
-                    if m['by'] == 'partner' and mid not in held:
-                        c.memories[mid] = dict(m)
                 for mid, m in c.memories.items():
                     if m['by'] == 'owner':
                         self.memories[mid] = dict(m)
+                for mid in [k for k, m in self.memories.items() if m['by'] == 'owner' and k not in c.memories]:
+                    del self.memories[mid]
 
 
 class ScenarioTests(unittest.TestCase):
@@ -256,8 +362,23 @@ class ScenarioTests(unittest.TestCase):
         return devices
 
     def scenario(self, owner, partner, **kwargs):
-        return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=2, poll=0.01,
-                            **kwargs)
+        kwargs.setdefault('wait_timeout', 2)
+        kwargs.setdefault('push_wait', 0.5)
+        kwargs.setdefault('reopen', self.reopen)
+        return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01, **kwargs)
+
+    def reopen(self, device):
+        """As run_scenario does through the helper: the app quits and starts
+        again on the same mailbox with its library as it was."""
+        device.reset()
+        old = next(app for app in reversed(self.apps) if app.role == device.name)
+        old.stopped.set()
+        old.join(timeout=2)
+        app = FakeApp(old.mailbox, old.role, old.cloud, old.account, faults=old.faults, pid=old.pid + 1)
+        app.carry_over(old)
+        app.start()
+        self.apps.append(app)
+        device.wait_hello(timeout=5)
 
     def test_the_whole_flow_passes(self):
         owner, partner = self.start()
@@ -266,7 +387,109 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
+        self.assertEqual([s.name for s in report.steps][-4:], ['full-partner', 'restore', 'leave', 'stop'])
         self.assertIn('✅', report.to_markdown())
+        # Each app's process ID is kept for its lines in the system log; the
+        # restore step reopens his app once (a restore runs at a launch).
+        self.assertEqual((owner.pids, partner.pids), ({4242, 4243}, {4343}))
+        # Every change came by "push": nothing else was reopened.
+        self.assertEqual(report.notes, [])
+        self.assertEqual(len(self.apps), 3)
+
+    # CloudKit's words, as the app answers them (20261206-203604 and -211615).
+    LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '
+            'was lost."; task = LocalDataTask <...>.<9>; Retry after 3.0 seconds>')
+
+    def recording_sleep(self):
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            time.sleep(min(seconds, 0.01))
+        return waits, sleep
+
+    def test_a_passing_cloudkit_refusal_is_sent_again(self):
+        owner, partner = self.start()
+        owner_app, partner_app = self.apps
+        owner_app.fail_next['invite'] = [self.LOST]
+        owner_app.fail_next['wipeCloud'] = ['<CKError 0x1: "Service Unavailable" (6/2022); "busy">']
+        # The app answers a failed accept with the error it noted, as
+        # SharingController.labAccept does.
+        partner_app.fail_next['accept'] = ['refused: <CKError 0x2: "Request Rate Limited" (7/2009); "slow down"; '
+                                           'Retry after 30.0 seconds>']
+        # A wipe at the end is sent again too, and the notes say so.
+        partner_app.fail_next['wipeCloud'] = [None, self.LOST]
+        waits, sleep = self.recording_sleep()
+        report = self.scenario(owner, partner, sleep=sleep).run()
+        self.assertTrue(report.passed, [(s.name, s.detail) for s in report.steps if s.status != 'passed'])
+        # The wait CloudKit asks for, at least 5 s.
+        self.assertEqual([w for w in waits if w >= 1], [5.0, 5.0, 30.0, 5.0])
+        detail = {s.name: s.detail for s in report.steps}
+        self.assertEqual(detail['clean'], 'owner wipeCloud: CloudKit said "Service Unavailable" (6/2022), so it '
+                                          'was sent again after 5 s')
+        self.assertEqual(detail['invite'], 'link made; owner invite: CloudKit said "Network Failure" '
+                                           '(4/NSURLErrorDomain:-1005), so it was sent again after 5 s')
+        self.assertIn('partner accept: CloudKit said "Request Rate Limited" (7/2009), so it was sent again '
+                      'after 30 s', detail['accept'])
+        self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 2)
+        self.assertEqual(report.retries, 4)
+        self.assertEqual(report.to_json()['retries'], 4)
+        self.assertIn('The lab sent a command again 4 time(s) after CloudKit refused it', ' '.join(report.notes))
+        self.assertIn('cleanup: partner wipeCloud: CloudKit said "Network Failure" (4/NSURLErrorDomain:-1005), so '
+                      'it was sent again after 5 s', report.notes)
+
+    def test_the_wait_is_what_cloudkit_asks_for_up_to_five_minutes(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['invite'] = [
+            '<CKError 0x4: "Request Rate Limited" (7/2009); "x"; Retry after 120.0 seconds>',
+            '<CKError 0x4: "Request Rate Limited" (7/2009); "x"; Retry after 900.0 seconds>']
+        waits, sleep = self.recording_sleep()
+        report = self.scenario(owner, partner, sleep=sleep).run()
+        self.assertTrue(report.passed)
+        self.assertEqual([w for w in waits if w >= 1], [120.0, 300.0])
+
+    def test_a_refusal_that_will_not_pass_is_not_sent_again(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['invite'] = ['<CKError 0x3: "Permission Failure" (10/2007); "no">']
+        report = self.scenario(owner, partner).run()
+        invite = next(s for s in report.steps if s.name == 'invite')
+        self.assertEqual(invite.status, 'failed')
+        self.assertEqual(invite.detail, 'owner invite: <CKError 0x3: "Permission Failure" (10/2007); "no">')
+        self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 1)
+        self.assertEqual(report.retries, 0)
+
+    def test_three_passing_refusals_in_a_row_fail_the_step(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['invite'] = [self.LOST] * 3
+        waits, sleep = self.recording_sleep()
+        report = self.scenario(owner, partner, sleep=sleep).run()
+        invite = next(s for s in report.steps if s.name == 'invite')
+        self.assertEqual(invite.status, 'failed')
+        self.assertEqual(invite.detail.count('so it was sent again after 5 s'), 2)
+        self.assertIn('The lab sent a command again 2 time(s)', ' '.join(report.notes))
+        self.assertTrue(invite.detail.endswith('Retry after 3.0 seconds> (CloudKit refused it 3 times in a row)'),
+                        invite.detail)
+        self.assertEqual([t['op'] for t in owner.transcript].count('invite'), 3)
+        self.assertEqual(next(s for s in report.steps if s.name == 'accept').status, 'skipped')
+
+    def test_a_wipe_at_the_end_that_keeps_failing_is_noted_in_order(self):
+        owner, partner = self.start()
+        self.apps[1].fail_next['wipeCloud'] = [None] + [self.LOST] * 3
+        report = self.scenario(owner, partner, sleep=lambda seconds: time.sleep(min(seconds, 0.01))).run()
+        cleanup = [note for note in report.notes if note.startswith('cleanup')]
+        self.assertEqual(len(cleanup), 3)
+        self.assertTrue(cleanup[0].startswith('cleanup: partner wipeCloud: CloudKit said'), cleanup)
+        self.assertTrue(cleanup[2].startswith('cleanup on partner: partner wipeCloud: <CKError'), cleanup)
+        self.assertTrue(cleanup[2].endswith('(CloudKit refused it 3 times in a row)'), cleanup)
+
+    def test_only_cloudkits_passing_refusals_count(self):
+        passing = lab.PASSING_CKERROR
+        for code in (3, 4, 6, 7, 23):
+            self.assertIsNotNone(passing.search(f'x: <CKError 0x9: "Some Words" ({code}/1); "y">'), code)
+        for text in ('<CKError 0x9: "Partial Failure" (2/1011); "y">', '<CKError 0x9: "Quota" (25/2035); "y">',
+                     '<CKError 0x9: "Zone Not Found" (26/2036); "y">', 'owner invite: no answer within 60 s',
+                     'Network Failure (4/1) without the CKError mark'):
+            self.assertIsNone(passing.search(text), text)
 
     def test_a_memory_that_never_arrives_fails_that_step_and_skips_the_rest(self):
         owner, partner = self.start(owner_faults={'drop-partner-memory'})
@@ -282,6 +505,109 @@ class ScenarioTests(unittest.TestCase):
         # Cleanup still ran on both sides.
         self.assertEqual(owner.transcript[-1]['op'], 'wipeCloud')
         self.assertEqual(partner.transcript[-1]['op'], 'wipeCloud')
+
+    def test_with_no_push_each_change_arrives_once_the_app_is_reopened(self):
+        # Neither app ever gets a push: like the real one, each brings in the
+        # other Mac's changes only at launch.
+        owner, partner = self.start(owner_faults={'no-push'}, partner_faults={'no-push'})
+        report = self.scenario(owner, partner).run()
+        failed = [(s.name, s.detail) for s in report.steps if s.status != 'passed']
+        self.assertEqual(failed, [])
+        steps = {s.name: s for s in report.steps}
+        for name, device in (('partner-memory', 'owner'), ('owner-memory', 'partner'), ('rename', 'partner'),
+                             ('share-more', 'partner'), ('unshare', 'partner'), ('full-owner', 'partner'),
+                             ('full-partner', 'owner'), ('leave', 'owner')):
+            with self.subTest(step=name):
+                self.assertRegex(steps[name].detail, rf'{device}: not .* after \d+ s, so Moments was reopened there')
+                self.assertGreaterEqual(steps[name].seconds, 0.5)
+        # Joining is checked without a reopen: while invited, the owner's
+        # Mac reads the share itself.
+        self.assertNotIn('reopened', steps['joined'].detail)
+        # The shared trip may also need one, depending on when the
+        # partner's first fetch came.
+        self.assertGreaterEqual(report.reopens, 8)
+        count = report.reopens
+        self.assertTrue(any(note.startswith(f'Moments was reopened {count} time(s)') for note in report.notes),
+                        report.notes)
+        self.assertIn(f'Result / 结果: PASSED 通过 (Moments reopened {count} time(s) / 重开过 {count} 次)',
+                      report.to_markdown())
+        # Each reopened app's process ID is kept too.
+        self.assertGreater(len(owner.pids), 1)
+        self.assertGreater(len(partner.pids), 1)
+
+    def test_without_a_way_to_reopen_a_missing_push_fails_the_step(self):
+        owner, partner = self.start(owner_faults={'no-push'})
+        report = self.scenario(owner, partner, reopen=None, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed', [(s.name, s.detail) for s in report.steps])
+        self.assertIn("still not showing the partner's memory after 1 s", step.detail)
+
+    def test_a_change_that_reopening_does_not_bring_fails_and_says_so(self):
+        owner, partner = self.start(owner_faults={'drop-partner-memory'})
+        report = self.scenario(owner, partner, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed')
+        self.assertRegex(step.detail, r"owner: still not showing the partner's memory \d+ s after Moments was "
+                                      r"reopened there \(it was not after \d+ s before that\)")
+        self.assertEqual(len([app for app in self.apps if app.role == 'owner']), 2)
+
+    def test_a_reopen_that_fails_fails_the_step(self):
+        owner, partner = self.start(owner_faults={'no-push'})
+
+        def broken(device):
+            raise lab.LabError(f'{device.name} helper, reopen: error: Moments did not start')
+        report = self.scenario(owner, partner, reopen=broken).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed')
+        self.assertRegex(step.detail, r"^owner: still not showing the partner's memory after \d+ s, and reopening "
+                                      r"Moments there failed: owner helper, reopen: error: Moments did not start$")
+
+    def test_a_push_wait_of_0_never_reopens(self):
+        owner, partner = self.start(owner_faults={'no-push'})
+        report = self.scenario(owner, partner, push_wait=0, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn("still not showing the partner's memory after 1 s", step.detail)
+        self.assertEqual((len(self.apps), report.reopens), (2, 0))
+        self.assertEqual(lab.Scenario(owner, partner, 'x').push_wait, 0)
+
+    def test_joining_must_show_without_a_reopen(self):
+        # An owner's Mac that would show her joining only after a real fetch
+        # fails the step: a reopen is never tried there.
+        owner, partner = self.start(owner_faults={'no-push', 'join-needs-fetch'})
+        report = self.scenario(owner, partner, wait_timeout=1).run()
+        step = next(s for s in report.steps if s.name == 'joined')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn("did not show her joining without a reopen", step.detail)
+        self.assertEqual(len(self.apps), 2)
+        self.assertEqual(report.reopens, 0)
+
+    def test_past_the_usual_wait_the_lab_syncs_every_30_seconds(self):
+        now = [0.0]
+        sleeps = []
+
+        class Quiet:
+            name = 'owner'
+
+            def __init__(self):
+                self.sent = []
+
+            def send(self, op, **args):
+                self.sent.append(op)
+                return {'phase': 'sharedOwner'}
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+        owner, partner = Quiet(), Quiet()
+        scenario = lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=60, poll=3,
+                                clock=lambda: now[0], sleep=sleep)
+        with self.assertRaises(lab.LabError):
+            scenario.wait_for(owner, 'showing it', lambda s: False, timeout=600)
+        self.assertEqual(sleeps[:20], [3] * 20)
+        self.assertTrue(all(pause <= 30 for pause in sleeps))
+        # About 20 rounds in the first minute, then one every 30 s.
+        self.assertLess(owner.sent.count('sync'), 21 + 19)
 
     def test_a_memory_written_while_icloud_is_full_waits_then_goes_by_itself(self):
         owner, partner = self.start()
@@ -349,6 +675,64 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed.name, 'full-owner')
         self.assertIn('could not end the pretended full iCloud', failed.detail)
         self.assertTrue(any('could not end' in note for note in report.notes))
+
+    def test_after_a_restore_sharing_goes_on_and_nothing_is_lost(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'restore')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('catching up shown: yes', step.detail)
+        ops = [entry['op'] for entry in owner.transcript]
+        backup, restore = ops.index('backup'), ops.index('restoreBackup')
+        self.assertLess(backup, restore)
+        # Both trips were renamed between the two: the private one is back
+        # to its name in the backup, the shared one keeps its newer name.
+        self.assertEqual([entry['args'].get('trip') for entry in owner.transcript[backup:restore] if entry['op'] == 'renameTrip'],
+                         ['lab-trip-1', 'lab-private'])
+        app = next(a for a in reversed(self.apps) if a.role == 'owner')
+        self.assertEqual(app.trips['lab-private']['name'], 'Lab Private')
+        self.assertEqual(app.trips['lab-trip-1']['name'], 'Lab Trip 1 after the backup test')
+        self.assertNotIn('lab-trip-2', app.shared)
+        # Both of his lines on the photo reached her: the one written after
+        # the backup and the one after the restore.
+        theirs = next(a for a in reversed(self.apps) if a.role == 'partner')
+        texts = [m['text'] for m in theirs.memories.values() if m['photo'] == 'lab-trip-1-p0' and m['by'] == 'owner']
+        self.assertEqual(texts, ['Lab memory from the owner after the backup test\n'
+                                 'Lab memory from the owner after the restore test'])
+
+    def restore_fails(self, fault, message):
+        owner, partner = self.start(owner_faults={fault})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'restore')
+        self.assertIn(message, failed.detail)
+        self.assertEqual({s.name: s.status for s in report.steps}['leave'], 'skipped')
+
+    def test_a_restore_that_turns_sharing_off_fails_that_step(self):
+        self.restore_fails('restore-stops-sharing', 'sharing is off after the restore')
+
+    def test_a_restore_that_deletes_what_she_has_fails_that_step(self):
+        self.restore_fails('restore-deletes-after-backup',
+                           "the owner's memory written after the backup is gone after he restored")
+
+    def test_a_restored_mac_that_does_not_go_over_the_zone_again_fails_that_step(self):
+        self.restore_fails('restore-forgets-zone', "still not showing his memory and the trip's name from after the backup again")
+
+    def test_a_restore_that_turns_back_the_shared_trips_name_fails_that_step(self):
+        self.restore_fails('restore-turns-back', "the shared trip's name went back to the one in his backup")
+
+    def test_a_restore_that_shares_again_what_he_unshared_fails_that_step(self):
+        self.restore_fails('restore-reshares', 'Lab Trip 2, unshared after the backup, came back after he restored')
+
+    def test_a_restore_that_never_ran_fails_that_step(self):
+        self.restore_fails('restore-ignored', 'no restore ran when the app started again')
+
+    def test_a_run_that_cannot_start_the_app_again_fails_the_restore_step(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner, reopen=None).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'restore')
+        self.assertIn('cannot start the app again', failed.detail)
 
     def test_a_refused_accept_carries_the_apps_words(self):
         owner, partner = self.start(partner_faults={'refuse-accept'})
@@ -422,9 +806,28 @@ class FakeLab:
         self._step('launch', role)
         self.start_app(role)
 
-    def start_app(self, role):
+    def keep_before_reopen(self, role, device, number, minutes):
+        self._step('keep_before_reopen', role)
+
+    def collect_before_reopen(self, role, folder):
+        self._step('collect_before_reopen', role)
+        names = getattr(self, 'kept_before_reopen', {}).get(role, [])
+        for name in names:
+            (folder / name).write_text('stuck 1\n')
+        return list(names)
+
+    def reopen(self, role):
+        self._step('reopen', role)
+        old = next(app for app in reversed(self.apps) if app.role == role)
+        old.stopped.set()
+        old.join(timeout=2)
+        self.start_app(role, carry_over=old)
+
+    def start_app(self, role, carry_over=None):
         app = FakeApp(self.mailbox(role), role, self.cloud, account=self.config['partner']['account'],
-                      faults=self.faults.get(role, ()))
+                      faults=self.faults.get(role, ()), pid=carry_over.pid + 1 if carry_over else None)
+        if carry_over:
+            app.carry_over(carry_over)
         app.start()
         self.apps.append(app)
         return app
@@ -451,9 +854,19 @@ class FakeLab:
         (folder / f'{role}-stuck.log').write_text(f'stuck 1: the main thread has not answered for 4.0 s ({account})\n')
         return f'{role}-stuck.log'
 
-    def collect_system_log(self, role, folder, since):
+    def collect_pushes(self, folder, since):
+        self._step('collect_pushes', 'both')
+        (folder / 'pushes.log').write_text('owner: usernoted[1] Received push from topic\n')
+        return dict(getattr(self, 'push_counts', {'owner': 2, 'partner': 1}))
+
+    def collect_system_log(self, role, folder, since, pids=(), other_pids=()):
         self._step('collect_system_log', role)
+        self.system_log_pids = getattr(self, 'system_log_pids', {})
+        self.system_log_pids[role] = (set(pids), set(other_pids))
         (folder / f'{role}-system.log').write_text('Moments[4242] restoring windows\n')
+
+    def app_pids(self, role):
+        return set(getattr(self, 'beat_pids', {}).get(role, ()))
 
     def app_gone(self, role):
         return 'crash' in self.faults.get(role, ())
@@ -470,7 +883,7 @@ class RunTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.args = SimpleNamespace(wait=2.0, keep_running=False, window=False)
+        self.args = SimpleNamespace(wait=2.0, push_wait=0.5, keep_running=False, window=False)
         self.lab = None
 
     def tearDown(self):
@@ -489,6 +902,52 @@ class RunTests(unittest.TestCase):
         [folder] = (self.root / 'results').iterdir()
         return folder, json.loads((folder / 'report.json').read_text())
 
+    def test_a_change_with_no_push_reopens_that_test_users_app(self):
+        self.lab = FakeLab(self.root, faults={'partner': {'no-push'}})
+        code, printed = self.run_lab()
+        self.assertEqual(code, 0, printed)
+        folder, report = self.report()
+        steps = {s['name']: s for s in report['steps']}
+        self.assertRegex(steps['unshare']['detail'], r'partner: not without Lab Trip 2 after \d+ s, so Moments was '
+                                                     r'reopened there')
+        self.assertIn(('reopen', 'partner'), self.lab.calls)
+        # His app, which gets its pushes, is reopened only by the restore
+        # step: a restore runs at a launch.
+        self.assertEqual(self.lab.calls.count(('reopen', 'owner')), 1)
+        # The app's own log is kept before each reopen, then collected.
+        calls = self.lab.calls
+        self.assertLess(calls.index(('keep_before_reopen', 'partner')), calls.index(('reopen', 'partner')))
+        self.assertIn(('collect_before_reopen', 'partner'), calls)
+        self.assertGreater(report['reopens'], 0)
+        self.assertIn('Moments reopened', (folder / 'summary.md').read_text())
+        self.assertTrue(any(note.startswith('Moments was reopened ') for note in report['notes']))
+        # The reopened app's lines are in its system log too.
+        partner_pids, _ = self.lab.system_log_pids['partner']
+        self.assertGreater(len(partner_pids), 1)
+
+    def test_the_push_wait_from_the_command_line_reaches_the_run(self):
+        self.lab = FakeLab(self.root, faults={'owner': {'drop-partner-memory'}})
+        self.args.push_wait = 1.0
+        code, printed = self.run_lab()
+        self.assertEqual(code, 1, printed)
+        _, report = self.report()
+        step = next(s for s in report['steps'] if s['name'] == 'partner-memory')
+        self.assertRegex(step['detail'], r"Moments was reopened there \(it was not after 1 s before that\)")
+
+    def test_push_wait_is_a_command_line_option(self):
+        parser_args = []
+
+        def capture(args):
+            parser_args.append(args)
+            return 0
+        with unittest.mock.patch.object(lab, 'cmd_scenario', capture), \
+                unittest.mock.patch.object(lab, 'stay_awake', lambda argv: None):
+            lab.main(['scenario', '--push-wait', '45'])
+            lab.main(['scenario'])
+        self.assertEqual(parser_args[0].push_wait, 45.0)
+        # Off unless asked for.
+        self.assertEqual(parser_args[1].push_wait, 0.0)
+
     def test_a_run_passes_and_quits_both_apps(self):
         self.lab = FakeLab(self.root)
         code, printed = self.run_lab()
@@ -498,8 +957,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(report['steps'][0]['name'], 'setup')
         self.assertEqual({f.name for f in folder.iterdir()},
                          {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log',
-                          'owner-system.log', 'partner-system.log'})
-        self.assertEqual(report['notes'], [])
+                          'owner-system.log', 'partner-system.log', 'pushes.log'})
+        self.assertEqual(report['notes'],
+                         ['Pushes that reached each test user during the run (pushes.log): owner 2, partner 1'])
         self.assertIn(('stop', 'owner'), self.lab.calls)
         self.assertIn(('stop', 'partner'), self.lab.calls)
 
@@ -514,6 +974,25 @@ class RunTests(unittest.TestCase):
         self.assertNotIn('partner@example.invalid',
                          (folder / 'partner-crash-Moments-2026-12-05-020553.ips').read_text())
         self.assertIn(('collect_crashes', 'owner'), self.lab.calls)
+
+    def test_a_stall_before_a_reopen_is_named_in_the_summary(self):
+        self.lab = FakeLab(self.root)
+        self.lab.kept_before_reopen = {'owner': ['owner-app-before-reopen-1.log', 'owner-stuck-before-reopen-1.log']}
+        self.run_lab()
+        folder, report = self.report()
+        self.assertIn("owner: before a reopen, the app's main thread had stopped answering for over 3 s; see "
+                      'owner-stuck-before-reopen-1.log', report['notes'])
+        self.assertTrue((folder / 'owner-app-before-reopen-1.log').exists())
+
+    def test_logs_kept_before_a_reopen_are_collected_without_a_launch_too(self):
+        self.lab = FakeLab(self.root)
+        for role in lab.ROLES:
+            self.lab.launch(role)
+        self.lab.kept_before_reopen = {'partner': ['partner-app-before-reopen-1.log']}
+        self.run_lab(launch=False)
+        folder, _ = self.report()
+        self.assertIn(('collect_before_reopen', 'partner'), self.lab.calls)
+        self.assertTrue((folder / 'partner-app-before-reopen-1.log').exists())
 
     def test_a_main_thread_stall_is_named_in_the_summary(self):
         self.lab = FakeLab(self.root, faults={'owner': {'stuck'}})
@@ -592,9 +1071,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)
         account = 'partner@example.invalid'
         files = [p for p in list((self.root / 'results').rglob('*')) + list(copy.rglob('*')) if p.is_file()]
-        # Report, summary, transcript, two app logs, two system logs and
-        # the partner's stall log, here and in the copy.
-        self.assertEqual(len(files), 16)
+        # Report, summary, transcript, two app logs, two system logs, the
+        # pushes and the partner's stall log, here and in the copy.
+        self.assertEqual(len(files), 18)
         for path in files:
             self.assertNotIn(account, path.read_text().lower(), path)
         self.assertNotIn(account, printed.lower())
@@ -950,7 +1429,7 @@ class HelperTests(unittest.TestCase):
         report = lab.Report(run_id='20261206-010739', started='2026-12-06T01:07:39')
         fake = FakeLab(self.lab.root / 'fake')
 
-        def broken(role, folder, since):
+        def broken(role, folder, since, pids=(), other_pids=()):
             raise OSError('disk full')
         fake.collect_system_log = broken
         devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
@@ -968,7 +1447,24 @@ class HelperTests(unittest.TestCase):
         self.assertIn('3.2 s', (folder / 'owner-stuck.log').read_text())
         self.assertFalse(raw.exists())
 
-    def test_the_system_log_is_read_by_this_user_for_the_test_users_app_only(self):
+    def test_logs_kept_before_a_reopen_leave_the_shared_folder_for_the_results(self):
+        logs = self.lab.mailbox('owner') / 'logs'
+        (logs / 'stuck.log').write_text('stuck 1: the main thread has not answered for 3.4 s\n')
+        (logs / 'app.log').write_text('from an earlier ask\n')
+        device = lab.Device('owner', self.lab.mailbox('owner'))
+        # Not listening (no hello): its log cannot be asked for; the stall log
+        # is still kept, and a stale app.log is not taken for this app's.
+        self.lab.keep_before_reopen('owner', device, 1, 5)
+        self.assertFalse((logs / 'stuck.log').exists())
+        self.assertFalse((logs / 'app.log').exists())
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        self.assertEqual(self.lab.collect_before_reopen('owner', folder), ['owner-stuck-before-reopen-1.log'])
+        self.assertIn('3.4 s', (folder / 'owner-stuck-before-reopen-1.log').read_text())
+        self.assertEqual(list(logs.glob('*before-reopen*')), [])
+        self.assertEqual(self.lab.collect_before_reopen('partner', folder), [])
+
+    def test_the_system_log_is_read_by_this_user_for_each_apps_own_process(self):
         folder = self.lab.root / 'results'
         folder.mkdir()
         commands = []
@@ -980,19 +1476,172 @@ class HelperTests(unittest.TestCase):
         saved = lab.run
         lab.run = fake_run
         try:
-            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39')
-            self.lab.config['partner']['user'] = 'lab"partner'
-            self.lab.collect_system_log('partner', folder, '2026-12-06 01:06:39')
+            # Its process IDs from its answers: only those lines.
+            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39', {4242, 4250})
+            # It never answered: both lab apps' lines, and the file says so.
+            self.lab.collect_system_log('partner', folder, '2026-12-06 01:06:39', (), {4242, 4250})
         finally:
             lab.run = saved
-        [command] = commands
-        self.assertEqual(command[:5], ['/usr/bin/log', 'show', '--start', '2026-12-06 01:06:39', '--info'])
-        # Only that test user's copy of Moments (its home comes from the
-        # user database, here the usual place for a user it does not know).
-        self.assertTrue(command[-1].startswith('processImagePath BEGINSWITH "/'), command[-1])
-        self.assertTrue(command[-1].endswith('/labowner/Applications/Moments.app/"'), command[-1])
+        owner, partner = commands
+        self.assertEqual(owner[:5], ['/usr/bin/log', 'show', '--start', '2026-12-06 01:06:39', '--info'])
+        self.assertEqual(owner[-1], 'process == "Moments" AND processIdentifier IN {4242, 4250}')
         self.assertEqual((folder / 'owner-system.log').read_text(), 'Moments[4242] restoring windows\n')
-        self.assertIn('not read', (folder / 'partner-system.log').read_text())
+        # Homes come from the user database, here the usual place for users
+        # it does not know.
+        paths, _, others = partner[-1].partition(' AND NOT ')
+        self.assertEqual(others, 'processIdentifier IN {4242, 4250}')
+        clauses = paths.strip('()').split(' OR ')
+        self.assertEqual(len(clauses), 2, partner[-1])
+        self.assertTrue(clauses[0].startswith('processImagePath BEGINSWITH "/'), clauses[0])
+        self.assertTrue(clauses[0].endswith('/labowner/Applications/Moments.app/"'), clauses[0])
+        self.assertTrue(clauses[1].endswith('/labpartner/Applications/Moments.app/"'), clauses[1])
+        text = (folder / 'partner-system.log').read_text()
+        self.assertTrue(text.startswith("# This app's process ID is not known"), text)
+        self.assertIn('Moments[4242] restoring windows', text)
+
+    def test_pushes_are_counted_for_each_test_user_from_its_usernoted(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        uids = {'labowner': 504, 'labpartner': 505}
+
+        class Entry:
+            def __init__(self, uid):
+                self.pw_uid = uid
+                self.pw_dir = '/nowhere'
+
+        def fake_getpwnam(name):
+            if name not in uids:
+                raise KeyError(name)
+            return Entry(uids[name])
+
+        log = ("Timestamp               Ty Process[PID:TID]\n"
+               "2026-12-06 14:12:45.792 Df usernoted[53114:192d224] [com.apple.unc:push] Push Client "
+               "com.momentsphotomemory.Moments registered push with environment development\n"
+               "2026-12-06 14:33:46.017 Df usernoted[53744:195cc57] [com.apple.unc:push] Received push from "
+               "topic com.apple.icloud-container.com.momentsphotomemory.Moments\n"
+               '            cid = "iCloud.com.momentsphotomemory.Moments";\n'
+               "2026-12-06 14:33:46.045 Df usernoted[53114:195cc4f] [com.apple.unc:push] Received push from "
+               "topic com.apple.icloud-container.com.momentsphotomemory.Moments\n"
+               "2026-12-06 14:34:00.000 Df usernoted[724:1] [com.apple.unc:push] Received push from topic "
+               "com.apple.icloud-container.com.momentsphotomemory.Moments\n")
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            if cmd[0] == '/bin/ps':
+                return subprocess.CompletedProcess(cmd, 0, stdout=(
+                    '  724   501 /usr/sbin/usernoted\n53114   504 /usr/sbin/usernoted\n'
+                    '53142   504 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd\n'
+                    '53744   505 /usr/sbin/usernoted\n'), stderr='')
+            return subprocess.CompletedProcess(cmd, 0, stdout=log, stderr='')
+        saved_run, saved_pwd = lab.run, lab.pwd.getpwnam
+        lab.run, lab.pwd.getpwnam = fake_run, fake_getpwnam
+        try:
+            counts = self.lab.collect_pushes(folder, '2026-12-06 14:11:29')
+        finally:
+            lab.run, lab.pwd.getpwnam = saved_run, saved_pwd
+        self.assertEqual(counts, {'owner': 1, 'partner': 1})
+        self.assertEqual(commands[1][:4], ['/usr/bin/log', 'show', '--start', '2026-12-06 14:11:29'])
+        lines = (folder / 'pushes.log').read_text().splitlines()
+        # Another user's pushes and a push's payload stay out.
+        self.assertEqual([line.split(' ')[0] for line in lines], ['owner:', 'partner:', 'owner:'])
+        self.assertFalse(any('usernoted[724:' in line or 'cid =' in line for line in lines))
+
+    def test_each_system_log_gets_its_apps_pids_from_answers_hellos_and_beats(self):
+        report = lab.Report(run_id='20261206-141229', started='2026-12-06T14:12:29')
+        fake = FakeLab(self.lab.root / 'fake')
+        fake.beat_pids = {'owner': {4250}}
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        devices['owner'].note_pid(4242)
+        devices['partner'].note_pid(True)   # not a process ID
+        devices['partner'].note_pid('4343')  # nor is a string from the app
+        lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        self.assertEqual(fake.system_log_pids['owner'], ({4242, 4250}, set()))
+        self.assertEqual(fake.system_log_pids['partner'], (set(), {4242, 4250}))
+
+    def test_the_hello_gives_the_apps_process_id(self):
+        device = lab.Device('owner', self.lab.mailbox('owner'))
+        device.reset()
+        device.hello_file.write_text(json.dumps({'phase': 'notShared', 'pid': 4242}))
+        device.wait_hello(timeout=1)
+        self.assertEqual(device.pids, {4242})
+
+    def test_unreadable_pushes_are_unknown_not_none(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        uids = {'labowner': 504, 'labpartner': 505}
+
+        class Entry:
+            def __init__(self, uid):
+                self.pw_uid = uid
+                self.pw_dir = '/nowhere'
+
+        def run_with(listing, code):
+            def fake_run(cmd, **kwargs):
+                if cmd[0] == '/bin/ps':
+                    self.assertEqual(cmd[1:3], ['-axww', '-o'])
+                    return subprocess.CompletedProcess(cmd, 0, stdout=listing, stderr='')
+                return subprocess.CompletedProcess(cmd, code, stdout='', stderr='log: Must be admin\n')
+            saved_run, saved_pwd = lab.run, lab.pwd.getpwnam
+            lab.run, lab.pwd.getpwnam = fake_run, lambda name: Entry(uids[name])
+            try:
+                return self.lab.collect_pushes(folder, '2026-12-06 14:11:29')
+            finally:
+                lab.run, lab.pwd.getpwnam = saved_run, saved_pwd
+        both = '53114   504 (usernoted)\n53744   505 /usr/sbin/usernoted\n'
+        # The log could not be read: nobody's count is known.
+        self.assertEqual(run_with(both, 64), {'owner': None, 'partner': None})
+        self.assertIn('Must be admin', (folder / 'pushes.log').read_text())
+        # Read, but the partner's usernoted is not running: only hers is unknown.
+        self.assertEqual(run_with('53114   504 (usernoted)\n', 0), {'owner': 0, 'partner': None})
+
+        report = lab.Report(run_id='20261206-141229', started='2026-12-06T14:12:29')
+        report.steps.append(lab.Step(name='setup', title='setup', status='passed'))
+        fake = FakeLab(self.lab.root / 'fake')
+        fake.push_counts = {'owner': 0, 'partner': None}
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        out = lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        summary = (out / 'summary.md').read_text()
+        self.assertIn('owner 0, partner unknown', summary)
+        self.assertIn('owner: no push came', summary)
+        self.assertIn('partner: the pushes could not be read', summary)
+        self.assertNotIn('partner: no push came', summary)
+
+    def test_a_failed_push_read_is_a_note_and_the_report_is_still_written(self):
+        report = lab.Report(run_id='20261206-141229', started='2026-12-06T14:12:29')
+        fake = FakeLab(self.lab.root / 'fake')
+
+        def broken(folder, since):
+            raise subprocess.TimeoutExpired(['/usr/bin/log'], 300)
+        fake.collect_pushes = broken
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        out = lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        self.assertIn('The pushes could not be read', (out / 'summary.md').read_text())
+        self.assertTrue((out / 'report.json').exists())
+
+    def test_the_report_says_how_many_pushes_came_and_what_none_means(self):
+        report = lab.Report(run_id='20261206-141229', started='2026-12-06T14:12:29')
+        fake = FakeLab(self.lab.root / 'fake')
+        fake.push_counts = {'owner': 1, 'partner': 0}
+        report.steps.append(lab.Step(name='setup', title='setup', status='passed'))
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        out = lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        summary = (out / 'summary.md').read_text()
+        self.assertIn('Pushes that reached each test user during the run (pushes.log): owner 1, partner 0', summary)
+        self.assertIn('partner: no push came', summary)
+        self.assertNotIn('owner: no push came', summary)
+
+    def test_an_unexpected_user_name_is_not_put_in_a_log_predicate(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        self.lab.config['partner']['user'] = 'lab"partner'
+        saved = lab.run
+        lab.run = lambda cmd, **kwargs: self.fail(f'ran {cmd}')
+        try:
+            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39', {4242})
+        finally:
+            lab.run = saved
+        self.assertIn('not read', (folder / 'owner-system.log').read_text())
 
     def test_a_fresh_beat_without_a_process_means_the_app_is_gone(self):
         path = self.lab.mailbox('owner') / 'helper.json'
@@ -1248,6 +1897,16 @@ class HelperScriptTests(unittest.TestCase):
             time.sleep(0.05)
         return json.loads(path.read_text())
 
+    def beat_with(self, key, value):
+        """The first heartbeat that says key is value: the beat written
+        while a request ran may say what was true halfway through it."""
+        beat = self.beat()
+        deadline = time.monotonic() + 20
+        while beat.get(key) != value and time.monotonic() < deadline:
+            time.sleep(0.05)
+            beat = self.beat()
+        return beat
+
     def test_serve_launches_from_an_empty_library_saves_the_log_and_quits(self):
         library = self.home / 'Library/Application Support/Moments'
         library.mkdir(parents=True)
@@ -1271,6 +1930,40 @@ class HelperScriptTests(unittest.TestCase):
         self.assertFalse((self.stub / 'running').exists())
         self.assertIn('pkill -TERM', (self.stub / 'calls').read_text())
         self.assertTrue(self.ask('fly').startswith('error: unknown request'))
+
+    def test_serve_reopens_moments_with_its_library_as_it_is(self):
+        self.mark.parent.mkdir(parents=True)
+        self.mark.write_text('owner\n')
+        self.serve()
+        self.beat()
+        self.assertEqual(self.ask('reopen'), 'error: Moments was never launched in this user')
+        self.assertEqual(self.ask('launch'), 'ok')
+        library = self.home / 'Library/Application Support/Moments'
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('this run')
+        # A restore asked for in the app runs at this start (the restore
+        # step); the seeded photos' files stay for it.
+        (library / 'restore-pending.json').write_text('{"backupPath": "synthetic"}')
+        (self.mark.parent / 'originals').mkdir()
+        (self.shared / 'owner/logs/stuck.log').write_text('stuck 1')
+        saved_state = self.home / 'Library/Saved Application State/com.momentsphotomemory.Moments.savedState'
+        saved_state.mkdir(parents=True)
+        launched_calls = (self.stub / 'calls').read_text()
+        self.assertEqual(self.ask('reopen'), 'ok')
+        # Its window state goes (macOS would ask to restore windows), and
+        # nothing else of its settings.
+        self.assertFalse(saved_state.exists())
+        self.assertNotIn('defaults', (self.stub / 'calls').read_text()[len(launched_calls):])
+        self.assertEqual((library / 'Moments.store').read_text(), 'this run')
+        self.assertTrue((library / 'restore-pending.json').exists())
+        self.assertTrue((self.mark.parent / 'originals').exists())
+        self.assertFalse((self.mark.parent / 'previous-library').exists())
+        # What the app wrote about a stall before it was reopened stays.
+        self.assertEqual((self.shared / 'owner/logs/stuck.log').read_text(), 'stuck 1')
+        calls = (self.stub / 'calls').read_text().splitlines()
+        self.assertEqual([c.split()[0] for c in calls if c.startswith(('open', 'pkill -TERM'))],
+                         ['pkill', 'open', 'pkill', 'open'])
+        self.assertTrue((self.stub / 'running').exists())
 
     def test_serve_copies_only_recent_moments_crash_reports(self):
         self.mark.parent.mkdir(parents=True)

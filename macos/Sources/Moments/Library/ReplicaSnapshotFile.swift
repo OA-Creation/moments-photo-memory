@@ -1,3 +1,4 @@
+// high-risk: the photo replica's launch snapshot: the library's own values in a file beside the store
 import Foundation
 import SwiftData
 

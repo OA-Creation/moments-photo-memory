@@ -4,14 +4,19 @@ import MomentsCore
 public enum PhotoNoteStatus: String, Codable, Sendable {
     /// Saved, the model is working on it.
     case organizing
-    /// Suggestions are waiting for the person.
+    /// The model's suggestions came back, but writing them stopped part
+    /// way; they are normally all written at once (`done`).
     case ready
-    /// Every suggestion was decided.
+    /// Every suggestion is written (or, in an older library, was turned down).
     case done
     /// The model found nothing to organize; only the original words are kept.
     case nothingFound
-    /// No model was available; the words are kept to organize later.
+    /// The model gave no answer and the words wait to be tried again
+    /// without a word (`PhotoNoteService`): no network or the service's
+    /// own trouble, or a reason another memory already tells.
     case waiting
+    /// The model gave no answer, and this note's memory says why (once for
+    /// each reason); it is tried again once the trouble passes.
     case failed
 }
 

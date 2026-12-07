@@ -1,3 +1,4 @@
+// high-risk: what the person told the trip finder about their places, kept with the library's decisions
 import Foundation
 import MomentsCore
 import SwiftData

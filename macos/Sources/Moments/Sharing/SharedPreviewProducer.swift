@@ -1,3 +1,4 @@
+// high-risk: sharing: makes the preview file for each shared photo
 import CoreGraphics
 import Foundation
 import ImageIO
