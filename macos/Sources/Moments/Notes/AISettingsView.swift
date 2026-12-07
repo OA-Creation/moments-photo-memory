@@ -226,7 +226,7 @@ struct AISettingsSections: View {
         case .onDevice:
             return String(localized: "Runs on this Mac when it can, and then your words never leave it. When it can't, a custom model is used if you set one up.") + " " + words
         case .cloud:
-            return String(localized: "Only the words you wrote, the photo's date and its place name are sent. Never the photo itself or GPS coordinates.")
+            return String(localized: "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words you both wrote on it. Never the originals or GPS coordinates.")
                 + " " + String(localized: "The key is kept in your Mac's keychain.") + " " + words
         }
     }

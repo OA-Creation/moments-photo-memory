@@ -19541,28 +19541,6 @@
         }
       }
     },
-    "Only the words you wrote, the photo's date and its place name are sent. Never the photo itself or GPS coordinates." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gesendet werden nur dein Text, das Datum des Fotos und der Ortsname. Nie das Foto selbst oder GPS-Koordinaten."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only the words you wrote, the photo's date and its place name are sent. Never the photo itself or GPS coordinates."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发给云端的只有：你写的这段话、照片的日期和地点名。不发照片本身，也不发 GPS 坐标。"
-          }
-        }
-      }
-    },
     "Only workdays" : {
       "localizations" : {
         "de" : {
@@ -20065,6 +20043,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "整理出 %lld 项，你确认后才写入"
+          }
+        }
+      }
+    },
+    "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words you both wrote on it. Never the originals or GPS coordinates." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Ordnen einer Erinnerung werden nur dein Text, das Datum des Fotos und der Ortsname gesendet; um die Art eines Kapitels zu bestimmen, zusätzlich eine kurze Beschreibung (Daten, Anzahl der Fotos, Stadt, Entfernung von zu Hause, ungefähr was auf den Fotos ist); für das Titelbild eines Kapitels bis zu 12 seiner Fotos verkleinert (512 Pixel an der langen Seite) und was ihr dazu geschrieben habt. Nie die Originale oder GPS-Koordinaten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words you both wrote on it. Never the originals or GPS coordinates."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整理回忆时只发你写的这段话、照片的日期和地点名；判断篇章类型时另发一段文字说明（日期、张数、城市、离家多远、照片里大致有什么）；挑篇章封面时发这个篇章最多 12 张缩小的照片（最长边 512 像素）和你们写在上面的字。原图和 GPS 坐标都不发。"
           }
         }
       }
