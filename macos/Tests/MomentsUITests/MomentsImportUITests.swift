@@ -342,6 +342,9 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertTrue(element(in: app, identifier: "trips.cover.back.\(tripID)").exists, "The second trip's chapter has no cover to pick")
 
         // The first trip's chapter, untouched, takes the camera's photos.
+        // An import's line, and the probe that says it ended, are on the
+        // Moments page, above the photos.
+        element(in: app, identifier: "sidebar.library").click()
         try importFolder(cameraA, in: app, screenshotPrefix: "same-trip-01", holdsSummary: true)
         let undo = element(in: app, identifier: "import.summary.undoJoins")
         XCTAssertTrue(undo.waitForExistence(timeout: 5), "The summary has no Undo for photos that joined a chapter")
@@ -354,7 +357,9 @@ final class MomentsImportUITests: XCTestCase {
         // The second trip's chapter, touched by picking its cover, only offers
         // them. Most of the print behind lies under the one in front: the
         // strip of it on the left is clicked, as a person would.
+        element(in: app, identifier: "sidebar.trips").click()
         let behind = element(in: app, identifier: "trips.cover.back.\(tripID)")
+        XCTAssertTrue(behind.waitForExistence(timeout: timeout), "The second trip's chapter is gone")
         let front = element(in: app, identifier: "trips.cover.front.\(tripID)")
         let behindID: String = (behind.value as? String) ?? ""
         behind.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).click()
@@ -363,8 +368,10 @@ final class MomentsImportUITests: XCTestCase {
             XCTWaiter().wait(for: [expectation(for: picked, evaluatedWith: front)], timeout: timeout), .completed,
             "Clicking the print behind did not make it the cover"
         )
+        element(in: app, identifier: "sidebar.library").click()
         try importFolder(cameraB, in: app, screenshotPrefix: "same-trip-02")
         XCTAssertFalse(element(in: app, identifier: "import.summary.undoJoins").exists, "The touched chapter took the photos without asking")
+        element(in: app, identifier: "sidebar.trips").click()
         let offer = element(in: app, identifier: "trips.newPhotos.\(tripID)")
         XCTAssertTrue(offer.waitForExistence(timeout: timeout), "The touched chapter does not offer the camera's photos")
         XCTAssertTrue(text(in: app, containing: "这几天还有 \(cameraCount) 张新照片").exists, "The offer does not say how many photos")
