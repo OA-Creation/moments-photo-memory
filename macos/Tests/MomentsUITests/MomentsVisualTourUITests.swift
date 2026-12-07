@@ -806,6 +806,191 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Chapter films in Settings, on the owner's Mac joined to the in-memory
+    /// relay: connected, an invite for the partner, and the two confirmations.
+    func test09bFilmSettings() {
+        begin("09b", "做动画设置", arguments: ["-MomentsUITestFilm", "owner"])
+        guard let settings = openSettings() else { return finish() }
+        let page = find("settings.page", timeout: 2)
+        let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
+        for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
+        guard status.waitForExistence(timeout: timeout) else {
+            missing("01", "做动画：已连上", "设置里没有「做动画」")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "做动画：已连上", base: settings)
+
+        if let invite = find("settings.film.invite", timeout: 4) {
+            invite.click()
+            if let make = find("settings.film.invite.make") {
+                settle(0.6)
+                shot("02", "做动画：邀请对方（可勾自动同意）", base: settings)
+                make.click()
+                if find("settings.film.send-invite") != nil {
+                    settle(0.6)
+                    shot("03", "做动画：邀请做好了，发送邀请…", base: settings)
+                } else {
+                    missing("03", "做动画：邀请做好了，发送邀请…", "点「发送邀请…」后行里没有「发送邀请…」")
+                }
+            } else {
+                missing("02", "做动画：邀请对方（可勾自动同意）", "点「邀请对方…」后没有弹出选项")
+            }
+        } else {
+            missing("02", "做动画：邀请对方（可勾自动同意）", "没有「邀请对方…」")
+        }
+
+        if let remove = find("settings.film.remove", timeout: 4) {
+            remove.click()
+            if find("settings.film.remove.confirm") != nil {
+                settle(0.6)
+                shot("04", "做动画：移除对方的 Mac 前确认", base: settings)
+            } else {
+                missing("04", "做动画：移除对方的 Mac 前确认", "没有确认")
+            }
+            escape()
+        } else {
+            missing("04", "做动画：移除对方的 Mac 前确认", "没有对方的 Mac")
+        }
+
+        if let disconnect = find("settings.film.disconnect", timeout: 4) {
+            disconnect.click()
+            if find("settings.film.disconnect.confirm") != nil {
+                settle(0.6)
+                shot("05", "做动画：断开这台 Mac 前确认", base: settings)
+            } else {
+                missing("05", "做动画：断开这台 Mac 前确认", "没有确认")
+            }
+            escape()
+        } else {
+            missing("05", "做动画：断开这台 Mac 前确认", "没有「断开…」")
+        }
+        finish()
+    }
+
+    /// The owner's side of the partner's films: her request on the chapter
+    /// (Cancel / Confirm), and Settings when the relay paused itself.
+    func test09dFilmPartnerAsks() {
+        begin("09d", "做动画：对方发起", arguments: ["-MomentsUITestFilm", "owner", "-MomentsUITestFilmCharacters",
+                                                  "-MomentsUITestFilmAsk", "journeyA", "-MomentsUITestFilmPaused"])
+        if let trips = find("sidebar.trips") {
+            trips.click()
+            if let card = find("trips.card.journeyA", timeout: 20) {
+                card.click()
+                if find("film.banner.confirm", timeout: 20) != nil {
+                    settle(0.8)
+                    shot("01", "做动画：对方发起，你确认或取消")
+                } else {
+                    missing("01", "做动画：对方发起，你确认或取消", "篇章顶上没有对方的请求")
+                }
+            } else {
+                missing("01", "做动画：对方发起，你确认或取消", "篇章页没有卡片")
+            }
+        }
+        guard let settings = openSettings() else { return finish() }
+        let page = find("settings.page", timeout: 2)
+        let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
+        for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
+        if find("settings.film.resume", timeout: 10) != nil {
+            settle(0.6)
+            shot("02", "做动画：中转站停住了（只有你看得到）", base: settings)
+        } else {
+            missing("02", "做动画：中转站停住了（只有你看得到）", "设置里没有「继续」")
+        }
+        finish()
+    }
+
+    /// Making a chapter into a film, against the in-memory relay: the
+    /// characters first, their card, the styles, the script to read, the
+    /// progress line and the poster. Nothing reaches a network or Claude.
+    func test09cChapterFilm() {
+        begin("09c", "做动画", arguments: ["-MomentsUITestFilm", "owner"])
+        guard let trips = find("sidebar.trips") else { return finish() }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "做动画：先画主角", "篇章页没有卡片")
+            return finish()
+        }
+        card.click()
+        guard let film = find("film.button", timeout: 10) else {
+            missing("01", "做动画：先画主角", "篇章没有「动画」按钮")
+            return finish()
+        }
+        film.click()
+        guard let castStart = find("film.cast.start") else {
+            missing("01", "做动画：先画主角", "第一次点「动画」没有「先画主角」")
+            return finish()
+        }
+        settle(0.6)
+        shot("01", "做动画：先画主角")
+        castStart.click()
+
+        if let look = find("film.banner.characters", timeout: 60) {
+            settle(0.4)
+            shot("02", "做动画：角色画好了（篇章页顶上）")
+            look.click()
+            if let approve = find("film.characters.approve") {
+                settle(0.6)
+                shot("03", "做动画：角色卡")
+                approve.click()
+            } else {
+                missing("03", "做动画：角色卡", "点「看看」没有角色卡")
+                escapeAll()
+            }
+        } else {
+            missing("02", "做动画：角色画好了（篇章页顶上）", "角色一直没画好")
+            missing("03", "做动画：角色卡", "角色一直没画好")
+        }
+
+        film.click()
+        if let go = find("film.start.go") {
+            settle(0.6)
+            shot("04", "做动画：挑画风")
+            go.click()
+        } else {
+            missing("04", "做动画：挑画风", "点「动画」没有挑画风")
+            escapeAll()
+        }
+        if find("film.steps", timeout: 10) != nil {
+            shot("05", "做动画：进度（写剧本）")
+        } else {
+            missing("05", "做动画：进度（写剧本）", "篇章页顶上没有进度")
+        }
+
+        if let read = find("film.banner.script", timeout: 60) {
+            settle(0.4)
+            shot("06", "做动画：剧本写好了")
+            read.click()
+            if let draw = find("film.script.draw") {
+                settle(0.8)
+                shot("07", "做动画：看剧本")
+                draw.click()
+            } else {
+                missing("07", "做动画：看剧本", "点「看剧本」没有剧本")
+                escapeAll()
+            }
+        } else {
+            missing("06", "做动画：剧本写好了", "剧本一直没写好")
+            missing("07", "做动画：看剧本", "剧本一直没写好")
+        }
+
+        if let poster = find("film.poster", timeout: 90) {
+            settle(0.6)
+            shot("08", "做动画：做好了的海报")
+            poster.click()
+            if find("film.player.save") != nil {
+                settle(0.8)
+                shot("09", "做动画：播放（存成视频…）")
+            } else {
+                missing("09", "做动画：播放（存成视频…）", "点海报没有打开动画")
+            }
+        } else {
+            missing("08", "做动画：做好了的海报", "动画一直没做好")
+            missing("09", "做动画：播放（存成视频…）", "动画一直没做好")
+        }
+        finish()
+    }
+
     /// "Send Diagnostics…": the report first, before anything is sent. The
     /// address never resolves, and nothing is sent.
     func test10SendDiagnostics() {

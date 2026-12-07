@@ -41,7 +41,15 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'macos/Sources/Moments/AppIcon.icon/Assets/art-dark.svg',
        # The same plane, alone, for the first-launch screen.
        'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/Contents.json',
-       'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/PaperPlane.svg'}
+       'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/PaperPlane.svg',
+       # The chapter-film style picker's sample frames (pinned below).
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-paper.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-flat.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-brush.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-crayon.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-water.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/Contents.json'}
 # Third-party binaries allowed only byte for byte. Regenerate SFace with
 # scripts/convert_sface_coreml.py and update these hashes in the same commit.
 PINNED={
@@ -51,6 +59,15 @@ PINNED={
  'macos/Sources/Moments/People/SFace.mlpackage/Data/com.apple.CoreML/weights/weight.bin':'1b29383ae452c0cba52dbf7158cd84ea3d896b8f05e1bc606edb366b0f3f8c34',
  # Country outlines for trip route maps: Natural Earth 1:50m (public domain),
  # simplified and packed by hand; see WorldOutline.swift for the format.
+ # The chapter-film style picker: one frame of the film studio's fictional
+ # sample film (drawn by code, no photo, no real person) in each style.
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-paper.imageset/FilmStyle-paper.jpg':'befdeffca6e9df4a25fc2e158df24f95fd871b70225428464e9244aabf05bb39',
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-flat.imageset/FilmStyle-flat.jpg':'fe9d20f0f0771d29cd9f468e51a3c234f8ad4ef54e03d0cc139862a06974e4db',
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-brush.imageset/FilmStyle-brush.jpg':'c3b5125f0c6b6eee93259afdeb6e1ae9f167b3d2085662248623689b7c740208',
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-crayon.imageset/FilmStyle-crayon.jpg':'e0aa84aba47af9d29e2ba143d1b351a4353e538f4f0ac2abaf5681438ed6903d',
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-water.imageset/FilmStyle-water.jpg':'32ece52920067679f9c876942689bf23d895ee5731fe7fef352147c31e62105d',
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/FilmStyle-pixel.jpg':'7323f40ad9c94f1e758ab6e4a527342e7bba17799cb9906d4aca292c8b75c23f',
+ 'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/FilmStyle-chalk.jpg':'a3abae38555f7b27af726dd11e57011574389a1207015ac55c0de4fc300827b4',
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and

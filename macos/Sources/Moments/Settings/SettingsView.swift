@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings is one page: sharing with your partner, your places, AI
-/// organizing, backups, and which version this is. What the two of you are
+/// organizing, chapter films, backups, and which version this is. What the two of you are
 /// called comes from your names in the photos (the people marked "Me" and
 /// "Sweetheart"), so it is not set here. Everything else the app decides on
 /// its own (the language follows the Mac, photos are organized after every
@@ -16,6 +16,7 @@ struct SettingsView: View {
                 SharingSettingsSections(hasStore: hasStore)
                 if hasStore { KnownPlacesSettingsSection() }
                 AISettingsSections()
+                if hasStore { FilmSettingsSection() }
                 if hasStore { ChapterJudgeSettingsSection() }
                 if hasStore { BackupSettingsSection() }
                 AboutSettingsSection(hasStore: hasStore)

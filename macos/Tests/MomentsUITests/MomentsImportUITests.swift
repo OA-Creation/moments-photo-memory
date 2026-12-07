@@ -148,6 +148,84 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertEqual(waitForPhotoCount(expected, in: app), expected, "Not every photo of the three folders came in")
     }
 
+    /// Review item 1: the first import, from the page an empty library opens
+    /// on. While the folder comes in, the page says so, the import's progress
+    /// stands where the buttons were with Cancel, and both buttons rest;
+    /// Cancel keeps the page with a line to resume from and wakes the
+    /// buttons; once it is in, the photos show. The hold keeps the import
+    /// reading after 500 photos, so the page is checked mid-import however
+    /// fast the Mac. In Chinese, to set beside the agreed picture.
+    func testTheFirstImportShowsItsProgressAndRestsTheButtons() throws {
+        // Made by ui-tests.yml with scripts/make_synthetic_photo_folder.swift.
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let big: URL = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("Camera 2024", isDirectory: true)
+        let bigCount: Int = try photoFileCount(in: big)
+        XCTAssertGreaterThan(bigCount, 500, "The folder is too small to be held mid-import")
+
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-first-import-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        let hold = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-hold-\(UUID().uuidString)")
+        XCTAssertTrue(FileManager.default.createFile(atPath: hold.path, contents: Data()), "Could not make the hold file")
+        defer { try? FileManager.default.removeItem(at: hold) }
+        // A new person's page, whatever this Mac's earlier runs left behind.
+        let extra: [String] = ["-moments.library.firstLaunchCompleted", "NO", "-MomentsUITestImportHoldFile", hold.path]
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: extra)
+
+        let page = element(in: app, identifier: "library.firstLaunch")
+        XCTAssertTrue(page.waitForExistence(timeout: timeout), "The empty library does not open on the first-launch page")
+        let folderButton = app.buttons["library.importFolder"]
+        let photosButton = app.buttons["library.importPhotos"]
+        XCTAssertTrue(folderButton.waitForExistence(timeout: timeout), "The first-launch page has no Import Folder button")
+        XCTAssertTrue(folderButton.isEnabled, "Import Folder rests before anything is imported")
+        let probe = element(in: app, identifier: "import.finished")
+        XCTAssertTrue(probe.waitForExistence(timeout: timeout), "The app does not say when an import ends")
+        let before: String = probe.label
+
+        XCTAssertTrue(openImportPanel(big, in: app, from: folderButton), "The page's Import Folder did not open the folder panel")
+        let count = element(in: app, identifier: "import.progress.count")
+        XCTAssertTrue(count.waitForExistence(timeout: timeout), "The first-launch page shows no progress (\(probe.label))")
+        XCTAssertTrue(page.exists, "The page went away before any photo came in")
+        XCTAssertTrue(element(in: app, identifier: "import.progress.indicator").exists, "The progress has no bar")
+        XCTAssertTrue(element(in: app, identifier: "import.cancel").exists, "The progress has no Cancel")
+        XCTAssertFalse(folderButton.isEnabled, "Import Folder can still be clicked during the import")
+        XCTAssertFalse(photosButton.isEnabled, "Import from Apple Photos can still be clicked during the import")
+        // A Mac's text keeps its words in the value, not the label.
+        let line = element(in: app, identifier: "library.firstLaunch.line")
+        let lineText: String = line.label + (line.value as? String ?? "")
+        XCTAssertTrue(lineText.contains("读完就会出现在这里"), "The page's line does not say what is happening: \(lineText)")
+        capture(app, named: "first-import-02-importing-evidence")
+
+        // Cancel keeps the page with nothing imported, says where the folder
+        // stopped and wakes the buttons; Resume carries on from there.
+        element(in: app, identifier: "import.cancel").click()
+        let resume = element(in: app, identifier: "import.resume")
+        XCTAssertTrue(resume.waitForExistence(timeout: timeout), "Cancel left no line to resume the folder from (\(probe.label))")
+        XCTAssertTrue(page.exists, "The page went away after Cancel, with nothing imported")
+        XCTAssertTrue(folderButton.isEnabled, "Import Folder stays greyed after Cancel")
+        XCTAssertTrue(photosButton.isEnabled, "Import from Apple Photos stays greyed after Cancel")
+        try FileManager.default.removeItem(at: hold)
+        resume.click()
+
+        let finished = NSPredicate(format: "label != %@", before)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation(for: finished, evaluatedWith: probe)], timeout: 300), .completed,
+            "The first import did not finish (\(probe.label))"
+        )
+        // The summary goes by itself after a few seconds: looked at first.
+        XCTAssertTrue(element(in: app, identifier: "import.summary").waitForExistence(timeout: 5), "No line says how many photos came in")
+        // The page goes once the Library has taken the save in, a moment
+        // after the import ends.
+        XCTAssertTrue(waitForDisappearance(page, seconds: 60), "The first-launch page stayed after the photos came in")
+        capture(app, named: "first-import-03-done-evidence")
+        XCTAssertEqual(waitForPhotoCount(bigCount, in: app), bigCount, "Not every photo of the folder came in")
+    }
+
     /// The Library's count once it reaches `expected`, or what it shows after
     /// `seconds`: the Library takes in a big save in slices, a moment after
     /// the import ends.
@@ -245,9 +323,14 @@ final class MomentsImportUITests: XCTestCase {
         capture(app, named: "\(screenshotPrefix)-finished")
     }
 
-    private func openImportPanel(_ folder: URL, in app: XCUIApplication) -> Bool {
-        // File > Import Folder… (works whether or not the library is empty).
-        app.typeKey("i", modifierFlags: [.command, .shift])
+    /// Picks `folder` in the folder panel, opened by `button` or else by
+    /// File > Import Folder… (which works whether or not the library is empty).
+    private func openImportPanel(_ folder: URL, in app: XCUIApplication, from button: XCUIElement? = nil) -> Bool {
+        if let button {
+            button.click()
+        } else {
+            app.typeKey("i", modifierFlags: [.command, .shift])
+        }
 
         // NSOpenPanel is exposed by macOS accessibility as a dialog rather
         // than a SwiftUI sheet.
@@ -298,6 +381,11 @@ final class MomentsImportUITests: XCTestCase {
         attachment.name = "note"
         attachment.lifetime = .keepAlways
         activity.add(attachment)
+    }
+
+    private func waitForDisappearance(_ element: XCUIElement, seconds: TimeInterval) -> Bool {
+        let gone = NSPredicate(format: "exists == false")
+        return XCTWaiter.wait(for: [expectation(for: gone, evaluatedWith: element)], timeout: seconds) == .completed
     }
 
     private func element(in app: XCUIApplication, identifier: String) -> XCUIElement {

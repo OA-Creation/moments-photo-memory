@@ -20,6 +20,17 @@
       not stay running. With SHOTS_DIR, saves a screenshot of each launch
       (only on GitHub's Macs: nothing captured on the owner's Mac goes into
       public logs or artifacts).
+
+  ios_ci.py tour-tests
+      Prints the iPhone release tour's test classes, one
+      `MomentsPhoneUITests/<class>` per line: every class in a file of
+      macos/Tests/MomentsPhoneUITests/ with "Tour" in its name that
+      subclasses PhoneTourCase (one per page). ios.yml runs only these in
+      its tour job.
+
+  ios_ci.py status-bar UDID
+      (macOS) fixes the simulator's status bar (9:41, full battery and
+      signal) so the tour's shots do not change from run to run.
 """
 import json
 import re
@@ -183,6 +194,25 @@ def smoke(udid, app, bundle_id, shots=None):
         sys.exit('the app did not stay running: ' + ', '.join(failures))
 
 
+TOUR_FOLDER = 'macos/Tests/MomentsPhoneUITests'
+TOUR_CLASS = re.compile(r'^\s*(?:final\s+)?class\s+(\w+)\s*:\s*PhoneTourCase\b', re.MULTILINE)
+
+
+def tour_tests(root=ROOT):
+    found = []
+    for path in sorted((root / TOUR_FOLDER).glob('*.swift')):
+        if 'Tour' not in path.name:
+            continue
+        found += [f'MomentsPhoneUITests/{name}' for name in TOUR_CLASS.findall(path.read_text(encoding='utf-8'))]
+    return found
+
+
+def status_bar(udid):
+    xcrun('simctl', 'status_bar', udid, 'override', '--time', '9:41', '--dataNetwork', 'wifi',
+          '--wifiMode', 'active', '--wifiBars', '3', '--cellularMode', 'active', '--cellularBars', '4',
+          '--batteryState', 'charged', '--batteryLevel', '100')
+
+
 def main(argv):
     if len(argv) in (2, 3) and argv[0] == 'changed':
         print('true' if changed(*argv[1:]) else 'false')
@@ -192,6 +222,14 @@ def main(argv):
         delete_named(argv[2])
     elif len(argv) in (4, 5) and argv[0] == 'smoke':
         smoke(*argv[1:])
+    elif argv == ['tour-tests']:
+        tests = tour_tests()
+        if not tests:
+            print(f'no tour classes in {TOUR_FOLDER}', file=sys.stderr)
+            return 1
+        print('\n'.join(tests))
+    elif len(argv) == 2 and argv[0] == 'status-bar':
+        status_bar(argv[1])
     else:
         print(__doc__, file=sys.stderr)
         return 2

@@ -1718,11 +1718,21 @@ struct LibraryView: View {
     }
 }
 
+/// The page an empty library opens on: what Moments is for and the two ways
+/// to bring photos in. While photos come in, the page's line says what is
+/// happening, the import's own progress (the same as over the photos) takes
+/// the buttons' place, and both buttons rest below it until the import ends
+/// (review item 1). A folder stopped or not imported keeps its line here, with
+/// Resume or Try Again.
 private struct FirstLaunchImportView: View {
     let importAction: () -> Void
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(ImportController.self) private var folders
+    @Environment(PhotosImportController.self) private var photos
 
     var body: some View {
+        let running: ImportController.Line.Entry? = folders.line.running
+        let photosImporting: Bool = photos.state == .importing
         VStack(spacing: 20) {
             if let sharing {
                 JoiningShareRow(sharing: sharing)
@@ -1731,28 +1741,94 @@ private struct FirstLaunchImportView: View {
             Text(String(localized: "Bring your photos into Moments"))
                 .font(PaperType.hero)
                 .foregroundStyle(LibraryPalette.ink)
-            Text(String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter."))
+            Text(subtitle(running: running, photosImporting: photosImporting))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(LibraryPalette.muted)
                 .frame(maxWidth: 400)
-            Button(action: importAction) {
-                Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                .accessibilityIdentifier("library.firstLaunch.line")
+            if let running {
+                FolderImportProgressRow(running: running, showsMessage: false, barWidth: 240, font: .body)
+            } else if photosImporting {
+                photosProgressRow
             }
-            .buttonStyle(.borderedProminent)
-            .tint(LibraryPalette.accent)
-            .accessibilityIdentifier("library.importFolder")
-            Button {
-                NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
-            } label: {
-                Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+            if running != nil || photosImporting {
+                HStack(spacing: 10) {
+                    importFolderButton
+                    importPhotosButton
+                }
+                .disabled(true)
+            } else {
+                // A folder stopped or not imported, or how an Apple Photos
+                // import ended, with Resume or Try Again.
+                let showsFolders: Bool = FolderImportStatusRows.hasContent(folders)
+                let showsPhotos: Bool = PhotosImportStatusRows.hasContent(photos)
+                if showsFolders || showsPhotos {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if showsFolders { FolderImportStatusRows() }
+                        if showsPhotos { PhotosImportStatusRows() }
+                    }
+                }
+                importFolderButton
+                importPhotosButton
             }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("library.importPhotos")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(40)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.firstLaunch")
+    }
+
+    /// What the page is for; while photos come in, what is happening to them.
+    private func subtitle(running: ImportController.Line.Entry?, photosImporting: Bool) -> String {
+        if running != nil {
+            let progress: ImportProgress = folders.progress
+            if progress.phase == .readingMetadata {
+                return String(localized: "Reading the dates and places of your photos; they'll show up here once they're read.")
+            }
+            if !progress.message.isEmpty { return progress.message }
+        } else if photosImporting, !photos.progress.message.isEmpty {
+            return photos.progress.message
+        }
+        return String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter.")
+    }
+
+    private var importFolderButton: some View {
+        Button(action: importAction) {
+            Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(LibraryPalette.accent)
+        .accessibilityIdentifier("library.importFolder")
+    }
+
+    private var importPhotosButton: some View {
+        Button {
+            NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+        } label: {
+            Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("library.importPhotos")
+    }
+
+    /// An Apple Photos import, laid out as a folder's: the bar, how far it
+    /// is, and Cancel; its words are the page's line above.
+    private var photosProgressRow: some View {
+        let progress: ImportProgress = photos.progress
+        return HStack(spacing: 10) {
+            ProgressView(value: progress.fraction ?? 0)
+                .frame(width: 240)
+            if progress.total > 0 {
+                Text("\(progress.completed)/\(progress.total)")
+                    .monospacedDigit()
+                    .foregroundStyle(LibraryPalette.muted)
+            }
+            Button("Cancel") { photos.cancel() }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("photosImport.cancel")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("photosImport.progress")
     }
 }
 
