@@ -1,6 +1,7 @@
 # 搜索框、回忆册称呼、备份出错（整体审查第 20 条）
 
-maple 2026-12-05 整体审查第 20 条「按推荐」：文字不再指向已经不存在的设置；搜索框提示在小窗口下不再被截断；「自动备份」出错时整句显示。样稿是审查报告第 20 条的改后图（回忆册「称呼」那一处、最小窗口的搜索框）；备份那一行图上没有，照图下面的话写。
+maple 2026-12-05 整体审查第 20 条「按推荐」：文字不再指向已经不存在的设置；搜索框提示在小窗口下不再被截断；「自动备份」出错时整句显示。
+样稿是审查报告第 20 条的改后图（回忆册「称呼」那一处、最小窗口的搜索框）；备份那一行图上没有，照图下面的话写。
 
 <!-- approved: macos/Sources/Moments/Library/LibraryFilterBar.swift macos/Sources/Moments/Export/MemoryBookSheet.swift macos/Sources/Moments/Backup/BackupViews.swift -->
 
