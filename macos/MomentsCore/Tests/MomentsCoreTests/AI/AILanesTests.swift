@@ -268,6 +268,37 @@ final class AILanesTests: XCTestCase {
         XCTAssertEqual(lanes.serve(now: at(4)).tickets, [20])
     }
 
+    func testStartingThePaceOverKeepsTheSetupAndWhatIsOut() {
+        var lanes = proven(AILanes(now: start))
+        _ = line(&lanes, 20)
+        lanes.ended(.background, sentAt: start, outcome: .slowDown(wait: 600), now: at(1))
+        XCTAssertEqual(lanes.lanes, 10)
+        let setup = lanes.setup
+        // Settings set up the same again: from the start, the setup kept.
+        lanes.startPaceOver()
+        XCTAssertEqual(lanes.setup, setup)
+        XCTAssertEqual(lanes.lanes, 20)
+        XCTAssertNil(lanes.pausedUntil)
+        XCTAssertEqual(lanes.background, 17)
+        XCTAssertFalse(lanes.proven)
+        XCTAssertEqual(lanes.serve(now: at(2)).tickets, [], "tried alone again")
+        // What is out still counts: its slow-down halves and pauses once,
+        // its answer proves the service.
+        let wait = lanes.ended(.background, sentAt: start, setup: setup, outcome: .slowDown(wait: 5), now: at(3))
+        XCTAssertEqual(wait, 5)
+        XCTAssertEqual(lanes.lanes, 10)
+        XCTAssertEqual(lanes.pausedUntil, at(8))
+        lanes.ended(.background, sentAt: start, setup: setup, outcome: .slowDown(wait: 5), now: at(3))
+        XCTAssertEqual(lanes.lanes, 10, "once for the requests out together")
+        lanes.ended(.background, sentAt: start, setup: setup, outcome: .answered, now: at(4))
+        XCTAssertTrue(lanes.proven)
+        XCTAssertEqual(lanes.background, 14)
+        // Down to 8 open lanes: the line goes on once fewer are out and the pause is over.
+        for _ in 0..<7 { lanes.ended(.background, sentAt: start, setup: setup, outcome: .answered, now: at(5)) }
+        XCTAssertEqual(lanes.serve(now: at(7)).tickets, [], "still paused")
+        XCTAssertEqual(lanes.serve(now: at(8)).tickets, [19])
+    }
+
     func testTheChaptersPageHearsOfAWaitOnlyWhenEverythingWaitsTenSecondsOrMore() {
         var lanes = proven(AILanes(now: start))
         _ = line(&lanes, 2)

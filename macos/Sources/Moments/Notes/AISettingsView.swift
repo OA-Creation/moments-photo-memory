@@ -206,7 +206,7 @@ struct AISettingsSections: View {
     }
 
     /// Tells the throttle of the setup here now (`AIThrottle`); told again
-    /// unchanged, it changes nothing that is out.
+    /// unchanged, what its service has out still counts.
     private func tellTheThrottle() {
         throttleHeard = true
         let setUp = customSetUp()
@@ -236,6 +236,9 @@ struct AISettingsSections: View {
         storeKey()
         let filledIn = [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard filledIn, Self.looksLikeAddress(baseURL) else {
+            // Not tested (an address the test won't try, say), but a whole
+            // setup all the same: the throttle hears of it now.
+            if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .incomplete
             return
         }
@@ -243,9 +246,10 @@ struct AISettingsSections: View {
             status = .idle
             return
         }
-        // A changed setup starts its service over (`AIThrottle`) before the
-        // test asks it, and the key set up now is its service's: one a page
-        // read before the change is an old one.
+        // The throttle hears of the setup before the test asks it
+        // (`AIThrottle`): every service starts over, or just its pace for
+        // its own service set up again as it was, and the key set up now is
+        // its service's: one a page read before the change is an old one.
         throttleHeard = true
         await AIThrottle.shared.forget(setUp: customSetUp())
         status = .testing
