@@ -1,3 +1,4 @@
+// high-risk: sharing: the trip's Share button, which starts sharing a trip
 import CloudKit
 import SwiftUI
 

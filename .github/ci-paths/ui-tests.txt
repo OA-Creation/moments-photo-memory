@@ -20,6 +20,7 @@ scripts/make_synthetic_trip_folders.swift
 scripts/release_mac.sh
 scripts/ui_core_tests.txt
 scripts/check_ui_core_tests.py
+scripts/check_high_risk.py
 scripts/mac_pick.py
 scripts/trim_app_defaults.py
 scripts/ui_screen_watch.py

@@ -254,6 +254,20 @@ final class SyncPendingQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextBatch(limit: 2).count, 2)
     }
 
+    /// Saves that must wait (after a restore, until the catch-up is done)
+    /// stay queued and never fill the batch, so other changes still go.
+    func testHeldSavesTakeNoRoomInTheBatch() {
+        var queue = SyncPendingQueue()
+        for index in 0..<5 { queue.enqueueSave(SyncRecordKey(.memory, "a-held-\(index)")) }
+        queue.enqueueSave(SyncRecordKey(.memory, "z-ready"))
+        queue.enqueueDelete(SyncRecordKey(.memory, "a-held-gone"))
+        let held: (SyncRecordKey) -> Bool = { (key: SyncRecordKey) -> Bool in key.id.hasPrefix("a-held") }
+        let batch: [String] = queue.nextBatch(limit: 2, holding: held).map { "\($0.operation.rawValue) \($0.key)" }
+        XCTAssertEqual(batch, ["save Memory/z-ready", "delete Memory/a-held-gone"], "only saves are held")
+        XCTAssertEqual(queue.count, 7)
+        XCTAssertEqual(queue.nextBatch(limit: 1).map(\.key.id), ["a-held-0"], "nothing held without a rule")
+    }
+
     func testAnEditDuringASendIsNotLost() {
         var queue = SyncPendingQueue()
         let key = SyncRecordKey(.trip, "t")

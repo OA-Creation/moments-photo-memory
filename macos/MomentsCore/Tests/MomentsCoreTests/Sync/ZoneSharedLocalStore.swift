@@ -68,13 +68,15 @@ final class ZoneSharedLocalStore: SyncLocalStore {
         library.apply(record)
     }
 
-    func applyDeletion(_ key: SyncRecordKey) {
+    /// What left the library: nothing while another zone holds the record.
+    @discardableResult
+    func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
         if otherZonesHold(key), library.record(for: key) != nil {
             dropped.insert(key)
-            return
+            return []
         }
         heldBack.remove(key)
-        library.applyDeletion(key)
+        return library.applyDeletion(key)
     }
 
     /// After a fetch of this zone: each record it dropped while another zone

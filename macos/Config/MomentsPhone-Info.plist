@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- high-risk: the iPhone app's identity: its iCloud container and CloudKit sharing -->
 	<!-- Merged into the iPhone app's generated Info.plist. -->
 	<!-- The iCloud container the shared sync code reads. Empty unless the
 	     build is signed with the iCloud entitlement (MomentsPhone.xcconfig),

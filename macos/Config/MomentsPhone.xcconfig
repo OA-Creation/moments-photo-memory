@@ -1,3 +1,4 @@
+// high-risk: the iPhone app's identity and code signing
 // Code signing and identity for the iPhone app target (MomentsPhone).
 //
 // Committed defaults build the test app, unsigned (CI and fresh clones).

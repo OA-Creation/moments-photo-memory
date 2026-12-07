@@ -14,7 +14,7 @@ list exactly the directories that hold Swift sources.
 | Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
 | The iPhone app's own screens | `macos/Sources/MomentsPhone`, its unit tests in `macos/Tests/MomentsPhoneTests` | the Mac, on an iPhone simulator (`ios.yml`) |
-| App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `scripts/check_ios_shared.sh` type-checks them for iOS |
+| App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `ios.yml`'s Debug and Release builds catch a Mac-only API in them |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
@@ -120,6 +120,7 @@ code goes:
 | A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` (deployed to Production with the owner's go-ahead before a build that writes it ships) |
 | What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see Data compatibility in `AGENTS.md`) |
 | What goes into each person's own zone, and which spaces a record type may reach | `macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift` |
+| A new file that keeps people's data (a store, a file beside it, a backup) | the file itself: a line `// high-risk: <what it keeps>`, so the PRs that change it run the whole UI suite (`scripts/check_high_risk.py`) |
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
@@ -143,10 +144,11 @@ gets a row here (checked).
 | `scripts/check_date_operators.py` | the same, called by the shell script above | as above |
 | `scripts/check_date_symbols.sh` | a built app that imports Foundation's `Date.>=` or `Date.<=` | `macos.yml` |
 | `scripts/check_app_archs.sh` | a binary in the app bundle that is not arm64 only | `macos.yml` |
-| `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS | `macos.yml` |
+| `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS; `--survey` lists the errors of every app file | by hand (CI builds the shared files in `ios.yml`) |
 | `scripts/check_localization.py` | a user-visible string without German or Chinese, a key listed twice in a catalog | `macos.yml` |
 | `scripts/check_ui_core_tests.py` | a test in `scripts/ui_core_tests.txt` that no longer exists | `ui-tests.yml` |
 | `scripts/check_tour.py` | a pull request that adds a page, sheet, alert, popover, menu, file panel, inspector, full-screen cover or empty state to the Mac or iPhone app without a stop for it in that app's release tour; once the iPhone app's stage 1 is accepted, also one that adds such a surface without an `Other-app:` line saying what the other app does | `guard.yml`, every PR |
+| `scripts/check_high_risk.py` | an app file that writes encoded data to a file or opens a SwiftData store without saying whether it is high-risk (`// high-risk: <what it keeps>` or `// not-high-risk: <why>`); a new file in a folder whose Swift files are all high-risk without saying; a mark without a reason; a high-risk file (marked, or listed in the script because it cannot hold a comment, such as the CloudKit schema) that would not start `ui-tests.yml`. It also tells `ui-tests.yml` which pull requests run the whole UI suite | `guard.yml`, every PR and `main`; `ui-tests.yml` |
 | `scripts/check_mockups.py` | a list in `docs/design/approved/` that is malformed or names files, tour stops (an `iphone-` list: the iPhone tour's) or tests that are gone; a pull request that changes a file such a list covers without a row-by-row comparison with the owner's approved mock-up in its description (a changed or dropped row needs the owner's answer linked), or that drops or rewrites an approved row without the owner's answer | `guard.yml`, every PR and `main` |
 <!-- end checks -->
 

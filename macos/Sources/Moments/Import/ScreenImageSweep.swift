@@ -1,3 +1,4 @@
+// high-risk: the screen-image checks file, which also lists the photos the sweep hid (an older library's only record of them)
 import CoreGraphics
 import Foundation
 import MomentsCore

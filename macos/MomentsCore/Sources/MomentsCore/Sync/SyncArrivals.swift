@@ -1,3 +1,4 @@
+// high-risk: sharing: what the other person wrote that this Mac has not shown yet
 import Foundation
 
 /// Something the other person wrote that this device is seeing for the
