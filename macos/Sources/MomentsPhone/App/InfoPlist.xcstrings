@@ -1,0 +1,38 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "comment" : "Bundle display name: \"Moments 测试\" for the test app, \"Moments\" for the real one (MomentsPhone.xcconfig). A name, never translated.",
+      "extractionState" : "extracted_with_value",
+      "shouldTranslate" : false
+    },
+    "CFBundleName" : {
+      "comment" : "Bundle name. A name, never translated.",
+      "extractionState" : "extracted_with_value",
+      "shouldTranslate" : false
+    },
+    "NSPhotoLibraryUsageDescription" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments liest deine Fotos, um sie zu übernehmen. Die Originale bleiben in Fotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments reads your photos to bring them in. Your originals stay in Photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 要读取你的照片才能导入，原图仍留在「照片」App 里。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

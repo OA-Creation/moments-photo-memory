@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import Foundation
 import SwiftData
 
@@ -335,6 +339,7 @@ public enum DemoSeeder {
     }
 
     private static func syntheticFaceCrop(hue: Double) -> Data {
+        #if os(macOS)
         let image = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { rect in
             NSColor(calibratedHue: hue, saturation: 0.35, brightness: 0.85, alpha: 1).setFill()
             NSBezierPath(rect: rect).fill()
@@ -343,6 +348,13 @@ public enum DemoSeeder {
         guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
               let jpeg = bitmap.representation(using: .jpeg, properties: [:]) else { return Data() }
         return jpeg
+        #else
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64))
+        return renderer.jpegData(withCompressionQuality: 0.9) { (context: UIGraphicsImageRendererContext) in
+            UIColor(hue: hue, saturation: 0.35, brightness: 0.85, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        #endif
     }
     #endif
 
