@@ -1,23 +1,21 @@
 name: iPhone
 
 # The iPhone app's build and tests on a simulator. Runs once a pull request
-# is ready for review (drafts get only the Linux checks), and only when it
-# touches something the iPhone app is built from (scripts/ios_ci.py
-# changed): a pull request that changes only Mac screens never takes a Mac.
+# is ready for review (drafts get only the Linux checks), in each merge-queue
+# group, and on main in batches of a few merges (main-batch.yml), but takes
+# a Mac only when the change touches something the iPhone app is built from
+# (scripts/ios_ci.py changed): on a pull request or queue group a change to
+# Mac screens alone never does. Main's batch uses the coarser
+# .github/ci-paths/ios.txt, which also lists the Mac sources the iPhone
+# shares, so a batch of Mac-only merges may still start it.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      # Everything the iPhone app can be built from lives under macos/;
-      # the changes job below narrows it down to the files that matter.
-      - 'macos/**'
-      - 'demo/sample-data.json'
-      - 'scripts/ios_ci.py'
-      - 'scripts/ios_shared_sources.py'
-      - 'scripts/mac_pick.py'
-      - 'scripts/iphone_selfcheck_mac.swift'
-      - '.github/workflows/ios.yml'
-      - '.github/actions/**'
+    # No paths filter: the required "iPhone result" must report on every
+    # pull request and merge-queue group; the changes job below decides
+    # whether a Mac is needed. Main's batch reads .github/ci-paths/ios.txt.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       suite:
@@ -59,10 +57,10 @@ jobs:
       - id: changed
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
+          if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
             iphone="$(python3 scripts/ios_ci.py changed "$BASE" "$HEAD")"
           else
             iphone=true
@@ -78,9 +76,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.iphone == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Up to 4 minutes waiting for a fresh heartbeat (scripts/mac_pick.py).
+    timeout-minutes: 10
     permissions:
-      actions: write  # to ask for a heartbeat when the newest is stale (12-07: 403 with read)
+      actions: write  # to ask for a heartbeat
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
@@ -155,6 +154,8 @@ jobs:
       # project's shape, restored by prefix. Saved by manual runs, and by a
       # pull request's run when nothing at all was restored, so a pull
       # request's second run reuses its first.
+      # Never by a merge-queue group: its temporary branch's cache could
+      # serve nothing else.
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
@@ -241,7 +242,7 @@ jobs:
         if: always()
         run: python3 scripts/ios_ci.py simulator delete "Moments iPhone CI $RUNNER_NAME"
       - name: Save the build cache
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name != 'merge_group' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
         uses: actions/cache/save@v4.2.4
         with:
           path: |

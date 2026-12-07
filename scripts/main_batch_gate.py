@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check main's Mac workflows in batches of merges.
 
-main no longer runs the Mac workflows on every merge. This runs on Linux
+main no longer runs the Mac workflows (macos.yml, ui-tests.yml, ios.yml) on every merge. This runs on Linux
 (.github/workflows/main-batch.yml) on every merge, when a batch's Mac run
 ends, and hourly, and does three things:
 
@@ -36,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTEXT = 'batch-checks'
 BOT = 'github-actions[bot]'
-WORKFLOWS = {'macos.yml': [], 'ui-tests.yml': ['-f', 'suite=smoke']}
+WORKFLOWS = {'macos.yml': [], 'ui-tests.yml': ['-f', 'suite=smoke'], 'ios.yml': ['-f', 'suite=check']}
 MIN_MERGES = 3
 MAX_WAIT_HOURS = 3
 LOOKBACK = 50
@@ -46,7 +46,10 @@ LOOKBACK = 50
 # many hours ago or more (about once a day, as batches come every few hours).
 DAILY_IMAGE = 'macos-15'
 DAILY_HOURS = 20
-DAILY = {w: [*args, '-f', f'runner={DAILY_IMAGE}', '-f', 'daily_check=true'] for w, args in WORKFLOWS.items()}
+# The workflows that have a daily check (ios.yml has none: the iPhone app
+# has one minimum iOS, and its simulator runs the newest).
+DAILY = {w: [*args, '-f', f'runner={DAILY_IMAGE}', '-f', 'daily_check=true']
+         for w, args in WORKFLOWS.items() if w in ('macos.yml', 'ui-tests.yml')}
 # The workflows whose daily check a batch starts. macos.yml's joins once
 # every unit test passes on macOS 15 (a batch would turn red every day
 # before that); until then it runs only by hand.
@@ -70,7 +73,7 @@ def started_workflows(description):
 def daily_workflows(description):
     """The workflows whose daily check a batch also started."""
     _, found, tail = (description or '').partition(DAILY_LABEL)
-    return [w for w in WORKFLOWS if found and w in tail]
+    return [w for w in DAILY if found and w in tail]
 
 
 def is_daily(run):
@@ -288,7 +291,7 @@ def main(argv=None, hub=None):
 
     if is_due(len(app), waited, force):
         started = [w for w in WORKFLOWS if want.get(w)]
-        daily = [w for w in started if w in DAILY_STARTED and daily_due(hub, w)]
+        daily = [w for w in started if w in DAILY_STARTED and w in DAILY and daily_due(hub, w)]
         description = f"Mac batch started for {len(app)} merge(s): {', '.join(started)}"
         if daily:
             description += f"; {DAILY_LABEL}: {', '.join(daily)}"

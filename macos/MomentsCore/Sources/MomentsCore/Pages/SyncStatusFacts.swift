@@ -109,6 +109,15 @@ public enum PhoneStatusRule {
         }
     }
 
+    /// Whether the system may ask now to let Moments send notifications:
+    /// only once a shared chapter is on this device, never at first
+    /// launch, since until then there is nothing the other person could
+    /// write about (iPhone plan, section 9). The system asks once; after
+    /// that the answer lives in Settings.
+    public static func asksForNotifications(_ facts: SyncStatusFacts, hasChapters: Bool) -> Bool {
+        facts.account == .signedIn && facts.sharing != .none && hasChapters
+    }
+
     /// Quiet while everything is in step: syncing shows only for a first
     /// download or a large batch, and not while offline.
     public static func notices(_ facts: SyncStatusFacts) -> [StatusNotice] {
