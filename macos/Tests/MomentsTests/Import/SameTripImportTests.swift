@@ -262,6 +262,18 @@ final class SameTripImportTests: XCTestCase {
         XCTAssertNil(decisions.string(forKey: SameTripImport.offersKey))
     }
 
+    func testTheSwitchIsOnUnlessSetOff() throws {
+        let defaults: UserDefaults = try makeDecisions()
+        XCTAssertTrue(SameTripImport.isOn(in: defaults), "Not set, the switch is off")
+        // A launch argument comes as text: `-MomentsJoinsSameTrip NO`.
+        defaults.set("NO", forKey: SameTripImport.switchKey)
+        XCTAssertFalse(SameTripImport.isOn(in: defaults), "-MomentsJoinsSameTrip NO left it on")
+        defaults.set("YES", forKey: SameTripImport.switchKey)
+        XCTAssertTrue(SameTripImport.isOn(in: defaults), "-MomentsJoinsSameTrip YES left it off")
+        defaults.set(false, forKey: SameTripImport.switchKey)
+        XCTAssertFalse(SameTripImport.isOn(in: defaults), "Set off, it is on")
+    }
+
     // MARK: - Touched chapter
 
     func testATouchedChapterOnlyOffersThePhotosUntilMoveThemHere() async throws {

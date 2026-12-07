@@ -25,13 +25,20 @@ import SwiftData
 ///
 /// Folder imports and the Apple Photos imports the person starts do this;
 /// the photos Moments adds from Apple Photos by itself keep their own rule
-/// (`PhotosImporter.canReuseExistingTrip`). Off until the two-batch exam
-/// (`HoldoutTwoBatchTests`) says the scores only rise; a later change turns
-/// it on. `-MomentsJoinsSameTrip YES` turns it on for a run.
+/// (`PhotosImporter.canReuseExistingTrip`). On since the two-batch exam
+/// (`HoldoutTwoBatchTests`) showed that joining only raises the scores; it
+/// stays on only while that exam passes. `-MomentsJoinsSameTrip NO` turns it
+/// off for a run.
 enum SameTripImport {
     static let switchKey = "MomentsJoinsSameTrip"
 
-    static var isOn: Bool { UserDefaults.standard.bool(forKey: switchKey) }
+    static var isOn: Bool { isOn(in: .standard) }
+
+    /// On unless set off, as `-MomentsJoinsSameTrip NO` does: a launch
+    /// argument comes as the text "NO", which `bool(forKey:)` reads as off.
+    static func isOn(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: switchKey) == nil || defaults.bool(forKey: switchKey)
+    }
 
     /// Library decisions: the chapters whose dates the person set, whether
     /// the ones set before Moments kept them were read from the correction
