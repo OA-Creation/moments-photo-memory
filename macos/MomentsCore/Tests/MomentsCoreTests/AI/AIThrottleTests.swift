@@ -107,6 +107,50 @@ private final class KeptLanes: @unchecked Sendable {
     }
 }
 
+/// The throttle's wake-ups, which come only when the test lets them; a
+/// short wait (the spread after a pause) passes at once on the fake clock.
+private final class WakeUps: @unchecked Sendable {
+    private let lock = NSLock()
+    private let time: FakeTime
+    private var held: [(seconds: TimeInterval, wake: CheckedContinuation<Void, Never>)] = []
+
+    init(_ time: FakeTime) { self.time = time }
+
+    /// The wake-ups set, in seconds from when each was set.
+    var waiting: [TimeInterval] { lock.lock(); defer { lock.unlock() }; return held.map(\.seconds) }
+
+    func sleep(_ seconds: TimeInterval) async throws {
+        guard seconds >= 1 else { return try await time.sleep(seconds) }
+        await withCheckedContinuation { (wake: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            held.append((seconds, wake))
+            lock.unlock()
+        }
+    }
+
+    /// Lets go the wake-up set `seconds` ahead; false when there is none.
+    @discardableResult
+    func wake(_ seconds: TimeInterval) -> Bool {
+        lock.lock()
+        guard let index = held.firstIndex(where: { abs($0.seconds - seconds) < 0.01 }) else {
+            lock.unlock()
+            return false
+        }
+        let wake = held.remove(at: index).wake
+        lock.unlock()
+        wake.resume()
+        return true
+    }
+
+    func wakeAll() {
+        lock.lock()
+        let all = held
+        held = []
+        lock.unlock()
+        for entry in all { entry.wake.resume() }
+    }
+}
+
 private struct NotWanted: Error {}
 
 /// The throttle between the app's AI requests and a service, with a stand-in
@@ -781,6 +825,92 @@ final class AIThrottleTests: XCTestCase {
         let lanes = await throttle.lanes(of: endpoint)
         XCTAssertEqual(lanes?.lanes, 20)
         XCTAssertEqual(lanes?.proven, true, "the first answer a day on proved nothing")
+    }
+
+    func testSettingsSettingUpTheSameAgainKeepsCountingWhatIsOut() async throws {
+        let time = FakeTime(start)
+        let throttle = throttle(time)
+        await throttle.forget(setUp: endpoint)
+        try await prove(throttle)
+        let before = await throttle.lanes(of: endpoint)
+        // A chapter question is out when Settings sets the same up again
+        // (AI turned off and on, say).
+        let gate = Gate()
+        let tally = Tally()
+        let refusal = limited(["Retry-After": "1"])
+        let question = Task {
+            try await throttle.ask(self.endpoint, .background) {
+                guard tally.arrive() > 1 else {
+                    await gate.pass()
+                    throw refusal
+                }
+                return "kind"
+            }
+        }
+        await eventually("the question is out") { tally.sent == 1 }
+        await throttle.forget(setUp: endpoint)
+        let again = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(again?.setup, before?.setup, "the same setup")
+        XCTAssertEqual(again?.proven, false, "its pace starts over")
+        await gate.open()
+        // Its slow-down still counts: waited out, and sent again as it was.
+        let answer = try await question.value
+        XCTAssertEqual(answer, "kind")
+        XCTAssertEqual(tally.sent, 2)
+        let after = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(after?.lanes, 10, "the slow-down halved the lanes")
+        XCTAssertEqual(after?.proven, true)
+        // Another key set up starts the service over: what is out then is old.
+        var replaced = endpoint
+        replaced.apiKey = "test-key-2"
+        await throttle.forget(setUp: replaced)
+        let changed = await throttle.lanes(of: endpoint)
+        XCTAssertEqual(changed.map { $0.setup }, before.map { $0.setup + 1 })
+    }
+
+    func testTheLineWakesAtTheEndOfAShorterPauseSetAfterALongerOne() async throws {
+        let time = FakeTime(start)
+        let wakeUps = WakeUps(time)
+        let throttle = AIThrottle(now: { time.now }, sleep: { seconds in try await wakeUps.sleep(seconds) }, random: { 0.5 })
+        try await prove(throttle)
+        // A chapter question is asked to wait ten minutes.
+        let first = Tally()
+        let tenMinutes = limited(["Retry-After": "600"])
+        let longer = Task {
+            try await throttle.ask(self.endpoint, .background) {
+                if first.arrive() == 1 { throw tenMinutes }
+                return "first"
+            }
+        }
+        await eventually("a wake-up in ten minutes") { wakeUps.waiting.contains { abs($0 - 600.05) < 0.01 } }
+        // A new key starts the service over, with no pause; its first
+        // question is asked to wait five seconds.
+        var replaced = endpoint
+        replaced.apiKey = "test-key-2"
+        let new = replaced
+        let second = Tally()
+        let fiveSeconds = limited(["Retry-After": "5"])
+        let shorter = Task {
+            try await throttle.ask(new, .background) {
+                if second.arrive() == 1 { throw fiveSeconds }
+                return "second"
+            }
+        }
+        await eventually("a wake-up in five seconds") { wakeUps.waiting.contains { abs($0 - 5.05) < 0.01 } }
+        defer { wakeUps.wakeAll() }
+        guard wakeUps.waiting.contains(where: { abs($0 - 5.05) < 0.01 }) else {
+            shorter.cancel()
+            longer.cancel()
+            return
+        }
+        // Five seconds on, the line wakes: not ten minutes on.
+        time.advance(6)
+        wakeUps.wake(5.05)
+        let answer = try await shorter.value
+        XCTAssertEqual(answer, "second")
+        XCTAssertEqual(second.sent, 2)
+        XCTAssertEqual(first.sent, 2, "the old key's question went once more, as asked")
+        _ = try? await longer.value
     }
 
     func testEveryLaneBusyForAMinuteGivesAQuarterMore() async throws {

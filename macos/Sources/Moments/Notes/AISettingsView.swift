@@ -17,8 +17,8 @@ struct AISettingsSections: View {
     /// The connection is tested only after the person changes something
     /// here, never just because Settings opened.
     @State private var fieldsEdited = false
-    /// The throttle has heard of every edit here (`AIThrottle`): the
-    /// connection test tells it, and so does closing Settings first.
+    /// The throttle has heard of every edit here (`AIThrottle`): saving the
+    /// key tells it, and so do the connection test and closing Settings first.
     @State private var throttleHeard = true
     @State private var status: ConnectionStatus = .idle
     @State private var showsDetails = false
@@ -60,11 +60,7 @@ struct AISettingsSections: View {
                     // Closed before the test could start: the throttle
                     // hears of the change all the same, or the key before
                     // would stay its service's.
-                    if !throttleHeard {
-                        throttleHeard = true
-                        let setUp = customSetUp()
-                        Task { await AIThrottle.shared.forget(setUp: setUp) }
-                    }
+                    if !throttleHeard { tellTheThrottle() }
                 }
                 // Saves the key and checks the connection once typing
                 // settles; a newer edit cancels the wait.
@@ -203,7 +199,18 @@ struct AISettingsSections: View {
         guard keyEdited else { return }
         AIKeychain.setKey(apiKey, for: .openAICompatible)
         keyEdited = false
+        // Before anything can ask with it: tested or not, the key saved is
+        // its service's from now on.
+        tellTheThrottle()
         NotificationCenter.default.post(name: .aiKeySaved, object: nil)
+    }
+
+    /// Tells the throttle of the setup here now (`AIThrottle`); told again
+    /// unchanged, it changes nothing that is out.
+    private func tellTheThrottle() {
+        throttleHeard = true
+        let setUp = customSetUp()
+        Task { await AIThrottle.shared.forget(setUp: setUp) }
     }
 
     private func checkConnection() async {
@@ -236,9 +243,9 @@ struct AISettingsSections: View {
             status = .idle
             return
         }
-        // A changed setup starts every service's pace over (`AIThrottle`),
-        // and the key set up now is its service's: one a page read before
-        // the change is an old one.
+        // A changed setup starts its service over (`AIThrottle`) before the
+        // test asks it, and the key set up now is its service's: one a page
+        // read before the change is an old one.
         throttleHeard = true
         await AIThrottle.shared.forget(setUp: customSetUp())
         status = .testing

@@ -251,6 +251,12 @@ public struct AILanes: Equatable, Sendable {
         forgetPace()
     }
 
+    /// The same setup from the start (Settings set it up again as it was):
+    /// no pause, to be proven again, and what is out still counts.
+    public mutating func startPaceOver() {
+        forgetPace()
+    }
+
     /// Back to the start, to be proven again.
     private mutating func forgetPace() {
         lanes = Self.start

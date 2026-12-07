@@ -158,23 +158,30 @@ public actor AIThrottle {
         }
     }
 
-    /// Every service starts over: the person changed the address, the model
-    /// or the key. `setUp`, the service and key Settings set up now: that
-    /// key is its service's from here on, and any other an old one, however
-    /// long something made before the change goes on asking with it.
+    /// Settings set up `endpoint` (as it saves a key, and when it tests a
+    /// change or closes first): its key is its service's from here on, and
+    /// any other an old one, however long something made before goes on
+    /// asking with it. Every service starts over, and what it has out says
+    /// nothing of the setup now; only the service set up again with the key
+    /// it had (AI turned off and on, say) starts just its pace over, and
+    /// what it has out still counts. Without `endpoint` (nothing set up in
+    /// full), every service starts over.
     public func forget(setUp endpoint: AIEndpoint? = nil) {
         held = [:]
+        let setUp = endpoint.map { (id: Self.service(of: $0), key: $0.apiKey.hashValue) }
         for id in services.keys {
-            services[id]?.startOver(now: now())
+            if let setUp, id == setUp.id, keys[id] == setUp.key {
+                services[id]?.startPaceOver()
+            } else {
+                services[id]?.startOver(now: now())
+            }
             serve(id)
         }
-        if let endpoint {
-            let id = Self.service(of: endpoint)
-            let key = endpoint.apiKey.hashValue
-            if let known = keys[id], known != key { retired[id, default: []].insert(known) }
-            retired[id]?.remove(key)
-            keys[id] = key
-            pinned.insert(id)
+        if let setUp {
+            if let known = keys[setUp.id], known != setUp.key { retired[setUp.id, default: []].insert(known) }
+            retired[setUp.id]?.remove(setUp.key)
+            keys[setUp.id] = setUp.key
+            pinned.insert(setUp.id)
         }
         memory?.forgetAll()
     }
