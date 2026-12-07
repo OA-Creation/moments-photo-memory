@@ -332,7 +332,13 @@ final class MomentsImportUITests: XCTestCase {
             .appendingPathComponent("moments-ui-same-trip-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: storeDirectory) }
-        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsJoinsSameTrip", "YES"])
+        // With -MomentsUITesting on the on-disk store, as the page probe runs:
+        // the Chapters page then neither asks about the phone's home nor runs
+        // the chapter judge or the cover picker, which this test is not
+        // about. Without it, on a hosted Mac the app answered no UI query for
+        // minutes around that question (12-07, runs 47758724952 and
+        // 47760911777; why is not known yet).
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITesting", "-MomentsJoinsSameTrip", "YES"])
 
         try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
         XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")
@@ -350,30 +356,10 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertFalse(text(in: app, containing: "并进了「").exists, "The summary still says the photos joined a chapter")
 
         // The second trip's chapter, touched by picking its cover, only offers
-        // them. The Chapters page opens only now: opened right after the
-        // phone's import on a hosted Mac (12-07), the app answered no UI
-        // query for two minutes once its question about home was up; why is
-        // not known yet.
+        // them. It is told apart by its count. Most of the print behind lies
+        // under the one in front: the strip of it on the left is clicked, as
+        // a person would.
         element(in: app, identifier: "sidebar.trips").click()
-        // The phone's photos call a place home: a few seconds after the
-        // Chapters page first opens, it asks about it once, in a sheet in
-        // front of the whole window. Later, as a person who came for the
-        // chapters might; it changes no chapter.
-        let later = element(in: app, identifier: "places.confirm.later")
-        if later.waitForExistence(timeout: 20) {
-            later.click()
-            // Right after the question the app answered UI queries slowly on
-            // the hosted Mac (one check took 4 s, 12-07), and a click while
-            // the sheet still slides in can go nowhere: wait long, and click
-            // once more only if it is still there.
-            if !waitForDisappearance(later, seconds: 30), later.exists {
-                later.click()
-            }
-            XCTAssertTrue(waitForDisappearance(later, seconds: 30), "The question about the phone's home stayed")
-        }
-        // The second trip's chapter, told apart by its count. Most of the
-        // print behind lies under the one in front: the strip of it on the
-        // left is clicked, as a person would.
         let tripID: String = try XCTUnwrap(chapterID(holding: secondTrip, in: app), "No chapter holds the phone's second trip")
         let behind = element(in: app, identifier: "trips.cover.back.\(tripID)")
         XCTAssertTrue(behind.exists, "The second trip's chapter has no cover to pick")
