@@ -15,8 +15,12 @@ public enum FilmStage: Equatable, Sendable {
     /// The run's own line, such as which shot it is drawing.
     case drawing(String?)
     case encoding
-    /// The film (or the characters, or a sample) is back.
+    /// The film (or the characters) is back.
     case finished
+    /// A self-described style's sample is on its way.
+    case sampling
+    /// The sample is back, to be looked at before the whole film.
+    case sampleReady
     /// The owner's Mac: the partner asked for this one and it waits for a yes.
     case waitingForYes
     /// The run failed. `retry` is the kind to start again.
@@ -35,7 +39,7 @@ public enum FilmStage: Equatable, Sendable {
         case .review: return .review
         case .drawing: return .drawing
         case .encoding: return .encoding
-        case .finished, .waitingForYes, .failed: return nil
+        case .finished, .sampling, .sampleReady, .waitingForYes, .failed: return nil
         }
     }
 
@@ -44,6 +48,14 @@ public enum FilmStage: Equatable, Sendable {
         // A draw (or revise) run comes after the script was read, so its
         // first steps are already behind it.
         let drawsFilm = kind == .draw || kind == .revise
+        if kind == .sample {
+            switch job.status ?? .preparing {
+            case .failed: return .failed(retry: .sample)
+            case .done: return .sampleReady
+            case .waiting where isOwner && job.by == "partner": return .waitingForYes
+            default: return .sampling
+            }
+        }
         switch job.status ?? .preparing {
         case .failed:
             return .failed(retry: kind)

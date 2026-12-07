@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 
 /// The seven ready-made styles a film can be drawn in. A style only decides
 /// colouring, lines, texture and frame rate; what is drawn stays the same, so
@@ -24,8 +25,16 @@ struct FilmStyle: Identifiable, Hashable, Sendable {
 
     static let defaultID = "flat"
 
-    /// The style's name for a progress line; an unknown id as it is.
+    /// Where the self-described cards are kept (the film director's folder).
+    nonisolated(unsafe) static var folder: FilmFolder?
+
+    /// The style's name for a progress line: a self-described card by the
+    /// name Claude gave it; an unknown id as it is.
     static func name(_ id: String) -> String {
-        all.first { $0.id == id }?.name ?? id
+        if FilmCustomStyle.isCustom(id) {
+            let name: String = folder?.customStyle(id)?.name ?? ""
+            return name.isEmpty ? String(localized: "Your Own Style") : name
+        }
+        return all.first { $0.id == id }?.name ?? id
     }
 }
