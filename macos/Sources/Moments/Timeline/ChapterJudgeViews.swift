@@ -128,6 +128,34 @@ struct ChapterQuestionBanner: View {
     }
 }
 
+/// Chapters whose kind the AI couldn't judge (12-05 review, item 7): they
+/// show the rules' kind meanwhile, and are judged again once the trouble
+/// passes. A clock when Moments carries on by itself, a triangle when the
+/// person has to change something, as everywhere AI says why.
+struct ChapterJudgeMissBanner: View {
+    @Environment(\.openSettings) private var openSettings
+    let count: Int
+    let failure: AIFailure
+
+    var body: some View {
+        PaperBanner(symbol: failure.fixesItself ? "clock" : "exclamationmark.triangle", title: title) {
+            Button(String(localized: "Go to Settings")) {
+                SettingsJump.request(SettingsJump.ai)
+                openSettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("chapters.judge.missed.settings")
+        }
+        .accessibilityIdentifier("chapters.judge.missed")
+    }
+
+    private var title: String {
+        count == 1
+            ? String(localized: "AI couldn't judge the kind of 1 chapter (\(failure.shortReason)), so it follows the rules for now. It will be judged again once that's fixed.")
+            : String(localized: "AI couldn't judge the kind of \(count) chapters (\(failure.shortReason)), so they follow the rules for now. They will be judged again once that's fixed.")
+    }
+}
+
 // MARK: - Asking
 
 /// One chapter to ask about.

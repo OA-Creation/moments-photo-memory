@@ -249,9 +249,10 @@ final class MomentsAIStatusUITests: XCTestCase {
 }
 
 /// An OpenAI-compatible chat service on this Mac's loopback address only.
-/// The model name picks the answer: "ok" organizes the note, "slow" takes
-/// the question and never answers, the others answer with one error as the
-/// services' own documentation shows it.
+/// The model name picks the answer: "ok" organizes the note (and says what
+/// kind a chapter was, when asked that), "slow" takes the question and
+/// never answers, the others answer with one error as the services' own
+/// documentation shows it.
 final class FakeAIService: @unchecked Sendable {
     enum Failure: Error { case notListening }
 
@@ -267,7 +268,14 @@ final class FakeAIService: @unchecked Sendable {
     private let queue = DispatchQueue(label: "moments.fake-ai")
     /// Questions "slow" took and never answers, kept open until the end.
     private var held: [NWConnection] = []
+    /// Questions about a chapter's kind, by the model they named.
+    private var chapterQuestions: [String: Int] = [:]
     private(set) var port: UInt16 = 0
+
+    /// How many questions about a chapter's kind named `model` so far.
+    func chapterQuestionCount(model: String) -> Int {
+        queue.sync { chapterQuestions[model] ?? 0 }
+    }
 
     init() throws {
         let parameters = NWParameters.tcp
@@ -336,7 +344,13 @@ final class FakeAIService: @unchecked Sendable {
 
     private func answer(_ question: [String: Any], on connection: NWConnection) {
         let model: String = question["model"] as? String ?? ""
-        guard let reply = Self.reply(for: model) else {
+        let messages: [[String: Any]] = question["messages"] as? [[String: Any]] ?? []
+        // The chapter judge's question starts its facts with this line.
+        let aboutAChapter = messages.contains { (message: [String: Any]) -> Bool in
+            (message["content"] as? String)?.contains("Stretch to judge:") ?? false
+        }
+        if aboutAChapter { chapterQuestions[model, default: 0] += 1 }
+        guard let reply = Self.reply(for: model, aboutAChapter: aboutAChapter) else {
             held.append(connection)
             return
         }
@@ -346,7 +360,7 @@ final class FakeAIService: @unchecked Sendable {
         connection.send(content: Data(head.utf8) + reply.body, completion: .contentProcessed { (_: NWError?) in connection.cancel() })
     }
 
-    private static func reply(for model: String) -> Reply? {
+    private static func reply(for model: String, aboutAChapter: Bool) -> Reply? {
         func json(_ object: [String: Any]) -> Data {
             (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
         }
@@ -385,6 +399,9 @@ final class FakeAIService: @unchecked Sendable {
         case "badjson":
             return chat("Sure! Your note is about a quiet afternoon by the river.")
         default:
+            if aboutAChapter {
+                return chat(#"{"kind":"trip","confidence":"high","reason":"Synthetic: a few days away for their own sake."}"#)
+            }
             return chat(#"{"placeName":"","placeDescription":"","memory":"A quiet afternoon.","memoryScope":"photo"}"#)
         }
     }

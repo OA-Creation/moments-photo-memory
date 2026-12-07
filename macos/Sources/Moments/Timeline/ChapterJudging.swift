@@ -288,16 +288,49 @@ struct TripPhotoFacts: Sendable, Equatable {
 
 // MARK: - Running
 
+/// Chapters the model was asked about and gave no answer keep the rules'
+/// verdict, say so on the chapters page and are asked again (12-05 review,
+/// item 7). Off until the hold-out exam has run both ways (the model
+/// answering; the model failing first, then coming back) with the same
+/// verdicts; a PR of its own turns it on then. `-MomentsChapterJudgeAsksAgain
+/// YES` turns it on for a run. Off, a failure leaves the rules' verdict
+/// unmarked, as before.
+enum ChapterJudgeMisses {
+    static let key = "MomentsChapterJudgeAsksAgain"
+
+    static var isEnabled: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
 /// Judges the trips that need it, one at a time, and keeps the page told.
 @MainActor
 @Observable
 final class ChapterJudgeRunner {
+    /// What the runner asks and where it keeps its book: the app's own, or
+    /// a test's.
+    struct Tools {
+        var engine: @MainActor () -> ChapterJudgeEngine = { ChapterJudgeEngine.current() }
+        var answer: @MainActor (JudgePrompt, ChapterJudgeEngine) async throws -> String = { (prompt: JudgePrompt, engine: ChapterJudgeEngine) in
+            try await ChapterJudgeModel.answer(prompt, engine: engine)
+        }
+        var decisions: @MainActor () -> any DecisionStore = { TripAssignmentLocks.store }
+        /// Chapters the model missed are marked and asked again (`ChapterJudgeMisses`).
+        var asksAgain: @MainActor () -> Bool = { ChapterJudgeMisses.isEnabled }
+        /// When Settings › AI last found the setup working.
+        var setupWorksAt: @MainActor () -> Date? = { AISettings.setupWorksAt }
+        var now: @MainActor () -> Date = { Date.now }
+    }
+
     /// Trips being judged in this pass, and how many are done.
     private(set) var total = 0
     private(set) var done = 0
     /// Which pass the counts belong to, so a pass that was cancelled and
     /// ends late leaves the newer pass's counts alone.
     private var pass = 0
+    private let tools: Tools
+
+    init(tools: Tools = Tools()) {
+        self.tools = tools
+    }
 
     var isRunning: Bool { total > 0 && done < total }
 
@@ -326,8 +359,15 @@ final class ChapterJudgeRunner {
     /// records off the main thread when it can answer, and only the trips
     /// to judge read their photo models; otherwise every trip's models are
     /// read here, as before.
+    ///
+    /// With `ChapterJudgeMisses` on, a trip the model gave no answer for
+    /// keeps the rules' verdict, marked, and is asked again when that can
+    /// help (`ModelMiss`). Once the model has missed in a pass, the trips
+    /// after it are not asked: they wait with the same reason, so a wrong
+    /// key costs one request, not one for each chapter.
     func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace], store: LibraryStore? = nil) async {
-        var book = ChapterJudgeStore.book()
+        let decisions = tools.decisions()
+        var book = ChapterJudgeStore.book(defaults: decisions)
         guard book.enabled, !trips.isEmpty else { return }
         // Read before the wait below: a trip deleted meanwhile is not read again.
         let tripIDs: [String] = trips.map(\.id)
@@ -340,8 +380,18 @@ final class ChapterJudgeRunner {
         }
         let bases = ChapterEvidenceBuilder.bases(places: places, found: found)
         let names = ChapterEvidenceBuilder.privateNames(places: places, found: found)
-        let engine = ChapterJudgeEngine.current()
+        let engine = tools.engine()
         let context = Self.contextKey(bases: bases, places: places, engine: engine)
+        // With no model, judging with the rules alone (the key above has
+        // changed) takes the marks off.
+        let asksAgain = tools.asksAgain() && engine != .rules
+        let setupWorksAt = tools.setupWorksAt()
+        let now = tools.now
+        /// The photos changed, or the model missed it and it is time to ask again.
+        func wanted(_ book: ChapterJudgeBook, _ id: String, _ signature: String) -> Bool {
+            book.needsJudging(id, signature: signature)
+                || (asksAgain && book.asksAgain(id, now: now(), setupWorksAt: setupWorksAt))
+        }
 
         struct Pending {
             let trip: Trip
@@ -372,11 +422,11 @@ final class ChapterJudgeRunner {
             }
             guard let quick = SegmentEvidence.make(photos: stops, bases: bases, calendar: calendar) else { continue }
             let signature = quick.signature + "|" + context
-            guard book.needsJudging(trip.id, signature: signature) else { continue }
+            guard wanted(book, trip.id, signature) else { continue }
             work.append(Pending(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature))
         }
         book.prune(keeping: Set(tripIDs))
-        ChapterJudgeStore.save(book)
+        ChapterJudgeStore.save(book, defaults: decisions)
         guard !work.isEmpty else { return }
         // Newest first: what was just imported is judged first.
         work.sort { ($0.trip.startDate ?? .distantPast) > ($1.trip.startDate ?? .distantPast) }
@@ -390,6 +440,8 @@ final class ChapterJudgeRunner {
         }
         func step() { if pass == current { done += 1 } }
 
+        /// Why the model gave no answer in this pass, once it hasn't.
+        var missedThisPass: AIFailure?
         for entry in work {
             guard !Task.isCancelled else { break }
             // The trip may have gone since the first look.
@@ -410,21 +462,38 @@ final class ChapterJudgeRunner {
                       placeName: placeName,
                       title: entry.trip.overrideName
                   ) else { step(); continue }
-            book = ChapterJudgeStore.book()
+            book = ChapterJudgeStore.book(defaults: decisions)
             var verdict = RuleJudge.judge(evidence, book: book)
+            var missed: AIFailure?
             if engine != .rules {
-                let prompt = JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
-                if let text = try? await ChapterJudgeModel.answer(prompt, engine: engine), let model = prompt.parse(text) {
-                    verdict = RuleJudge.combine(rules: verdict, model: model, evidence: evidence, book: book)
+                if asksAgain, let missedThisPass {
+                    missed = missedThisPass
+                } else {
+                    let prompt = JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
+                    do {
+                        let text = try await tools.answer(prompt, engine)
+                        if let model = prompt.parse(text) {
+                            verdict = RuleJudge.combine(rules: verdict, model: model, evidence: evidence, book: book)
+                        } else {
+                            missed = AIFailure(.badAnswer)
+                        }
+                    } catch {
+                        // Nil when cancelled: the pass ends below.
+                        missed = try? AIFailure.reading(error)
+                    }
+                    if asksAgain, let missed, !Task.isCancelled {
+                        MomentsLog.error(.ai, "chapter-judge-missed", error: missed)
+                        missedThisPass = missed
+                    }
                 }
                 guard !Task.isCancelled else { break }
                 guard !entry.trip.isDeleted, entry.trip.modelContext != nil else { step(); continue }
             }
             // The person may have answered meanwhile; their answer stays.
-            book = ChapterJudgeStore.book()
-            guard book.enabled, book.needsJudging(entry.trip.id, signature: entry.signature) else { step(); continue }
-            book.record(verdict, for: entry.trip.id, signature: entry.signature, now: .now)
-            ChapterJudgeStore.save(book)
+            book = ChapterJudgeStore.book(defaults: decisions)
+            guard book.enabled, wanted(book, entry.trip.id, entry.signature) else { step(); continue }
+            book.record(verdict, for: entry.trip.id, signature: entry.signature, now: now(), missed: asksAgain ? missed : nil)
+            ChapterJudgeStore.save(book, defaults: decisions)
             step()
         }
     }
