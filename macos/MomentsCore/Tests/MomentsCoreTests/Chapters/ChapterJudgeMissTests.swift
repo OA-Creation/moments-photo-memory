@@ -186,6 +186,42 @@ final class ChapterJudgeMissTests: XCTestCase {
         XCTAssertEqual(book.verdicts["a"]?.modelMiss, before.verdicts["a"]?.modelMiss)
     }
 
+    func testThePageStartsAPassAtOnceBetweenPassesAndAfterTheOneUnderWay() {
+        var pacing = JudgePassPacing()
+        // Between passes: at once.
+        XCTAssertTrue(pacing.ask())
+
+        // During a pass: after it, if it ends done.
+        pacing.started(at: friday)
+        XCTAssertFalse(pacing.ask())
+        XCTAssertTrue(pacing.ended(startedAt: friday, finished: true, cameDue: false))
+        XCTAssertNil(pacing.passStart)
+        XCTAssertFalse(pacing.waiting)
+
+        // Nothing asked for: one more only for a chapter that came due meanwhile.
+        pacing.started(at: minutes(1))
+        XCTAssertFalse(pacing.ended(startedAt: minutes(1), finished: true, cameDue: false))
+        pacing.started(at: minutes(2))
+        XCTAssertTrue(pacing.ended(startedAt: minutes(2), finished: true, cameDue: true))
+
+        // Cancelled because the page went away: nothing more.
+        pacing.started(at: minutes(3))
+        XCTAssertFalse(pacing.ask())
+        XCTAssertFalse(pacing.ended(startedAt: minutes(3), finished: false, cameDue: true))
+        XCTAssertTrue(pacing.ask())
+
+        // A newer pass started (it asks what is due itself); the older one,
+        // cancelled, ends late and changes nothing.
+        pacing.started(at: minutes(4))
+        XCTAssertFalse(pacing.ask())
+        pacing.started(at: minutes(5))
+        XCTAssertFalse(pacing.waiting)
+        XCTAssertFalse(pacing.ended(startedAt: minutes(4), finished: false, cameDue: false))
+        XCTAssertEqual(pacing.passStart, minutes(5))
+        XCTAssertFalse(pacing.ask())
+        XCTAssertTrue(pacing.ended(startedAt: minutes(5), finished: true, cameDue: false))
+    }
+
     func testAMissKeepsNoServiceWordsAndReadsBack() throws {
         var book = ChapterJudgeBook()
         let failure = AIFailure(.badKey, status: 401, model: "made-up-model", waited: 2, detail: "Incorrect API key provided: abc•••. Synthetic words.")
@@ -201,6 +237,14 @@ final class ChapterJudgeMissTests: XCTestCase {
         plain.record(rules, for: "c", signature: "s", now: friday)
         XCTAssertFalse(plain.encoded().contains("modelMiss"))
         XCTAssertNil(ChapterJudgeBook.decode(plain.encoded()).verdicts["c"]?.modelMiss)
+
+        // Held up: kept; a mark without it reads as asked itself.
+        var held = ChapterJudgeBook()
+        held.record(rules, for: "h", signature: "s", now: friday, missed: AIFailure(.offline), heldUp: true)
+        XCTAssertEqual(ChapterJudgeBook.decode(held.encoded()).verdicts["h"]?.modelMiss?.heldUp, true)
+        let withoutHeld = held.encoded().replacingOccurrences(of: #","heldUp":true"#, with: "")
+        XCTAssertNotEqual(withoutHeld, held.encoded())
+        XCTAssertEqual(ChapterJudgeBook.decode(withoutHeld).verdicts["h"]?.modelMiss?.heldUp, false)
 
         // A miss written by a newer version keeps its verdict.
         let newer = stored.replacingOccurrences(of: #""kind":"badKey""#, with: #""kind":"somethingNew""#)

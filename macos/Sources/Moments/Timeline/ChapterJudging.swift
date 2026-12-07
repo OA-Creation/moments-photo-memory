@@ -392,16 +392,17 @@ final class ChapterJudgeRunner {
     ///
     /// With `ChapterJudgeMisses` on, a trip the model gave no answer for
     /// keeps the rules' verdict, marked, and is asked again when that can
-    /// help (`ModelMiss`); all a pass missed carry one time, so they are
-    /// asked again together. Once trouble with the setup or the service (a
+    /// help (`ModelMiss`); what a pass missed carries one time, so it is
+    /// mostly asked again together. Once trouble with the setup or the service (a
     /// key, a balance, the network, a busy service) holds up a pass, the
     /// trips after it are not asked: they wait with the same reason, so a
     /// wrong key costs one request, not one for each chapter, and the ones
     /// whose photos haven't changed aren't looked at again. A failure that
     /// can be one trip's own (an answer in the wrong form) holds up the
     /// pass only when the next trip fails the same way; a refusal never
-    /// does. Off, or with the rules alone, a trip marked by an earlier run
-    /// is judged again once, unmarked, as before.
+    /// does. Asked again, trips held up go first. Off, or with the rules
+    /// alone, a trip marked by an earlier run is judged again once,
+    /// unmarked, as before.
     func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace], store: LibraryStore? = nil) async {
         let decisions = tools.decisions()
         var book = ChapterJudgeStore.book(defaults: decisions)
@@ -438,6 +439,9 @@ final class ChapterJudgeRunner {
             let stops: [PhotoStop]
             let calendar: Calendar
             let signature: String
+            /// Asking again, 1 for a trip another's failure held up, 2 for
+            /// one that was asked itself; 0 for every other.
+            let rank: Int
         }
         var work: [Pending] = []
         for trip in trips {
@@ -461,13 +465,22 @@ final class ChapterJudgeRunner {
             guard let quick = SegmentEvidence.make(photos: stops, bases: bases, calendar: calendar) else { continue }
             let signature = quick.signature + "|" + context
             guard wanted(book, trip.id, signature) else { continue }
-            work.append(Pending(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature))
+            var rank = 0
+            if asksAgain, !book.needsJudging(trip.id, signature: signature), let miss = book.verdicts[trip.id]?.modelMiss {
+                rank = miss.heldUp ? 1 : 2
+            }
+            work.append(Pending(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature, rank: rank))
         }
         book.prune(keeping: Set(tripIDs))
         ChapterJudgeStore.save(book, defaults: decisions)
         guard !work.isEmpty else { return }
-        // Newest first: what was just imported is judged first.
-        work.sort { ($0.trip.startDate ?? .distantPast) > ($1.trip.startDate ?? .distantPast) }
+        // Newest first: what was just imported is judged first. Asked again,
+        // trips a failure held up go before the ones that failed themselves,
+        // so one trip's own trouble can't keep the others from being asked.
+        work.sort { (a: Pending, b: Pending) -> Bool in
+            if a.rank != b.rank { return a.rank < b.rank }
+            return (a.trip.startDate ?? .distantPast) > (b.trip.startDate ?? .distantPast)
+        }
 
         pass &+= 1
         let current = pass
@@ -482,7 +495,9 @@ final class ChapterJudgeRunner {
         var heldUp: AIFailure?
         /// Why the trip asked just before gave no answer; nil when it answered.
         var previousMiss: AIFailure?
-        /// When this pass first missed: the time all its misses carry.
+        /// When this pass first missed: the time its misses carry, from
+        /// the hold-up on the hold-up's, so a wait the service asked for
+        /// counts from when it asked.
         var missedAt: Date?
         func missTime() -> Date {
             let at = missedAt ?? now()
@@ -500,7 +515,8 @@ final class ChapterJudgeRunner {
                 book = ChapterJudgeStore.book(defaults: decisions)
                 if let stored = book.verdicts[entry.trip.id], stored.signature == entry.signature {
                     if book.enabled, stored.verdict.source != .person, wanted(book, entry.trip.id, entry.signature) {
-                        book.record(stored.verdict, for: entry.trip.id, signature: entry.signature, now: now(), missed: heldUp, missedAt: missTime())
+                        book.record(stored.verdict, for: entry.trip.id, signature: entry.signature, now: now(),
+                                    missed: heldUp, missedAt: missTime(), heldUp: true)
                         ChapterJudgeStore.save(book, defaults: decisions)
                     }
                     step()
@@ -526,6 +542,8 @@ final class ChapterJudgeRunner {
             book = ChapterJudgeStore.book(defaults: decisions)
             var verdict = RuleJudge.judge(evidence, book: book)
             var missed: AIFailure?
+            /// The model was asked about this trip itself.
+            var asked = false
             if engine != .rules {
                 // The request stopped without an answer or a reason.
                 var stopped = false
@@ -533,6 +551,7 @@ final class ChapterJudgeRunner {
                     // Its photos changed: the rules' verdict is new, the reason the same.
                     missed = heldUp
                 } else {
+                    asked = true
                     let prompt = JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
                     do {
                         let text = try await tools.answer(prompt, engine)
@@ -549,7 +568,10 @@ final class ChapterJudgeRunner {
                     if asksAgain, !Task.isCancelled, !stopped {
                         if let missed {
                             MomentsLog.error(.ai, "chapter-judge-missed", error: missed)
-                            if ModelMiss.holdsUpThePass(missed, after: previousMiss) { heldUp = missed }
+                            if ModelMiss.holdsUpThePass(missed, after: previousMiss) {
+                                heldUp = missed
+                                missedAt = now()
+                            }
                         }
                         previousMiss = missed
                     }
@@ -564,7 +586,8 @@ final class ChapterJudgeRunner {
             book = ChapterJudgeStore.book(defaults: decisions)
             guard book.enabled, wanted(book, entry.trip.id, entry.signature) else { step(); continue }
             if asksAgain, let missed {
-                book.record(verdict, for: entry.trip.id, signature: entry.signature, now: now(), missed: missed, missedAt: missTime())
+                book.record(verdict, for: entry.trip.id, signature: entry.signature, now: now(),
+                            missed: missed, missedAt: missTime(), heldUp: !asked)
             } else {
                 book.record(verdict, for: entry.trip.id, signature: entry.signature, now: now())
             }

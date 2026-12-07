@@ -20,7 +20,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
     /// What the stand-in model was asked, and how it answers now.
     private var calls = 0
-    private var reply: () throws -> String = { throw AIFailure.http(status: 401) }
+    private var reply: (JudgePrompt) throws -> String = { (_: JudgePrompt) throws -> String in throw AIFailure.http(status: 401) }
     private var engine: ChapterJudgeEngine = .cloud
     private var setupWorksAt: Date?
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -40,8 +40,9 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     }
 
     /// Synthetic chapters a week apart (two unless asked), three photos
-    /// each, no places; the last is the newest.
-    private func chapters(_ count: Int = 2) throws -> [Trip] {
+    /// each one a day unless `photos` says otherwise, no places; the last
+    /// is the newest.
+    private func chapters(_ count: Int = 2, photos: [Int] = []) throws -> [Trip] {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let context = container.mainContext
@@ -50,7 +51,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
             let start: Double = 1_700_000_000 + Double(index) * 604_800
             let trip = Trip(id: "synthetic-trip-\(index)", name: "Synthetic trip \(index)")
             context.insert(trip)
-            for photo in 0..<3 {
+            for photo in 0..<(index < photos.count ? photos[index] : 3) {
                 let date = Date(timeIntervalSince1970: start + Double(photo) * 86_400)
                 context.insert(MediaItem(id: "synthetic-\(index)-\(photo)", captureDate: date, kind: .photo, trip: trip))
             }
@@ -63,9 +64,9 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     private func runner(asksAgain: Bool) -> ChapterJudgeRunner {
         var tools = ChapterJudgeRunner.Tools()
         tools.engine = { [unowned self] in self.engine }
-        tools.answer = { [unowned self] (_: JudgePrompt, _: ChapterJudgeEngine) async throws -> String in
+        tools.answer = { [unowned self] (prompt: JudgePrompt, _: ChapterJudgeEngine) async throws -> String in
             self.calls += 1
-            return try self.reply()
+            return try self.reply(prompt)
         }
         let defaults: UserDefaults = self.defaults
         tools.decisions = { defaults }
@@ -100,7 +101,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         setupWorksAt = clock
         clock = clock.addingTimeInterval(1)
         let answer = self.answer
-        reply = { answer }
+        reply = { (_: JudgePrompt) throws -> String in answer }
         await pass(runner, trips)
         XCTAssertEqual(calls, 3)
         XCTAssertTrue(book.misses(among: ids).isEmpty)
@@ -116,7 +117,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     func testAServiceThatComesRightByItselfIsAskedAgainAfterThePause() async throws {
         let trips = try chapters()
         let ids: [String] = trips.map(\.id)
-        reply = { throw AIFailure.http(status: 500) }
+        reply = { (_: JudgePrompt) throws -> String in throw AIFailure.http(status: 500) }
         let runner = runner(asksAgain: true)
         await pass(runner, trips)
         XCTAssertEqual(calls, 1)
@@ -128,7 +129,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
         clock = clock.addingTimeInterval(31)
         let answer = self.answer
-        reply = { answer }
+        reply = { (_: JudgePrompt) throws -> String in answer }
         await pass(runner, trips)
         XCTAssertEqual(calls, 3)
         XCTAssertTrue(book.misses(among: ids).isEmpty)
@@ -136,7 +137,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
     func testAnAnswerThatIsNoVerdictIsAMissThatHoldsUpNoOtherChapter() async throws {
         let trips = try chapters()
-        reply = { () throws -> String in "Sure! These look like lovely days." }
+        reply = { (_: JudgePrompt) throws -> String in "Sure! These look like lovely days." }
         await pass(runner(asksAgain: true), trips)
         XCTAssertEqual(calls, 2, "an answer in the wrong form can be this chapter's own: the other is still asked")
         let misses = book.misses(among: trips.map(\.id))
@@ -147,11 +148,54 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     func testAnAnswerInTheWrongFormTwiceInARowIsTakenForTheSetups() async throws {
         let trips = try chapters(3)
         let ids: [String] = trips.map(\.id)
-        reply = { () throws -> String in "Sure! These look like lovely days." }
+        reply = { (_: JudgePrompt) throws -> String in "Sure! These look like lovely days." }
         await pass(runner(asksAgain: true), trips)
         XCTAssertEqual(calls, 2, "after two chapters in a row failed the same way, the third was still asked")
         XCTAssertEqual(book.misses(among: ids).count, 3)
         XCTAssertEqual(book.misses(among: ids)[ids[0]]?.failure.kind, .badAnswer)
+    }
+
+    func testTwoChaptersFailingOnTheirOwnDoNotKeepTheOthersFromBeingAsked() async throws {
+        // The oldest chapter (four photos) is answered; the two newer ones
+        // never are, as a prompt too long for the on-device model.
+        let trips = try chapters(3, photos: [4])
+        let ids: [String] = trips.map(\.id)
+        let answer = self.answer
+        reply = { (prompt: JudgePrompt) throws -> String in
+            guard prompt.user.contains("Photos: 4 on") else { throw NSError(domain: "SyntheticModelError", code: 7) }
+            return answer
+        }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2, "two failures alike in a row hold up the rest")
+        XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.heldUp, true)
+        XCTAssertEqual(book.verdicts[ids[1]]?.modelMiss?.heldUp, false)
+
+        // Asked again: the chapter held up goes first, and is answered.
+        clock = clock.addingTimeInterval(10 * 60)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 5)
+        XCTAssertEqual(book.verdict(for: ids[0])?.source, .model)
+        XCTAssertEqual(book.misses(among: ids).keys.sorted(), [ids[1], ids[2]])
+    }
+
+    func testAHoldUpCountsTheServicesWaitFromWhenItAsked() async throws {
+        let trips = try chapters(3)
+        let ids: [String] = trips.map(\.id)
+        let start = clock
+        // The newest chapter's answer is in the wrong form; the service
+        // then takes 500 s to say it is busy and asks for ten minutes.
+        reply = { [unowned self] (_: JudgePrompt) throws -> String in
+            if self.calls == 1 { return "Sure! These look like lovely days." }
+            self.clock = self.clock.addingTimeInterval(500)
+            throw AIFailure.http(status: 429, headers: ["Retry-After": "600"])
+        }
+        await pass(runner(asksAgain: true), trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(book.verdicts[ids[2]]?.modelMiss?.at, start)
+        XCTAssertEqual(book.verdicts[ids[1]]?.modelMiss?.at, start.addingTimeInterval(500))
+        XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.at, start.addingTimeInterval(500))
+        XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.askAgainAt, start.addingTimeInterval(1_100))
     }
 
     func testAllAPassMissedCarryOneTimeAndAreAskedAgainTogether() async throws {
@@ -159,7 +203,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         let ids: [String] = trips.map(\.id)
         let start = clock
         // Each question takes the service half a minute to turn down.
-        reply = { [unowned self] () throws -> String in
+        reply = { [unowned self] (_: JudgePrompt) throws -> String in
             self.clock = self.clock.addingTimeInterval(30)
             throw AIFailure.http(status: 422)
         }
@@ -176,7 +220,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         let ids: [String] = trips.map(\.id)
         let answer = self.answer
         // The newer chapter is declined.
-        reply = { [unowned self] () throws -> String in
+        reply = { [unowned self] (_: JudgePrompt) throws -> String in
             if self.calls == 1 { throw AIFailure(.refused) }
             return answer
         }
@@ -204,7 +248,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         let ids: [String] = trips.map(\.id)
         let answer = self.answer
         // As the on-device model's own errors (a guardrail, a context too long).
-        reply = { [unowned self] () throws -> String in
+        reply = { [unowned self] (_: JudgePrompt) throws -> String in
             if self.calls == 1 { throw NSError(domain: "SyntheticModelError", code: 7) }
             return answer
         }
@@ -218,7 +262,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     func testAShortWaitTheServiceAsksForBringsNoPassSooner() async throws {
         let trips = try chapters()
         let ids: [String] = trips.map(\.id)
-        reply = { () throws -> String in throw AIFailure.http(status: 429, headers: ["Retry-After": "5"]) }
+        reply = { (_: JudgePrompt) throws -> String in throw AIFailure.http(status: 429, headers: ["Retry-After": "5"]) }
         let runner = runner(asksAgain: true)
         await pass(runner, trips)
         XCTAssertEqual(calls, 1, "a busy service holds up the pass")
@@ -245,7 +289,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         let trips = try chapters()
         let ids: [String] = trips.map(\.id)
         // Its session went away while the pass goes on.
-        reply = { () throws -> String in throw URLError(.cancelled) }
+        reply = { (_: JudgePrompt) throws -> String in throw URLError(.cancelled) }
         let runner = runner(asksAgain: true)
         await pass(runner, trips)
         XCTAssertEqual(calls, 2)
@@ -253,7 +297,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertNil(book.verdict(for: ids[1]))
 
         let answer = self.answer
-        reply = { answer }
+        reply = { (_: JudgePrompt) throws -> String in answer }
         await pass(runner, trips)
         XCTAssertEqual(calls, 4)
         XCTAssertEqual(book.verdict(for: ids[0])?.source, .model)
@@ -261,7 +305,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
     func testWithTheSwitchOffARequestStoppedWithoutAReasonKeepsTheRulesVerdictAsBefore() async throws {
         let trips = try chapters()
-        reply = { () throws -> String in throw URLError(.cancelled) }
+        reply = { (_: JudgePrompt) throws -> String in throw URLError(.cancelled) }
         await pass(runner(asksAgain: false), trips)
         XCTAssertEqual(calls, 2)
         XCTAssertEqual(book.verdict(for: trips[0].id)?.source, .rules)
@@ -275,7 +319,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         let evidence = SegmentEvidence(start: Date(timeIntervalSince1970: 1_700_604_800), end: Date(timeIntervalSince1970: 1_700_777_600),
                                        dayCount: 3, weekendDayCount: 0, photoCount: 3, photoDayCount: 3, workHourShare: 0.2)
         // The person answers about the newer chapter while the model is asked about it.
-        reply = { [unowned self] () throws -> String in
+        reply = { [unowned self] (_: JudgePrompt) throws -> String in
             if self.calls == 1 {
                 ChapterJudgeStore.change(defaults: defaults) { (book: inout ChapterJudgeBook) in
                     _ = book.decide(.homeVisit, for: ids[1], title: "Synthetic trip 1", evidence: evidence, now: self.clock)
@@ -295,7 +339,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         setupWorksAt = clock
         clock = clock.addingTimeInterval(1)
         let answer = self.answer
-        reply = { () throws -> String in answer }
+        reply = { (_: JudgePrompt) throws -> String in answer }
         await pass(runner, trips)
         XCTAssertEqual(calls, 2)
         XCTAssertEqual(book.shownKind(for: ids[1]), .homeVisit)
@@ -348,7 +392,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         setupWorksAt = clock.addingTimeInterval(10)
         clock = clock.addingTimeInterval(3_600)
         let answer = self.answer
-        reply = { answer }
+        reply = { (_: JudgePrompt) throws -> String in answer }
         await pass(runner, trips)
         XCTAssertEqual(calls, 2)
     }

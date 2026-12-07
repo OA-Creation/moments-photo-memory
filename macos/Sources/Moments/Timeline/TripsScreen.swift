@@ -97,9 +97,9 @@ struct TripsScreen: View {
     @State private var judgeAgain = 0
     /// The photos' revision the places were last looked for at.
     @State private var placesRevision: Int?
-    /// When the pass of finding places and judging now under way started;
-    /// nil between passes.
-    @State private var judgePassStart: Date?
+    /// Whether a pass of finding places and judging is under way, and
+    /// whether another was asked for meanwhile.
+    @State private var judgePacing = JudgePassPacing()
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @State private var asking: [ChapterQuestion] = []
     /// Which question is open and what was typed, kept while a photo is large.
@@ -569,9 +569,18 @@ struct TripsScreen: View {
         }
         // One pass at a time: asking missed chapters again restarts it.
         .task(id: JudgePass(revision: store.photoPlaceRevision, again: judgeAgain)) {
+            // Kept only while chapters the model missed are asked again.
+            let paced = ChapterJudgeMisses.isEnabled
             let started = Date.now
-            judgePassStart = started
-            defer { if judgePassStart == started { judgePassStart = nil } }
+            if paced { judgePacing.started(at: started) }
+            defer {
+                // One more pass when one was asked for meanwhile, or a
+                // chapter came due while this one ran.
+                let finished = !Task.isCancelled
+                if paced, judgePacing.ended(startedAt: started, finished: finished, cameDue: finished && judgeCameDue(since: started)) {
+                    judgeAgain &+= 1
+                }
+            }
             // Places change with the photos: when only chapters the model
             // missed are asked again, the places found stay.
             if placesRevision != store.photoPlaceRevision {
@@ -580,23 +589,23 @@ struct TripsScreen: View {
                 placesRevision = store.photoPlaceRevision
             }
             await judgeChapters()
-            // A chapter that came due while this pass ran (the wait below
-            // leaves a pass under way alone): one more pass asks it.
-            if !Task.isCancelled, judgeCameDue(since: started) { judgeAgain &+= 1 }
         }
         .task(id: judgeAgainTimes) {
             // Each time a chapter the model missed is due while the page is
             // open, a pass asks it again (one due already was asked as the
-            // page opened). A pass under way is left to finish: starting
-            // over would throw away its work. A pass that marks the chapter
+            // page opened); a pass under way is left to finish, as starting
+            // over would throw its work away. A pass that marks the chapter
             // again restarts this.
             for next in judgeAgainTimes where next > .now {
                 do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 1)) } catch { return }
-                if judgePassStart == nil { judgeAgain &+= 1 }
+                if judgePacing.ask() { judgeAgain &+= 1 }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
-            if judgeMisses != nil { judgeAgain &+= 1 }
+            // Chapters the model missed are asked again now, or right after
+            // the pass under way, which may miss some yet.
+            guard ChapterJudgeMisses.isEnabled, aiEnabled, judgeMisses != nil || judgePacing.passStart != nil else { return }
+            if judgePacing.ask() { judgeAgain &+= 1 }
         }
         .task(id: staysKey) {
             await findStays()

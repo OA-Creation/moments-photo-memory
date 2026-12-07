@@ -72,11 +72,26 @@ public struct ModelMiss: Codable, Equatable, Sendable {
     public var at: Date
     /// Misses in a row for this chapter, this one included.
     public var count: Int
+    /// This chapter wasn't asked: another's failure held up the pass. Asked
+    /// again, such chapters go first, so one chapter's own trouble can't
+    /// keep the others from ever being asked.
+    public var heldUp: Bool
 
-    public init(_ failure: AIFailure, at: Date, count: Int = 1) {
+    public init(_ failure: AIFailure, at: Date, count: Int = 1, heldUp: Bool = false) {
         self.failure = AIFailure(failure.kind, status: failure.status, networkCode: failure.networkCode, retryAfter: failure.retryAfter)
         self.at = at
         self.count = max(count, 1)
+        self.heldUp = heldUp
+    }
+
+    private enum CodingKeys: String, CodingKey { case failure, at, count, heldUp }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        failure = try container.decode(AIFailure.self, forKey: .failure)
+        at = try container.decode(Date.self, forKey: .at)
+        count = max(try container.decode(Int.self, forKey: .count), 1)
+        heldUp = try container.decodeIfPresent(Bool.self, forKey: .heldUp) ?? false
     }
 
     /// When it is asked again by itself, as words that couldn't be
@@ -123,6 +138,46 @@ public struct ModelMiss: Codable, Equatable, Sendable {
         if let setupWorksAt, setupWorksAt > at { return true }
         guard let askAgainAt else { return false }
         return now >= askAgainAt
+    }
+}
+
+/// When the chapters page starts another pass to ask chapters the model
+/// missed (12-05 review, item 7). Between passes, a chapter coming due or
+/// Settings finding the setup working starts one at once; during a pass it
+/// waits for the pass to end, as starting over would throw its work away,
+/// and one more pass follows it.
+public struct JudgePassPacing: Equatable, Sendable {
+    /// When the pass under way started; nil between passes.
+    public private(set) var passStart: Date?
+    /// A pass was asked for while one was under way.
+    public private(set) var waiting = false
+
+    public init() {}
+
+    /// A pass starts: it asks whatever is due, so nothing waits any more.
+    public mutating func started(at start: Date) {
+        passStart = start
+        waiting = false
+    }
+
+    /// The pass that started at `start` ended, done or cancelled. True when
+    /// one more is to start now: one was asked for meanwhile, or `cameDue`
+    /// (a chapter came due while it ran). A cancelled pass that ends after
+    /// a newer one started changes nothing.
+    public mutating func ended(startedAt start: Date, finished: Bool, cameDue: Bool) -> Bool {
+        guard passStart == start else { return false }
+        passStart = nil
+        let again = finished && (waiting || cameDue)
+        waiting = false
+        return again
+    }
+
+    /// A pass is wanted. True when it is to start now; during a pass,
+    /// false, and one follows it.
+    public mutating func ask() -> Bool {
+        guard passStart != nil else { return true }
+        waiting = true
+        return false
     }
 }
 
@@ -272,11 +327,19 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
 
     // MARK: Changing
 
-    /// Keeps the judge's verdict for a chapter. `missed`: the model was
-    /// asked and gave no answer, so this is the rules' verdict alone;
-    /// `missedAt` when (one time for all a pass missed, so they are asked
-    /// again together; `now` otherwise).
-    public mutating func record(_ verdict: ChapterVerdict, for id: String, signature: String, now: Date, missed: AIFailure? = nil, missedAt: Date? = nil) {
+    /// Keeps the judge's verdict for a chapter. `missed`: the model gave no
+    /// answer, so this is the rules' verdict alone; `missedAt` when (a time
+    /// a pass's misses share, so they are asked again together; `now`
+    /// otherwise); `heldUp` when the chapter wasn't asked itself.
+    public mutating func record(
+        _ verdict: ChapterVerdict,
+        for id: String,
+        signature: String,
+        now: Date,
+        missed: AIFailure? = nil,
+        missedAt: Date? = nil,
+        heldUp: Bool = false
+    ) {
         guard let kind = verdict.kind.normalized else { return }
         var verdict = verdict
         verdict.kind = kind
@@ -296,7 +359,7 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         }
         if let missed {
             let before = earlier?.verdict.source == .person ? 0 : earlier?.modelMiss?.count ?? 0
-            stored.modelMiss = ModelMiss(missed, at: missedAt ?? now, count: before + 1)
+            stored.modelMiss = ModelMiss(missed, at: missedAt ?? now, count: before + 1, heldUp: heldUp)
         }
         verdicts[id] = stored
     }
