@@ -297,6 +297,17 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   A cover the person chose by hand is never sent.
   With AI off, the on-device model chosen or no network, the on-device first choice stands.
   In code, an image goes into a request to a language model only from the files `scripts/check_privacy.py` lists in `IMAGE_SENDERS`.
+- **Face data stays with its person (owner, 2026-12-03).** Face data (people's names and relations, who is in which photo, confirmed and rejected matches, face positions, embeddings, face crops, which photos were scanned) syncs only between one person's own devices, through that person's own zone in their own iCloud private database, stored as encrypted fields or assets.
+  It never goes into the shared zone or to the partner, never to an AI (the chapter-film exception above is the only one), never into this repository and never to any third party.
+  The partner's face data stays on the partner's side in the same way.
+  Until people sync is built, no face record type is listed in `SyncSchema.swift`, so none leaves the device.
+  When it is built, each face record type lists only `.own` in `SyncRecordType.spaces` (`macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift`), and the shared zone's send path refuses every type whose `spaces` leave out `.shared`.
+  That refusal is not built yet: the package that builds the own zone in the app (M2) adds it, before any face type exists.
+- **One's own zone holds one's own library, never the other person's (owner, 2026-12-03).** Each person's own zone (in their own iCloud private database, used only by their own devices) is filled by `OwnZoneScope.swift`: whatever rests on a photo goes where the photo goes.
+  The other person's photos and everything on them, one's own words on them included, never enter it, so when the other person takes a photo out of the share it leaves every device, and a new device never gets it back.
+  Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
+  The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
+  Own-zone record types (`Own` in front of the name, `OwnZoneWire.swift`) encrypt every field.
 
 ## UI
 
