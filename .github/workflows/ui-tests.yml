@@ -292,7 +292,7 @@ jobs:
           swift scripts/make_synthetic_import_fixtures.swift "$RUNNER_TEMP/synthetic-trip-folder"
       - name: Save synthetic import fixtures
         if: steps.fixtures.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -348,7 +348,7 @@ jobs:
           du -sh "$root"/*
       - name: Save the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
           key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -699,7 +699,7 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$RUNNER_TEMP/synthetic-photo-folder" "$PHOTO_COUNT"
       - name: Save the folder import's photos
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted' && steps.photo_folder.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
