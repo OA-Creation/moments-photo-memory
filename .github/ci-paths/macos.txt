@@ -16,6 +16,7 @@ scripts/check_date_operators.py
 scripts/check_app_archs.sh
 scripts/mac_pick.py
 scripts/trim_app_defaults.py
+scripts/stop_stale_app.py
 scripts/already_passed.py
 scripts/check_localization.py
 scripts/apple_photos_bridge.swift

@@ -358,6 +358,12 @@ jobs:
         if: runner.environment == 'self-hosted'
         timeout-minutes: 5
         run: python3 -u scripts/trim_app_defaults.py
+      # A copy of the app left running for hours by a killed or hung job
+      # can keep the next test host from connecting (12-07).
+      - name: Stop copies of the app left running on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 2
+        run: python3 -u scripts/stop_stale_app.py
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
       # Debug and Release builds differ in one default: the photo replica is

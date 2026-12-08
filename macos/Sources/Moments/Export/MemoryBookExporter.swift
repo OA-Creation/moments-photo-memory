@@ -33,10 +33,6 @@ enum MemoryBookExporter {
     static func strings(myName: String, partnerName: String) -> MemoryBookStrings {
         let mine = AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         let theirs = AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
-        let range = DateIntervalFormatter()
-        range.dateStyle = .long
-        range.timeStyle = .none
-        let rangeFormatter = UncheckedSendable(range)
         return MemoryBookStrings(
             author: { $0 ? mine : theirs },
             memoriesOf: String(localized: "Memories of \(mine) and \(theirs)"),
@@ -48,9 +44,10 @@ enum MemoryBookExporter {
             },
             dayDate: { $0.formatted(.dateTime.weekday(.wide).month(.wide).day().year()) },
             undatedDay: String(localized: "Without a date"),
+            // Written as the chapter's own page writes its dates.
             dateRange: { start, end in
                 guard let start = start ?? end else { return "" }
-                return rangeFormatter.value.string(from: start, to: end ?? start)
+                return ChapterDateRange.text(from: start, to: end ?? start, locale: .autoupdatingCurrent, calendar: .current)
             },
             photoCaption: { date, place in
                 let parts = [date?.formatted(date: .omitted, time: .shortened), place].compactMap { $0 }.filter { !$0.isEmpty }
@@ -169,11 +166,4 @@ enum MemoryBookExporter {
         }
         return labels
     }
-}
-
-/// A formatter that is only read after it is set up, shared by the
-/// closures of `MemoryBookStrings`.
-private struct UncheckedSendable<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
 }
