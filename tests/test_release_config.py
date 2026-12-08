@@ -4,9 +4,11 @@ The Mac build itself runs on the hosted runner; these checks cover what a
 Linux sandbox can see: the committed configuration and the script's plan
 (--dry-run prints the commands instead of running them).
 """
+import importlib.util
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -210,6 +212,118 @@ class ReleaseScriptTests(unittest.TestCase):
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"--password\s+\S", text))
         self.assertNotIn("APPLE_ID=", text)
+
+
+def load_preflight():
+    spec = importlib.util.spec_from_file_location("preflight", ROOT / "scripts" / "preflight.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ReleaseGateTests(unittest.TestCase):
+    """The release goes ahead only on the commit the newest preflight checked
+    whole and passed (or with --force), and never with uncommitted changes.
+    The script runs in a small repository of its own, so this working tree
+    does not matter, and with stand-ins for Apple's tools that stop it right
+    after the checks, so nothing is ever built here."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        base = Path(self.folder.name)
+        self.root = base / "repo"
+        (self.root / "scripts").mkdir(parents=True)
+        (self.root / "macos" / "Config").mkdir(parents=True)
+        shutil.copy(SCRIPT, self.root / "scripts" / "release_mac.sh")
+        shutil.copy(MACOS / "Config" / "Signing.xcconfig", self.root / "macos" / "Config" / "Signing.xcconfig")
+        (self.root / "macos" / "project.yml").write_text('settings:\n  MARKETING_VERSION: "1.0"\n', encoding="utf-8")
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "synthetic")
+        self.head = self.git("rev-parse", "HEAD")
+        # Apple's tools, standing in: the first one called ends the run.
+        self.tools = base / "bin"
+        self.tools.mkdir()
+        for name in ("xcodebuild", "xcodegen", "xcrun", "codesign", "ditto", "spctl", "plutil", "shasum"):
+            tool = self.tools / name
+            tool.write_text(f"#!/bin/sh\necho 'stand-in {name}' >&2\nexit 99\n")
+            tool.chmod(0o755)
+        self.out = base / "builds.noindex" / "x"
+        self.preflight = load_preflight()
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "user.name=Synthetic",
+                               "-c", "user.email=synthetic@example.invalid", *arguments],
+                              cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
+
+    def checked(self, name, commit=None, state="pass", complete=True, age=0):
+        """A preflight run's folder, as scripts/preflight.py writes it."""
+        folder = self.root / "qa" / "preflight" / name
+        folder.mkdir(parents=True)
+        report = self.preflight.Report(commit or self.head, "main", echo=False)
+        report.results.append(self.preflight.Result("本机检查", "synthetic", state))
+        self.preflight.write_report(folder, report, complete=complete)
+        stamp = 1_700_000_000 - age
+        os.utime(folder / "result.json", (stamp, stamp))
+        return folder
+
+    def release(self, *arguments):
+        environment = dict(os.environ, MOMENTS_TEAM_ID="ABCDE12345", PATH=f"{self.tools}:{os.environ['PATH']}")
+        return subprocess.run(["bash", str(self.root / "scripts" / "release_mac.sh"), "--out", str(self.out), *arguments],
+                              cwd=self.root, env=environment, capture_output=True, text=True)
+
+    def assertStops(self, result, why):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(why, result.stderr)
+        self.assertNotIn("stand-in", result.stderr)
+
+    def assertGoesOn(self, result):
+        # Past the checks, the first of Apple's tools stops it.
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertIn("stand-in xcodebuild", result.stderr)
+
+    def test_a_passed_preflight_of_this_commit_lets_it_go_on(self):
+        self.checked("2026-12-06-synthetic")
+        result = self.release()
+        self.assertGoesOn(result)
+        self.assertIn("the preflight passed on", result.stdout)
+
+    def test_stops_without_a_preflight(self):
+        self.assertStops(self.release(), "no preflight result")
+
+    def test_stops_on_a_preflight_of_another_commit(self):
+        self.checked("2026-12-05-other", commit="f" * 40)
+        self.assertStops(self.release(), "checked fffffff, not")
+
+    def test_stops_on_a_failed_or_partial_preflight(self):
+        self.checked("failed", state="fail")
+        self.assertStops(self.release(), "did not pass (fail")
+        shutil.rmtree(self.root / "qa")
+        self.checked("local-only", complete=False)
+        self.assertStops(self.release(), "left parts out")
+
+    def test_the_newest_preflight_counts_unless_one_is_named(self):
+        passed = self.checked("earlier", age=3600)
+        self.checked("later", state="fail")
+        self.assertStops(self.release(), "did not pass")
+        self.assertGoesOn(self.release("--preflight", str(passed)))
+
+    def test_force_goes_on_with_a_warning(self):
+        result = self.release("--force")
+        self.assertGoesOn(result)
+        self.assertIn("no preflight result; releasing anyway (--force)", result.stderr)
+
+    def test_uncommitted_changes_stop_it_even_with_force(self):
+        self.checked("2026-12-06-synthetic")
+        (self.root / "macos" / "project.yml").write_text('settings:\n  MARKETING_VERSION: "1.1"\n', encoding="utf-8")
+        self.assertStops(self.release("--force"), "uncommitted changes")
+
+    def test_a_dry_run_only_reports_what_would_stop_it(self):
+        result = self.release("--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no preflight result", result.stderr)
+        self.assertIn("xcodebuild archive", result.stdout)
 
 
 if __name__ == "__main__":
