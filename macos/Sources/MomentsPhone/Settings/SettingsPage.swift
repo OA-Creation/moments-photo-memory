@@ -147,7 +147,7 @@ struct SettingsPage: View {
             switch model.syncStatus {
             case .storageFull:
                 syncProblemBlock(
-                    String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
+                    String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")
                 )
             case .updateNeeded:
                 syncProblemBlock(
@@ -355,7 +355,7 @@ struct SettingsPage: View {
     private func syncSummaryText(_ status: PhoneSettingsRule.SyncStatus) -> String {
         switch status {
         case .storageFull:
-            return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
+            return String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")
         case .updateNeeded:
             return String(localized: "Update Moments to keep syncing")
         case .offline:
