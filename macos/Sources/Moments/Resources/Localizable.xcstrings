@@ -25411,6 +25411,28 @@
         }
       }
     },
+    "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach so vielen Tagen an einem Ort (mindestens %lld): Ein Aufenthalt, von dem du zurückgekommen bist, ist ein langer Aufenthalt; einer, an dem du geblieben bist (etwa ein neuer Arbeitsort), ist Alltag."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "住满这么多天（最少 %lld 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
+          }
+        }
+      }
+    },
     "%lld months" : {
       "localizations" : {
         "de" : {
@@ -33595,28 +33617,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
-    "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach so vielen Tagen an einem Ort (mindestens %lld): Ein Aufenthalt, von dem du zurückgekommen bist, ist ein langer Aufenthalt; einer, an dem du geblieben bist (etwa ein neuer Arbeitsort), ist Alltag."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "住满这么多天（最少 %lld 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
           }
         }
       }
