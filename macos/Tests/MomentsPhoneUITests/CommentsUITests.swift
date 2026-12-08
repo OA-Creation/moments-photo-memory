@@ -1,0 +1,67 @@
+import XCTest
+
+/// UI tests for replies under a photo's memories (package U4):
+/// - indented replies under a memory with "Reply" and inline replying (A4b)
+/// - arriving from a notification with the partner's new-entry dot and
+///   reply composer ready to type and send (B6)
+final class CommentsUITests: PhoneUITestCase {
+    func testIndentedCommentThreadShowsReplyAndSendsInlineReply() {
+        launch(open: "photo/D0017")
+
+        let partnerComment: XCUIElement = expectScrolled("comments.row.demo-comment-1", "partner's comment is missing under the memory")
+        XCTAssertTrue(partnerComment.exists)
+        _ = expectScrolled("comments.row.demo-comment-2", "own reply in the thread is missing")
+
+        let replyButton: XCUIElement = expectScrolled("comments.reply.demo-comment-1", "the Reply button under the partner's comment is missing")
+        XCTAssertNil(find("comments.delete.demo-comment-1", timeout: 1), "partner's comment must not show a Delete button")
+        XCTAssertNotNil(find("comments.delete.demo-comment-2", timeout: 2), "own reply should offer Delete")
+
+        replyButton.tap()
+
+        let field: XCUIElement = expectScrolled("comments.composer.field", "tapping Reply did not open the reply field")
+        let send: XCUIElement = expect("comments.composer.send", "the send button is missing beside the reply field")
+        XCTAssertFalse(send.isEnabled, "send button should stay disabled while the field is empty")
+
+        field.tap()
+        field.typeText("Synthetic inline reply.")
+        XCTAssertTrue(send.isEnabled, "send button should enable once text is entered")
+        send.tap()
+
+        let posted: XCUIElement = app.staticTexts["Synthetic inline reply."].firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the sent inline reply did not appear under the memory")
+    }
+
+    func testNotificationOpensWithFocusedReplyComposerAndSends() {
+        launch(open: "memory/demo-memory-D0017-partner")
+
+        _ = expectScrolled("comments.notificationCard", "opening from a notification did not show the reply card")
+        _ = expect("comments.newDot", "the partner's newly written memory did not show the small dot")
+
+        let field: XCUIElement = expectScrolled("comments.composer.field", "opening from a notification did not open the reply input field")
+        let send: XCUIElement = expect("comments.composer.send", "the terracotta send button is missing")
+        XCTAssertFalse(send.isEnabled, "send button should stay disabled before typing")
+
+        field.tap()
+        field.typeText("Synthetic notification reply.")
+        XCTAssertTrue(send.isEnabled, "send button should enable once text is typed")
+        send.tap()
+
+        let posted: XCUIElement = app.staticTexts["Synthetic notification reply."].firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the reply sent from the notification card did not appear under the memory")
+    }
+
+    @discardableResult
+    private func expectScrolled(_ identifier: String, _ message: String, maxSwipes: Int = 4) -> XCUIElement {
+        if let found = find(identifier, timeout: 6), found.isHittable {
+            return found
+        }
+        for _ in 0..<maxSwipes {
+            app.swipeUp()
+            settle(0.3)
+            if let found = find(identifier, timeout: 2), found.isHittable {
+                return found
+            }
+        }
+        return expect(identifier, message, timeout: 3)
+    }
+}
