@@ -5015,6 +5015,94 @@
         }
       }
     },
+    "Unknown place · %@° S, %@° W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° S, %2$@° W"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° S, %@° W"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 南纬 %1$@°，西经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° S, %@° E" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° S, %2$@° O"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° S, %@° E"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 南纬 %1$@°，东经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° N, %@° W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° N, %2$@° W"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° N, %@° W"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 北纬 %1$@°，西经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° N, %@° E" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° N, %2$@° O"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° N, %@° E"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 北纬 %1$@°，东经 %2$@°"
+          }
+        }
+      }
+    },
     "Unsorted" : {
       "localizations" : {
         "en" : {
@@ -17605,6 +17693,28 @@
         }
       }
     },
+    "Near %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Nähe von %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Near %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@附近"
+          }
+        }
+      }
+    },
     "Write what happened, how it felt, where it was. It is saved as you type. Option-Return starts a new line." : {
       "localizations" : {
         "de" : {
@@ -17689,6 +17799,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "关闭时，回忆就是你写下的字，不会发送到任何地方。打开后，写完时 AI 会修正照片的地点，并记下这个地方的介绍。你写的字不会被改动。"
+          }
+        }
+      }
+    },
+    "Offline: new places named from the built-in map" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline: Neue Orte nach der eingebauten Karte benannt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline: new places named from the built-in map"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网，新地方先用 App 自带的地图起名"
           }
         }
       }
@@ -20589,6 +20721,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正面写上"
+          }
+        }
+      }
+    },
+    "On the way · maybe on a plane (%@ → %@)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterwegs · vielleicht im Flugzeug (%1$@ → %2$@)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the way · maybe on a plane (%@ → %@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在路上 · 可能在飞机上（%1$@ → %2$@）"
+          }
+        }
+      }
+    },
+    "On the way · maybe on a plane" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterwegs · vielleicht im Flugzeug"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the way · maybe on a plane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在路上 · 可能在飞机上"
           }
         }
       }
@@ -29835,6 +30011,28 @@
         }
       }
     },
+    "%@ · Near %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · In der Nähe von %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Near %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@附近"
+          }
+        }
+      }
+    },
     "%@ · Script" : {
       "localizations" : {
         "de" : {
@@ -33485,204 +33683,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° N, %@° E" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° N, %2$@° O"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° N, %@° E"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 北纬 %1$@°，东经 %2$@°"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° N, %@° W" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° N, %2$@° W"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° N, %@° W"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 北纬 %1$@°，西经 %2$@°"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° S, %@° E" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° S, %2$@° O"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° S, %@° E"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 南纬 %1$@°，东经 %2$@°"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° S, %@° W" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° S, %2$@° W"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° S, %@° W"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 南纬 %1$@°，西经 %2$@°"
-          }
-        }
-      }
-    },
-    "Near %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In der Nähe von %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Near %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@附近"
-          }
-        }
-      }
-    },
-    "Offline: new places named from the built-in map" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: Neue Orte nach der eingebauten Karte benannt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: new places named from the built-in map"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没联网，新地方先用 App 自带的地图起名"
-          }
-        }
-      }
-    },
-    "On the way · maybe on a plane" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unterwegs · vielleicht im Flugzeug"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On the way · maybe on a plane"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在路上 · 可能在飞机上"
-          }
-        }
-      }
-    },
-    "On the way · maybe on a plane (%@ → %@)" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unterwegs · vielleicht im Flugzeug (%1$@ → %2$@)"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On the way · maybe on a plane (%@ → %@)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在路上 · 可能在飞机上（%1$@ → %2$@）"
-          }
-        }
-      }
-    },
-    "%@ · Near %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ · In der Nähe von %2$@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · Near %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ · %2$@附近"
           }
         }
       }
