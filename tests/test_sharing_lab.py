@@ -488,6 +488,8 @@ class ScenarioTests(unittest.TestCase):
         kwargs.setdefault('wait_timeout', 2)
         kwargs.setdefault('push_wait', 0.5)
         kwargs.setdefault('reopen', self.reopen)
+        # The fake apps try again at once.
+        kwargs.setdefault('app_retry_wait', 0)
         return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01, **kwargs)
 
     def reopen(self, device):
@@ -848,6 +850,34 @@ class ScenarioTests(unittest.TestCase):
 
     def test_a_page_that_stops_saying_busy_while_icloud_still_refuses_fails_that_step(self):
         self.busy_step_fails('stopped saying iCloud is busy while it still refused', {'busy-forgets'})
+
+    def test_the_busy_step_waits_out_the_apps_longest_wait_between_tries(self):
+        # When iCloud is free again her app's next try may be as far off as
+        # its longest wait (SyncTroubleState.retryWaits); the step waits
+        # longer than that for him to have the memory.
+        source = (ROOT / 'macos/MomentsCore/Sources/MomentsCore/Sync/SyncTrouble.swift').read_text()
+        listed = source.split('retryWaits: [TimeInterval] = [', 1)[1].split(']', 1)[0]
+        self.assertEqual(lab.APP_RETRY_LONGEST_WAIT, max(float(wait) for wait in listed.split(',')))
+
+        class Busy:
+            def __init__(self, name):
+                self.name = name
+
+            def send(self, op, **args):
+                return {'sync': {'trouble': 'busy', 'pending': 1}, 'memories': []}
+
+        timeouts = {}
+
+        class Recording(lab.Scenario):
+            def wait_for(self, device, what, check, **kwargs):
+                timeouts[what] = kwargs.get('timeout')
+                return {'sync': {'trouble': 'busy', 'pending': 1}}
+
+        scenario = Recording(Busy('owner'), Busy('partner'), 'partner@example.invalid', run_id='test',
+                             wait_timeout=300, poll=0, clock=lambda: 0.0, sleep=lambda _: None)
+        scenario.step_busy()
+        self.assertEqual(timeouts['showing the memory written while iCloud was busy'],
+                         300 + lab.APP_RETRY_LONGEST_WAIT, "the usual wait after the longest between tries")
 
     def test_after_a_restore_sharing_goes_on_and_nothing_is_lost(self):
         owner, partner = self.start()

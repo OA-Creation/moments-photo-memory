@@ -63,6 +63,11 @@ CONFIG_TEMPLATE = {
 # writes it: <CKError 0x…: "Network Failure" (4/NSURLErrorDomain:-1005); …>.
 PASSING_CKERROR = re.compile(r'<CKError [^:>]*: ("[^"]*" \((?:3|4|6|7|23)/[^)]*\))')
 RETRY_AFTER = re.compile(r"Retry after ([0-9.]+) seconds")
+# The longest the app waits between the passes it tries by itself while its
+# Sharing page shows a problem such a pass can end (the last of
+# `SyncTroubleState.retryWaits`, MomentsCore): when iCloud is free again,
+# her next try may be that far off.
+APP_RETRY_LONGEST_WAIT = 300.0
 
 
 # MARK: Mailbox and devices
@@ -365,7 +370,7 @@ class Scenario:
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
                  wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 0.0,
-                 reopen: Callable[[Device], None] | None = None,
+                 reopen: Callable[[Device], None] | None = None, app_retry_wait: float = APP_RETRY_LONGEST_WAIT,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
         self.partner = partner
@@ -386,6 +391,10 @@ class Scenario:
         self.reopen = reopen
         # What each reopening was for, for the step's detail and the notes.
         self.reopened: list[str] = []
+        # How far off the app's next own try may be when what held it back
+        # is over (`APP_RETRY_LONGEST_WAIT`): a step that waits for such a
+        # try waits that much longer.
+        self.app_retry_wait = app_retry_wait
         # A command CloudKit refused for a passing reason is sent again, as
         # a person would press again: up to `tries` times in all, after the
         # wait the error asks for (at least `retry_floor`, at most
@@ -764,11 +773,13 @@ class Scenario:
                 self.report.notes.append(f"{writer.name}: could not end the pretended busy iCloud: {error}")
                 if switched:
                     raise LabError(f"{writer.name}: could not end the pretended busy iCloud: {error}") from error
-        # Her app's own tries: after 30 s, then longer each time, so within
-        # a few minutes.
+        # Her app's own tries: after 30 s, then longer each time, up to every
+        # 5 minutes. The next may be that far off; then the usual wait for
+        # the send and his fetch.
         started = self.clock()
         self.wait_for(reader, "showing the memory written while iCloud was busy",
-                      lambda s: wrote(s, photo, text, mine=False), sync_both=False, reopen=True)
+                      lambda s: wrote(s, photo, text, mine=False), sync_both=False, reopen=True,
+                      timeout=self.wait_timeout + self.app_retry_wait)
         took = self.clock() - started
         self.wait_for(writer, "back to saying nothing is wrong", lambda s: trouble(s) is None, read_only=True,
                       timeout=min(60.0, self.wait_timeout))

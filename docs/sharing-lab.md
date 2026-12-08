@@ -67,6 +67,7 @@ The scenario:
 6. The same with a memory she writes (the shared trip uses his storage).
 7. iCloud is busy while she writes: her page says so, with nothing to press, and the memory waits on her Mac while he syncs; the line stays while iCloud still refuses.
    Once it is free, nobody does anything on her Mac (the lab only reads her page): her app tries again by itself, the memory reaches him, and her page stops saying anything is wrong.
+   Her next try may be up to 5 minutes off, so this wait is that much longer than the others.
 8. He restores a backup made a moment before, with the second trip shared again for it, and sharing goes on by itself.
    What reached her after the backup stays with her and comes back to him (a memory he wrote, the shared trip's new name).
    The second trip, unshared after the backup, stays unshared, and a change only his Mac had (a private trip's new name) is undone.

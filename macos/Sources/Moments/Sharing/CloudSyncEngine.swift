@@ -109,13 +109,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var storageHold = SyncStorageHold()
     private var storageRetry: Task<Void, Never>?
     /// Which sync problem the page shows, from what fetches, sends and saves
-    /// report, and when it goes away (``SyncTroubleState``).
+    /// report, when it goes away, and the codes of the error behind it for
+    /// diagnostics (``SyncTroubleState``).
     private var troubles = SyncTroubleState()
-    /// The codes of the error behind what passes reported, behind what
-    /// could not be saved here, and behind a full iCloud, for diagnostics
-    /// (``Status/lastErrorCode``).
-    private var passCode: String?
-    private var localCode: String?
+    /// The codes of the error behind a full iCloud, for diagnostics
+    /// (``Status/lastErrorCode``), while the page says so.
     private var storageCode: String?
     /// While the page shows a problem a pass can end, the app tries one by
     /// itself now and then (``planTroubleRetry()``): CloudKit tries again
@@ -524,6 +522,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         inFlight.removeAll()
         registrationInFlight = nil
+        // No engine to try a pass with; the next one plans its own.
+        troubleRetry?.cancel()
+        troubleRetry = nil
     }
 
     /// Stops syncing and forgets this database's sync state. Local photos
@@ -1333,6 +1334,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storageRetry?.cancel()
         storageRetry = nil
         status.storageFull = false
+        storageCode = nil
         publish()
     }
 
@@ -1429,9 +1431,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func noteFailure(_ error: any Error, during pass: SyncTroubleState.Pass, file: StaticString = #fileID, line: UInt = #line) {
         MomentsLog.error(.sharing, "sync-failed", error: error, count: coordinator.pending.count, file: file, line: line)
         if let trouble = SyncTrouble.of(error) {
-            // Its codes when it is what the page says of the passes, not
-            // when something more serious stays.
-            if troubles.failed(trouble, during: pass) { passCode = DiagnosticSanitizer.errorChain(of: error) }
+            // Its codes go into diagnostics while the page says it.
+            troubles.failed(trouble, during: pass, code: DiagnosticSanitizer.errorChain(of: error))
         } else if (error as? CKError)?.code == .quotaExceeded {
             // The page says iCloud is full on its own (``storageIsFull()``).
             storageCode = DiagnosticSanitizer.errorChain(of: error)
@@ -1443,14 +1444,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `applying`: something that came in could not be put into the library.
     private func noteLocalFailure(_ error: any Error, applying: Bool = false, file: StaticString = #fileID, line: UInt = #line) {
         MomentsLog.error(.sharing, "sync-failed", error: error, count: coordinator.pending.count, file: file, line: line)
-        troubles.notSavedHere(applying: applying)
-        localCode = DiagnosticSanitizer.errorChain(of: error)
+        troubles.notSavedHere(applying: applying, code: DiagnosticSanitizer.errorChain(of: error))
         publish()
     }
 
-    /// Tells the app when what the page says changed, and nothing else did.
+    /// Tells the app when what the page says changed, or the codes behind
+    /// it, and nothing else did.
     private func publishIfTroubleChanged() {
-        if status.trouble != troubles.shown { publish() }
+        if status.trouble != troubles.shown || status.lastErrorCode != errorCodeShown { publish() }
+    }
+
+    /// The codes of what the page says, and only while it says it: a full
+    /// iCloud first, as on the page.
+    private var errorCodeShown: String? {
+        status.storageFull ? storageCode : troubles.shownCode
     }
 
     /// Keeps one try of the app's own scheduled while the page shows a
@@ -1483,14 +1490,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func publish() {
         status.pendingCount = coordinator.pending.count
         status.trouble = troubles.shown
-        // The codes of what the page says, and only while it says it: a
-        // full iCloud first, as on the page.
-        switch (status.storageFull, status.trouble) {
-        case (true, _): status.lastErrorCode = storageCode
-        case (false, nil): status.lastErrorCode = nil
-        case (false, .notSavedHere?): status.lastErrorCode = localCode
-        case (false, _?): status.lastErrorCode = passCode
-        }
+        status.lastErrorCode = errorCodeShown
         planTroubleRetry()
         let needsUpdate = formats?.needsUpdate ?? false
         if needsUpdate != status.needsUpdate {

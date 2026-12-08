@@ -63,7 +63,7 @@ extension SyncTrouble {
     /// to it (`CloudSyncEngine.handleFailure`): offline, busy, signed out.
     /// A partial failure says what its items say, the most serious of them.
     /// Errors from this device's own files and library are not for this:
-    /// the sync layer tells those apart (``SyncTroubleState/notSavedHere(applying:)``).
+    /// the sync layer tells those apart (``SyncTroubleState/notSavedHere(applying:code:)``).
     public static func of(_ error: any Error) -> SyncTrouble? {
         if error is CancellationError { return nil }
         let nsError = error as NSError
@@ -115,25 +115,27 @@ extension SyncTrouble {
 }
 
 /// Which ``SyncTrouble`` one database's sync shows, from what its fetches,
-/// sends and saves report.
+/// sends and saves report, and the codes of the error behind it, for
+/// diagnostics.
 ///
-/// What a pass reported shows from the failure until iCloud answers a later
-/// pass with nothing failing in it. No connection, and being signed out,
-/// end with any such fetch or send, whether it ran by itself or the person
-/// asked; signing in again ends being signed out at once. A busy iCloud,
-/// and anything else, end with such a pass of the kind that failed (a
-/// fetch, or a send): a fetch iCloud answers says nothing about the sends
-/// it still holds back. A pass counts only when iCloud answered in it: the
-/// zone fetched, or a change saved or deleted, since a fetch can end
-/// without asking the server anything.
+/// What fetches reported and what sends reported are kept apart, each
+/// until iCloud answers a later pass with nothing failing in it. No
+/// connection, and being signed out, end with any such fetch or send,
+/// whether it ran by itself or the person asked; signing in again ends
+/// being signed out at once. A busy iCloud, and anything else, end only
+/// with such a pass of their own kind: a fetch iCloud answers says nothing
+/// about the sends it still holds back or refused, nor a send about a
+/// fetch. A pass counts only when iCloud answered in it: the zone fetched,
+/// or a change saved or deleted, since a fetch can end without asking the
+/// server anything.
 ///
-/// What could not be saved on this device is kept apart, so that a problem
-/// that passes never hides it: a save that failed, until a save here goes
-/// through; something that came in and could not be put into the library,
-/// until a later batch that came in is put in and saved.
+/// What could not be saved on this device is kept apart too, so that a
+/// problem that passes never hides it: a save that failed, until a save
+/// here goes through; something that came in and could not be put into the
+/// library, until a later batch that came in is put in and saved.
 ///
-/// The most serious shows (``SyncTrouble``'s order); of two alike that
-/// passes reported, the newer.
+/// The most serious of all these shows (``SyncTrouble``'s order); of two
+/// alike, the newer.
 public struct SyncTroubleState: Equatable, Sendable {
     public enum Pass: Equatable, Hashable, Sendable {
         case fetch
@@ -141,47 +143,77 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     /// How long the app waits before each pass it tries by itself while a
-    /// problem a pass can end shows (``nextRetry()``): the last one again
-    /// for as long as the problem lasts.
+    /// problem such a pass can end shows (``nextRetry()``): the last one
+    /// again for as long as the problem lasts.
     public static let retryWaits: [TimeInterval] = [30, 60, 120, 300]
 
-    private struct Reported: Equatable, Sendable {
+    /// A problem as it was reported: the codes of the error behind it, and
+    /// when (``reports``), so that of two alike the newer shows.
+    private struct Report: Equatable, Sendable {
         let trouble: SyncTrouble
-        /// The kind of pass it came from; nil when this device signed out.
-        let pass: Pass?
+        let code: String?
+        let order: Int
+
+        /// Less serious than `other`, or as serious and older.
+        func isBelow(_ other: Report) -> Bool {
+            trouble == other.trouble ? order < other.order : trouble < other.trouble
+        }
     }
 
-    /// What passes reported.
-    private var reported: Reported?
+    /// What fetches reported, and what sends reported.
+    private var reported: [Pass: Report] = [:]
+    /// This device signed out of iCloud, or changed accounts.
+    private var signedOutOfAccount: Report?
+    /// A save here failed, and none went through since.
+    private var saveFailure: Report?
+    /// Something that came in could not be put into the library, and no
+    /// batch that came in since was put in and saved.
+    private var applyFailure: Report?
     /// The passes under way in which something failed.
     private var failing: Set<Pass> = []
     /// The passes under way in which iCloud answered.
     private var answered: Set<Pass> = []
-    /// The library or the sync files could not be saved, and no save here
-    /// went through since.
-    private var saveFailed = false
-    /// Something that came in could not be put into the library, and no
-    /// batch that came in since was put in and saved.
-    private var applyFailed = false
-    /// The passes the app tried by itself since what passes reported showed.
+    /// How many problems were reported so far.
+    private var reports = 0
+    /// The passes the app tried by itself since it began to.
     private var retries = 0
 
     public init() {}
 
     /// What the page says; nil while syncing works.
     public var shown: SyncTrouble? {
-        let local: SyncTrouble? = saveFailed || applyFailed ? .notSavedHere : nil
-        guard let reported else { return local }
-        guard let local else { return reported.trouble }
-        return max(reported.trouble, local)
+        showing?.trouble
     }
 
-    /// Whether the app should try a pass by itself now and then: a pass
-    /// reported a problem that a later pass can end. Not while this device
-    /// is signed out, which waits for the person.
+    /// The codes of the error behind what the page says, for diagnostics
+    /// (`DiagnosticSanitizer`): nil while nothing shows, and for being
+    /// signed out, which no error told.
+    public var shownCode: String? {
+        showing?.code
+    }
+
+    private var showing: Report? {
+        let all: [Report?] = [reported[.fetch], reported[.send], signedOutOfAccount, saveFailure, applyFailure]
+        var top: Report?
+        for candidate in all {
+            guard let candidate else { continue }
+            if let current = top, !current.isBelow(candidate) { continue }
+            top = candidate
+        }
+        return top
+    }
+
+    /// Whether the app should try a pass by itself now and then: something
+    /// a fetch reported, or no connection or a busy iCloud while sending,
+    /// which such a pass can end. Not while this device is signed out,
+    /// which waits for the person, nor for a change iCloud refused alone:
+    /// only a later send ends that, and CloudKit sends what is left by
+    /// itself.
     public var wantsRetry: Bool {
-        guard let reported else { return false }
-        return reported.trouble != .signedOut
+        if signedOutOfAccount != nil { return false }
+        if reported.values.contains(where: { (report: Report) -> Bool in report.trouble == .signedOut }) { return false }
+        if reported[.fetch] != nil { return true }
+        return reported[.send]?.trouble.clearsItself ?? false
     }
 
     /// A fetch or a send begins.
@@ -197,55 +229,71 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     /// Something failed during a fetch or a send, as ``SyncTrouble/of(_:)``
-    /// tells it. True when it is now what passes reported: nothing more
-    /// serious was.
-    @discardableResult
-    public mutating func failed(_ trouble: SyncTrouble, during pass: Pass) -> Bool {
+    /// tells it; `code` is the error's, for diagnostics. It takes the place
+    /// of what that kind of pass reported before, unless that was more
+    /// serious.
+    public mutating func failed(_ trouble: SyncTrouble, during pass: Pass, code: String? = nil) {
         failing.insert(pass)
-        if let reported, reported.trouble > trouble { return false }
-        report(Reported(trouble: trouble, pass: pass))
-        return true
+        if let held = reported[pass], trouble < held.trouble { return }
+        reported[pass] = newReport(trouble, code: code)
+        settle()
     }
 
     /// A fetch or a send ended. When iCloud answered in it and nothing
-    /// failed since it began, it may say that what passes reported is over.
+    /// failed since it began, it ends what passes reported that it can end.
     public mutating func ended(_ pass: Pass) {
         let wasAnswered = answered.remove(pass) != nil
-        guard let reported, wasAnswered, !failing.contains(pass) else { return }
-        switch reported.trouble {
-        case .offline, .signedOut:
-            clearReported()
-        case .busy, .other, .notSavedHere:
-            if reported.pass == pass { clearReported() }
+        guard wasAnswered, !failing.contains(pass) else { return }
+        // iCloud answered: this device is online and signed in.
+        signedOutOfAccount = nil
+        for kind in [Pass.fetch, Pass.send] {
+            guard let held = reported[kind] else { continue }
+            switch held.trouble {
+            case .offline, .signedOut:
+                reported[kind] = nil
+            case .busy, .other, .notSavedHere:
+                if kind == pass { reported[kind] = nil }
+            }
         }
+        settle()
     }
 
     /// This device signed in to iCloud again.
     public mutating func signedIn() {
-        if reported?.trouble == .signedOut { clearReported() }
-    }
-
-    /// This device signed out of iCloud, or changed accounts, and syncing
-    /// stopped: shown until it signs in again or syncing starts over.
-    public mutating func signedOut() {
-        report(Reported(trouble: .signedOut, pass: nil))
-    }
-
-    /// Something could not be saved on this device. `applying`: something
-    /// that came in could not be put into the library.
-    public mutating func notSavedHere(applying: Bool) {
-        if applying {
-            applyFailed = true
-        } else {
-            saveFailed = true
+        signedOutOfAccount = nil
+        for kind in [Pass.fetch, Pass.send] where reported[kind]?.trouble == .signedOut {
+            reported[kind] = nil
         }
+        settle()
+    }
+
+    /// This device signed out of iCloud, or changed accounts (which on a Mac
+    /// means signing out first), and syncing stopped: shown until it signs
+    /// in again or syncing starts over.
+    public mutating func signedOut() {
+        signedOutOfAccount = newReport(.signedOut, code: nil)
+        settle()
+    }
+
+    /// Something could not be saved on this device; `code` is the error's,
+    /// for diagnostics. `applying`: something that came in could not be put
+    /// into the library.
+    public mutating func notSavedHere(applying: Bool, code: String? = nil) {
+        let failure = newReport(.notSavedHere, code: code)
+        if applying {
+            applyFailure = failure
+        } else {
+            saveFailure = failure
+        }
+        settle()
     }
 
     /// A save on this device went through. `applied`: with it, a batch that
     /// came in was put into the library with nothing failing.
     public mutating func savedHere(applied: Bool) {
-        saveFailed = false
-        if applied { applyFailed = false }
+        saveFailure = nil
+        if applied { applyFailure = nil }
+        settle()
     }
 
     /// How long to wait before the next pass the app tries by itself, while
@@ -265,13 +313,14 @@ public struct SyncTroubleState: Equatable, Sendable {
         self = SyncTroubleState()
     }
 
-    private mutating func report(_ new: Reported) {
-        if reported == nil { retries = 0 }
-        reported = new
+    private mutating func newReport(_ trouble: SyncTrouble, code: String?) -> Report {
+        reports += 1
+        return Report(trouble: trouble, code: code, order: reports)
     }
 
-    private mutating func clearReported() {
-        reported = nil
-        retries = 0
+    /// Once nothing asks the app to try passes by itself, its next tries
+    /// start again from the shortest wait.
+    private mutating func settle() {
+        if !wantsRetry { retries = 0 }
     }
 }
