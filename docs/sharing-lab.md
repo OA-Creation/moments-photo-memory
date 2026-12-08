@@ -38,6 +38,9 @@ The app's lab commands:
   While on, nothing is saved to CloudKit and each save is refused the way CloudKit refuses it when iCloud storage is full, and the sync engine forgets it.
   Everything after that is the app's own handling, and the log says the lab did it.
 - `retryStorage`: what the app does when a full iCloud's wait is over, without the wait.
+- `pretendNewerFormat`: `format` (default 2, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
+  It writes its device entry and records in that format to the development zone, so the other Mac, on format 1, stops syncing and shows "Update Moments to keep syncing".
+  Debug builds only; starting the app again ends it.
 - `backup`: a backup of the library like the daily one; answers its folder name.
 - `restoreBackup`: `backup` is that folder's name.
   It asks for its restore as Restore… in Settings does, short of starting the app again: the restore runs when the helper's `reopen` starts it.
@@ -46,6 +49,7 @@ The app's lab commands:
 Every answer carries the app's status, with:
 
 - `sync.catchingUp`: after a restore, until the whole shared zone has been fetched again and what the other person took out since the backup has left this Mac.
+- `sync.needsUpdate`: the zone holds a sync format this build cannot read; syncing has stopped, with the queue kept, until an updated app opens the library.
 - `restore`: the backup's date, or why the restore failed, once a launch carried one out.
 - `exitProblem`: why the last try to leave or stop sharing left that Mac in the share: `offline`, `refused` or `unsent:<count>`.
 - `offline`: the `pretendOffline` switch.

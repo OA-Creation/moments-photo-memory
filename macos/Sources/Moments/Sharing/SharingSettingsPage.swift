@@ -338,17 +338,18 @@ private struct SharingLibrarySections: View {
         Section(String(localized: "Sync")) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(sharing.sync.lastError == nil && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
+                    .fill(!sharing.sync.needsUpdate && sharing.sync.lastError == nil && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
                     .frame(width: 7, height: 7)
                 Text(syncLine)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(sharing.sync.needsUpdate ? "sharing.needs-update" : "")
                 Spacer()
-                if sharing.sync.lastError != nil {
+                if !sharing.sync.needsUpdate, sharing.sync.lastError != nil {
                     SendDiagnosticsButton(hasStore: true, asLink: true)
                 }
                 if sharing.sync.isSyncing {
                     ProgressView().controlSize(.small)
-                } else if allowSyncNow {
+                } else if allowSyncNow, !sharing.sync.needsUpdate {
                     Button(String(localized: "Sync now")) { sharing.syncNow() }
                         .buttonStyle(.link)
                 }
@@ -443,6 +444,9 @@ private struct SharingLibrarySections: View {
     }
 
     private var syncLine: String {
+        if sharing.sync.needsUpdate {
+            return String(localized: "Update Moments to keep syncing")
+        }
         if sharing.sync.storageFull {
             return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
         }

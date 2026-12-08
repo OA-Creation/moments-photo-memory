@@ -287,6 +287,14 @@ final class SharingLabRemote {
             try requireDevelopment()
             try await sharing.labRetryStorage()
             return status()
+        case "pretendNewerFormat":
+            try requireDevelopment()
+            let formatText = (try? command.argument("format")) ?? "2"
+            guard let format = Int(formatText), format >= SyncFormat.current else {
+                throw SharingLabError.refused("format must be an integer >= \(SyncFormat.current), not \(formatText)")
+            }
+            try await sharing.labPretendNewerFormat(format: format)
+            return status()
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
             return try saveLog(minutes: minutes)
@@ -386,6 +394,7 @@ final class SharingLabRemote {
                 "lastError": .optional(sync.lastError),
                 "storageFull": .bool(sync.storageFull),
                 "catchingUp": .bool(sync.catchingUp),
+                "needsUpdate": .bool(sync.needsUpdate),
             ]),
             "restore": Self.restoreValue(BackupRestoreNotice.read(.standard)),
         ]
