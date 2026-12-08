@@ -117,8 +117,20 @@ struct LibrarySection: Identifiable, Equatable, Sendable {
     let itemIDs: [String]
     let startDate: Date?
     let endDate: Date?
+    /// The videos among `itemIDs`: the heading counts them apart from the
+    /// photos. (A burst is never a video.)
+    var videoCount: Int = 0
+    /// Photos and videos before bursts were folded, each photo of a burst
+    /// counted; `nil` for a section that was never folded (`itemIDs` holds
+    /// them all).
+    var unfoldedCount: Int? = nil
 
+    /// The cells: a folded burst is one.
     var count: Int { itemIDs.count }
+
+    /// The heading's photos and videos, each photo of a burst counted, as
+    /// the chapter's card counts them.
+    var media: MediaCounts { MediaCounts(all: unfoldedCount ?? count, videos: videoCount) }
 }
 
 struct LibraryMemorySnapshot: Equatable, Sendable {
@@ -259,7 +271,9 @@ enum LibraryFilterEngine {
                 title: section.title,
                 itemIDs: entries.map(\.id),
                 startDate: section.startDate,
-                endDate: section.endDate
+                endDate: section.endDate,
+                videoCount: section.videoCount,
+                unfoldedCount: section.itemIDs.count
             )
         }
         return (folded, counts)
@@ -548,8 +562,9 @@ enum LibraryFilterEngine {
         sortOrder: LibrarySortOrder = .newestFirst
     ) -> [LibrarySection] {
         // Every model property read below is a SwiftData read, so each photo is
-        // read once here: its id and effective date, and its title only when it
-        // is the first photo of a new section, which is the only title kept.
+        // read once here: its id, effective date and kind, and its title only
+        // when it is the first photo of a new section, which is the only title
+        // kept.
         var bucketIndexByKey: [String: Int] = [:]
         var buckets: [(key: String, title: String, entries: [SectionEntry])] = []
         bucketIndexByKey.reserveCapacity(min(visible.count, 64))
@@ -557,7 +572,7 @@ enum LibraryFilterEngine {
 
         for item in visible {
             let key = groupKey(for: item, grouping: grouping)
-            let entry = SectionEntry(id: item.id, date: item.effectiveCaptureDate)
+            let entry = SectionEntry(id: item.id, date: item.effectiveCaptureDate, isVideo: item.kindRaw == MediaKind.video.rawValue)
             if let bucketIndex = bucketIndexByKey[key] {
                 buckets[bucketIndex].entries.append(entry)
             } else {
@@ -570,7 +585,9 @@ enum LibraryFilterEngine {
             let ordered = bucket.entries.sorted(by: sectionEntryOrder)
             var startDate: Date?
             var endDate: Date?
+            var videos = 0
             for entry in ordered {
+                if entry.isVideo { videos += 1 }
                 guard let date = entry.date else { continue }
                 if startDate == nil || date < startDate! { startDate = date }
                 if endDate == nil || date > endDate! { endDate = date }
@@ -580,7 +597,8 @@ enum LibraryFilterEngine {
                 title: bucket.title,
                 itemIDs: ordered.map(\.id),
                 startDate: startDate,
-                endDate: endDate
+                endDate: endDate,
+                videoCount: videos
             )
         }
 
@@ -610,6 +628,7 @@ enum LibraryFilterEngine {
     private struct SectionEntry {
         let id: String
         let date: Date?
+        let isVideo: Bool
     }
 
     /// The exact order of `canonicalOrder`, on the cached dates: earlier first
