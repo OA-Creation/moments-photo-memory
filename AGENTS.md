@@ -341,6 +341,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   The iPhone app has light and dark (colours come in pairs in `Paper.swift`) and follows the system text size; check both appearances.
 - Every user-visible string needs German and Chinese (Simplified) as well as English.
   Add them with `scripts/add_translations.py`; the translation check in `macos.yml` fails on any string missing de or zh-Hans.
+  The catalog is kept sorted by key (case-insensitive); the script inserts each new string at its sorted place. Never append strings to the end of `Localizable.xcstrings` by hand: every other PR that adds text then conflicts at the file's tail.
 - **Big UI changes need a mock-up before implementation.** Make a single-file static HTML sample (synthetic data only, no build step) that shows the states that matter: empty, loading, normal or expanded, and any dangerous confirmation.
   Show it to the owner and implement after they agree.
   Big means any of: a new screen, sheet or panel; a changed layout or navigation structure; a new interaction pattern (gesture, drag, multi-step flow); or a change to how a whole page looks.
