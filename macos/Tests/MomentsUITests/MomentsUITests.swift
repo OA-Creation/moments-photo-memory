@@ -1363,7 +1363,9 @@ final class MomentsUITests: XCTestCase {
     /// the town nearby from the map built into the app ("日本 · 京都附近"),
     /// the photo over the sea as on the way between Shanghai and Tokyo, the
     /// demo's photos at sea by where they are, never 「海上」. China and
-    /// Japan count as visited countries. Synthetic photos at public city
+    /// Japan count as visited countries. Country names are the system's own
+    /// (the recommendation's rule), so China is whatever macOS calls it in
+    /// Chinese: 「中国大陆」 on GitHub's Macs. Synthetic photos at public city
     /// centres (`DemoSeeder.addSyntheticPlaceSamples`).
     func testOfflineVisitedPlacesReadAsTheRecommendationInChinese() {
         let app = launch(language: "zh-Hans", timeZone: "UTC", extraArguments: ["-MomentsUITestPlacesOffline", "-MomentsUITestPlaceSamples"])
@@ -1399,7 +1401,8 @@ final class MomentsUITests: XCTestCase {
         let hasNote: Bool = note.waitForExistence(timeout: launchTimeout)
         capture(app, named: "visited-places-01-cities-evidence")
         XCTAssertEqual(found, [true, true, true, true, true], "Shanghai, Tokyo, Kyoto, the flight, the demo at sea")
-        XCTAssertTrue(words(shanghai).contains("中国 · 上海附近"), "Shanghai reads \(words(shanghai))")
+        let china: String = Locale(identifier: "zh-Hans").localizedString(forRegionCode: "CN") ?? "中国"
+        XCTAssertTrue(words(shanghai).contains("\(china) · 上海附近"), "Shanghai reads \(words(shanghai))")
         XCTAssertTrue(words(tokyo).contains("日本 · 东京附近"), "Tokyo reads \(words(tokyo))")
         XCTAssertTrue(words(kyoto).contains("日本 · 京都附近"), "Kyoto reads \(words(kyoto))")
         XCTAssertTrue(words(flight).contains("在路上 · 可能在飞机上（上海 → 东京）"), "The flight reads \(words(flight))")
@@ -1415,13 +1418,13 @@ final class MomentsUITests: XCTestCase {
         let countries = element(in: app, identifier: "map.stats.countries")
         XCTAssertTrue(countries.waitForExistence(timeout: launchTimeout), "The map has no count of countries")
         countries.click()
-        let china = element(in: app, identifier: "map.country.CN")
-        let japan = element(in: app, identifier: "map.country.JP")
-        let listed: [Bool] = [china, japan].map { (country: XCUIElement) -> Bool in country.waitForExistence(timeout: launchTimeout) }
+        let chinaRow = element(in: app, identifier: "map.country.CN")
+        let japanRow = element(in: app, identifier: "map.country.JP")
+        let listed: [Bool] = [chinaRow, japanRow].map { (country: XCUIElement) -> Bool in country.waitForExistence(timeout: launchTimeout) }
         capture(app, named: "visited-places-02-countries-evidence")
         XCTAssertEqual(listed, [true, true], "China and Japan are visited countries")
-        XCTAssertTrue(words(china).contains("中国"), "China reads \(words(china))")
-        XCTAssertTrue(words(japan).contains("日本"), "Japan reads \(words(japan))")
+        XCTAssertTrue(words(chinaRow).contains(china), "China reads \(words(chinaRow))")
+        XCTAssertTrue(words(japanRow).contains("日本"), "Japan reads \(words(japanRow))")
         app.typeKey(.escape, modifierFlags: [])
     }
 
