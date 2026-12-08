@@ -23999,6 +23999,28 @@
         }
       }
     },
+    "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Änderst du die Namen einmal, nutzt auch „Erinnerungen als Text sichern“ sie."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"
+          }
+        }
+      }
+    },
     "Make a Memory Book" : {
       "localizations" : {
         "de" : {
@@ -33595,28 +33617,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
-    "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Änderst du die Namen einmal, nutzt auch „Erinnerungen als Text sichern“ sie."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"
           }
         }
       }
