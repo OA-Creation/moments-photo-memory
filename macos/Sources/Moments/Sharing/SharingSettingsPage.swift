@@ -336,23 +336,52 @@ private struct SharingLibrarySections: View {
 
     private func syncSection(allowSyncNow: Bool) -> some View {
         Section(String(localized: "Sync")) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(sharing.sync.lastError == nil && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
-                    .frame(width: 7, height: 7)
-                Text(syncLine)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if sharing.sync.lastError != nil {
-                    SendDiagnosticsButton(hasStore: true, asLink: true)
+            if let trouble = sharing.sync.trouble, !sharing.sync.storageFull {
+                // What went wrong, in the app's own words: one that goes away
+                // by itself with a clock and nothing to press, anything else
+                // with "Send Diagnostics…" (docs/design/approved/sync-trouble.md).
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    PaperStatus(trouble.clearsItself ? .waiting : .problem, troubleLine(trouble))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("sharing.sync-trouble")
+                    Spacer(minLength: 0)
+                    if !trouble.clearsItself {
+                        SendDiagnosticsButton(hasStore: true, asLink: true)
+                    }
                 }
-                if sharing.sync.isSyncing {
-                    ProgressView().controlSize(.small)
-                } else if allowSyncNow {
-                    Button(String(localized: "Sync now")) { sharing.syncNow() }
-                        .buttonStyle(.link)
+            } else {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(sharing.sync.storageFull ? Paper.accent : Paper.positive)
+                        .frame(width: 7, height: 7)
+                    Text(syncLine)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if sharing.sync.isSyncing {
+                        ProgressView().controlSize(.small)
+                    } else if allowSyncNow {
+                        Button(String(localized: "Sync now")) { sharing.syncNow() }
+                            .buttonStyle(.link)
+                    }
                 }
             }
+        }
+    }
+
+    /// What the page says for a sync problem: what happened and what comes
+    /// next, never CloudKit's own words (they go into diagnostics as codes).
+    private func troubleLine(_ trouble: SyncTrouble) -> String {
+        switch trouble {
+        case .offline:
+            return String(localized: "No internet connection. Changes are kept on this Mac and sync by themselves once it's online.")
+        case .busy:
+            return String(localized: "iCloud is busy right now. Moments tries again later.")
+        case .signedOut:
+            return String(localized: "This Mac is signed out of iCloud, so syncing stopped. Sign in and come back here, and it picks up by itself.")
+        case .notSavedHere:
+            return String(localized: "Some changes couldn't be saved on this Mac.")
+        case .other:
+            return String(localized: "Something went wrong while syncing.")
         }
     }
 
@@ -446,7 +475,6 @@ private struct SharingLibrarySections: View {
         if sharing.sync.storageFull {
             return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
         }
-        if let error = sharing.sync.lastError { return error }
         // After a restore from a backup, until the whole shared zone has
         // been gone over again; the changes it queues meanwhile are part of it.
         if sharing.sync.catchingUp {

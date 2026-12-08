@@ -33864,6 +33864,116 @@
           }
         }
       }
+    },
+    "No internet connection. Changes are kept on this Mac and sync by themselves once it's online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Internetverbindung. Änderungen bleiben auf diesem Mac und werden von selbst synchronisiert, sobald er online ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No internet connection. Changes are kept on this Mac and sync by themselves once it's online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网。改动先存在这台 Mac 上，联网后自动同步。"
+          }
+        }
+      }
+    },
+    "iCloud is busy right now. Moments tries again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud ist gerade ausgelastet. Moments versucht es später noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is busy right now. Moments tries again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 现在太忙，稍后自动重试。"
+          }
+        }
+      }
+    },
+    "This Mac is signed out of iCloud, so syncing stopped. Sign in and come back here, and it picks up by itself." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Mac ist von iCloud abgemeldet, darum ist die Synchronisierung angehalten. Melde dich an und komm hierher zurück, dann geht sie von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac is signed out of iCloud, so syncing stopped. Sign in and come back here, and it picks up by itself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 退出了 iCloud，同步停了。登录后回到这里会自动接上。"
+          }
+        }
+      }
+    },
+    "Some changes couldn't be saved on this Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Änderungen konnten auf diesem Mac nicht gesichert werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some changes couldn't be saved on this Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有些改动没能存进这台 Mac。"
+          }
+        }
+      }
+    },
+    "Something went wrong while syncing." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Synchronisieren ist etwas schiefgelaufen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Something went wrong while syncing."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同步时出了问题。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

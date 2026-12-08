@@ -1175,7 +1175,35 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("03", "退出共享：还有改动没发出去", "设置里没有她那边的「退出」")
             missing("04", "退出共享：要联网", "设置里没有她那边的「退出」")
         }
+        app.terminate()
+
+        // A sync problem in the app's own words: one that passes by itself
+        // has a clock and nothing to press, one the person sees to has Send
+        // Diagnostics beside it.
+        if let settings = settingsWithSyncTrouble("offline") {
+            shot("05", "同步：没联网", base: settings)
+        } else {
+            missing("05", "同步：没联网", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithSyncTrouble("signedOut") {
+            shot("06", "同步：这台 Mac 退出了 iCloud", base: settings)
+        } else {
+            missing("06", "同步：这台 Mac 退出了 iCloud", "设置里没有同步出错的那一行")
+        }
         finish()
+    }
+
+    /// Starts Moments with the Sharing page as if syncing had run into
+    /// `trouble` (`-MomentsUITestSyncTrouble`), and opens Settings on it;
+    /// nil when Settings did not open or its Sync row shows no problem.
+    private func settingsWithSyncTrouble(_ trouble: String) -> XCUIElement? {
+        launch(["-MomentsUITestSyncTrouble", trouble])
+        guard find("sidebar.library", timeout: 20) != nil else { return nil }
+        app.openSettings()
+        guard find("settings.page", timeout: 20) != nil, find("sharing.sync-trouble", timeout: 10) != nil else { return nil }
+        settle(1.5)
+        return app.windows.containing(.any, identifier: "settings.page").firstMatch
     }
 
     /// The first launch: an empty Library, Chapters and map. The test Mac

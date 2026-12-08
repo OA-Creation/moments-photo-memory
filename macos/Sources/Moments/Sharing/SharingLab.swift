@@ -287,6 +287,14 @@ final class SharingLabRemote {
             try requireDevelopment()
             try await sharing.labRetryStorage()
             return status()
+        case "pretendBusy":
+            try requireDevelopment()
+            let busy = try command.argument("busy")
+            guard busy == "true" || busy == "false" else {
+                throw SharingLabError.refused("busy is true or false, not \(busy)")
+            }
+            try await sharing.labPretendBusy(busy == "true")
+            return status()
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
             return try saveLog(minutes: minutes)
@@ -383,7 +391,9 @@ final class SharingLabRemote {
                 "pending": .int(sync.pendingCount),
                 "syncing": .bool(sync.isSyncing),
                 "lastSync": .optional(sync.lastSync.map { ISO8601DateFormatter().string(from: $0) }),
-                "lastError": .optional(sync.lastError),
+                // What the page says went wrong (`SyncTrouble`), and its codes.
+                "trouble": .optional(sync.trouble?.rawValue),
+                "errorCode": .optional(sync.lastErrorCode),
                 "storageFull": .bool(sync.storageFull),
                 "catchingUp": .bool(sync.catchingUp),
             ]),

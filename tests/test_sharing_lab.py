@@ -68,6 +68,12 @@ class FakeApp(threading.Thread):
         self.full_switch = False
         self.storage_full = False
         self.held = set()
+        # The lab's "iCloud is busy" switch: memories written meanwhile wait
+        # on this Mac and its page says iCloud is busy, until a pass after it
+        # is free again sends them (review item 11).
+        self.busy_switch = False
+        # What the Sharing page says went wrong (`SyncTrouble`), or None.
+        self.trouble = None
         # Backups of this library, a restore asked for (it runs when the
         # app starts again) and the one the last start carried out.
         self.backups = {}
@@ -168,7 +174,9 @@ class FakeApp(threading.Thread):
         phase = 'checking' if 'stuck-checking' in self.faults else self.phase
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
-                         'lastError': 'quota' if self.storage_full else None, 'catchingUp': self.catching_up},
+                         'trouble': self.trouble,
+                         'errorCode': 'CKErrorDomain/25' if self.storage_full else None,
+                         'catchingUp': self.catching_up},
                 'pid': self.pid,
                 'lastError': None, 'restore': self.restored, 'exitProblem': self.exit_problem,
                 'offline': self.offline}
@@ -214,6 +222,8 @@ class FakeApp(threading.Thread):
                 self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
             if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
                 self.held.add(mid)
+            if self.busy_switch:
+                self.held.add(mid)
             if self.offline or self.stalled:
                 self.held.add(mid)
             return self.snapshot()
@@ -256,6 +266,11 @@ class FakeApp(threading.Thread):
             if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
                 raise RuntimeError('refused: not syncing (no share on this Mac)')
             self.full_switch = args['full'] == 'true'
+            return self.status()
+        if op == 'pretendBusy':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            self.busy_switch = args['busy'] == 'true'
             return self.status()
         if op == 'retryStorage':
             if not self.storage_full:
@@ -362,10 +377,19 @@ class FakeApp(threading.Thread):
                 self.storage_full = True
                 if 'arrives-while-full' in self.faults:
                     held = set()
+            elif self.busy_switch:
+                # Refused the way CloudKit refuses saves while it is busy.
+                if 'never-says-busy' not in self.faults:
+                    self.trouble = 'busy'
+                if 'busy-leaks' in self.faults:
+                    held = set()
             elif trying or not self.storage_full or 'hold-leaks' in self.faults:
                 held = set()
                 self.held.clear()
                 self.storage_full = False
+                # A send iCloud took: what the page said is over.
+                if 'busy-stays' not in self.faults:
+                    self.trouble = None
         with c.lock:
             if self.role == 'owner':
                 fetch = c.zone and self.may_fetch()
@@ -480,7 +504,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
-        self.assertEqual([s.name for s in report.steps][-5:], ['full-partner', 'restore', 'offline-leave', 'leave', 'stop'])
+        self.assertEqual([s.name for s in report.steps][-6:],
+                         ['full-partner', 'busy', 'restore', 'offline-leave', 'leave', 'stop'])
         self.assertIn('✅', report.to_markdown())
         # Each app's process ID is kept for its lines in the system log; the
         # restore step reopens his app once (a restore runs at a launch), the
@@ -769,6 +794,43 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed.name, 'full-owner')
         self.assertIn('could not end the pretended full iCloud', failed.detail)
         self.assertTrue(any('could not end' in note for note in report.notes))
+
+    def test_a_memory_written_while_icloud_is_busy_waits_and_the_page_clears_by_itself(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'busy')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('1 change(s) held while iCloud was busy', step.detail)
+        self.assertEqual([e['args'].get('busy') for e in partner.transcript if e['op'] == 'pretendBusy'],
+                         ['true', 'false'])
+        self.assertFalse(any(e['op'] == 'pretendBusy' for e in owner.transcript))
+        ops = [entry['op'] for entry in partner.transcript]
+        on = ops.index('pretendBusy')
+        off = ops.index('pretendBusy', on + 1)
+        # Nobody presses Sync now on her Mac: a pass after her save, then
+        # one after iCloud is free again, then only reading.
+        self.assertNotIn('sync', ops[on:off])
+        self.assertEqual(ops[on:off].count('pass'), 1)
+        self.assertEqual(ops[off + 1:off + 3], ['pass', 'snapshot'])
+
+    def busy_step_fails(self, message, partner_faults):
+        owner, partner = self.start(partner_faults=partner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'busy')
+        self.assertIn(message, failed.detail)
+        # The switch went off again even though the step failed.
+        self.assertEqual([e['args'].get('busy') for e in partner.transcript if e['op'] == 'pretendBusy'],
+                         ['true', 'false'])
+
+    def test_an_app_that_never_says_icloud_is_busy_fails_that_step(self):
+        self.busy_step_fails('still not saying iCloud is busy', {'never-says-busy'})
+
+    def test_a_memory_that_goes_out_while_icloud_is_busy_fails_that_step(self):
+        self.busy_step_fails("arrived while partner's iCloud was busy", {'busy-leaks'})
+
+    def test_a_page_that_still_says_busy_after_the_memory_went_fails_that_step(self):
+        self.busy_step_fails('still not back to saying nothing is wrong', {'busy-stays'})
 
     def test_after_a_restore_sharing_goes_on_and_nothing_is_lost(self):
         owner, partner = self.start()
