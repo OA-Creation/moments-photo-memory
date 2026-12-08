@@ -145,9 +145,8 @@ public struct AISettings: Equatable, Sendable {
         case .notFound:
             break
         case .found(let key):
-            guard store(key, .openAICompatible) else { return }
+            guard keepKey(key, forAddress: anthropicAddress, defaults: defaults, store: store) else { return }
             defaults.set(anthropicAddress, forKey: baseURLKey)
-            tieKey(toAddress: anthropicAddress, defaults: defaults)
             let model = defaults.string(forKey: modelKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if model.isEmpty { defaults.set(CloudProvider.claude.defaultModel, forKey: modelKey) }
         }
@@ -157,10 +156,29 @@ public struct AISettings: Equatable, Sendable {
     static let anthropicAddress = "https://api.anthropic.com/v1"
 
     /// The custom model's key, just kept, is for `address`'s host only.
-    /// Called after the key is in the keychain: until then the key kept
-    /// before goes nowhere new.
     public static func tieKey(toAddress address: String, defaults: UserDefaults = AISettings.store) {
         defaults.set(AIKeyGuard.tie(for: address), forKey: keyHostKey)
+    }
+
+    /// Keeps `key` as the custom model's, for `address`'s host only. While
+    /// it goes into the keychain it is tied to no host, so the app stopping
+    /// in between sends neither key anywhere new; if the keychain says no,
+    /// the key kept before stays tied as it was.
+    @discardableResult
+    public static func keepKey(
+        _ key: String,
+        forAddress address: String,
+        defaults: UserDefaults = AISettings.store,
+        store: (String, CloudProvider) -> Bool = AIKeychain.setKey(_:for:)
+    ) -> Bool {
+        let before = defaults.string(forKey: keyHostKey)
+        defaults.set(AIKeyGuard.keyBeingKept, forKey: keyHostKey)
+        guard store(key, .openAICompatible) else {
+            if let before { defaults.set(before, forKey: keyHostKey) } else { defaults.removeObject(forKey: keyHostKey) }
+            return false
+        }
+        tieKey(toAddress: address, defaults: defaults)
+        return true
     }
 
     /// A key kept before keys were tied stays with the address it was used

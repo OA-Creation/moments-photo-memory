@@ -1527,6 +1527,38 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(AISettings.load(from: empty).keyHost, "", "No address yet: the key, if any, goes nowhere")
     }
 
+    /// A key is tied to no host while it goes into the keychain, so the app
+    /// stopping in between sends neither key anywhere new; a keychain that
+    /// says no leaves the key kept before tied as it was.
+    func testAKeyIsTiedToNoHostWhileItGoesIntoTheKeychain() throws {
+        let defaults = try makeDefaults()
+        AISettings.tieKey(toAddress: "https://api.deepseek.com/v1", defaults: defaults)
+        var tieWhileStoring: String?
+        XCTAssertTrue(AISettings.keepKey("test-key-2", forAddress: "https://api.openai.com/v1", defaults: defaults, store: { (_: String, _: CloudProvider) -> Bool in
+            tieWhileStoring = AISettings.load(from: defaults).keyHost
+            return true
+        }))
+        XCTAssertEqual(tieWhileStoring, AIKeyGuard.keyBeingKept)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+
+        // Stopped in between: no address gets the key, and none shows it.
+        var caught = AISettings.load(from: defaults)
+        caught.provider = .openAICompatible
+        caught.model = "some-model"
+        caught.keyHost = tieWhileStoring
+        for address in ["https://api.deepseek.com/v1", "https://api.openai.com/v1"] {
+            caught.baseURL = address
+            XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: caught, apiKey: { _ in "k" }), .failure(AIFailure(.notSetUp, detail: "no key")), address)
+        }
+
+        // The keychain says no: the key kept before is still the one tied.
+        XCTAssertFalse(AISettings.keepKey("test-key-3", forAddress: "https://api.example.com/v1", defaults: defaults, store: { _, _ in false }))
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+        let untied = try makeDefaults()
+        XCTAssertFalse(AISettings.keepKey("test-key-3", forAddress: "https://api.example.com/v1", defaults: untied, store: { _, _ in false }))
+        XCTAssertNil(AISettings.load(from: untied).keyHost, "Nothing was tied before, and nothing is now")
+    }
+
     func testMissingKeyIsReportedBeforeAnyRequest() async {
         var organizer = NoteOrganizerFactory.cloudOrganizer(settings: AISettings(), apiKey: { _ in nil })
         organizer.send = { _ in

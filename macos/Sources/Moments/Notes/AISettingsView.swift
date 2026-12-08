@@ -19,9 +19,10 @@ struct AISettingsSections: View {
     /// (12-05 review, item 25).
     @State private var keptKey: String?
     @State private var keptHost: String?
-    /// The fields the person changed while Settings was open. The model is
-    /// asked by itself only once all three are new; after a change to one
-    /// or two, when the person clicks Test connection (12-05 review, item 25).
+    /// The fields the person changed since Settings opened or last asked
+    /// the model. It is asked by itself only once all three are new; after
+    /// a change to one or two, when the person clicks Test connection
+    /// (12-05 review, item 25).
     @State private var edited: Set<AIKeyGuard.Field> = []
     /// AI was turned on or the custom model chosen, and the setup has not
     /// been tested since.
@@ -70,6 +71,10 @@ struct AISettingsSections: View {
                     keptHost = AISettings.load().keyHost
                     apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL)
                     keyEdited = false
+                    // Nothing changed yet this time Settings is open.
+                    edited = []
+                    switchPending = false
+                    testAsked = false
                 }
                 .onDisappear {
                     storeKey()
@@ -184,6 +189,9 @@ struct AISettingsSections: View {
     /// an old Anthropic setup could not be moved over yet.
     private func markEdited(_ field: AIKeyGuard.Field) {
         edited.insert(field)
+        // A switch is tested as it was; once something is changed by hand,
+        // the fields say when.
+        switchPending = false
         throttleHeard = false
         AISettings.store.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
     }
@@ -231,10 +239,8 @@ struct AISettingsSections: View {
 
     private func storeKey() {
         guard keyEdited else { return }
-        // The key first, then whose it is: the key kept before stays tied
-        // to its own host until the new one is in its place.
-        if AIKeychain.setKey(apiKey, for: .openAICompatible) {
-            AISettings.tieKey(toAddress: baseURL)
+        // Tied to the host it was typed for (12-05 review, item 25).
+        if AISettings.keepKey(apiKey, forAddress: baseURL) {
             let trimmed: String = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             keptKey = trimmed.isEmpty ? nil : trimmed
             keptHost = AISettings.load().keyHost
@@ -260,12 +266,8 @@ struct AISettingsSections: View {
         let setup = "\(enabled)|\(engineRaw)"
         let switched = seenSetup.map { $0 != setup } ?? false
         seenSetup = setup
-        // Turning AI on or choosing the custom model is a change too: a
-        // setup already filled in is tested, and words kept from failed
-        // tries go once it answers. Its key is still with the host it was
-        // typed for.
-        if switched { switchPending = true }
         guard enabled, engine == .cloud else {
+            switchPending = false
             status = .idle
             // Switched to the on-device model, and it can run here: words
             // kept from failed tries go to it.
@@ -279,12 +281,19 @@ struct AISettingsSections: View {
         if !asked {
             do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
         }
+        // Turning AI on or choosing the custom model is a change too: a
+        // setup already filled in is tested, and words kept from failed
+        // tries go once it answers. Its key is still with the host it was
+        // typed for. An edit before this settles it instead.
+        if switched { switchPending = true }
         storeKey()
         let filledIn = [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard filledIn, Self.looksLikeAddress(baseURL) else {
             // Not tested (an address the test won't try, say), but a whole
             // setup all the same: the throttle hears of it now.
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
+            // A switch to a setup not filled in tests nothing later.
+            switchPending = false
             status = .incomplete
             return
         }
@@ -297,7 +306,10 @@ struct AISettingsSections: View {
             status = .idle
             return
         }
+        // Asked now: from here on, a change to one or two fields waits for
+        // Test connection again.
         switchPending = false
+        edited = []
         // The throttle hears of the setup before the test asks it
         // (`AIThrottle`): every service starts over, or just its pace for
         // its own service set up again as it was, and the key set up now is

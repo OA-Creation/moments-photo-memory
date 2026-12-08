@@ -32,11 +32,12 @@ final class MomentsAIStatusUITests: XCTestCase {
         let address = try XCTUnwrap(find("settings.ai-address"), "Settings has no AI address field")
         replace(address, with: "http://127.0.0.1:\(port)/v1")
         let model = try XCTUnwrap(find("settings.ai-model"), "Settings has no model name field")
-        replace(model, with: "ok")
         let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
         reveal(key)
         key.click()
         key.typeText("test-key-0000")
+        // All three filled in: Settings asks by itself.
+        replace(model, with: "ok")
         expectStatus("Connected.", "ok")
         keepShot("connected")
 
@@ -53,8 +54,10 @@ final class MomentsAIStatusUITests: XCTestCase {
             ("e502html", "Something went wrong at the service's end. Moments tries again later."),
             ("badjson", "The model answered, but not in the form needed. Try another model."),
         ]
+        // One field changed: asked when Test connection is clicked.
         for (name, says) in cases {
             replace(model, with: name)
+            clickTestConnection()
             expectStatus(says, name)
             if name == "e401" { expectDetails(["HTTP 401", "Incorrect API key provided: sk-•••."], hiding: "revie") }
             keepShot(name)
@@ -63,11 +66,13 @@ final class MomentsAIStatusUITests: XCTestCase {
         // A service that takes the question and never answers is told within
         // half a minute, with how long it really waited.
         replace(model, with: "slow")
+        clickTestConnection()
         expectStatus("No answer from the service after 30 seconds", "slow", timeout: 50)
         keepShot("slow")
 
         // Nothing listening at the address.
         replace(model, with: "ok")
+        clickTestConnection()
         expectStatus("Connected.", "ok again")
         // Another port on the same host: the key stays, and a changed
         // address is tested when asked (12-05 review, item 25).
@@ -83,6 +88,7 @@ final class MomentsAIStatusUITests: XCTestCase {
         reveal(key)
         key.click()
         key.typeText("test-key-2222")
+        replace(model, with: "ok")
         expectStatus("Use an address that starts with https:// (macOS allows http:// only to this Mac).", "http to a domain")
 
         keepShot("http")
@@ -99,13 +105,28 @@ final class MomentsAIStatusUITests: XCTestCase {
         let address = try XCTUnwrap(find("settings.ai-address"), "Settings has no AI address field")
         replace(address, with: "http://127.0.0.1:\(port)/v1")
         let model = try XCTUnwrap(find("settings.ai-model"), "Settings has no model name field")
-        replace(model, with: "ok")
         let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
         reveal(key)
         key.click()
         key.typeText("test-key-1234")
+        replace(model, with: "ok")
         expectStatus("Connected.", "all three filled in")
         let asked: Int = service.requestCount()
+
+        // Asked once: one field changed afterwards waits for Test
+        // connection, the model, and the address edited where it stands on
+        // the same host.
+        replace(model, with: "e401")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked, "A changed model name was tested by itself after a test")
+        replace(model, with: "ok")
+        reveal(address)
+        address.click()
+        address.typeKey(.rightArrow, modifierFlags: .command)
+        address.typeKey(.delete, modifierFlags: [])
+        address.typeText("1")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked, "An address edited in place was tested by itself")
 
         // Another host, the same service behind it: the key box empties and
         // nothing reaches the service, not even after Test connection.

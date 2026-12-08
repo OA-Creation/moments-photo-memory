@@ -43,11 +43,26 @@ final class AIKeyGuardTests: XCTestCase {
         XCTAssertFalse(AIKeyGuard.fits(keyHost: "api.deepseek.com", address: "https://api.deep"))
         XCTAssertFalse(AIKeyGuard.fits(keyHost: "api.deepseek.com", address: "https://evil.example/api.deepseek.com"))
         XCTAssertFalse(AIKeyGuard.fits(keyHost: "api.deepseek.com", address: ""))
-        // Typed before any address: it goes to no host.
+        // Typed before any address: it goes to no host, and an address
+        // without one gets no key either.
         XCTAssertFalse(AIKeyGuard.fits(keyHost: "", address: "https://api.deepseek.com/v1"))
         XCTAssertFalse(AIKeyGuard.fits(keyHost: "", address: "http://127.0.0.1:5000/v1"))
-        // Not tied yet: as before (the app ties it at launch).
+        XCTAssertFalse(AIKeyGuard.fits(keyHost: "", address: ""))
+        XCTAssertFalse(AIKeyGuard.fits(keyHost: "", address: "api.deepseek.com/v1"))
+        XCTAssertFalse(AIKeyGuard.fits(keyHost: "", address: "https:/"))
+        // Not tied yet: as before (the app ties it at launch), to a host only.
         XCTAssertTrue(AIKeyGuard.fits(keyHost: nil, address: "https://api.deepseek.com/v1"))
+        XCTAssertFalse(AIKeyGuard.fits(keyHost: nil, address: "api.deepseek.com/v1"))
+        XCTAssertFalse(AIKeyGuard.fits(keyHost: nil, address: ""))
+    }
+
+    func testAKeyCaughtGoingIntoTheKeychainGoesNowhere() {
+        let caught = AIKeyGuard.keyBeingKept
+        for address in ["https://api.deepseek.com/v1", "http://127.0.0.1:5000/v1", "http://localhost/v1", "", "h", caught, "https://\(caught)/v1"] {
+            XCTAssertFalse(AIKeyGuard.fits(keyHost: caught, address: address), address)
+            XCTAssertEqual(AIKeyGuard.keyShown(kept: "test-key-1234", keyHost: caught, address: address), "", address)
+            XCTAssertNotEqual(AIKeyGuard.tie(for: address), caught, address)
+        }
     }
 
     func testTheKeyBoxShowsTheKeyOnlyForItsOwnHost() {

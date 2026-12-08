@@ -38,18 +38,31 @@ public enum AIKeyGuard {
         host(of: old) != host(of: new)
     }
 
-    /// Whether the key tied to `keyHost` may go to `address`: only to the
-    /// host it was typed for. Nil while the key is tied to nothing yet (a
-    /// key kept from before keys were tied, until the app ties it at launch).
+    /// The tie while a new key goes into the keychain: no address has it,
+    /// so a key caught between the two (the app stopped in the middle) goes
+    /// nowhere and shows nowhere until a key is typed again. A host has no
+    /// spaces or brackets.
+    public static let keyBeingKept = "(a key being kept)"
+
+    /// Whether the key tied to `keyHost` may go to `address`: only to an
+    /// address with a host, and only the host it was typed for. Nil while
+    /// the key is tied to nothing yet (a key kept from before keys were
+    /// tied, until the app ties it at launch).
     public static func fits(keyHost: String?, address: String) -> Bool {
+        host(of: address) != nil && isFor(keyHost: keyHost, address: address)
+    }
+
+    /// Whether the key tied to `keyHost` was typed for `address`: the same
+    /// host, or none for both (a key typed before any address).
+    public static func isFor(keyHost: String?, address: String) -> Bool {
         guard let keyHost else { return true }
         return tie(for: address) == keyHost
     }
 
     /// What Settings' key box shows for `address`: the kept key where it
-    /// would go with that address, otherwise nothing.
+    /// was typed for that address, otherwise nothing.
     public static func keyShown(kept key: String?, keyHost: String?, address: String) -> String {
-        guard let key, fits(keyHost: keyHost, address: address) else { return "" }
+        guard let key, isFor(keyHost: keyHost, address: address) else { return "" }
         return key
     }
 
@@ -57,8 +70,8 @@ public enum AIKeyGuard {
     /// person clicked Test connection; when they turned AI on or chose the
     /// custom model (the setup as it was, its key still with the host it
     /// was typed for); or when they filled in the address, the model and
-    /// the key again while Settings was open. Never after a change to only
-    /// one or two of them.
+    /// the key again since Settings opened or last asked. Never after a
+    /// change to only one or two of them.
     public static func testsConnection(asked: Bool, switched: Bool, edited: Set<Field>) -> Bool {
         asked || switched || edited.isSuperset(of: Field.allCases)
     }
