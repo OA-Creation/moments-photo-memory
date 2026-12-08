@@ -1148,18 +1148,21 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
-    /// The first launch: an empty Library, Chapters and map.
+    /// The first launch: an empty Library, Chapters and map. The test Mac
+    /// keeps "first launch completed" from earlier runs, so the launch says
+    /// it is not, as on a new person's Mac: the Library then shows its
+    /// first-launch page, not the plain empty state.
     func test12Empty() {
         let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("moments-tour-empty-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: store) }
-        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path])
-        if find("library.firstLaunch", timeout: 20) != nil || find("library.importFolder", timeout: 2) != nil {
+        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path, "-moments.library.firstLaunchCompleted", "NO"])
+        if find("library.firstLaunch", timeout: 20) != nil {
             settle(0.8)
-            shot("01", "时刻：还没有照片")
+            shot("01", "时刻：第一次打开")
         } else {
-            missing("01", "时刻：还没有照片", "空的「时刻」没有引导")
+            missing("01", "时刻：第一次打开", "第一次打开没有出现「把照片带进 Moments」")
         }
         if let trips = find("sidebar.trips") {
             trips.click()

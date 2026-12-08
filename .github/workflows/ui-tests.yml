@@ -96,6 +96,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# The token only reads the repository; a job that needs more asks for it
+# itself.
+permissions:
+  contents: read
+
 jobs:
   # Picks the tests on a cheap Linux runner, so the Mac's window lane only
   # runs tests. The whole suite is split in two window jobs of about 25
@@ -119,8 +124,9 @@ jobs:
       runs-on: ${{ steps.mac.outputs.runs-on }}
       skip: ${{ steps.same.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       # A pull request that only took in main, or changed files this
       # workflow does not use, since its Mac checks passed is not checked
@@ -229,8 +235,9 @@ jobs:
       matrix:
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Use the newest Xcode on GitHub's macOS 15 image
         uses: ./.github/actions/newest-xcode
@@ -272,7 +279,7 @@ jobs:
       # are made, before any test touches the folder.
       - name: Restore synthetic import fixtures
         id: fixtures
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -285,7 +292,7 @@ jobs:
           swift scripts/make_synthetic_import_fixtures.swift "$RUNNER_TEMP/synthetic-trip-folder"
       - name: Save synthetic import fixtures
         if: steps.fixtures.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -313,7 +320,7 @@ jobs:
           || (needs.plan.outputs.mode == 'only'
           && (contains(inputs.only_testing, 'MomentsImportUITests')
           || contains(format(' {0} ', inputs.only_testing), ' MomentsUITests ')))
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/import-line
           key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -341,7 +348,7 @@ jobs:
           du -sh "$root"/*
       - name: Save the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/import-line
           key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -548,7 +555,7 @@ jobs:
         # Not on maple's Mac, for the same reason (failure screenshots are
         # whole-screen captures).
         if: always() && runner.environment == 'github-hosted'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ui-screenshots-${{ matrix.part }}
           path: ${{ runner.temp }}/ui-screenshots
@@ -622,7 +629,9 @@ jobs:
     # 40 for the folder import, and the watchdog much sooner when stuck.
     timeout-minutes: 100
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # Before the checkout below swaps the tree: an older commit to measure
       # may not have this action yet.
       - name: Set up XcodeGen
@@ -679,7 +688,7 @@ jobs:
       - name: Restore the folder import's photos
         id: photo_folder
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -696,7 +705,7 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$RUNNER_TEMP/synthetic-photo-folder" "$PHOTO_COUNT"
       - name: Save the folder import's photos
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted' && steps.photo_folder.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -771,7 +780,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/probe-diagnostics/screen.png" "$RUNNER_TEMP/probe-diagnostics/processes.txt"
       - name: Upload the probe's files
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: page-probe
           # The synthetic test store is large and says nothing a report does not.
@@ -836,7 +845,9 @@ jobs:
     # Build about 6 minutes, each language about 10 to 15.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Set up XcodeGen
         id: xcodegen
         uses: ./.github/actions/setup-xcodegen
@@ -895,7 +906,7 @@ jobs:
       - name: Set up Python
         id: python
         if: always()
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -910,7 +921,7 @@ jobs:
             --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
       - name: Upload the overview and shots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-tour
           path: |

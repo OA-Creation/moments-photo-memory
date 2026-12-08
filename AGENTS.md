@@ -149,6 +149,12 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   Artifact zips may fail to download.
 - Logic that needs no AppKit, SwiftUI, SwiftData, CoreGraphics or ImageIO belongs in the `MomentsCore` package (`macos/MomentsCore`) with its tests there, so Linux checks it in minutes.
   Guard any Apple-only API in the package with `#if canImport(...)`.
+- **What CI runs is pinned and read-only.**
+  Every action from outside the repository is pinned to a commit, with its version beside it (`actions/checkout@<commit> # v4`); `.github/dependabot.yml` proposes newer ones once a month (Actions only): minor and patch versions in one PR, a new major version in its own, since it can need a newer runner on the owner's Mac.
+  A workflow's token only reads the repository unless the workflow or one of its jobs asks for more in its own `permissions`: `main-batch.yml` starts the batch's runs and sets its status, `mac-rescue.yml` re-runs waiting runs, and the job that picks a Mac (`pick` in `macos.yml` and `ios.yml`, `plan` in `ui-tests.yml`) may start a heartbeat run (`scripts/mac_pick.py`).
+  Checkouts keep no credentials (`persist-credentials: false`), since nothing in CI pushes; CI's later git reads work without a token only because the repository is public: the page probe's fetch of `measure_ref`, and the files the sparse checkout of `macos.yml`'s `pick` leaves out, which git fetches when `scripts/already_passed.py` diffs them (should that fail, the script runs the Mac checks).
+  `.github/actions/setup-xcodegen` uses XcodeGen's release zip only when its SHA-256 matches the one pinned beside the version (a new version needs both).
+  The zip is kept in a folder named after both, which is never changed once it exists, as jobs on the owner's Mac share it; each job copies the zip into its own temporary folder and checks the copy before unzipping it there, so a cache hit is checked too.
 - Cache every download or build that CI repeats (tools, packages, build products, test fixtures), keyed by runner OS plus the hash of the lock file or tool version, with restore keys.
   Never cache signing or release outputs.
   A new cache is accepted after two runs where the second hits the cache, with both times in the PR.
@@ -353,6 +359,12 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 ## iPhone
 
 - One code base, two sets of pages: new code goes into the package if it can be pure logic, into a shared file (listed in `macos/ios-shared-sources.txt`) if it needs the store or the system, and into a page only if it is layout. iPhone pages never read or write the store, iCloud or Photos, hold business rules, define colour values or show text the String Catalog lacks; they show what the shared layer works out, and when it lacks something, it is extended for both apps (`docs/architecture.md`, "Where iPhone code goes").
+- **The iPhone only pushes (stages 1 and 2 of the iPhone plan).** Every zone the iPhone app syncs must follow `PhoneWriteRule` through `PhoneSyncWriter` (both in `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift`), the same objects its tests use.
+  The phone sends only its person's own words and choices (memories, comments, notes, favorites, personal place names), new ones into the shared zone only when the zone holds what they rest on, and deletes only what its person deleted by hand (a memory takes its earlier versions with it).
+  Adding photos, chapters, places and tags to a zone, taking them out, and creating or deleting a zone stay with the Macs.
+  The phone never works out what is shared and never reads a difference between its library and a zone as a deletion, so a record missing on the phone stays in the zone.
+  Stage 3 widens what it may add and change, never that last line.
+  Until S3 part 2 turns round every `testKnownGap…` test in `PhoneWriteRuleModelTests`, nothing in the app syncs through `PhoneSyncWriter`.
 - iPhone code is clean from its first line: it never goes on `scripts/design_baseline.json`, and the iPhone's own components live in its `Design/` folder (`docs/design/ui.md`, iPhone).
 - Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with screenshots from the iOS simulator on a GitHub Mac, light and dark.
 - **Both apps stay alike** (from the iPhone app's stage-1 acceptance on): a PR that adds or changes something visible in one app says, in a line `Other-app: <what>` (or `另一端：…`) in its description or a commit message, what the other app does about it: the same change in this PR, a named later package, or why it belongs to one app only (no camera on the Mac, no menu bar on the iPhone).
@@ -368,6 +380,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 - `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second.
   It fails when a current document (this file and `docs/`) names a path, file or test that does not exist; when the CI table above or a checked table in `docs/architecture.md` (directories, checks) no longer matches the repository; when the tempo or number tables in `docs/design/motion.md` no longer match the code (`MotionTempo.swift`, `Motion` in `Paper.swift`, `MotionTiming`, `RemovalMotion`, `ViewerZoomPath`, the paper plane); when the colour, type, corner or rule tables, the spacing steps or the named insets in `docs/design/ui.md` no longer match `Paper.swift` and `scripts/check_design.py`; or when a PR changes code that a document describes without changing that document (workflows: this file's CI section; the sharing lab: `docs/sharing-lab.md`; the tempos in `MotionTempo.swift`: `docs/design/motion.md`; `Paper.swift`: `docs/design/ui.md`).
   If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
+  This and the other guard checks read a commit message only while that commit's change is still in the PR (`scripts/pr_commits.py`): a branch used again after a squash merge keeps its old commits, and their reasons no longer count.
 - Write prose in this file and in `docs/` one sentence per line (a bullet's further sentences indented under it).
   Many threads edit these files at once, and two edits to one long line always conflict, even in different sentences (12-06: this file changed in 30 of 106 merges, more than any other).
 - Update `docs/architecture.md` in the same PR that adds or removes a directory of Swift sources, a top-level folder or a `scripts/check_*` check, or moves one of the shared paths it lists.
@@ -422,6 +435,9 @@ The app build command used by CI is `xcodegen generate --spec macos/project.yml`
   It runs every Linux check here, reads or starts the Mac build, unit tests and whole UI suite for that exact commit, and starts both release tours (the Mac's: `ui-tests.yml`, suite `tour`; the iPhone's: `ios.yml`, suite `tour`; always on a GitHub Mac with synthetic data), whose overview images it reads back from the job logs.
   It writes `report.md`, `overview-zh-Hans.jpg` / `overview-en.jpg` for the Mac and `overview-iphone-<zh-Hans|en>-<light|dark>.jpg` for the iPhone (default folder `qa/preflight/<date>-<commit>`, gitignored; a thread passes `--out` into the project's shared files so the owner can open them).
   Send the owner all six images with the report; release only when the report is green and the owner has looked them over.
+  `scripts/release_mac.sh` goes by the run's `result.json`: it stops unless the newest run under `qa/preflight/` (or the folder `--preflight` names, such as a copy of a cloud thread's run) checked this very commit, ran every part and passed.
+  `--force` releases anyway with a warning, which `BUILD-INFO.txt` records.
+  Uncommitted changes always stop it.
   A shot the tour could not reach shows as a red card and fails the tour: fix the tour or the app, never drop the stop.
 - The release check also lays each approved mock-up (`docs/design/approved/`) beside the tour's shot of it (`mockups.md` and `mockups/` in the same folder).
   The thread running it compares them one by one and lists every difference for the owner with the two images.

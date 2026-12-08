@@ -54,6 +54,22 @@ public struct AISettings: Equatable, Sendable {
     /// own, emptied at each launch, so no test changes the Mac's real setup.
     public static let store: UserDefaults = chosenStore()
 
+    /// When Settings › AI last found the setup working (`aiSetupWorks`),
+    /// for what waits on it while its page is closed: chapters the model
+    /// missed are asked again (12-05 review, item 7).
+    public static let setupWorksAtKey = "moments.ai.setupWorksAt"
+
+    public static var setupWorksAt: Date? { store.object(forKey: setupWorksAtKey) as? Date }
+
+    /// Settings › AI found the setup working: noted for later (only while
+    /// chapters the model missed are asked again, `ChapterJudgeMisses`), and
+    /// said to whatever is open now.
+    @MainActor
+    public static func noteSetupWorks(now: Date = .now) {
+        if ChapterJudgeMisses.isEnabled { store.set(now, forKey: setupWorksAtKey) }
+        NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
+    }
+
     private static func chosenStore() -> UserDefaults {
         #if DEBUG
         if underUITests, let suite = UserDefaults(suiteName: testSuiteName) {

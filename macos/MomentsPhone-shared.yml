@@ -47,6 +47,7 @@ targets:
       - path: Sources/Moments/Import/ScreenImageRecordStore.swift
       - path: Sources/Moments/Import/ScreenImageSweep.swift
       - path: Sources/Moments/Import/ScreenshotFileName.swift
+      - path: Sources/Moments/Import/ScreenshotImportChoice.swift
       - path: Sources/Moments/Import/TripNaming.swift
       - path: Sources/Moments/Import/TripRegrouping.swift
       - path: Sources/Moments/Library/ChunkedFetch.swift

@@ -17517,50 +17517,6 @@
         }
       }
     },
-    "%lld photos · previews" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld Fotos · Vorschauen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld photos · previews"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 张 · 预览图"
-          }
-        }
-      }
-    },
-    "%lld photos · you %lld memories, your partner %lld" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld Fotos · du %lld Erinnerungen, dein Partner %lld"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld photos · you %lld memories, your partner %lld"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 张 · 你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
     "Stop sharing “%@” with your partner?" : {
       "localizations" : {
         "de" : {
@@ -32189,50 +32145,6 @@
         }
       }
     },
-    "“%@” has only one screenshot, and Moments doesn't import screenshots." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "„%@“ enthält nur ein Bildschirmfoto, und Moments importiert keine Bildschirmfotos."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@” has only one screenshot, and Moments doesn't import screenshots."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%@」里只有一张截图，Moments 不导入截图。"
-          }
-        }
-      }
-    },
-    "“%@” has only %lld screenshots, and Moments doesn't import screenshots." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "„%1$@“ enthält nur %2$lld Bildschirmfotos, und Moments importiert keine Bildschirmfotos."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“%@” has only %lld screenshots, and Moments doesn't import screenshots."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「%1$@」里只有 %2$lld 张截图，Moments 不导入截图。"
-          }
-        }
-      }
-    },
     "Show the files Moments couldn't read in the Finder" : {
       "localizations" : {
         "de" : {
@@ -32399,6 +32311,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件夹不在原来的位置了"
+          }
+        }
+      }
+    },
+    "AI couldn't judge the kind of 1 chapter (%@), so it follows the rules for now. It will be judged again once that's fixed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI konnte die Art von 1 Kapitel nicht bestimmen (%@), vorerst gelten die Regeln. Sobald das behoben ist, wird neu bestimmt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI couldn't judge the kind of 1 chapter (%@), so it follows the rules for now. It will be judged again once that's fixed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 没判成 1 个篇章的类型（%@），先按规则写着。修好以后会重新判断。"
+          }
+        }
+      }
+    },
+    "AI couldn't judge the kind of %lld chapters (%@), so they follow the rules for now. They will be judged again once that's fixed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI konnte die Art von %lld Kapiteln nicht bestimmen (%@), vorerst gelten die Regeln. Sobald das behoben ist, wird neu bestimmt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI couldn't judge the kind of %lld chapters (%@), so they follow the rules for now. They will be judged again once that's fixed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 没判成 %lld 个篇章的类型（%@），先按规则写着。修好以后会重新判断。"
           }
         }
       }
@@ -33345,6 +33301,256 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "先看看是不是你们想要的样子，再做整部"
+          }
+        }
+      }
+    },
+    "Also import screenshots" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auch Bildschirmfotos importieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also import screenshots"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也导入截图"
+          }
+        }
+      }
+    },
+    "Screenshots, like a saved chat, aren't imported unless you tick this." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildschirmfotos, etwa von einem Chat, werden nur importiert, wenn du das ankreuzt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screenshots, like a saved chat, aren't imported unless you tick this."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天记录这类截图默认不导入，想留着就勾上。"
+          }
+        }
+      }
+    },
+    "Screenshots you bring in show like any other photo." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importierte Bildschirmfotos erscheinen wie alle anderen Fotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screenshots you bring in show like any other photo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入的截图和其他照片一样显示。"
+          }
+        }
+      }
+    },
+    "Also Import" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auch importieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also Import"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也导入"
+          }
+        }
+      }
+    },
+    "Import the screenshots that were skipped" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die übersprungenen Bildschirmfotos auch importieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import the screenshots that were skipped"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "把跳过的截图也导入"
+          }
+        }
+      }
+    },
+    "“%@” has only one screenshot, so nothing was imported." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ enthält nur ein Bildschirmfoto, daher wurde nichts importiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” has only one screenshot, so nothing was imported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」里只有一张截图，没有导入。"
+          }
+        }
+      }
+    },
+    "“%@” has only %lld screenshots, so nothing was imported." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“ enthält nur %2$lld Bildschirmfotos, daher wurde nichts importiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” has only %lld screenshots, so nothing was imported."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」里只有 %2$lld 张截图，没有导入。"
+          }
+        }
+      }
+    },
+    "(%lld more are screenshots)" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "(%lld weiteres ist ein Bildschirmfoto)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "(%lld weitere sind Bildschirmfotos)"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "(%lld more is a screenshot)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "(%lld more are screenshots)"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "（另有 %lld 张截图）"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "previews" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorschauen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "previews"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览图"
+          }
+        }
+      }
+    },
+    "you %lld memories, your partner %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "du %lld Erinnerungen, dein Partner %lld"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "you %lld memories, your partner %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你 %lld 条回忆，对方 %lld 条"
           }
         }
       }
