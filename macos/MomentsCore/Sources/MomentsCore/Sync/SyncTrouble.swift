@@ -118,8 +118,9 @@ extension SyncTrouble {
 /// sends and saves report, and the codes of the error behind it, for
 /// diagnostics.
 ///
-/// What fetches reported and what sends reported are kept apart, each
-/// until iCloud answers a later pass with nothing failing in it. No
+/// What fetches reported and what sends reported are kept apart, the
+/// newest of each kind of problem, each until iCloud answers a later pass
+/// with nothing failing in it. No
 /// connection, and being signed out, end with any such fetch or send,
 /// whether it ran by itself or the person asked; signing in again ends
 /// being signed out at once. A busy iCloud, and anything else, end only
@@ -160,8 +161,9 @@ public struct SyncTroubleState: Equatable, Sendable {
         }
     }
 
-    /// What fetches reported, and what sends reported.
-    private var reported: [Pass: Report] = [:]
+    /// What fetches reported, and what sends reported: the newest of each
+    /// kind of problem.
+    private var reported: [Pass: [SyncTrouble: Report]] = [:]
     /// This device signed out of iCloud, or changed accounts.
     private var signedOutOfAccount: Report?
     /// A save here failed, and none went through since.
@@ -193,10 +195,13 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     private var showing: Report? {
-        let all: [Report?] = [reported[.fetch], reported[.send], signedOutOfAccount, saveFailure, applyFailure]
+        let local: [Report?] = [signedOutOfAccount, saveFailure, applyFailure]
+        var candidates: [Report] = local.compactMap { (report: Report?) -> Report? in report }
+        for byTrouble in reported.values {
+            candidates.append(contentsOf: byTrouble.values)
+        }
         var top: Report?
-        for candidate in all {
-            guard let candidate else { continue }
+        for candidate in candidates {
             if let current = top, !current.isBelow(candidate) { continue }
             top = candidate
         }
@@ -205,15 +210,17 @@ public struct SyncTroubleState: Equatable, Sendable {
 
     /// Whether the app should try a pass by itself now and then: something
     /// a fetch reported, or no connection or a busy iCloud while sending,
-    /// which such a pass can end. Not while this device is signed out,
-    /// which waits for the person, nor for a change iCloud refused alone:
-    /// only a later send ends that, and CloudKit sends what is left by
-    /// itself.
+    /// which such a pass can end, also under a more serious problem that
+    /// shows. Not while this device is signed out, which waits for the
+    /// person, nor for a change iCloud refused alone: only a later send
+    /// ends that, and CloudKit sends what is left by itself.
     public var wantsRetry: Bool {
         if signedOutOfAccount != nil { return false }
-        if reported.values.contains(where: { (report: Report) -> Bool in report.trouble == .signedOut }) { return false }
-        if reported[.fetch] != nil { return true }
-        return reported[.send]?.trouble.clearsItself ?? false
+        let fetches: [SyncTrouble: Report] = reported[.fetch] ?? [:]
+        let sends: [SyncTrouble: Report] = reported[.send] ?? [:]
+        if fetches[.signedOut] != nil || sends[.signedOut] != nil { return false }
+        if !fetches.isEmpty { return true }
+        return sends[.offline] != nil || sends[.busy] != nil
     }
 
     /// A fetch or a send begins.
@@ -229,13 +236,12 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     /// Something failed during a fetch or a send, as ``SyncTrouble/of(_:)``
-    /// tells it; `code` is the error's, for diagnostics. It takes the place
-    /// of what that kind of pass reported before, unless that was more
-    /// serious.
+    /// tells it; `code` is the error's, for diagnostics. It is kept with
+    /// what that kind of pass reported before, in place of an older one of
+    /// its kind.
     public mutating func failed(_ trouble: SyncTrouble, during pass: Pass, code: String? = nil) {
         failing.insert(pass)
-        if let held = reported[pass], trouble < held.trouble { return }
-        reported[pass] = newReport(trouble, code: code)
+        reported[pass, default: [:]][trouble] = newReport(trouble, code: code)
         settle()
     }
 
@@ -247,13 +253,12 @@ public struct SyncTroubleState: Equatable, Sendable {
         // iCloud answered: this device is online and signed in.
         signedOutOfAccount = nil
         for kind in [Pass.fetch, Pass.send] {
-            guard let held = reported[kind] else { continue }
-            switch held.trouble {
-            case .offline, .signedOut:
-                reported[kind] = nil
-            case .busy, .other, .notSavedHere:
-                if kind == pass { reported[kind] = nil }
-            }
+            forget(.offline, reportedBy: kind)
+            forget(.signedOut, reportedBy: kind)
+        }
+        // And it took this kind of pass.
+        for trouble in [SyncTrouble.busy, .other, .notSavedHere] {
+            forget(trouble, reportedBy: pass)
         }
         settle()
     }
@@ -261,8 +266,8 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// This device signed in to iCloud again.
     public mutating func signedIn() {
         signedOutOfAccount = nil
-        for kind in [Pass.fetch, Pass.send] where reported[kind]?.trouble == .signedOut {
-            reported[kind] = nil
+        for kind in [Pass.fetch, Pass.send] {
+            forget(.signedOut, reportedBy: kind)
         }
         settle()
     }
@@ -311,6 +316,11 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// changed): what an earlier pass said no longer holds.
     public mutating func reset() {
         self = SyncTroubleState()
+    }
+
+    private mutating func forget(_ trouble: SyncTrouble, reportedBy pass: Pass) {
+        reported[pass]?[trouble] = nil
+        if reported[pass]?.isEmpty == true { reported[pass] = nil }
     }
 
     private mutating func newReport(_ trouble: SyncTrouble, code: String?) -> Report {

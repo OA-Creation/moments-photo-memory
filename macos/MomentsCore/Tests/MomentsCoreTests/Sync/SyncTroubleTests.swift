@@ -411,12 +411,20 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertFalse(state.wantsRetry)
 
         // A busy iCloud or no connection while sending is tried again: the
-        // app hands back what was held and asks for a send.
+        // app hands back what was held and asks for a send. Also under a
+        // refused change, which shows over it.
         var sending = SyncTroubleState()
+        sending.began(.send)
+        sending.failed(.other, during: .send)
+        sending.ended(.send)
         sending.began(.send)
         sending.failed(.busy, during: .send)
         sending.ended(.send)
-        XCTAssertTrue(sending.wantsRetry)
+        XCTAssertEqual(sending.shown, .other)
+        XCTAssertTrue(sending.wantsRetry, "the busy iCloud under it")
+        answeredPass(.send, &sending)
+        XCTAssertNil(sending.shown, "a send iCloud took ends both")
+        XCTAssertFalse(sending.wantsRetry)
     }
 
     func testBeingSignedOutAnywhereWaitsForThePerson() {

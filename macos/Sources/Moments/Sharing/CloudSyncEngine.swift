@@ -120,6 +120,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// only what it still has to send, and without a push the engine's
     /// fetch asks the server nothing.
     private var troubleRetry: Task<Void, Never>?
+    /// Which planned try is the current one: a try that woke as it was
+    /// cancelled or replaced does nothing.
+    private var troubleRetryNumber = 0
     private var onTroubleRetry: (@Sendable () -> Void)?
     /// Asks the app for a sync pass when a full iCloud's wait is over, so
     /// the try runs in line with the app's other passes.
@@ -523,8 +526,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         inFlight.removeAll()
         registrationInFlight = nil
         // No engine to try a pass with; the next one plans its own.
-        troubleRetry?.cancel()
-        troubleRetry = nil
+        cancelTroubleRetry()
     }
 
     /// Stops syncing and forgets this database's sync state. Local photos
@@ -1465,19 +1467,29 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// longer each time, up to every 5 minutes (``SyncTroubleState/nextRetry()``).
     private func planTroubleRetry() {
         guard engine != nil, !forgotten, troubles.wantsRetry else {
-            troubleRetry?.cancel()
-            troubleRetry = nil
+            cancelTroubleRetry()
             return
         }
         guard troubleRetry == nil, let wait = troubles.nextRetry() else { return }
+        troubleRetryNumber += 1
+        let number = troubleRetryNumber
         troubleRetry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
-            await self?.retryTrouble()
+            await self?.retryTrouble(number: number)
         }
     }
 
-    private func retryTrouble() {
+    private func cancelTroubleRetry() {
+        guard troubleRetry != nil else { return }
+        troubleRetry?.cancel()
+        troubleRetry = nil
+        troubleRetryNumber += 1
+    }
+
+    private func retryTrouble(number: Int) {
+        // Cancelled or replaced while it woke: the current try stays planned.
+        guard number == troubleRetryNumber else { return }
         troubleRetry = nil
         guard engine != nil, !forgotten, troubles.wantsRetry else { return }
         MomentsLog.notice(.sharing, "sync-trouble-retry")
