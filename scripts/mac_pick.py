@@ -329,10 +329,12 @@ def setup_failed(hub, now=None):
 def queue_trouble(hub, lane, now=None):
     """A reason to keep a merge-queue run off the Mac: a queue run's job
     failed on the Mac in the last QUEUE_PAUSE_MINUTES, or (window lane) the
-    newest UI job there did not pass."""
+    newest UI job there did not pass. Finished runs that passed count too:
+    their job on the Mac may have failed and passed again on GitHub's Macs
+    (native-again, iphone-again)."""
     now = now or datetime.now(timezone.utc)
     read = 0
-    for run in hub.get('actions/runs?event=merge_group&status=failure&per_page=10').get('workflow_runs', []):
+    for run in hub.get('actions/runs?event=merge_group&status=completed&per_page=30').get('workflow_runs', []):
         if not mac_workflow(run) or minutes_since(run['updated_at'], now) > QUEUE_PAUSE_MINUTES:
             continue
         if read >= 3:
