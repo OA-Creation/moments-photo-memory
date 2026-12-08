@@ -75,4 +75,52 @@ public enum AIKeyGuard {
     public static func testsConnection(asked: Bool, switched: Bool, edited: Set<Field>) -> Bool {
         asked || switched || edited.isSuperset(of: Field.allCases)
     }
+
+    /// What Settings › AI saw the person change since it opened or last
+    /// asked the model, and so whether it asks by itself now.
+    public struct Edits: Equatable, Sendable {
+        /// The fields changed by hand.
+        public private(set) var fields: Set<Field> = []
+        /// AI was turned on or the custom model chosen, and the setup is to
+        /// be tested as it was.
+        public private(set) var switchWaiting = false
+
+        public init() {}
+
+        /// Settings opened: nothing changed yet.
+        public mutating func appeared() {
+            self = Edits()
+        }
+
+        /// The person changed `field`. An address on another host empties
+        /// the key box, so the key no longer counts as filled in again. A
+        /// switch waiting is settled: from now on the fields say when.
+        public mutating func changed(_ field: Field, toAnotherHost: Bool = false) {
+            if toAnotherHost { fields.remove(.key) }
+            fields.insert(field)
+            switchWaiting = false
+        }
+
+        /// AI turned on or the custom model chosen, once typing settled.
+        public mutating func switched() {
+            switchWaiting = true
+        }
+
+        /// Nothing to test as it was: the setup is not filled in, or the
+        /// custom model is not the one in use.
+        public mutating func settleSwitch() {
+            switchWaiting = false
+        }
+
+        /// The model is asked now: from here on, a change to one or two
+        /// fields waits for Test connection again.
+        public mutating func asked() {
+            self = Edits()
+        }
+
+        /// Whether Settings asks the model by itself now.
+        public var asksByItself: Bool {
+            AIKeyGuard.testsConnection(asked: false, switched: switchWaiting, edited: fields)
+        }
+    }
 }

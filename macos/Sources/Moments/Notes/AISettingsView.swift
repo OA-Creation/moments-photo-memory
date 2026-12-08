@@ -19,17 +19,19 @@ struct AISettingsSections: View {
     /// (12-05 review, item 25).
     @State private var keptKey: String?
     @State private var keptHost: String?
-    /// The fields the person changed since Settings opened or last asked
-    /// the model. It is asked by itself only once all three are new; after
-    /// a change to one or two, when the person clicks Test connection
-    /// (12-05 review, item 25).
-    @State private var edited: Set<AIKeyGuard.Field> = []
-    /// AI was turned on or the custom model chosen, and the setup has not
-    /// been tested since.
-    @State private var switchPending = false
-    /// Test connection was clicked: the next check asks the model at once.
-    @State private var testAsked = false
-    @State private var testClicks = 0
+    /// What the person changed since Settings opened or last asked the
+    /// model: it is asked by itself only once the address, the model and
+    /// the key are all new, or AI was just turned on or the custom model
+    /// chosen; otherwise when the person clicks Test connection (12-05
+    /// review, item 25).
+    @State private var edits = AIKeyGuard.Edits()
+    /// The connection test under way, in a task of its own: a grouped Form
+    /// drops the rows it doesn't show, and with them their tasks, so
+    /// scrolling away from where it started doesn't stop it. An edit does.
+    @State private var testRun: Task<Void, Never>?
+    /// Tests started here, to tell a check that waited out typing from a
+    /// test clicked meanwhile.
+    @State private var testsStarted = 0
     /// The throttle has heard of every edit here (`AIThrottle`): saving the
     /// key tells it, and so do the connection test, a whole setup left
     /// untested, and closing Settings first.
@@ -67,14 +69,16 @@ struct AISettingsSections: View {
                 .onAppear {
                     AISettings.moveOldAnthropicSetup()
                     AISettings.tieKeptKey()
+                    // A key typed while this row was out of sight (scrolled
+                    // away, so the form dropped it) is kept before the box
+                    // is read again.
+                    storeKey()
                     if case .found(let key) = AIKeychain.lookup(for: .openAICompatible) { keptKey = key } else { keptKey = nil }
                     keptHost = AISettings.load().keyHost
                     apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL)
                     keyEdited = false
                     // Nothing changed yet this time Settings is open.
-                    edited = []
-                    switchPending = false
-                    testAsked = false
+                    edits.appeared()
                 }
                 .onDisappear {
                     storeKey()
@@ -85,7 +89,7 @@ struct AISettingsSections: View {
                 }
                 // Saves the key and checks the connection once typing
                 // settles; a newer edit cancels the wait.
-                .task(id: "\(enabled)|\(engineRaw)|\(baseURL)|\(model)|\(apiKey)|\(testClicks)") { await checkConnection() }
+                .task(id: "\(enabled)|\(engineRaw)|\(baseURL)|\(model)|\(apiKey)") { await checkConnection() }
             if enabled {
                 Picker(String(localized: "Model"), selection: $engineRaw) {
                     Text(String(localized: "On this Mac")).tag(AIEngine.onDevice.rawValue)
@@ -122,14 +126,17 @@ struct AISettingsSections: View {
                         }
                     ))
                     .onSubmit { storeKey() }
+                    // Here too: the form drops rows it doesn't show, so the
+                    // first row may be gone already when Settings closes.
+                    .onDisappear {
+                        storeKey()
+                        if !throttleHeard { tellTheThrottle() }
+                    }
                     .accessibilityIdentifier("settings.ai-key")
                     LabeledContent(String(localized: "Status")) {
                         VStack(alignment: .trailing, spacing: 6) {
                             statusView
-                            Button(String(localized: "Test connection")) {
-                                testAsked = true
-                                testClicks += 1
-                            }
+                            Button(String(localized: "Test connection")) { testClicked() }
                             .disabled(status == .testing)
                             .accessibilityIdentifier("settings.ai-test")
                         }
@@ -175,24 +182,23 @@ struct AISettingsSections: View {
             // An address on another host, or a half-typed one, never gets
             // the key typed for this one: the box empties, and a key typed
             // in it but not kept yet goes with it (12-05 review, item 25).
-            if field == .address, AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) {
+            let anotherHost: Bool = field == .address && AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed)
+            if anotherHost {
                 apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
                 keyEdited = false
-                edited.remove(.key)
             }
             binding.wrappedValue = typed
-            markEdited(field)
+            markEdited(field, toAnotherHost: anotherHost)
         })
     }
 
     /// What the person types here is the custom model from now on, even if
     /// an old Anthropic setup could not be moved over yet.
-    private func markEdited(_ field: AIKeyGuard.Field) {
-        edited.insert(field)
-        // A switch is tested as it was; once something is changed by hand,
-        // the fields say when.
-        switchPending = false
+    private func markEdited(_ field: AIKeyGuard.Field, toAnotherHost: Bool = false) {
+        edits.changed(field, toAnotherHost: toAnotherHost)
         throttleHeard = false
+        // Any edit here starts over.
+        stopTest()
         AISettings.store.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
     }
 
@@ -239,6 +245,13 @@ struct AISettingsSections: View {
 
     private func storeKey() {
         guard keyEdited else { return }
+        // A box left empty that showed no key clears none: the key kept is
+        // another host's, out of sight.
+        if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL).isEmpty {
+            keyEdited = false
+            return
+        }
         // Tied to the host it was typed for (12-05 review, item 25).
         if AISettings.keepKey(apiKey, forAddress: baseURL) {
             let trimmed: String = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -260,14 +273,15 @@ struct AISettingsSections: View {
         Task { await AIThrottle.shared.forget(setUp: setUp) }
     }
 
+    /// Once typing settles: saves the key, and asks the model by itself
+    /// when the setup is whole and new enough (`AIKeyGuard.Edits`).
     private func checkConnection() async {
-        let asked = testAsked
-        testAsked = false
         let setup = "\(enabled)|\(engineRaw)"
         let switched = seenSetup.map { $0 != setup } ?? false
         seenSetup = setup
         guard enabled, engine == .cloud else {
-            switchPending = false
+            edits.settleSwitch()
+            stopTest()
             status = .idle
             // Switched to the on-device model, and it can run here: words
             // kept from failed tries go to it.
@@ -276,47 +290,84 @@ struct AISettingsSections: View {
             }
             return
         }
-        // Wait for typing or pasting to settle; a click on Test connection
-        // goes at once.
-        if !asked {
-            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
-        }
+        // Wait for typing or pasting to settle.
+        let testsBefore = testsStarted
+        do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+        // Test connection was clicked meanwhile: it kept the key and says
+        // what it found.
+        guard testsStarted == testsBefore else { return }
         // Turning AI on or choosing the custom model is a change too: a
         // setup already filled in is tested, and words kept from failed
         // tries go once it answers. Its key is still with the host it was
         // typed for. An edit before this settles it instead.
-        if switched { switchPending = true }
+        if switched { edits.switched() }
         storeKey()
-        let filledIn = [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard filledIn, Self.looksLikeAddress(baseURL) else {
+        guard setupFilledIn else {
             // Not tested (an address the test won't try, say), but a whole
             // setup all the same: the throttle hears of it now.
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             // A switch to a setup not filled in tests nothing later.
-            switchPending = false
+            edits.settleSwitch()
             status = .incomplete
             return
         }
         // Never by itself after a change to one or two fields: a half-typed
         // address must not receive the key (12-05 review, item 25).
-        guard AIKeyGuard.testsConnection(asked: asked, switched: switchPending, edited: edited) else {
+        guard edits.asksByItself else {
             // Not tested until Test connection is clicked, but a whole
             // setup all the same: the throttle hears of it now.
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .idle
             return
         }
+        startTest()
+    }
+
+    /// Test connection: asks the model now, with the setup as it is here.
+    private func testClicked() {
+        storeKey()
+        guard setupFilledIn else {
+            if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
+            status = .incomplete
+            return
+        }
+        startTest()
+    }
+
+    /// The address, the model and the key all there, and an address the
+    /// test will try.
+    private var setupFilledIn: Bool {
+        [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && Self.looksLikeAddress(baseURL)
+    }
+
+    private func startTest() {
         // Asked now: from here on, a change to one or two fields waits for
         // Test connection again.
-        switchPending = false
-        edited = []
+        edits.asked()
+        testsStarted += 1
+        testRun?.cancel()
+        throttleHeard = true
+        status = .testing
+        testRun = Task { await runTest() }
+    }
+
+    /// A test under way, or waiting to try again, stops, and what it said
+    /// goes with it.
+    private func stopTest() {
+        guard let run = testRun else { return }
+        run.cancel()
+        testRun = nil
+        status = .idle
+    }
+
+    private func runTest() async {
         // The throttle hears of the setup before the test asks it
         // (`AIThrottle`): every service starts over, or just its pace for
         // its own service set up again as it was, and the key set up now is
         // its service's: one a page read before the change is an old one.
-        throttleHeard = true
         await AIThrottle.shared.forget(setUp: customSetUp())
-        status = .testing
+        guard !Task.isCancelled else { return }
         // A failure that comes right by itself is tested again after the
         // wait the service asked for (or 20 seconds); any edit here starts over.
         for attempt in 1...Self.attempts {

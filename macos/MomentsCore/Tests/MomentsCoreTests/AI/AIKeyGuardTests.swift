@@ -91,4 +91,70 @@ final class AIKeyGuardTests: XCTestCase {
         XCTAssertFalse(AIKeyGuard.testsConnection(asked: false, switched: false, edited: [.address, .key]))
         XCTAssertFalse(AIKeyGuard.testsConnection(asked: false, switched: false, edited: [.model, .key]))
     }
+
+    func testSettingsAsksByItselfOnlyWhenAllThreeAreNewSinceItLastAsked() {
+        var edits = AIKeyGuard.Edits()
+        edits.changed(.address)
+        edits.changed(.model)
+        XCTAssertFalse(edits.asksByItself, "Two of three")
+        edits.changed(.key)
+        XCTAssertTrue(edits.asksByItself, "All three filled in again")
+        edits.asked()
+        XCTAssertFalse(edits.asksByItself)
+        // After a test, one or two fields changed wait for Test connection,
+        // the address edited on the same host too.
+        edits.changed(.model)
+        XCTAssertFalse(edits.asksByItself, "A changed model after a test")
+        edits.changed(.address)
+        XCTAssertFalse(edits.asksByItself, "A changed address after a test")
+        edits.changed(.key)
+        XCTAssertTrue(edits.asksByItself, "All three again since the test")
+    }
+
+    func testAnotherHostTakesTheKeyOutOfWhatWasFilledIn() {
+        var edits = AIKeyGuard.Edits()
+        edits.changed(.key)
+        edits.changed(.model)
+        // The key box empties for the other host: its key was not typed for it.
+        edits.changed(.address, toAnotherHost: true)
+        XCTAssertFalse(edits.asksByItself)
+        XCTAssertEqual(edits.fields, [.model, .address])
+        edits.changed(.key)
+        XCTAssertTrue(edits.asksByItself, "The key typed again for the new host")
+        // The same host edited where it stands keeps the key counted.
+        var sameHost = AIKeyGuard.Edits()
+        sameHost.changed(.key)
+        sameHost.changed(.model)
+        sameHost.changed(.address)
+        XCTAssertTrue(sameHost.asksByItself)
+    }
+
+    func testASwitchIsTestedOnceAsItWasAndAnEditSettlesIt() {
+        var edits = AIKeyGuard.Edits()
+        edits.switched()
+        XCTAssertTrue(edits.asksByItself, "AI turned on: the setup as it was")
+        edits.asked()
+        XCTAssertFalse(edits.asksByItself, "Tested once")
+        // An edit after the switch: the fields say when.
+        edits.switched()
+        edits.changed(.model)
+        XCTAssertFalse(edits.asksByItself, "A switch then one field changed")
+        // A switch to a setup not filled in tests nothing later.
+        var incomplete = AIKeyGuard.Edits()
+        incomplete.switched()
+        incomplete.settleSwitch()
+        incomplete.changed(.key)
+        XCTAssertFalse(incomplete.asksByItself, "The key filled in after a switch to an incomplete setup")
+    }
+
+    func testOpeningSettingsStartsAfresh() {
+        var edits = AIKeyGuard.Edits()
+        edits.changed(.address)
+        edits.changed(.model)
+        edits.switched()
+        edits.appeared()
+        XCTAssertEqual(edits, AIKeyGuard.Edits())
+        edits.changed(.key)
+        XCTAssertFalse(edits.asksByItself, "What was changed before Settings opened again doesn't count")
+    }
 }
