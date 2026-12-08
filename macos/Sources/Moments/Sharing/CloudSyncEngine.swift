@@ -465,8 +465,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// ``start()`` queued is taken out of that engine's own memory, so the
     /// owner's zone deleted from now on is not made again by a pass still
     /// finishing. A direct read under way applies nothing and keeps its
-    /// token (``readZoneDirectly()`` checks the engine). Awaits nothing, so
-    /// a delegate callback may call it.
+    /// token (``readZoneDirectly()`` checks the engine). This device's entry
+    /// in the zone's device list, if a send of that engine carried it, is
+    /// no longer waited for: that send's end is never heard, and the next
+    /// engine sends the entry again when it is due. Awaits nothing, so a
+    /// delegate callback may call it.
     func stop() {
         if let engine {
             let zoneSaves = engine.state.pendingDatabaseChanges.filter { (change: CKSyncEngine.PendingDatabaseChange) -> Bool in
@@ -477,6 +480,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         inFlight.removeAll()
+        registrationInFlight = nil
     }
 
     /// Stops syncing and forgets this database's sync state. Local photos
