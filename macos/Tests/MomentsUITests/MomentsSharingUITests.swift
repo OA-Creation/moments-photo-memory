@@ -33,7 +33,7 @@ final class MomentsSharingUITests: XCTestCase {
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
 
         let syncFirst = askToLeave(in: app)
-        XCTAssertTrue(words("先同步再退出，对方才收得到你最后写的这些。没联网时要先联网才能退出。", in: app).exists,
+        XCTAssertTrue(questionText("先同步再退出，对方才收得到你最后写的这些。没联网时要先联网才能退出。", in: app).exists,
                       "The question does not say why to sync first")
         // A question's buttons are found by their words: an alert's buttons
         // need not carry SwiftUI's identifiers.
@@ -44,16 +44,18 @@ final class MomentsSharingUITests: XCTestCase {
         syncFirst.click()
         let problem = app.descendants(matching: .any).matching(identifier: "sharing.exit-problem").firstMatch
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Nothing says why she is still in the share")
-        XCTAssertTrue(words("要联网才能退出共享", in: app).exists, "Offline, it does not say a connection is needed")
+        capture(app, named: "leave-share-offline-evidence")
+        let offline = exitProblemWords(saying: "要联网才能退出共享", in: app)
+        XCTAssertTrue(offline.contains("要联网才能退出共享"), "Offline, it does not say a connection is needed: \(offline)")
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sharing.leave").firstMatch.exists, "She left the share offline")
         XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after \"Sync first\" offline")
-        capture(app, named: "leave-share-offline-evidence")
 
         // "Leave anyway" does not leave offline either, and the changes still wait.
         _ = askToLeave(in: app)
         questionButton("仍然退出（这 3 条不发了）", in: app).click()
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Leaving anyway offline says nothing")
-        XCTAssertTrue(words("要联网才能退出共享", in: app).exists, "Leaving anyway offline does not say a connection is needed")
+        let anyway = exitProblemWords(saying: "要联网才能退出共享", in: app)
+        XCTAssertTrue(anyway.contains("要联网才能退出共享"), "Leaving anyway offline does not say a connection is needed: \(anyway)")
         XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after leaving anyway offline")
         _ = askToLeave(in: app)
         questionButton("取消", in: app).click()
@@ -71,26 +73,55 @@ final class MomentsSharingUITests: XCTestCase {
         XCTAssertTrue(leave.waitForExistence(timeout: launchTimeout), "The partner's page has no Leave")
         XCTAssertTrue(leave.isEnabled, "Leave can't be pressed")
         leave.click()
-        XCTAssertTrue(words("还有 3 条改动没发出去", in: app).waitForExistence(timeout: launchTimeout),
+        XCTAssertTrue(questionText("还有 3 条改动没发出去", in: app).waitForExistence(timeout: launchTimeout),
                       "Leave does not say 3 changes have not been sent")
         let syncFirst = questionButton("先同步再退出", in: app)
         XCTAssertTrue(syncFirst.exists, "No \"Sync first, then leave\"")
         return syncFirst
     }
 
+    /// The question on screen: a dialog, sheet or alert.
+    private func questions(in app: XCUIApplication) -> XCUIElementQuery {
+        let types: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue, XCUIElement.ElementType.alert.rawValue]
+        return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types))
+    }
+
     /// A button of the question on screen, by its words, in the question
     /// itself: the Touch Bar shows copies of an alert's buttons, and those
     /// can't be clicked.
     private func questionButton(_ label: String, in app: XCUIApplication) -> XCUIElement {
-        let types: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue, XCUIElement.ElementType.alert.rawValue]
-        return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types)).buttons[label].firstMatch
+        questions(in: app).buttons[label].firstMatch
     }
 
-    /// Text on screen, also inside a longer label (a status line reads its
-    /// sign too).
-    private func words(_ text: String, in app: XCUIApplication) -> XCUIElement {
+    /// Words of the question on screen, its title or its message, also
+    /// inside a longer text. Looked for in the question only: reading every
+    /// label and value of the whole app can time out.
+    private func questionText(_ text: String, in app: XCUIApplication) -> XCUIElement {
         let match = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
-        return app.descendants(matching: .any).matching(match).firstMatch
+        return questions(in: app).descendants(matching: .any).matching(match).firstMatch
+    }
+
+    /// What the line saying why she is still in the share reads, found by
+    /// its identifier (its words can sit on the line or on its text), once
+    /// it says `text` or after `launchTimeout`: a new try clears the line
+    /// before it says why again.
+    private func exitProblemWords(saying text: String, in app: XCUIApplication) -> String {
+        let line = app.descendants(matching: .any).matching(identifier: "sharing.exit-problem")
+        let deadline = Date().addingTimeInterval(launchTimeout)
+        var said = ""
+        repeat {
+            var words: [String] = []
+            for part in line.allElementsBoundByIndex {
+                words.append(contentsOf: [part.label, part.title, (part.value as? String) ?? ""])
+                for inner in part.staticTexts.allElementsBoundByIndex {
+                    words.append(contentsOf: [inner.label, (inner.value as? String) ?? ""])
+                }
+            }
+            said = words.joined(separator: " ")
+            if said.contains(text) { break }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        return said
     }
 
     private func launch(as state: String = "-MomentsUITestStorageFull") -> XCUIApplication {
