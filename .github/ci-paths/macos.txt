@@ -4,9 +4,9 @@
 # One glob per line; "dir/**" is everything under dir.
 # Only what this workflow builds or checks: everything under macos/
 # (even a .md there can land in a bundle), the demo seed bundled into
-# the app, and the scripts and checks it runs. A change elsewhere (web
-# prototype, probe tools, Linux or UI-test workflow, docs) cannot
-# change its result.
+# the app, and the scripts and checks it runs. A change elsewhere
+# (probe tools, Linux or UI-test workflow, docs) cannot change its
+# result.
 .github/ci-paths/macos.txt
 macos/**
 demo/sample-data.json
@@ -19,9 +19,5 @@ scripts/trim_app_defaults.py
 scripts/stop_stale_app.py
 scripts/already_passed.py
 scripts/check_localization.py
-scripts/apple_photos_bridge.swift
-scripts/apple_photos_host.swift
-tests/check-apple-host.py
-tests/check-apple-bridge.py
 .github/workflows/macos.yml
 .github/actions/**

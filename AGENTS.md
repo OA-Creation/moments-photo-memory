@@ -31,8 +31,8 @@ Moments is a private app for two people to organize photos, places and shared me
 - The iPhone app (being built, iOS 26+, iPhone only, portrait) is a second app in the same project (`macos/project.yml`), in `macos/Sources/MomentsPhone/`.
   It builds the package and the shared files listed in `macos/ios-shared-sources.txt` with the Mac app, and adds only its own pages; see iPhone below.
   Both apps ship together, one version from one commit.
-- The web prototype in `src/` is an interaction reference only: do not embed it in the app or extend it. Never hand-edit `dist/`; it is generated.
-- A cloud sandbox can run Python, Node, the privacy check and the `MomentsCore` package tests (Linux).
+- The first web prototype is kept on the branch `archive/first-web-prototype` as a memento: it is not built, checked or referred to, and never merged back into `main`.
+- A cloud sandbox can run Python, the privacy check and the `MomentsCore` package tests (Linux).
   It cannot build the Swift app; the GitHub macOS runner does that.
 - The owner's Mac runs a newer macOS than the GitHub runner and has no Apple Intelligence, so some problems appear only there.
   Reproduce on the runner first; if that is impossible, say the fix is a guess and put the check on the owner's handover list (see Verification).
@@ -114,9 +114,9 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
 
 | Workflow | Runs on | When | What |
 |---|---|---|---|
-| `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, CloudKit schema check, whitespace check |
+| `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; the scripts' tests (`tests/`), privacy check, CloudKit schema check, whitespace check |
 | `guard.yml` | ubuntu | every PR (drafts included) when it is opened, pushed, marked ready or its description is edited, and every push to `main` | in seconds: `scripts/check_docs.py`, `scripts/check_design.py`, `scripts/check_tour.py` and `scripts/check_mockups.py` (see Docs and design checks); `scripts/check_high_risk.py` (see High-risk PRs below) |
-| `macos.yml` | the owner's Mac, parallel lane (see below); the daily check on GitHub's macOS 15 image | every ready (non-draft) PR and merge-queue group, with `native` skipped unless they touch `macos/`, the bundled demo seed, or a script or check it runs (`.github/ci-paths/macos.txt`), and `main` in batches | app build + `MomentsTests`, UI test compile, `MomentsCore` tests (also on an iPhone simulator when the package or the workflow changed, and on manual runs), Apple Photos bridge checks, translation check; the daily check (`daily_check`) runs only what can differ on another macOS: `MomentsTests` (without the app icon's tests: that build leaves the icon out), the check of the built app's Date calls, the `MomentsCore` tests and the Apple Photos checks; main's batch starts it once a day (see `main-batch.yml`) |
+| `macos.yml` | the owner's Mac, parallel lane (see below); the daily check on GitHub's macOS 15 image | every ready (non-draft) PR and merge-queue group, with `native` skipped unless they touch `macos/`, the bundled demo seed, or a script or check it runs (`.github/ci-paths/macos.txt`), and `main` in batches | app build + `MomentsTests`, UI test compile, `MomentsCore` tests (also on an iPhone simulator when the package or the workflow changed, and on manual runs), translation check; the daily check (`daily_check`) runs only what can differ on another macOS: `MomentsTests` (without the app icon's tests: that build leaves the icon out), the check of the built app's Date calls and the `MomentsCore` tests; main's batch starts it once a day (see `main-batch.yml`) |
 | `ios.yml` | the owner's Mac, parallel lane (see below) | every ready PR and merge-queue group, taking a Mac only when they touch what the iPhone app is built from: its sources and tests, a file listed in `macos/ios-shared-sources.txt`, `MomentsCore`, the project or its configuration, the synthetic demo seed its Debug build carries (`demo/sample-data.json`) (`scripts/ios_ci.py changed`; otherwise its `iPhone result` passes at once); `main` in batches (`.github/ci-paths/ios.txt`); the release tour only by hand | the generated shared-source list matches `macos/ios-shared-sources.txt`; the iPhone app's Debug build, `MomentsPhoneTests` and the iPhone UI tests (`MomentsPhoneUITests`, without the tour) on a simulator of the job's own, a launch in three languages in light and dark (screenshots only on GitHub's Macs), the Release build for iPhone, and a type-check of the self-check's Mac helper (`scripts/iphone_selfcheck_mac.swift`). Wait for its `iPhone result` job. Suite `tour`: the iPhone release tour on a GitHub Mac, every page in Chinese and English, light and dark, on four overview images (see Releases) |
 | `ui-tests.yml` | the owner's Mac, window lane (see below); the daily check on GitHub's macOS 15 image | every ready (non-draft) PR and merge-queue group, with the UI jobs skipped unless they touch what the app is built from, the UI tests, their fixtures or core list (`.github/ci-paths/ui-tests.txt`; not the package's own tests), and `main` in batches; the release tour only by hand | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data, as two window jobs of about 25 minutes (the `MomentsUITests` class, then every other class), after an ubuntu job picks the tests; the daily check (`daily_check`, only on GitHub's Macs): the core list with the app keeping the Release build's defaults (the photo replica off); suite `tour`: the release tour on a GitHub Mac, every page and sheet in Chinese and English laid out on one overview image per language (see Releases) |
 | `mac-heartbeat.yml` | the owner's Mac, parallel lane | every 15 minutes, or by hand | downloads 256 KB from GitHub's action host; Mac jobs read it to decide between the owner's Mac and GitHub's Macs (`scripts/mac_pick.py`) |
@@ -219,7 +219,7 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
 Every check runs in the cheapest, fastest place that can prove it, and moves to a later tier only when the earlier one truly cannot.
 Cloud threads cannot reach the owner's Mac themselves; work for it goes through the coordinator to the Mac sessions (see Threads and work split).
 
-1. **The thread's own cloud container (default, no queue):** the `MomentsCore` package tests (`swift test`), the web prototype and Node checks, the privacy and repository checks, scripts and their tests.
+1. **The thread's own cloud container (default, no queue):** the `MomentsCore` package tests (`swift test`), the privacy and repository checks, scripts and their tests.
    New logic goes into `MomentsCore` so that it is checked here, for both apps at once.
 2. **GitHub hosted Mac (on demand):** whatever needs AppKit, UIKit, SwiftUI, SwiftData, Vision, MapKit or PhotoKit: the Mac app build, `MomentsTests`, the UI suite on synthetic data, the Release build and its architecture check, translations; and the iPhone app on the iOS simulator: its build, unit and UI tests, its release tour, both appearances.
    A change to a shared file or the package builds and tests both apps.
@@ -301,7 +301,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 - Never commit photos, videos, previews, EXIF, real GPS, real place history, real paths, Apple Photos data, pairing tokens, credentials or personal memories.
   The repository is public (only to use free hosted Macs): add no README, description or topics.
 - API keys live only in the Keychain, never in code, docs or logs.
-- Personal data lives only in gitignored `private-data/`, `dist/` or the app's Application Support folder on the Mac.
+- Personal data lives only in the gitignored `private-data/` or the app's Application Support folder on the Mac.
 - `demo/sample-data.json` stays synthetic (`kind: synthetic-demo-only`, coordinates near 0,0). Tests and scale measurements use synthetic data.
 - When adding a new file type or folder, extend the allowlist in `scripts/check_privacy.py` narrowly.
 - Do not put personal details about the owner or their partner in repository files.
@@ -411,8 +411,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 
 ```sh
 swift test --package-path macos/MomentsCore   # if you have a Swift toolchain
-python3 -m unittest discover -s tests          # builds dist/ first
-for f in tests/check-*.mjs; do node "$f" || exit 1; done
+python3 -m unittest discover -s tests
 python3 scripts/check_privacy.py
 python3 scripts/check_docs.py --base origin/main
 python3 scripts/check_design.py --base origin/main
@@ -421,7 +420,6 @@ python3 scripts/check_high_risk.py check --base origin/main
 python3 scripts/cloudkit_schema.py --base origin/main
 git diff --check
 ```
-On a Mac, also `python3 tests/check-apple-host.py` and `python3 tests/check-apple-bridge.py`.
 Swift app code is verified by `macos.yml` and `ui-tests.yml`; a Linux sandbox cannot build it.
 The app build command used by CI is `xcodegen generate --spec macos/project.yml` followed by `xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test`.
 
