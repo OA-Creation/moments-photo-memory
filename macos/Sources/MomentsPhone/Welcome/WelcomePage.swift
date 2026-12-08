@@ -1,42 +1,262 @@
 import MomentsCore
 import SwiftUI
+import UIKit
 
-/// The first screen while this phone is signed out of iCloud (mock-up C1,
-/// built in package U6). `PhoneStatus.entry` decides when it shows.
-/// Placeholder: the words of the mock-up, without its look.
+/// The first screen while this phone is signed out of iCloud (mock-up C1).
+/// `PhoneStatus.entry` decides when it shows.
 struct WelcomePage: View {
+    @Environment(\.openURL) private var openURL
+
     var body: some View {
-        PaperEmptyState(
-            symbol: "paperplane",
-            title: String(localized: "Sign in to iCloud first"),
-            message: String(localized: "Memories are kept in your own iCloud, and only the two of you can see them. Sign in under Settings › Apple Account, then come back here.")
-        ) {
-            EmptyView()
+        GeometryReader { (proxy: GeometryProxy) in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer(minLength: 24)
+                    hero
+                    Spacer(minLength: 24)
+                    signInCard
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .background { WelcomeWarmGlow() }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("welcome.signIn")
+    }
+
+    private var hero: some View {
+        VStack(spacing: 12) {
+            WelcomePaperPlane(animated: true, side: 168)
+                .padding(.bottom, 8)
+            Text("Moments")
+                .font(PaperType.hero)
+                .foregroundStyle(Paper.ink)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            Text("Write down the stories behind your photos, together")
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
+        }
+    }
+
+    private var signInCard: some View {
+        PhoneNotice(
+            "Sign in to iCloud first",
+            symbol: "icloud.slash",
+            message: Text("Memories are kept in your own iCloud, and only the two of you can see them. Sign in under Settings › Apple Account, then come back here.")
+        ) {
+            PhoneActionButton("Open Settings", kind: .prominent, size: .large) {
+                openSystemSettings()
+            }
+            .accessibilityIdentifier("welcome.openSettings")
+        }
+    }
+
+    private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        openURL(url)
     }
 }
 
 /// The Chapters page when this account shares nothing yet and the library
-/// holds no chapter (mock-up C2, built in package U6).
+/// holds no chapter (mock-up C2).
 struct NoSharedChaptersView: View {
     var body: some View {
-        PaperEmptyState(
-            symbol: "paperplane",
-            title: String(localized: "No shared chapters yet"),
-            message: String(localized: "Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here.")
-        ) {
-            Text("Did your partner invite you? Open the link they sent on this iPhone to join.")
+        GeometryReader { (proxy: GeometryProxy) in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Spacer(minLength: 24)
+                    WelcomePaperPlane(animated: false, side: 108)
+                    VStack(spacing: 10) {
+                        Text("No shared chapters yet")
+                            .font(PaperType.title)
+                            .foregroundStyle(Paper.ink)
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here.")
+                            .font(.callout)
+                            .foregroundStyle(Paper.muted)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Rectangle()
+                        .fill(Paper.line)
+                        .frame(height: 1)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .accessibilityHidden(true)
+                    Text("Did your partner invite you? Open the link they sent on this iPhone to join.")
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 24)
+                }
+                .padding(.horizontal, PhoneMetrics.textInset)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .background(Paper.canvas.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapters.noShared")
     }
 }
 
 /// Over the Chapters page while an accepted invitation brings the shared
-/// chapters in for the first time (mock-up C3, built in package U6).
+/// chapters in for the first time (mock-up C3).
 struct JoiningBanner: View {
     var body: some View {
-        Text("Joining the shared chapters. The photos appear here in a moment.")
-            .accessibilityIdentifier("chapters.joining")
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.subheadline)
+                .foregroundStyle(Paper.muted)
+                .accessibilityHidden(true)
+            Text("Joining the shared chapters. The photos appear here in a moment.")
+                .font(.subheadline)
+                .foregroundStyle(Paper.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(
+            .regular.tint(Paper.raised.opacity(0.75)),
+            in: RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous)
+        )
+        .padding(.horizontal, PhoneMetrics.screenInset)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chapters.joining")
+    }
+}
+
+/// A quiet static placeholder card for chapters still arriving while joining
+/// a share (mock-up C3). Ready for the Chapters page to place below cards
+/// already loaded; no shimmer animation (motion spec section 6.5).
+struct JoiningPlaceholderCard: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            ZStack {
+                placeholderPrint
+                    .rotationEffect(.degrees(-5))
+                    .offset(x: -4, y: -2)
+                placeholderPrint
+                    .rotationEffect(.degrees(4))
+                    .offset(x: 4, y: 2)
+                placeholderPrint
+            }
+            .frame(width: 96, height: 76)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Capsule()
+                    .fill(Paper.well)
+                    .frame(width: 72, height: 12)
+                Capsule()
+                    .fill(Paper.well)
+                    .frame(maxWidth: 132)
+                    .frame(height: 20)
+                Capsule()
+                    .fill(Paper.well)
+                    .frame(width: 64, height: 12)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .phoneCard()
+        .accessibilityHidden(true)
+    }
+
+    private var placeholderPrint: some View {
+        let shape = RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+        return RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+            .fill(Paper.well)
+            .padding(4)
+            .background(Paper.printPaper, in: shape)
+            .shadow(color: Paper.shadow.opacity(0.08), radius: 3, y: 2)
+    }
+}
+
+/// The paper plane artwork drawn straight on paper (no icon tile), matching
+/// mock-ups C1 and C2. Plays the shared 1-second `PaperPlaneIntro` arrival
+/// once when `animated` is true and Reduce Motion is off.
+private struct WelcomePaperPlane: View {
+    let animated: Bool
+    let side: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var startedAt: Date?
+    @State private var finished = false
+
+    private var artwork: PaperPlaneArtwork {
+        colorScheme == .dark ? .dark : .light
+    }
+
+    private var isStill: Bool {
+        !animated || reduceMotion || finished
+    }
+
+    var body: some View {
+        let art: PaperPlaneArtwork = artwork
+        TimelineView(.animation(paused: isStill)) { timeline in
+            let frame: PaperPlaneIntro.Frame = PaperPlaneIntro.frame(at: elapsed(at: timeline.date))
+            Canvas { context, size in
+                art.draw(frame, in: &context, size: size)
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+        .task {
+            guard animated, !reduceMotion else { return }
+            startedAt = .now
+            try? await Task.sleep(for: .seconds(PaperPlaneIntro.duration))
+            guard !Task.isCancelled else { return }
+            finished = true
+        }
+    }
+
+    private func elapsed(at date: Date) -> Double {
+        if isStill { return PaperPlaneIntro.duration }
+        guard let startedAt else { return 0 }
+        return date.timeIntervalSince(startedAt)
+    }
+}
+
+/// Soft warm glow behind the first-launch paper plane (mock-up C1), drawn
+/// strictly from the `Paper` palette so both light and dark appearances stay
+/// in tune with the paper canvas.
+private struct WelcomeWarmGlow: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let night: Bool = colorScheme == .dark
+        ZStack {
+            Paper.canvas
+            RadialGradient(
+                colors: [
+                    Paper.rule.opacity(night ? 0.22 : 0.45),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.25, y: 0.16),
+                startRadius: 16,
+                endRadius: 280
+            )
+            RadialGradient(
+                colors: [
+                    Paper.accent.opacity(night ? 0.16 : 0.15),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.78, y: 0.26),
+                startRadius: 20,
+                endRadius: 300
+            )
+        }
+        .ignoresSafeArea()
     }
 }
