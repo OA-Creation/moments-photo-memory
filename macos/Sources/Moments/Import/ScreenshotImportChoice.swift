@@ -19,15 +19,29 @@ enum ScreenshotImportChoice {
     /// The app's own settings; under UI tests a suite of their own, emptied
     /// at launch, so every run starts unticked and with the first-time line,
     /// and no tick stays behind on the Mac that ran it.
+    ///
+    /// Under unit tests a suite of this process's own, emptied at launch and
+    /// removed when the process ends: a tick left by a run stopped mid-test,
+    /// or set by another job's tests running at the same moment in the same
+    /// account (two jobs share the owner's Mac), is never read (12-08: the
+    /// launch catch-up tests found a screenshot counted on that Mac only).
     nonisolated static let store: UserDefaults = {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("-MomentsUITestStoreDirectory") || arguments.contains("-MomentsUITesting"),
-              let suite = UserDefaults(suiteName: uiTestSuite) else { return .standard }
-        suite.removePersistentDomain(forName: uiTestSuite)
+        let process = ProcessInfo.processInfo
+        let arguments = process.arguments
+        if arguments.contains("-MomentsUITestStoreDirectory") || arguments.contains("-MomentsUITesting") {
+            guard let suite = UserDefaults(suiteName: uiTestSuite) else { return .standard }
+            suite.removePersistentDomain(forName: uiTestSuite)
+            return suite
+        }
+        guard process.environment["XCTestConfigurationFilePath"] != nil,
+              let suite = UserDefaults(suiteName: unitTestSuite) else { return .standard }
+        suite.removePersistentDomain(forName: unitTestSuite)
+        atexit { UserDefaults.standard.removePersistentDomain(forName: ScreenshotImportChoice.unitTestSuite) }
         return suite
     }()
 
     static let uiTestSuite = "moments.uitest.screenshotChoice"
+    nonisolated static let unitTestSuite = "moments.unittest.screenshotChoice.\(ProcessInfo.processInfo.processIdentifier)"
 
     nonisolated static func includesScreenshots(_ defaults: UserDefaults = store) -> Bool {
         defaults.bool(forKey: key)
