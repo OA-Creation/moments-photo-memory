@@ -587,6 +587,8 @@ struct ChapterCover<DateLine: View>: View {
                                 .font(.callout.weight(.medium).monospacedDigit())
                                 .foregroundStyle(Color.white.opacity(0.92))
                                 .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                                // The page's summary line, as without a cover.
+                                .accessibilityIdentifier("trips.summary")
                         }
                     }
                 }

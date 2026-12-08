@@ -121,7 +121,7 @@ enum ScreenImageSweep {
         batchSize: Int = 25,
         checksSaveInterval: TimeInterval = 60,
         load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
-        classify: @Sendable (CGImage) -> Observations? = { observations(for: $0) }
+        classify: @escaping @Sendable (CGImage) -> Observations? = { observations(for: $0) }
     ) async -> Outcome {
         // Photos hidden before the record existed are listed only in the
         // checks file; noting them again is harmless.
@@ -152,7 +152,8 @@ enum ScreenImageSweep {
             if Task.isCancelled { break }
             // A photo whose picture is not on this Mac is tried again next time.
             guard let image = await load(photo.stackPhoto) else { continue }
-            if let observations = classify(image) {
+            // Vision on its lane: the wait holds no task's thread.
+            if let observations = await VisionLane.run({ classify(image) }) {
                 batch[photo.id] = ScreenImageJudge.isScreenImage(observations, pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
             } else {
                 // Vision returned an error: looked at again next time. Its
@@ -315,7 +316,8 @@ final class ScreenImageChecks: @unchecked Sendable {
 }
 
 /// Starts the sweep at launch and after each import, one pass at a time, in
-/// the background at utility priority.
+/// the background at utility priority; never while "Also import
+/// screenshots" is ticked (`ScreenshotImportChoice`).
 @MainActor
 final class ScreenImageSweeper {
     static let shared = ScreenImageSweeper()
@@ -335,6 +337,9 @@ final class ScreenImageSweeper {
             return
         }
         #endif
+        // While "Also import screenshots" is ticked the person wants screen
+        // images: none is hidden.
+        guard !ScreenshotImportChoice.includesScreenshots() else { return }
         guard task == nil else {
             runAgain = true
             return

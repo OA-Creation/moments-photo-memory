@@ -2,7 +2,7 @@
 
 <!-- approved: macos/Sources/Moments/Film/*.swift -->
 
-maple 2026-12-06 01:29 在项目聊天说「没有意见，就是这样」，定的是 `/mnt/project-files/design/chapter-film-2026-12-06/` 六张（01:28 改过的版本）。第四张播放页上的「改一改」「换画风」还没做（不在清单里），做的时候补行。
+maple 2026-12-06 01:29 在项目聊天说「没有意见，就是这样」，定的是 `/mnt/project-files/design/chapter-film-2026-12-06/` 六张（01:28 改过的版本）。第四张播放页上的「改一改」「换画风」按钮，和「改一改」面板（2026-12-05 的 `/mnt/project-files/design/chapter-film-2026-12-05/v4-ui/07-改一改.png`，交接单写明他看过）在倒数第三、四行；「自己描述」画风两张（2026-12-05 18:50 他说「没有问题」的 `/mnt/project-files/design/chapter-film-2026-12-05/v3-styles/`）在最后两行。
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
@@ -20,3 +20,7 @@ maple 2026-12-06 01:29 在项目聊天说「没有意见，就是这样」，定
 | chapter-film.settings-partner | 设置 · 做动画（对方的 Mac） | 状态只写「已连上」；没有「邀请对方…」和「移除…」；有「断开…」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/05-做动画设置.png | — 巡检只开你的 Mac | `MomentsUITests/MomentsFilmUITests/testThePartnersMacHasNoInvite` |
 | chapter-film.invite-auto | 设置 · 邀请对方（弹出的选项） | 「邀请对方」、一句说明（隔空投送、24 小时内有效、只能用一次）；勾选「…发起的直接开始，不用我点「确认」」和「以后可以在设置里关掉」；「取消」「发送邀请…」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/06-自动同意.png | 09b-02 | `MomentsUITests/MomentsFilmUITests/testTheOwnerInvitesRemovesAndDisconnectsInSettings` |
 | chapter-film.auto-switch | 设置 · 对方的 Mac 下的自动同意开关 | 「…发起的直接开始」，下面「不用你点「确认」，开始时通知你。」；右边开关；没有每天次数 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/06-自动同意.png | 09b-01 | `MomentsUITests/MomentsFilmUITests/testTheOwnerInvitesRemovesAndDisconnectsInSettings` |
+| chapter-film.player-buttons | 播放页 · 改一改、换画风 | 「改一改」「换画风」「存成视频…」三个按钮 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/04-存成视频只出横屏.png | 09c-09 | `MomentsUITests/MomentsFilmUITests/testTheOwnerMakesAChapterIntoAFilm` |
+| chapter-film.revise | 改一改面板 | 标题「改一改」，下面「篇章名 · 第几版」；「想改哪里」一个输入框；「哪几个镜头」，右边「可不选，Claude 自己找」，一排镜头小图可多选；底下「只重画选中的几个镜头，大约 5 到 15 分钟」「旧版本留着，能换回来」；「取消」「开始改」 | 2026-12-05 | /mnt/project-files/design/chapter-film-2026-12-05/v4-ui/07-改一改.png | 09c-11 | `MomentsUITests/MomentsFilmUITests/testTheOwnerMakesAChapterIntoAFilm` |
+| chapter-film.own-words | 挑画风 · 自己描述 | 七种画风后面一张「自己描述 / 说说想要什么样子」（笔的图标和「写一段话，自己定」）；选中后出「你想要的样子」输入框，下面一段「Claude 先画一张小样给你们看（约 5 到 10 分钟）…不照搬里面的角色」；「想特别放进去的东西 · 可不填」；底下「用你的 Claude 额度 · 做好会通知你们两个」、「取消」「先画一张小样」 | 2026-12-05 | /mnt/project-files/design/chapter-film-2026-12-05/v3-styles/01-挑画风.png | 09e-01 | `MomentsUITests/MomentsFilmUITests/testAStyleInOwnWordsIsSampledFirstThenKeptAsACard` |
+| chapter-film.sample | 小样好了 | 标题「小样好了」，下面「篇章名 · 自己描述的画风」；左边小样视频；右边「你写的」（左边一道竖线的引文）和「Claude 的理解」（纸、线、上色、动，每条标签用强调色）；底下「这套画风会存成一张卡片，以后的篇章也能直接选」、「改一改描述」「就这样，做整部」 | 2026-12-05 | /mnt/project-files/design/chapter-film-2026-12-05/v3-styles/02-自己描述的小样.png | 09e-02 | `MomentsUITests/MomentsFilmUITests/testAStyleInOwnWordsIsSampledFirstThenKeptAsACard` |

@@ -215,6 +215,71 @@ final class PeopleEngineTests: XCTestCase {
         XCTAssertEqual(results.first?.faces.count, 0)
     }
 
+    /// Each photo's detection and embedding run on `VisionLane`, never on a
+    /// task's own thread.
+    func testAFaceScanRunsOnTheVisionLane() async throws {
+        final class Queues: @unchecked Sendable {
+            private let lock = NSLock()
+            private var names: [String] = []
+            func note() { lock.lock(); names.append(OperationQueue.current?.name ?? "none"); lock.unlock() }
+            func snapshot() -> [String] { lock.lock(); defer { lock.unlock() }; return names }
+        }
+        struct Noting: FaceEmbedder {
+            let queues: Queues
+            let isAvailable = true
+            func embedding(for crop: CGImage) throws -> [Float] { queues.note(); return [1, 0] }
+        }
+        let queues = Queues()
+        let face = FaceCandidate(rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.2), quality: 0.9, points: FaceAlignment.template)
+        let pipeline = PeopleScanPipeline(embedder: Noting(queues: queues), detect: { (_: CGImage) throws -> [FaceCandidate] in
+            queues.note()
+            return [face]
+        })
+        let image: CGImage = try XCTUnwrap(Self.syntheticImage(width: 400, height: 800))
+        let results: [PeopleScanResult] = await pipeline.scanDetailed([PeopleScanItem(id: "synthetic-lane", image: image)])
+        XCTAssertEqual(results.first?.faces.count, 1)
+        XCTAssertEqual(queues.snapshot(), ["Moments.VisionLane", "Moments.VisionLane"], "detection, then the embedding")
+    }
+
+    /// Twice as many face scans at once as the Mac has cores, each waiting
+    /// on Vision, all come back. Vision's work here is let go only by a task,
+    /// as Vision's own queues need a free thread: run on the task threads, the
+    /// scans would hold every one of them and wait for good, as the chapter
+    /// judge and cover passes did on 12-07.
+    func testMoreFaceScansAtOnceThanCoresAllComeBack() async throws {
+        struct Working: FaceEmbedder {
+            let isAvailable = true
+            func embedding(for crop: CGImage) throws -> [Float] { [1, 0] }
+        }
+        let image: CGImage = try XCTUnwrap(Self.syntheticImage(width: 64, height: 64))
+        let callers: Int = ProcessInfo.processInfo.activeProcessorCount * 2
+        let vision = DispatchSemaphore(value: 0)
+        let detect: @Sendable (CGImage) throws -> [FaceCandidate] = { (_: CGImage) throws -> [FaceCandidate] in
+            vision.wait()
+            return []
+        }
+        let done = expectation(description: "every face scan came back")
+        done.expectedFulfillmentCount = callers
+        for index in 0..<callers {
+            Task.detached(priority: .utility) {
+                let pipeline = PeopleScanPipeline(embedder: Working(), detect: detect)
+                let results: [PeopleScanResult] = await pipeline.scanDetailed([PeopleScanItem(id: "synthetic-\(index)", image: image)])
+                XCTAssertEqual(results.count, 1)
+                done.fulfill()
+            }
+        }
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            for _ in 0..<callers { vision.signal() }
+        }
+        // Should this fail, free the waiting scans from outside the task
+        // threads, so the tests after it can run.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 40) {
+            for _ in 0..<callers { vision.signal() }
+        }
+        await fulfillment(of: [done], timeout: 30)
+    }
+
     /// The face model failing on one face keeps the other face found, and
     /// marks the photo failed so it is tried again.
     func testAFaceTheModelFailsOnMarksThePhotoFailed() async throws {
@@ -345,7 +410,7 @@ final class PeopleEngineTests: XCTestCase {
         XCTAssertEqual(events, ["first-start", "first-end", "second-start", "second-end"])
     }
 
-    func testPersonFilterAndRuleUseFaceObservations() throws {
+    func testPersonFilterUsesFaceObservations() throws {
         let item = MediaItem(id: "synthetic-item")
         let other = MediaItem(id: "synthetic-other")
         let person = Person(id: "synthetic-person", name: "Synthetic")
@@ -360,9 +425,6 @@ final class PeopleEngineTests: XCTestCase {
         )
         let criteria = LibraryFilterCriteria(personID: person.id)
         XCTAssertEqual(LibraryFilterEngine.filteredItems([item, other], by: criteria, observations: [observation]).map(\.id), [item.id])
-        let rule = UserGroupRule(field: .person, value: person.id)
-        XCTAssertTrue(UserGroupRuleEngine.matches(item, ruleSet: UserGroupRuleSet(rules: [rule]), observations: [observation]))
-        XCTAssertFalse(UserGroupRuleEngine.matches(other, ruleSet: UserGroupRuleSet(rules: [rule]), observations: [observation]))
     }
 
     func testMergeRemoveAndHideMutations() throws {

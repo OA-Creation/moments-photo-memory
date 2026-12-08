@@ -18,9 +18,7 @@
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2
   },
-  "empty-state": {
-   "macos/Sources/Moments/MomentsApp.swift": 1
-  },
+  "empty-state": {},
   "font-size": {
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1
   },

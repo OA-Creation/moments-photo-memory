@@ -68,8 +68,19 @@ enum FilmPackager {
         var photos: [FilmPackage.Photo] = []
         var memories: [FilmPackage.Memory] = []
         var placeNotes: [FilmPackage.PlaceNote] = []
-        for (index, day) in book.document.days.enumerated() {
-            let number = index + 1
+        // Each day keeps the number the chapter's page gives it (on the
+        // calendar, so the day after one without photos is still "Day 3");
+        // days without a date come after the last.
+        let numbers: [String: Int] = MemoryBookPlan.dayNumbers(book.document)
+        var nextUndated: Int = (numbers.values.max() ?? 0) + 1
+        for day in book.document.days {
+            let number: Int
+            if let numbered = numbers[day.id] {
+                number = numbered
+            } else {
+                number = nextUndated
+                nextUndated += 1
+            }
             var places: [String] = []
             for photo in day.photos {
                 if let name = photo.placeName, !name.isEmpty, places.last != name { places.append(name) }

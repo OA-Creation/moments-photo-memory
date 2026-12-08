@@ -68,7 +68,15 @@ REFRESH_SECONDS = 240
 SCREEN_STEP = "Check that the Mac's screen answered UI tests"
 SCREEN_PAUSE_MINUTES = 120
 SUITE_STEP = 'Run UI smoke suite and import check'
+# native's test runner never connected on the Mac, even after the step
+# restarted the account's test daemon (12-07): the build lane goes to
+# GitHub's Macs for SCREEN_PAUSE_MINUTES, like a silent session.
+NATIVE_WORKFLOW = 'macos.yml'
+NATIVE_STEP = 'Build and test native app'
+RUNNER_STEP = "Check that the Mac's test runner connected"
 SCREEN_RUNS_READ = 20
+# After a queue run's job fails on the Mac, the queue uses GitHub's Macs this long.
+QUEUE_PAUSE_MINUTES = 60
 # A job on the Mac that failed in "Set up job" could not download its
 # actions (12-06 evening: codeload.github.com timed out after 100 s three
 # times on both lanes, so every job sent there failed before a test ran).
@@ -192,10 +200,16 @@ def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
     return False, reason
 
 
-def screen_silent(hub, now=None):
-    """A reason when the newest UI job on the Mac found the runner account's
-    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
-    else None. After two hours UI tests try the Mac again.
+def newest_ui_verdict(hub, now=None):
+    """(completed_at, 'success' or 'failure') for the newest UI job on the
+    Mac in the last two hours that says whether its session answered, or None."""
+    return newest_verdict(hub, UI_WORKFLOW, SCREEN_STEP, SUITE_STEP, now)
+
+
+def newest_verdict(hub, workflow, watch_step, work_step, now=None):
+    """(completed_at, 'success' or 'failure') for the newest job of the
+    workflow on the Mac in the last two hours whose watch step failed (the
+    Mac failed it) or whose watch and work steps both passed, or None.
 
     Reads the UI runs that changed in those two hours, newest change first,
     not the newest few by creation: a re-run of an older run (12-06 night:
@@ -203,7 +217,7 @@ def screen_silent(hub, now=None):
     passed shows the session answered; one that stopped early or was
     cancelled says nothing either way."""
     now = now or datetime.now(timezone.utc)
-    runs = [run for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=100').get('workflow_runs', [])
+    runs = [run for run in hub.get(f'actions/workflows/{workflow}/runs?per_page=100').get('workflow_runs', [])
             if not run.get('updated_at') or minutes_since(run['updated_at'], now) <= SCREEN_PAUSE_MINUTES]
     # Newest change first; a run's jobs all ended before its last change, so
     # once a verdict is newer than the next run's change, nothing later can
@@ -222,14 +236,36 @@ def screen_silent(hub, now=None):
             if not (job.get('runner_name') or '').startswith(RUNNER_PREFIX) or not job.get('completed_at'):
                 continue
             steps = {step['name']: step.get('conclusion') for step in job.get('steps', [])}
-            if steps.get(SCREEN_STEP) == 'failure':
+            if steps.get(watch_step) == 'failure':
                 verdict = 'failure'
-            elif steps.get(SCREEN_STEP) == 'success' and steps.get(SUITE_STEP) == 'success':
+            elif steps.get(watch_step) == 'success' and steps.get(work_step) == 'success':
                 verdict = 'success'
             else:
                 continue
             if newest is None or job['completed_at'] > newest[0]:
                 newest = (job['completed_at'], verdict)
+    return newest
+
+
+def runner_hung(hub, now=None):
+    """A reason when the newest native job on the Mac ended because its test
+    runner never connected, even after the account's test daemon was
+    restarted, less than two hours ago (12-07: the daemon stayed silent)."""
+    now = now or datetime.now(timezone.utc)
+    newest = newest_verdict(hub, NATIVE_WORKFLOW, RUNNER_STEP, NATIVE_STEP, now)
+    if newest and newest[1] == 'failure':
+        age = minutes_since(newest[0], now)
+        if age < SCREEN_PAUSE_MINUTES:
+            return f"the Mac's test runner did not connect {age:.0f} minutes ago"
+    return None
+
+
+def screen_silent(hub, now=None):
+    """A reason when the newest UI job on the Mac found the runner account's
+    own session silent (scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again."""
+    now = now or datetime.now(timezone.utc)
+    newest = newest_ui_verdict(hub, now)
     if newest and newest[1] == 'failure':
         age = minutes_since(newest[0], now)
         if age < SCREEN_PAUSE_MINUTES:
@@ -290,6 +326,29 @@ def setup_failed(hub, now=None):
     return f'a job on the Mac could not download its actions {age:.0f} minutes ago'
 
 
+def queue_trouble(hub, lane, now=None):
+    """A reason to keep a merge-queue run off the Mac: a queue run's job
+    failed on the Mac in the last QUEUE_PAUSE_MINUTES, or (window lane) the
+    newest UI job there did not pass."""
+    now = now or datetime.now(timezone.utc)
+    read = 0
+    for run in hub.get('actions/runs?event=merge_group&status=failure&per_page=10').get('workflow_runs', []):
+        if not mac_workflow(run) or minutes_since(run['updated_at'], now) > QUEUE_PAUSE_MINUTES:
+            continue
+        if read >= 3:
+            break
+        read += 1
+        for job in hub.get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100").get('jobs', []):
+            if (lane_of_runner(job.get('runner_name')) and job.get('conclusion') == 'failure'
+                    and minutes_since(job.get('completed_at') or run['updated_at'], now) <= QUEUE_PAUSE_MINUTES):
+                return f"a queue run's {job.get('name')} failed on the Mac lately"
+    if lane == 'window':
+        newest = newest_ui_verdict(hub, now)
+        if not newest or newest[1] != 'success':
+            return "no UI job has passed on the Mac in the last two hours"
+    return None
+
+
 def moved_off_mac(hub, env):
     """A reason when this run is a re-run of a try that was stopped (a rescue
     cancels a waiting run and runs it again, and by then the queue it waited
@@ -321,6 +380,18 @@ def pick(lane, env, hub, out, sleep=time.sleep):
     manual, switch = env.get('MANUAL', ''), env.get('SWITCH', '')
     if env.get('FORK') == 'true':
         return choose(HOSTED, False, "a fork's pull request never goes to the owner's Mac")
+    queue = env.get('GITHUB_EVENT_NAME') == 'merge_group'
+    if queue:
+        # A failure in the queue throws the pull request out of it (12-07: two
+        # PRs thrown out by a test runner that hung on the Mac), so the queue
+        # uses the Mac only while it is known to work, and GitHub's Macs
+        # otherwise. maple prefers the Mac: GitHub's took 40 to 60 minutes a PR.
+        try:
+            trouble = queue_trouble(hub, lane)
+        except Exception as e:
+            trouble = f'the queue could not check the Mac ({e})'
+        if trouble:
+            return choose(HOSTED, False, f'merge queue: {trouble}')
     if manual == 'self':
         return choose(labels(lane), True, 'the manual run asked for it')
     if manual == 'hosted':
@@ -343,7 +414,7 @@ def pick(lane, env, hub, out, sleep=time.sleep):
             problem = (f'its {lane} lane has started none of our jobs while one waited {stuck[0]:.0f} minutes' if stuck
                        else f'one of our jobs has waited {crowded[0]:.0f} minutes for its {lane} lane' if crowded
                        else lane_paused(hub, lane) or setup_failed(hub)
-                       or (screen_silent(hub) if lane == 'window' else None))
+                       or (screen_silent(hub) if lane == 'window' else runner_hung(hub)))
             if problem:
                 up, reason = False, problem
     except Exception as e:  # an unreadable API never strands a job
@@ -472,12 +543,13 @@ def lane_paused(hub, lane, now=None):
     return None
 
 
-def silent_screen_runs(hub, now=None):
-    """The newest UI run per branch and event, finished in the last hour,
-    whose Mac job stopped because the screen was silent."""
+def silent_screen_runs(hub, now=None, workflow=UI_WORKFLOW, step=SCREEN_STEP):
+    """The newest run of the workflow per branch and event, finished in the
+    last hour, whose Mac job the Mac failed (by default: UI runs stopped
+    because the session was silent)."""
     now = now or datetime.now(timezone.utc)
     found, seen = [], set()
-    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=20').get('workflow_runs', []):
+    for run in hub.get(f'actions/workflows/{workflow}/runs?per_page=20').get('workflow_runs', []):
         key = (run.get('event'), run.get('head_branch'))
         if key in seen:
             continue
@@ -486,7 +558,7 @@ def silent_screen_runs(hub, now=None):
                 or run.get('event') == 'merge_group' or minutes_since(run['updated_at'], now) > 60):
             continue
         jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
-        if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
+        if any(st['name'] == step and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
             found.append(run)
     return found
 
@@ -509,6 +581,9 @@ def rescue(hub, sleep=time.sleep, out=None):
     silent screen stopped. Needs no heartbeat: it only looks at our own waiting jobs."""
     for run in silent_screen_runs(hub):
         print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
+        hub.post(f"actions/runs/{run['id']}/rerun")
+    for run in silent_screen_runs(hub, workflow=NATIVE_WORKFLOW, step=RUNNER_STEP):
+        print(f"Running run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's test runner did not connect")
         hub.post(f"actions/runs/{run['id']}/rerun")
     for run, job, _ in setup_failures(hub, LANE_PAUSE_MINUTES, newest_only=True):
         print(f"Running run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: "

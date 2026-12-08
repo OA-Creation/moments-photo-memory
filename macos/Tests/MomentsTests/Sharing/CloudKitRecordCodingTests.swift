@@ -156,6 +156,43 @@ final class CloudKitRecordCodingTests: XCTestCase {
         XCTAssertEqual(back.fields, ["latitude": .double(1.5), SyncSchema.idField: .string("m1")])
     }
 
+    func testTheSyncFormatTravelsWithTheRecordAndIsNeverClearedByASaveWithoutIt() throws {
+        let name: String = SyncRecordName.make(type: .trip, id: "t1")
+        let stamped: SyncRecord = SyncFormat.stamped(fullRecord(.trip, id: "t1"), format: 2)
+        let first: CKRecord = encode(stamped, name: name)
+        XCTAssertEqual(first[SyncSchema.formatField] as? NSNumber, NSNumber(value: 2))
+        let back: SyncRecord = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: first, storeAsset: storeAsset))
+        XCTAssertEqual(SyncFormat.format(of: back), 2)
+        XCTAssertEqual(back.fields, stamped.fields)
+
+        let unstamped: CKRecord = encode(fullRecord(.trip, id: "t1"), name: name,
+                                         systemFields: CloudKitRecordCoding.encodeSystemFields(first))
+        XCTAssertFalse(unstamped.changedKeys().contains(SyncSchema.formatField), "the stamp on the server stays")
+        let old: SyncRecord = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: encode(fullRecord(.trip, id: "t1"), name: name), storeAsset: storeAsset))
+        XCTAssertEqual(SyncFormat.format(of: old), 1, "a record without a stamp is the first format")
+    }
+
+    func testADeviceEntryRoundTripsWithItsBookkeeping() throws {
+        let entry = SyncDeviceRegistration(
+            deviceID: "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0", platform: "macOS", appVersion: "0.11.0 (400)",
+            reads: 1, writes: 1, lastSeen: t0
+        )
+        let ckRecord: CKRecord = CloudKitRecordCoding.ckRecord(device: entry, zoneID: zoneID, systemFields: nil)
+        XCTAssertEqual(ckRecord.recordType, SyncSchema.deviceRecordType)
+        XCTAssertEqual(ckRecord.recordID.recordName, entry.recordName)
+        XCTAssertEqual(ckRecord.recordID.zoneID, zoneID)
+        XCTAssertEqual(Set(ckRecord.allKeys()), Set(SyncSchema.deviceFields.map(\.name)), "nothing else about the device")
+
+        let fetched = try XCTUnwrap(CloudKitRecordCoding.device(from: ckRecord))
+        XCTAssertEqual(fetched.recordName, entry.recordName)
+        XCTAssertEqual(SyncDeviceRegistration(recordName: fetched.recordName, fields: fetched.fields), entry)
+        let again: CKRecord = CloudKitRecordCoding.ckRecord(device: entry, zoneID: zoneID, systemFields: fetched.systemFields)
+        XCTAssertEqual(again.recordID, ckRecord.recordID, "the next save quotes the same record")
+
+        XCTAssertNil(CloudKitRecordCoding.device(from: encode(fullRecord(.trip, id: "t1"), name: "Trip-t1")))
+        XCTAssertNil(CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: storeAsset), "not a library record")
+    }
+
     func testHashedNamesKeepTheirMomentsIDInsideTheRecord() throws {
         let id = "Beach day / 2023"
         let name: String = SyncRecordName.make(type: .tag, id: id)

@@ -34,8 +34,9 @@ jobs:
       # The whole history, so the checks can compare the pull request with
       # the branch it merges into. Nothing is downloaded besides the
       # checkout; the runner's own Python runs the checks.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Documents are current
         env:

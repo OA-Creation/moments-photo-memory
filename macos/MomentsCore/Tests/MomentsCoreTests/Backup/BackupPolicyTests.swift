@@ -93,6 +93,26 @@ final class BackupPolicyTests: XCTestCase {
         XCTAssertTrue(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "8.0.0", currentSchema: "9.0.0", storeExists: true))
         XCTAssertFalse(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "9.0.0", currentSchema: "9.0.0", storeExists: true))
         XCTAssertFalse(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: nil, currentSchema: "9.0.0", storeExists: false), "a first launch has nothing to save")
+        XCTAssertTrue(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "9.0.0", currentSchema: "10.0.0", storeExists: true), "numbers, not text")
+        XCTAssertTrue(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "unreadable", currentSchema: "9.0.0", storeExists: true), "when in doubt, back up")
+    }
+
+    /// An older version opening a library a newer one upgraded can't open
+    /// it, and must not back it up at every launch: after three launches the
+    /// backup from before the real upgrade, the one to go back to, would be
+    /// pushed out of the three that are kept.
+    func testNoUpgradeBackupWhenANewerVersionLastOpenedTheLibrary() {
+        XCTAssertFalse(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "11.0.0", currentSchema: "10.0.0", storeExists: true))
+        XCTAssertFalse(BackupPolicy.needsUpgradeBackup(lastOpenedSchema: "10.0.0", currentSchema: "9.0.0", storeExists: true))
+    }
+
+    func testALibraryANewerVersionLastOpenedSaysSo() {
+        XCTAssertEqual(BackupPolicy.openProblem(lastOpenedSchema: "11.0.0", currentSchema: "10.0.0"), .madeByNewerVersion)
+        XCTAssertEqual(BackupPolicy.openProblem(lastOpenedSchema: "10.0.0", currentSchema: "9.0.0"), .madeByNewerVersion, "numbers, not text")
+        XCTAssertEqual(BackupPolicy.openProblem(lastOpenedSchema: "10.0.0", currentSchema: "10.0.0"), .other)
+        XCTAssertEqual(BackupPolicy.openProblem(lastOpenedSchema: "9.0.0", currentSchema: "10.0.0"), .other)
+        XCTAssertEqual(BackupPolicy.openProblem(lastOpenedSchema: nil, currentSchema: "10.0.0"), .other, "never recorded")
+        XCTAssertEqual(BackupPolicy.openProblem(lastOpenedSchema: "unreadable", currentSchema: "10.0.0"), .other)
     }
 
     func testOnlyBackupsFromThisSchemaOrOlderAreRestored() {

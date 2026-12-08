@@ -1879,9 +1879,8 @@ final class LibraryStore {
         return rows.compactMap { (row: FaceRow) -> FaceObservation? in faceByPID[row.pid] }
     }
 
-    /// The people in each photo, over every face the store lists (the same
-    /// as `UserGroupRuleEngine.makePersonIndex(faces)`), without reading a
-    /// model.
+    /// The people in each photo, over every face the store lists (each
+    /// face's person under its photo), without reading a model.
     /// `cached` false builds it again, for timing.
     func personIDsByPhoto(cached: Bool = true) -> [String: Set<String>] {
         let settled: Bool = cached && unappliedFaces.isEmpty && unappliedGoneFaces.isEmpty && !unappliedFacesUnknown
