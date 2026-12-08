@@ -84,7 +84,7 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(shotsLine.screenshots, 2)
         XCTAssertEqual(
             FolderImportStatusRows.leftOutText(shotsLine),
-            "“synthetic-shots” has only 2 screenshots, and Moments doesn't import screenshots."
+            "“synthetic-shots” has only 2 screenshots, so nothing was imported."
         )
         let junkLine: ImportController.Line.LeftOut = controller.line.leftOut[1]
         XCTAssertEqual(junkLine.unreadable.count, 5)
@@ -102,7 +102,16 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(controller.line.unreadableFiles.count, 2)
         XCTAssertTrue(FolderImportStatusRows.hasContent(controller))
         controller.dismissUnreadable()
-        controller.dismiss(shotsLine)
+        // "Also Import" on the screenshots' line brings just those two in,
+        // as ordinary photos, and the line goes.
+        XCTAssertEqual(shotsLine.screenshotFiles.count, 2)
+        controller.importScreenshots(shotsLine)
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning && controller.finishedImportCount == 2 }
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 5)
+        XCTAssertEqual(controller.line.leftOut.map(\.entry.name), ["synthetic-junk"])
+        let shown: Int = try container.mainContext.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.isScreenshot == false }))
+        XCTAssertEqual(shown, 5, "screenshots asked for show like any photo")
+        controller.dismissSummary()
         controller.dismiss(junkLine)
         XCTAssertFalse(FolderImportStatusRows.hasContent(controller))
     }
