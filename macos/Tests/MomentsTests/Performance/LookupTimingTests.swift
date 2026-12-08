@@ -170,7 +170,9 @@ final class LookupTimingTests: XCTestCase {
         // The person filter's index, built (not from its cache).
         var oldIndex: [String: Set<String>] = [:]
         let oldFilter: Double = median {
-            oldIndex = UserGroupRuleEngine.makePersonIndex(store.faces)
+            oldIndex = store.faces.reduce(into: [:]) { (index: inout [String: Set<String>], face: FaceObservation) in
+                if let personID = face.personID { index[face.mediaID, default: []].insert(personID) }
+            }
         }
         var newIndex: [String: Set<String>] = [:]
         let newFilter: Double = median {

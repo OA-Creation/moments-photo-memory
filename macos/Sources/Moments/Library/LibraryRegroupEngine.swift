@@ -178,12 +178,11 @@ enum LibraryRegroupEngine {
         let sectionDayKeys: [String: Set<String>]
     }
 
-    /// False for what only other screens ask of the filters (possible
-    /// screenshots, a tag) and for a search that the index could not answer;
-    /// the caller then runs the old pass on the main thread.
+    /// False for what only other screens ask of the filters (a tag) and for
+    /// a search that the index could not answer; the caller then runs the old
+    /// pass on the main thread.
     static func canRun(criteria: LibraryFilterCriteria, searchMatches: Set<String>?) -> Bool {
-        criteria.screenshotFilter == .all
-            && criteria.tagID == nil
+        criteria.tagID == nil
             && (criteria.searchText.isEmpty || searchMatches != nil)
     }
 

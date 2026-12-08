@@ -410,7 +410,7 @@ final class PeopleEngineTests: XCTestCase {
         XCTAssertEqual(events, ["first-start", "first-end", "second-start", "second-end"])
     }
 
-    func testPersonFilterAndRuleUseFaceObservations() throws {
+    func testPersonFilterUsesFaceObservations() throws {
         let item = MediaItem(id: "synthetic-item")
         let other = MediaItem(id: "synthetic-other")
         let person = Person(id: "synthetic-person", name: "Synthetic")
@@ -425,9 +425,6 @@ final class PeopleEngineTests: XCTestCase {
         )
         let criteria = LibraryFilterCriteria(personID: person.id)
         XCTAssertEqual(LibraryFilterEngine.filteredItems([item, other], by: criteria, observations: [observation]).map(\.id), [item.id])
-        let rule = UserGroupRule(field: .person, value: person.id)
-        XCTAssertTrue(UserGroupRuleEngine.matches(item, ruleSet: UserGroupRuleSet(rules: [rule]), observations: [observation]))
-        XCTAssertFalse(UserGroupRuleEngine.matches(other, ruleSet: UserGroupRuleSet(rules: [rule]), observations: [observation]))
     }
 
     func testMergeRemoveAndHideMutations() throws {
