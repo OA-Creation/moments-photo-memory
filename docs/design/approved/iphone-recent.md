@@ -1,0 +1,18 @@
+# iPhone · 最近
+
+maple 12-03 23:14 认可手机样稿 v2，12-04 00:24 全部定稿（含写完回忆那段的新版）。
+样稿：/mnt/project-files/design/iphone-mock-2026-12-03/v2/iphone-mock-v2.html。
+文案以 `docs/design/copy.md` 第 4 节的现行叫法为准（样稿上的「图库」「评论」「修改历史」「一起记录」已经改名）。
+本清单覆盖阶段 1（U5）；阶段 2 的行待 R1 接着实现。
+
+<!-- approved: macos/Sources/MomentsPhone/Recent/*.swift -->
+
+| 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
+|---|---|---|---|---|---|---|
+| iphone-recent.stage1 | 阶段 1 · 最近 | 大标题「最近」；「新动态」一组卡：每行左边小图、右边「谁 写了一条回忆 / 在你的回忆下留言」、时间（2 小时前）、正文头一行，没读过的前面一个小圆点；「还没写的」一排横滑大图，每张左下角玻璃小标「篇章名 · N 张没写」；点任意一张进写回忆 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A2-recent-stage1.png | 02-01 | `MomentsPhoneUITests/RecentUITests/testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto` |
+| iphone-recent.dark | 阶段 1 · 深色 | 底是暖棕黑，卡片亮一级，字是暖白不是纯白 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/N1-dark-recent.png | 02-01 | — 深色外观由发版巡检深色截图与 `MomentsPhoneTests/PaperNightTests` 把关 |
+| iphone-recent.new-from-partner | 对方写了新回忆 · 浮动条 | 底栏上方一条玻璃浮动条：对方头像 +「某某新写了 N 条回忆」+ 右箭头，点它跳到那一条（动效见 motion.md 第 7 节：凝出来、4 秒后淡出） | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A1-recent.png | — 合成数据暂无启动后对方新写入场景，待 App 接线补到达事件 | `MomentsCoreTests/RecentFeedTests/testPartnerArrivalDetectsOnlyNewPartnerMemories` |
+| iphone-recent.stage2 | 阶段 2 · 最近 | 标题下一排人物头像（和 Mac 同一张头像，人多往右滑，最后是「N 人 / 全部」）；按天分组「今天 12月3日 周四 · 6 张」，一大两小，多出来的显示「+3」；每天下面一条「写下这一天…」；照片角上小圆点表示谁写过（赤陶是我、紫是对方、半半是两人都写了）；当天属于某篇章时左上角玻璃小标「篇章名」，点了进篇章 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A1-recent.png | — 阶段 2 | — 阶段 2 |
+| iphone-recent.write-day | 阶段 2 · 写「这一天」 | 点「写下这一天…」：上面留着这天的照片，输入框跟着键盘浮起来，右上角「完成」 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/B4-write-day.png | — 阶段 2 | — 阶段 2 |
+| iphone-recent.photos-limited | 阶段 2 · 照片权限只选了部分 | 顶上一张卡：「只能看到你选的 N 张照片」、一句说明、「允许全部照片」（主按钮）和「再选一些」；全部允许时不出现 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/C4-photos-limited.png | — 阶段 2 | — 阶段 2 |
+| iphone-recent.photos-denied | 阶段 2 · 照片权限被拒 | 「最近」中间：划掉的照片图标、「Moments 看不到你的照片」、两句说明、「去设置里允许」按钮直接跳系统设置 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/C5-photos-denied.png | — 阶段 2 | — 阶段 2 |
