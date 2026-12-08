@@ -1333,18 +1333,28 @@ final class MomentsUITests: XCTestCase {
         let cities = element(in: app, identifier: "map.stats.cities")
         XCTAssertTrue(cities.waitForExistence(timeout: 30), "The map has no count of cities")
         cities.click()
-        let place = app.descendants(matching: .any)
+        // Words are looked for inside the list only: a query over the whole
+        // window also reads every element of the map and runs out of time.
+        let list = app.popovers.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: launchTimeout), "The count of cities did not open the list")
+        let place = list.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "map.city.unknown-"))
             .firstMatch
-        XCTAssertTrue(place.waitForExistence(timeout: launchTimeout), "The visited cities have no place written by where it is")
-        XCTAssertTrue(place.label.contains("Unknown place"), "The place at sea reads \(place.label)")
-        let note = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@", "named from the built-in map"))
+        let hasPlace: Bool = place.waitForExistence(timeout: launchTimeout)
+        // On macOS a line of text may carry its words as its value.
+        let offline = "named from the built-in map"
+        let note = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", offline, offline))
             .firstMatch
-        XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "The list does not say the Mac is offline")
-        let ocean = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "ocean")).firstMatch
-        XCTAssertFalse(ocean.exists, "A place is called open ocean")
+        let hasNote: Bool = note.waitForExistence(timeout: launchTimeout)
         capture(app, named: "map-08-offline-place-at-sea-evidence")
+        XCTAssertTrue(hasPlace, "The visited cities have no place written by where it is")
+        XCTAssertTrue(place.label.contains("Unknown place"), "The place at sea reads \(place.label)")
+        XCTAssertTrue(hasNote, "The list does not say the Mac is offline")
+        let ocean = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "ocean", "ocean"))
+            .firstMatch
+        XCTAssertFalse(ocean.exists, "A place is called open ocean")
         app.typeKey(.escape, modifierFlags: [])
     }
 
@@ -1372,6 +1382,10 @@ final class MomentsUITests: XCTestCase {
         let cities = element(in: app, identifier: "map.stats.cities")
         XCTAssertTrue(cities.waitForExistence(timeout: 30), "The map has no count of cities")
         cities.click()
+        // Words are looked for inside the list only: a query over the whole
+        // window also reads every element of the map and runs out of time.
+        let list = app.popovers.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: launchTimeout), "The count of cities did not open the list")
         let shanghai = row("map.city.near-CN|Shanghai|")
         let tokyo = row("map.city.near-JP|Tokyo|")
         let kyoto = row("map.city.near-JP|Kyoto|")
@@ -1379,7 +1393,7 @@ final class MomentsUITests: XCTestCase {
         let sea = row("map.city.unknown-")
         let found: [Bool] = [shanghai, tokyo, kyoto, flight, sea].map { (place: XCUIElement) -> Bool in place.waitForExistence(timeout: launchTimeout) }
         let offline = "没联网，新地方先用 App 自带的地图起名"
-        let note = app.descendants(matching: .any)
+        let note = list.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", offline, offline))
             .firstMatch
         let hasNote: Bool = note.waitForExistence(timeout: launchTimeout)
@@ -1392,7 +1406,7 @@ final class MomentsUITests: XCTestCase {
         let seaWords: String = words(sea)
         XCTAssertTrue(seaWords.contains("未知地点 · 北纬 ") && seaWords.contains("°，东经 "), "The demo at sea reads \(seaWords)")
         XCTAssertTrue(hasNote, "The list does not say the Mac is offline in those words")
-        let ocean = app.descendants(matching: .any)
+        let ocean = list.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "海上", "海上"))
             .firstMatch
         XCTAssertFalse(ocean.exists, "A place is called 海上")
