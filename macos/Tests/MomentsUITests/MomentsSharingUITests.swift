@@ -34,8 +34,8 @@ final class MomentsSharingUITests: XCTestCase {
     func testSyncProblemsSayWhatHappenedAndWhatComesNext() {
         let offline = launch(as: ["-MomentsUITestSyncTrouble", "offline"])
         XCTAssertTrue(troubleLine(in: offline).exists, "The Sharing page shows no sync problem")
-        XCTAssertTrue(words("没联网。改动先存在这台 Mac 上，联网后自动同步。", in: offline).exists,
-                      "No connection, the page does not say the changes wait on this Mac and sync later")
+        assertLine("sharing.sync-trouble", says: "没联网。改动先存在这台 Mac 上，联网后自动同步。", in: offline,
+                   "No connection, the page does not say the changes wait on this Mac and sync later")
         XCTAssertFalse(sendDiagnostics(in: offline).exists, "No connection passes by itself, yet the line offers Send Diagnostics")
         XCTAssertFalse(offline.buttons["立即同步"].exists, "The line that waits for a connection offers Sync now")
         capture(offline, named: "sync-trouble-offline-evidence")
@@ -43,8 +43,8 @@ final class MomentsSharingUITests: XCTestCase {
 
         let signedOut = launch(as: ["-MomentsUITestSyncTrouble", "signedOut"])
         XCTAssertTrue(troubleLine(in: signedOut).exists, "The Sharing page shows no sync problem")
-        XCTAssertTrue(words("这台 Mac 退出了 iCloud，同步停了。登录后回到这里会自动接上。", in: signedOut).exists,
-                      "Signed out, the page does not say syncing stopped and picks up after signing in")
+        assertLine("sharing.sync-trouble", says: "这台 Mac 退出了 iCloud，同步停了。登录后回到这里会自动接上。", in: signedOut,
+                   "Signed out, the page does not say syncing stopped and picks up after signing in")
         XCTAssertTrue(sendDiagnostics(in: signedOut).waitForExistence(timeout: launchTimeout),
                       "Signed out of iCloud, the line has no Send Diagnostics beside it")
         XCTAssertFalse(signedOut.buttons["立即同步"].exists, "The signed-out line offers Sync now")
@@ -65,7 +65,7 @@ final class MomentsSharingUITests: XCTestCase {
         for line in lines {
             let app = launch(as: ["-MomentsUITestSyncTrouble", line.state])
             XCTAssertTrue(troubleLine(in: app).exists, "\(line.state): the Sharing page shows no sync problem")
-            XCTAssertTrue(words(line.words, in: app).exists, "\(line.state): the page does not say \(line.words)")
+            assertLine("sharing.sync-trouble", says: line.words, in: app, "\(line.state): the page does not say \(line.words)")
             if line.diagnostics {
                 XCTAssertTrue(sendDiagnostics(in: app).waitForExistence(timeout: launchTimeout), "\(line.state): no Send Diagnostics beside the line")
             } else {
@@ -104,8 +104,7 @@ final class MomentsSharingUITests: XCTestCase {
         let problem = app.descendants(matching: .any).matching(identifier: "sharing.exit-problem").firstMatch
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Nothing says why she is still in the share")
         capture(app, named: "leave-share-offline-evidence")
-        let offline = exitProblemWords(saying: "要联网才能退出共享", in: app)
-        XCTAssertTrue(offline.contains("要联网才能退出共享"), "Offline, it does not say a connection is needed: \(offline)")
+        assertLine("sharing.exit-problem", says: "要联网才能退出共享", in: app, "Offline, it does not say a connection is needed")
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sharing.leave").firstMatch.exists, "She left the share offline")
         XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after \"Sync first\" offline")
 
@@ -113,8 +112,7 @@ final class MomentsSharingUITests: XCTestCase {
         _ = askToLeave(in: app)
         questionButton("仍然退出（这 3 条不发了）", in: app).click()
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Leaving anyway offline says nothing")
-        let anyway = exitProblemWords(saying: "要联网才能退出共享", in: app)
-        XCTAssertTrue(anyway.contains("要联网才能退出共享"), "Leaving anyway offline does not say a connection is needed: \(anyway)")
+        assertLine("sharing.exit-problem", says: "要联网才能退出共享", in: app, "Leaving anyway offline does not say a connection is needed")
         XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after leaving anyway offline")
         _ = askToLeave(in: app)
         questionButton("取消", in: app).click()
@@ -160,12 +158,20 @@ final class MomentsSharingUITests: XCTestCase {
         return questions(in: app).descendants(matching: .any).matching(match).firstMatch
     }
 
-    /// What the line saying why she is still in the share reads, found by
-    /// its identifier (its words can sit on the line or on its text), once
-    /// it says `text` or after `launchTimeout`: a new try clears the line
-    /// before it says why again.
-    private func exitProblemWords(saying text: String, in app: XCUIApplication) -> String {
-        let line = app.descendants(matching: .any).matching(identifier: "sharing.exit-problem")
+    /// Checks that the line with this identifier says `text`, waiting up to
+    /// `launchTimeout`: a new try clears a line before it says why again.
+    /// The line is found by its identifier, not by reading every label and
+    /// value of the whole app, which can time out.
+    private func assertLine(_ identifier: String, says text: String, in app: XCUIApplication, _ message: String,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let said = lineWords(identifier, saying: text, in: app)
+        XCTAssertTrue(said.contains(text), "\(message): \(said)", file: file, line: line)
+    }
+
+    /// What the line with this identifier reads (its words can sit on the
+    /// line or on its text), once it says `text` or after `launchTimeout`.
+    private func lineWords(_ identifier: String, saying text: String, in app: XCUIApplication) -> String {
+        let line = app.descendants(matching: .any).matching(identifier: identifier)
         let deadline = Date().addingTimeInterval(launchTimeout)
         var said = ""
         repeat {
@@ -181,14 +187,6 @@ final class MomentsSharingUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5)
         } while Date() < deadline
         return said
-    }
-
-    /// Text on screen, also inside a longer label (a status line reads its
-    /// sign too); a line SwiftUI made one element of can carry its words as
-    /// its title instead.
-    private func words(_ text: String, in app: XCUIApplication) -> XCUIElement {
-        let match = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", text, text, text)
-        return app.descendants(matching: .any).matching(match).firstMatch
     }
 
     /// `state`: the launch arguments that put the Sharing page in the state
