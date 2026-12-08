@@ -96,6 +96,9 @@ struct AISettingsSections: View {
                     Text(String(localized: "Custom")).tag(AIEngine.cloud.rawValue)
                 }
                 .pickerStyle(.segmented)
+                // Another model: a test of the custom one stops, even with
+                // the first row out of sight.
+                .onChange(of: engineRaw) { stopTest() }
                 .accessibilityIdentifier("settings.ai-engine")
                 switch engine {
                 case .onDevice:
@@ -196,6 +199,9 @@ struct AISettingsSections: View {
     /// an old Anthropic setup could not be moved over yet.
     private func markEdited(_ field: AIKeyGuard.Field, toAnotherHost: Bool = false) {
         edits.changed(field, toAnotherHost: toAnotherHost)
+        // A switch not checked yet (its row out of sight) is settled too:
+        // the fields say when.
+        seenSetup = "\(enabled)|\(engineRaw)"
         throttleHeard = false
         // Any edit here starts over.
         stopTest()
@@ -293,9 +299,10 @@ struct AISettingsSections: View {
         // Wait for typing or pasting to settle.
         let testsBefore = testsStarted
         do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
-        // Test connection was clicked meanwhile: it kept the key and says
-        // what it found.
-        guard testsStarted == testsBefore else { return }
+        // A test was clicked meanwhile (it kept the key and says what it
+        // found), or one's progress or result is on show with nothing
+        // edited since (the first row came back into sight): left be.
+        guard testsStarted == testsBefore, testRun == nil else { return }
         // Turning AI on or choosing the custom model is a change too: a
         // setup already filled in is tested, and words kept from failed
         // tries go once it answers. Its key is still with the host it was
@@ -362,22 +369,31 @@ struct AISettingsSections: View {
     }
 
     private func runTest() async {
+        // The setup as it is now, for every attempt: a test goes on if
+        // Settings closes, and never asks with what changed since.
+        var settings = AISettings.load()
+        settings.provider = .openAICompatible
+        var organizer = NoteOrganizerFactory.cloudOrganizer(settings: settings, apiKey: AIKeychain.key(for:))
+        organizer.wait = AIConnection.testingWait
+        organizer.send = { request in try await AIConnection.testing.data(for: request) }
+        let tested: AIEndpoint? = try? organizer.endpoint.get()
         // The throttle hears of the setup before the test asks it
         // (`AIThrottle`): every service starts over, or just its pace for
         // its own service set up again as it was, and the key set up now is
         // its service's: one a page read before the change is an old one.
-        await AIThrottle.shared.forget(setUp: customSetUp())
+        await AIThrottle.shared.forget(setUp: tested)
         guard !Task.isCancelled else { return }
         // A failure that comes right by itself is tested again after the
         // wait the service asked for (or 20 seconds); any edit here starts over.
         for attempt in 1...Self.attempts {
-            let failure = await testOnce()
+            let failure = await testOnce(organizer)
             guard !Task.isCancelled else { return }
             guard var failure else {
                 status = .connected
                 // Words kept from failed tries go now, and chapters the
-                // model missed are judged again.
-                AISettings.noteSetupWorks()
+                // model missed are judged again, while what was tested is
+                // still the setup.
+                if customSetUp() == tested { AISettings.noteSetupWorks() }
                 return
             }
             MomentsLog.aiConnectionTestFailed(failure)
@@ -400,12 +416,7 @@ struct AISettingsSections: View {
 
     /// Asks the custom model to organize a sample note, waiting half a
     /// minute at most: nil when it answered, otherwise why not.
-    private func testOnce() async -> AIFailure? {
-        var settings = AISettings.load()
-        settings.provider = .openAICompatible
-        var organizer = NoteOrganizerFactory.cloudOrganizer(settings: settings, apiKey: AIKeychain.key(for:))
-        organizer.wait = AIConnection.testingWait
-        organizer.send = { request in try await AIConnection.testing.data(for: request) }
+    private func testOnce(_ organizer: CloudOrganizer) async -> AIFailure? {
         do {
             _ = try await organizer.organize(NoteOrganizerContext(noteText: String(localized: "The café by the river was quiet in the afternoon.")))
             return nil
