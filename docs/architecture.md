@@ -19,7 +19,7 @@ list exactly the directories that hold Swift sources.
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
 | Repository checks and tools | `scripts/`, their tests in `tests/` | Linux |
-| The web prototype: an interaction reference only, never extended | `src/`, `vendor/`, `demo/` | Linux (`tests/check-*.mjs`) |
+| The app's sample data (synthetic, bundled into the app) | `demo/sample-data.json` | `scripts/check_privacy.py` keeps it synthetic |
 
 New logic that needs none of AppKit, SwiftUI, SwiftData, CoreGraphics or
 ImageIO goes into `macos/MomentsCore`, so Linux checks it in minutes.
@@ -254,11 +254,9 @@ screens from here together with the shared app files listed in
 | Directory | What lives here |
 |---|---|
 | `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
-| `demo` | The web prototype's synthetic sample data |
+| `demo` | The app's synthetic sample data |
 | `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
 | `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |
 | `scripts` | Repository checks, CI helpers, release and measuring tools |
-| `src` | The web prototype (reference only) |
-| `tests` | Tests of the scripts and the web prototype |
-| `vendor` | Third-party code the web prototype uses |
+| `tests` | Tests of the scripts |
 <!-- end directories -->

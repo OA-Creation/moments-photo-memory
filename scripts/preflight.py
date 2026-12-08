@@ -11,8 +11,8 @@ every page and sheet for the owner to look over.
 Three parts, each reported in Chinese:
 
 1. This machine: what guard.yml and linux.yml run (documents, design rules,
-   the tour file, privacy, the core UI-test list, the script and prototype
-   tests, the Node checks) and the MomentsCore package tests when Swift is installed.
+   the tour file, privacy, the core UI-test list, the scripts' tests) and
+   the MomentsCore package tests when Swift is installed.
 2. GitHub, on this exact commit: linux.yml and guard.yml as they ran on it,
    and the Mac checks: main's batch status (`batch-checks`) when this commit
    was a batch; otherwise macos.yml and the whole UI suite are started on
@@ -145,7 +145,6 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
     """(name, commands, why it is skipped). The commands of one check run in
     order and stop at the first failure."""
     python = sys.executable or "python3"
-    node_checks = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "tests").glob("check-*.mjs"))
     checks: list[tuple[str, list[list[str]] | None, str]] = [
         ("文档没有过时（check_docs）", [[python, "scripts/check_docs.py"]], ""),
         ("设计规范（check_design）", [[python, "scripts/check_design.py"]], ""),
@@ -156,12 +155,8 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
         # A build that writes a record type or field Production lacks cannot
         # sync for real users: the deploy (with the owner's go-ahead) comes first.
         ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[python, "scripts/cloudkit_schema.py", "--release"]], ""),
-        ("脚本和网页原型的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
+        ("脚本的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
     ]
-    if have("node"):
-        checks.append(("Node 检查", [["node", path] for path in node_checks], ""))
-    else:
-        checks.append(("Node 检查", None, "这台机器没有 node，看 GitHub 上 linux.yml 的结果"))
     if have("swift"):
         checks.append(("MomentsCore 包测试", [["swift", "test", "--package-path", "macos/MomentsCore"]], ""))
     else:

@@ -1,5 +1,6 @@
-"""Tests of the privacy check's rule on what may leave the device: an image
-goes into a language-model request only from the files it lists."""
+"""Tests of the privacy check: what may be published in the repository, and
+what may leave the device (an image goes into a language-model request only
+from the files it lists)."""
 from pathlib import Path
 import sys
 import unittest
@@ -12,6 +13,30 @@ import check_privacy  # noqa: E402
 
 RULE = 'image-to-ai-outside-allowed-flows'
 SENDER = 'macos/Sources/Moments/Example/CoverAI.swift'
+
+
+class PublishedFilesTest(unittest.TestCase):
+    def test_privacy_guard_rejects_force_added_data(self):
+        inspect = check_privacy.inspect
+        self.assertIn('outside-source-allowlist', inspect('private-data/photo.jpg', b'abc'))
+        self.assertIn('embedded-media', inspect('scripts/page.py', b'data:image/jpeg;base64,' + b'A' * 90))
+        self.assertIn('absolute-user-path', inspect('scripts/page.py', b'/' + b'Users/' + b'sample-user/Pictures/example'))
+        # macOS's folder for all users is no one's home.
+        self.assertNotIn('absolute-user-path', inspect('scripts/page.py', b'/' + b'Users/' + b'Shared/MomentsLab/owner'))
+        self.assertIn('credential', inspect('tests/sample.py', b'gh' + b'p_' + b'A' * 25))
+        self.assertNotIn('outside-source-allowlist', inspect('.github/actions/setup-tool/action.yml', b'name: x'))
+        self.assertIn('outside-source-allowlist', inspect('.github/actions/setup-tool/data.json', b'{}'))
+        self.assertIn('outside-source-allowlist', inspect('.github/actions/action.yml', b'name: x'))
+
+    def test_the_first_web_prototype_is_gone_from_the_allowlist(self):
+        for name in ['src/page.js', 'src/page.html', 'vendor/leaflet/leaflet.js', 'tests/check-model.mjs']:
+            with self.subTest(name=name):
+                self.assertIn('outside-source-allowlist', check_privacy.inspect(name, b'x'))
+
+    def test_publishable_tree(self):
+        count, failures = check_privacy.scan()
+        self.assertGreater(count, 10)
+        self.assertEqual(failures, [])
 
 
 class ImageSendersTest(unittest.TestCase):
