@@ -1148,18 +1148,21 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
-    /// The first launch: an empty Library, Chapters and map.
+    /// The first launch: an empty Library, Chapters and map. The test Mac
+    /// keeps "first launch completed" from earlier runs, so the launch says
+    /// it is not, as on a new person's Mac: the Library then shows its
+    /// first-launch page, not the plain empty state.
     func test12Empty() {
         let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("moments-tour-empty-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: store) }
-        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path])
-        if find("library.firstLaunch", timeout: 20) != nil || find("library.importFolder", timeout: 2) != nil {
+        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path, "-moments.library.firstLaunchCompleted", "NO"])
+        if find("library.firstLaunch", timeout: 20) != nil {
             settle(0.8)
-            shot("01", "时刻：还没有照片")
+            shot("01", "时刻：第一次打开")
         } else {
-            missing("01", "时刻：还没有照片", "空的「时刻」没有引导")
+            missing("01", "时刻：第一次打开", "第一次打开没有出现「把照片带进 Moments」")
         }
         if let trips = find("sidebar.trips") {
             trips.click()
@@ -1206,10 +1209,62 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A library Moments can't open (a newer version made it): the window
+    /// says so and offers a backup, and Settings still has Backup while
+    /// Sharing says the library isn't open. No library opens; the throwaway
+    /// folder stands in for its folder.
+    func test13LibraryUnopened() {
+        let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-tour-unopened-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: store) }
+        begin("13", "资料库打不开", arguments: ["-MomentsUITestStoreDirectory", store.path, "-MomentsUITestOpenProblem", "newer"])
+        if find("store-unavailable", timeout: 20) != nil {
+            settle(0.6)
+            shot("01", "打不开：新版本建的")
+        } else {
+            missing("01", "打不开：新版本建的", "没有打不开时的页面")
+        }
+        if let restore = find("store-unavailable.restore", timeout: 6), restore.isEnabled {
+            restore.click()
+            if find("backup.restore-sheet") != nil {
+                settle(0.6)
+                shot("02", "打不开：从备份恢复")
+            } else {
+                missing("02", "打不开：从备份恢复", "没有打开恢复")
+            }
+            if let done = find("backup.done", timeout: 3) { done.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("02", "打不开：从备份恢复", "「从备份恢复」按不了")
+        }
+        app.typeKey(",", modifierFlags: .command)
+        if find("settings.page", timeout: 20) != nil, find("settings.sharing-no-library", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.8)
+            shot("03", "设置：资料库没打开", base: settings)
+        } else {
+            missing("03", "设置：资料库没打开", "设置里没有「资料库没打开」")
+        }
+        // A library that could not be read was set aside for a new, empty
+        // one: the notice says where it went and leads to a backup.
+        app.terminate()
+        launch(["-MomentsUITestStoreDirectory", store.path, "-MomentsUITestLibrarySetAside"])
+        let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
+        let notice: XCUIElement = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", alertTypes)).firstMatch
+        if notice.waitForExistence(timeout: 20) {
+            settle(0.6)
+            shot("04", "资料库另存后：提示")
+        } else {
+            missing("04", "资料库另存后：提示", "没有另存后的提示")
+        }
+        finish()
+    }
+
     /// Importing from Apple Photos, last: it asks for Photos access, and the
     /// system's prompt covers everything after it.
-    func test13PhotosImport() {
-        begin("13", "从「照片」App 导入", arguments: [])
+    func test14PhotosImport() {
+        begin("14", "从「照片」App 导入", arguments: [])
         guard find("sidebar.library") != nil else { return finish() }
         app.typeKey("p", modifierFlags: [.command, .shift])
         if app.sheets.firstMatch.waitForExistence(timeout: timeout) {

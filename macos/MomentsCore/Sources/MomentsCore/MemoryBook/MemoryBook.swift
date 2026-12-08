@@ -91,8 +91,10 @@ public struct MemoryBookDay: Equatable, Sendable, Identifiable {
     /// `yyyy-MM-dd`, the key day memories are stored under.
     public var dayKey: String?
     public var date: Date?
-    /// The day's number in the chapter, counting dated days from 1. Set by
-    /// ``MemoryBookPlan/prepared(_:options:)``.
+    /// The day's number in the chapter on the calendar, the first day being
+    /// 1, as the chapter's page numbers it (for a place visited again and
+    /// again, on through its visits' days). Set by
+    /// ``MemoryBookPlan/prepared(_:options:calendar:)``.
     public var number: Int?
     public var memories: [MemoryBookNote]
     public var placeNotes: [MemoryBookPlaceNote]
@@ -131,6 +133,10 @@ public struct MemoryBookDocument: Equatable, Sendable {
     /// Memories about the whole chapter ("Before we begin").
     public var chapterMemories: [MemoryBookNote]
     public var days: [MemoryBookDay]
+    /// For a place visited again and again, each visit's days: its days are
+    /// numbered on through these, as its page numbers them. Empty for any
+    /// other chapter.
+    public var visits: [ChapterDays]
 
     public init(
         title: String,
@@ -138,7 +144,8 @@ public struct MemoryBookDocument: Equatable, Sendable {
         endDate: Date? = nil,
         placeNames: [String] = [],
         chapterMemories: [MemoryBookNote] = [],
-        days: [MemoryBookDay] = []
+        days: [MemoryBookDay] = [],
+        visits: [ChapterDays] = []
     ) {
         self.title = title
         self.startDate = startDate
@@ -146,6 +153,7 @@ public struct MemoryBookDocument: Equatable, Sendable {
         self.placeNames = placeNames
         self.chapterMemories = chapterMemories
         self.days = days
+        self.visits = visits
     }
 
     public var photos: [MemoryBookPhoto] { days.flatMap(\.photos) }
@@ -185,18 +193,22 @@ public enum MemoryBookPlan {
 
     /// The book as it will be exported: days numbered, blank text dropped,
     /// and only what the options keep. Days left with nothing are dropped.
-    public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions) -> MemoryBookDocument {
+    /// Days are numbered on the calendar from the chapter's first day (see
+    /// `ChapterDays`), as its page numbers them, so a day after one without
+    /// photos keeps its place and a dropped day leaves its number unused.
+    /// The book's dates become those days too, so the dates on its cover
+    /// are the ones its card shows and its first day is day 1.
+    public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions, calendar: Calendar = .current) -> MemoryBookDocument {
         var result = document
         result.chapterMemories = options.includesChapterAndDayMemories ? cleaned(document.chapterMemories) : []
-        var next = 1
+        let numbered: (chapter: ChapterDays?, numbers: [String: Int]) = numbering(document, calendar: calendar)
+        if let chapter = numbered.chapter {
+            result.startDate = chapter.first
+            result.endDate = chapter.last
+        }
         result.days = document.days.compactMap { (original: MemoryBookDay) -> MemoryBookDay? in
             var day = original
-            if day.date != nil || day.dayKey != nil {
-                day.number = next
-                next += 1
-            } else {
-                day.number = nil
-            }
+            day.number = numbered.numbers[day.id]
             day.memories = options.includesChapterAndDayMemories ? cleaned(day.memories) : []
             day.openings = options.includesChapterAndDayMemories
                 ? day.openings.compactMap { (opening: MemoryBookChapterOpening) -> MemoryBookChapterOpening? in
@@ -272,6 +284,44 @@ public enum MemoryBookPlan {
 
     private static func cleaned(_ notes: [MemoryBookNote]) -> [MemoryBookNote] {
         notes.filter { !$0.text.isBlank }
+    }
+
+    /// Each dated day's number by its id, as the chapter's page numbers
+    /// it: on the calendar from the chapter's first day, or on through a
+    /// place's visits (see `prepared`). A day without a date has none.
+    /// Everything that says "Day 3" about a chapter's book reads it, the
+    /// chapter film too.
+    public static func dayNumbers(_ document: MemoryBookDocument, calendar: Calendar = .current) -> [String: Int] {
+        numbering(document, calendar: calendar).numbers
+    }
+
+    private static func numbering(_ document: MemoryBookDocument, calendar: Calendar) -> (chapter: ChapterDays?, numbers: [String: Int]) {
+        let dayStarts: [String: Date] = document.days.reduce(into: [:]) { (starts: inout [String: Date], day: MemoryBookDay) in
+            if let start = dayStart(day, calendar: calendar) { starts[day.id] = start }
+        }
+        let chapter = ChapterDays(start: document.startDate, end: document.endDate, photoDays: Array(dayStarts.values), calendar: calendar)
+        let visits: VisitDays? = document.visits.isEmpty ? nil : VisitDays(document.visits)
+        var numbers: [String: Int] = [:]
+        for (id, start) in dayStarts {
+            if let visits {
+                numbers[id] = visits.number(of: start)
+            } else if let chapter {
+                numbers[id] = chapter.number(of: start)
+            }
+        }
+        return (chapter, numbers)
+    }
+
+    /// The start of a day: its key (`yyyy-MM-dd`, the photos' own day) read
+    /// in `calendar`, as the chapter's page reads it, else its date's day.
+    static func dayStart(_ day: MemoryBookDay, calendar: Calendar) -> Date? {
+        if let key = day.dayKey {
+            let parts: [Int] = key.split(separator: "-").compactMap { (part: Substring) -> Int? in Int(part) }
+            if parts.count == 3, let start = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])) {
+                return start
+            }
+        }
+        return day.date.map { (date: Date) -> Date in calendar.startOfDay(for: date) }
     }
 }
 

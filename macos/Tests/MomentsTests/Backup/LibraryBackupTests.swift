@@ -422,6 +422,21 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(next.flatMap { LibraryBackup.readManifest(in: $0) }?.schemaVersion, LibraryBackup.currentSchemaVersion, "the copy is labelled with the schema it really has")
     }
 
+    /// An older version that can't open a library a newer one upgraded makes
+    /// no backup at its launches: three of them would push the backup from
+    /// before the real upgrade (the one it could restore) out of the three kept.
+    func testAnOlderVersionMakesNoUpgradeBackupOfANewerLibrary() throws {
+        try addItems(["synthetic-a"])
+        XCTAssertNotNil(LibraryBackup.backUpBeforeUpgradeIfNeeded(location: location, defaults: defaults, now: origin, schemaVersion: "98.0.0"))
+        LibraryBackup.recordOpened(location: location, schemaVersion: "99.0.0")
+        for launch in 1...4 {
+            let made = LibraryBackup.backUpBeforeUpgradeIfNeeded(location: location, defaults: defaults, now: origin.addingTimeInterval(Double(launch) * 60), schemaVersion: "98.0.0")
+            XCTAssertNil(made, "launch \(launch) of the older version backed up the newer library")
+        }
+        let upgrades: [BackupEntry] = LibraryBackup.list(location: location).filter { $0.manifest.kind == .beforeUpgrade }
+        XCTAssertEqual(upgrades.count, 1, "the backup from before the upgrade is still there")
+    }
+
     func testNoStoreMeansNoBackup() {
         XCTAssertThrowsError(try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)) { error in
             XCTAssertEqual(error as? LibraryBackupError, .noStore)

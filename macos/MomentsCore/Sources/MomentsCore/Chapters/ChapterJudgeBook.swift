@@ -36,6 +36,9 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
     /// Someone touched the chapter, or brought it back with Undo: the judge
     /// asks before it calls it daily life, however sure it is.
     public var asksFirst = false
+    /// The model was asked and gave no answer: this is the rules' verdict,
+    /// and the chapter is asked again (12-05 review, item 7).
+    public var modelMiss: ModelMiss?
 
     public init(verdict: ChapterVerdict, signature: String, judgedAt: Date) {
         self.verdict = verdict
@@ -43,7 +46,7 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
         self.judgedAt = judgedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case verdict, signature, judgedAt, checkClosedAt, deferredAt, asksFirst }
+    private enum CodingKeys: String, CodingKey { case verdict, signature, judgedAt, checkClosedAt, deferredAt, asksFirst, modelMiss }
 
     /// An entry written before a field existed reads with that field unset.
     public init(from decoder: Decoder) throws {
@@ -54,6 +57,127 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
         checkClosedAt = try container.decodeIfPresent(Date.self, forKey: .checkClosedAt)
         deferredAt = try container.decodeIfPresent(Date.self, forKey: .deferredAt)
         asksFirst = try container.decodeIfPresent(Bool.self, forKey: .asksFirst) ?? false
+        // A miss this version can't read (a newer kind of failure) leaves
+        // the verdict as it is: it is asked again when its photos change.
+        modelMiss = try? container.decodeIfPresent(ModelMiss.self, forKey: .modelMiss)
+    }
+}
+
+/// The model was asked what a chapter was and gave no answer (12-05 review,
+/// item 7). The rules' verdict stands meanwhile, the chapters page says so,
+/// and the chapter is asked again. Holds why without the service's own
+/// words, which can quote back what it was sent.
+public struct ModelMiss: Codable, Equatable, Sendable {
+    public var failure: AIFailure
+    public var at: Date
+    /// Misses in a row for this chapter, this one included.
+    public var count: Int
+    /// This chapter wasn't asked: another's failure held up the pass. Asked
+    /// again, such chapters go first, so one chapter's own trouble can't
+    /// keep the others from ever being asked.
+    public var heldUp: Bool
+
+    public init(_ failure: AIFailure, at: Date, count: Int = 1, heldUp: Bool = false) {
+        self.failure = AIFailure(failure.kind, status: failure.status, networkCode: failure.networkCode, retryAfter: failure.retryAfter)
+        self.at = at
+        self.count = max(count, 1)
+        self.heldUp = heldUp
+    }
+
+    private enum CodingKeys: String, CodingKey { case failure, at, count, heldUp }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        failure = try container.decode(AIFailure.self, forKey: .failure)
+        at = try container.decode(Date.self, forKey: .at)
+        count = max(try container.decode(Int.self, forKey: .count), 1)
+        heldUp = try container.decodeIfPresent(Bool.self, forKey: .heldUp) ?? false
+    }
+
+    /// When it is asked again by itself, as words that couldn't be
+    /// organized are: after a pause that grows (1, 5, 30 minutes, then two
+    /// hours) when it comes right by itself, or longer if the service asked
+    /// to wait longer, never sooner: a page left open would otherwise start
+    /// a pass every few seconds; otherwise now and then, as a top-up or a
+    /// proxy changes nothing in Settings. Nil when the model declined: only
+    /// the setup working again brings it back.
+    public var askAgainAt: Date? {
+        switch OrganizeRetry.plan(for: failure) {
+        case .later:
+            let steps = OrganizeRetry.pause(after: AIFailure(failure.kind), tries: count)
+            return at.addingTimeInterval(max(steps, OrganizeRetry.pause(after: failure, tries: count)))
+        case .hold: return at.addingTimeInterval(OrganizeRetry.probeDelay(after: count - 1))
+        case .declined: return nil
+        }
+    }
+
+    /// True when the failure is the setup's or the service's, not this
+    /// chapter's: every chapter after it in a pass would meet it too, so
+    /// they aren't asked (one request, not one for each chapter) and wait
+    /// with the same reason. A request not accepted as sent, an answer in
+    /// the wrong form or an error nobody named can be this chapter's alone:
+    /// the next chapter is still asked, and only when it fails the same way
+    /// (`previous`, the chapter asked just before, in this pass) is it taken
+    /// for the setup's. A refusal is the chapter's own, however many there are.
+    public static func holdsUpThePass(_ failure: AIFailure, after previous: AIFailure? = nil) -> Bool {
+        switch failure.kind {
+        case .notSetUp, .unavailable, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
+             .modelNotFound, .addressNotFound, .insecureAddress, .cannotConnect, .offline, .timedOut,
+             .rateLimited, .serverError, .overloaded:
+            return true
+        case .badRequest, .badAnswer, .other:
+            return previous?.kind == failure.kind
+        case .refused:
+            return false
+        }
+    }
+
+    /// True when it is time to ask again: the pause is over, or Settings
+    /// found the setup working since the miss.
+    public func isDue(now: Date, setupWorksAt: Date?) -> Bool {
+        if let setupWorksAt, setupWorksAt > at { return true }
+        guard let askAgainAt else { return false }
+        return !(now < askAgainAt)
+    }
+}
+
+/// When the chapters page starts another pass to ask chapters the model
+/// missed (12-05 review, item 7). Between passes, a chapter coming due or
+/// Settings finding the setup working starts one at once; during a pass it
+/// waits for the pass to end, as starting over would throw its work away,
+/// and one more pass follows it.
+public struct JudgePassPacing: Equatable, Sendable {
+    /// When the pass under way started; nil between passes.
+    public private(set) var passStart: Date?
+    /// A pass was asked for while one was under way.
+    public private(set) var waiting = false
+
+    public init() {}
+
+    /// A pass starts: it asks whatever is due, so nothing waits any more.
+    public mutating func started(at start: Date) {
+        passStart = start
+        waiting = false
+    }
+
+    /// The pass that started at `start` ended, done or cancelled. True when
+    /// one more is to start now: one was asked for meanwhile, or `cameDue`
+    /// (a chapter came due while it ran). A cancelled pass that ends after
+    /// a newer one started changes nothing.
+    public mutating func ended(startedAt start: Date, finished: Bool, cameDue: Bool) -> Bool {
+        guard passStart == start else { return false }
+        passStart = nil
+        let again = finished && (waiting || cameDue)
+        waiting = false
+        return again
+    }
+
+    /// A pass is wanted. True when it is to start now; during a pass,
+    /// false, and one follows it.
+    public mutating func ask() -> Bool {
+        guard passStart != nil else { return true }
+        waiting = true
+        return false
     }
 }
 
@@ -124,6 +248,54 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         return ConfidencePolicy.action(for: stored.verdict, level: askLevel)
     }
 
+    /// True when the model missed the chapter and it is time to ask again.
+    /// Its photos changing is `needsJudging`'s, and the person's answer
+    /// is never asked again.
+    public func asksAgain(_ id: String, now: Date, setupWorksAt: Date?) -> Bool {
+        guard let stored = verdicts[id], stored.verdict.source != .person, let miss = stored.modelMiss else { return false }
+        return miss.isDue(now: now, setupWorksAt: setupWorksAt)
+    }
+
+    /// The chapters among `ids` whose kind the model couldn't judge: they
+    /// show the rules' verdict until it is asked again and answers.
+    public func misses(among ids: [String]) -> [String: ModelMiss] {
+        guard enabled else { return [:] }
+        var found: [String: ModelMiss] = [:]
+        for id in ids {
+            guard let stored = verdicts[id], stored.verdict.source != .person, let miss = stored.modelMiss else { continue }
+            found[id] = miss
+        }
+        return found
+    }
+
+    /// True when the model missed the chapter (the person's answer is
+    /// never marked): with the switch off, or with the rules alone, such a
+    /// chapter is judged again once, unmarked, as before.
+    public func hasMiss(_ id: String) -> Bool {
+        guard let stored = verdicts[id], stored.verdict.source != .person else { return false }
+        return stored.modelMiss != nil
+    }
+
+    /// When these chapters are asked again by themselves, soonest first,
+    /// each time once; a chapter the model declined waits for no time.
+    public func askAgainTimes(among ids: [String]) -> [Date] {
+        Set(misses(among: ids).values.compactMap(\.askAgainAt)).sorted()
+    }
+
+    /// The soonest time after `now` one of these chapters is asked again by
+    /// itself; nil when none is waiting for a later time. One already due
+    /// is the next pass's: it doesn't hide the ones still to come.
+    public func nextAskAgain(among ids: [String], after now: Date) -> Date? {
+        askAgainTimes(among: ids).first { $0 > now }
+    }
+
+    /// True when one of these chapters came due after `start`, by `now`:
+    /// while a pass ran, so it is asked by one more pass. One due before
+    /// the pass started was that pass's to ask.
+    public func cameDue(among ids: [String], after start: Date, by now: Date) -> Bool {
+        askAgainTimes(among: ids).contains { $0 > start && !(now < $0) }
+    }
+
     /// True when the chapter waits for the person's answer now.
     public func isQuestion(_ id: String, now: Date) -> Bool {
         guard let stored = verdicts[id], action(for: id) == .ask else { return false }
@@ -155,7 +327,19 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
 
     // MARK: Changing
 
-    public mutating func record(_ verdict: ChapterVerdict, for id: String, signature: String, now: Date) {
+    /// Keeps the judge's verdict for a chapter. `missed`: the model gave no
+    /// answer, so this is the rules' verdict alone; `missedAt` when (a time
+    /// a pass's misses share, so they are asked again together; `now`
+    /// otherwise); `heldUp` when the chapter wasn't asked itself.
+    public mutating func record(
+        _ verdict: ChapterVerdict,
+        for id: String,
+        signature: String,
+        now: Date,
+        missed: AIFailure? = nil,
+        missedAt: Date? = nil,
+        heldUp: Bool = false
+    ) {
         guard let kind = verdict.kind.normalized else { return }
         var verdict = verdict
         verdict.kind = kind
@@ -172,6 +356,10 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
             stored.checkClosedAt = earlier.checkClosedAt
             let sameAction = ConfidencePolicy.action(for: earlier.verdict, level: askLevel) == ConfidencePolicy.action(for: verdict, level: askLevel)
             if sameAction { stored.judgedAt = earlier.judgedAt }
+        }
+        if let missed {
+            let before = earlier?.verdict.source == .person ? 0 : earlier?.modelMiss?.count ?? 0
+            stored.modelMiss = ModelMiss(missed, at: missedAt ?? now, count: before + 1, heldUp: heldUp)
         }
         verdicts[id] = stored
     }
@@ -205,11 +393,14 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     }
 
     /// Chapters among `ids` the judge is sure were ordinary days, to remove
-    /// if nobody touched them. The person's own answers are never here.
+    /// if nobody touched them. The person's own answers are never here, nor
+    /// is a verdict the model missed: the rules alone never remove a chapter
+    /// the model is still to be asked about.
     public func removals(among ids: [String]) -> [String] {
         guard enabled else { return [] }
         return ids.filter { id in
-            guard let stored = verdicts[id], stored.verdict.source != .person, !stored.asksFirst, stored.verdict.kind == .daily else { return false }
+            guard let stored = verdicts[id], stored.verdict.source != .person, !stored.asksFirst, stored.modelMiss == nil,
+                  stored.verdict.kind == .daily else { return false }
             return action(for: id) == .apply
         }
     }

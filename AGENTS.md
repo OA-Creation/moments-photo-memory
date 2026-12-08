@@ -177,6 +177,9 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   The lasting fix is the runner's own action cache on the Mac (`ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE`), which is Lantern's to set up.
   It scans at most every 5 minutes, and the pick and rescue read only runs of the Mac workflows: the workflows' token may make 1,000 API calls an hour for the whole repository, and on 12-06 a rescue on every event used them all up.
   GitHub's Macs also for a fork's pull request (enforced in the end by the guard on the Mac, since a fork can edit workflows), a manual run with `runner: hosted` (or a GitHub image), or when maple sets `MAC_RUNNER` (App checks) or `MAC_UI_RUNNER` (UI suite) to `hosted`; threads cannot change those variables.
+  Merge-queue groups use the owner's Mac only while it is known to work, since a failure in the queue throws the pull request out of it (12-07: two were thrown out by a test runner that hung there), and GitHub's Macs otherwise: for an hour after a queue run's job failed on the Mac, and on the window lane until a UI job has passed there in the last two hours, besides every reason above.
+  Before tests there, `scripts/stop_stale_app.py` stops copies of the app or its UI test runner left running longer than any job (100 minutes); the runners share one account, so younger copies belong to running jobs and stay.
+  When `native`'s test runner there never connects to the test host ("hung before establishing connection", after a timed-out control session with the test daemon; 12-07, both parallel-lane runners at once), the step restarts the account's `testmanagerd` and runs the tests once more; if it still does not connect, "Check that the Mac's test runner connected" fails and the parallel lane's jobs go to GitHub's Macs for two hours (the rescue runs that run again there), until a later `native` there passes.
   The page probe stays on GitHub's Macs unless a manual run asks for `self`, because earlier probe results were measured there.
   UI tests run there since Lantern's install command granted `macci` UI automation (12-04; a single test passed).
   There the first keystroke or click of a run often waits 30 seconds and fails ("Timed out while synthesizing event"), while every later test passes (12-06), so the UI suite runs there with Xcode's `-retry-tests-on-failure -test-iterations 2`; "Print test failures" says when a run passed that way.
@@ -354,6 +357,12 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 ## iPhone
 
 - One code base, two sets of pages: new code goes into the package if it can be pure logic, into a shared file (listed in `macos/ios-shared-sources.txt`) if it needs the store or the system, and into a page only if it is layout. iPhone pages never read or write the store, iCloud or Photos, hold business rules, define colour values or show text the String Catalog lacks; they show what the shared layer works out, and when it lacks something, it is extended for both apps (`docs/architecture.md`, "Where iPhone code goes").
+- **The iPhone only pushes (stages 1 and 2 of the iPhone plan).** Every zone the iPhone app syncs must follow `PhoneWriteRule` through `PhoneSyncWriter` (both in `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift`), the same objects its tests use.
+  The phone sends only its person's own words and choices (memories, comments, notes, favorites, personal place names), new ones into the shared zone only when the zone holds what they rest on, and deletes only what its person deleted by hand (a memory takes its earlier versions with it).
+  Adding photos, chapters, places and tags to a zone, taking them out, and creating or deleting a zone stay with the Macs.
+  The phone never works out what is shared and never reads a difference between its library and a zone as a deletion, so a record missing on the phone stays in the zone.
+  Stage 3 widens what it may add and change, never that last line.
+  Until S3 part 2 turns round every `testKnownGap…` test in `PhoneWriteRuleModelTests`, nothing in the app syncs through `PhoneSyncWriter`.
 - iPhone code is clean from its first line: it never goes on `scripts/design_baseline.json`, and the iPhone's own components live in its `Design/` folder (`docs/design/ui.md`, iPhone).
 - Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with screenshots from the iOS simulator on a GitHub Mac, light and dark.
 - **Both apps stay alike** (from the iPhone app's stage-1 acceptance on): a PR that adds or changes something visible in one app says, in a line `Other-app: <what>` (or `另一端：…`) in its description or a commit message, what the other app does about it: the same change in this PR, a named later package, or why it belongs to one app only (no camera on the Mac, no menu bar on the iPhone).
@@ -424,6 +433,9 @@ The app build command used by CI is `xcodegen generate --spec macos/project.yml`
   It runs every Linux check here, reads or starts the Mac build, unit tests and whole UI suite for that exact commit, and starts both release tours (the Mac's: `ui-tests.yml`, suite `tour`; the iPhone's: `ios.yml`, suite `tour`; always on a GitHub Mac with synthetic data), whose overview images it reads back from the job logs.
   It writes `report.md`, `overview-zh-Hans.jpg` / `overview-en.jpg` for the Mac and `overview-iphone-<zh-Hans|en>-<light|dark>.jpg` for the iPhone (default folder `qa/preflight/<date>-<commit>`, gitignored; a thread passes `--out` into the project's shared files so the owner can open them).
   Send the owner all six images with the report; release only when the report is green and the owner has looked them over.
+  `scripts/release_mac.sh` goes by the run's `result.json`: it stops unless the newest run under `qa/preflight/` (or the folder `--preflight` names, such as a copy of a cloud thread's run) checked this very commit, ran every part and passed.
+  `--force` releases anyway with a warning, which `BUILD-INFO.txt` records.
+  Uncommitted changes always stop it.
   A shot the tour could not reach shows as a red card and fails the tour: fix the tour or the app, never drop the stop.
 - The release check also lays each approved mock-up (`docs/design/approved/`) beside the tour's shot of it (`mockups.md` and `mockups/` in the same folder).
   The thread running it compares them one by one and lists every difference for the owner with the two images.

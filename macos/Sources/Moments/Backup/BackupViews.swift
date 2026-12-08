@@ -4,18 +4,24 @@ import MomentsCore
 import SwiftUI
 
 /// Settings' "Backup" section, ready to drop into any `Form`: the automatic
-/// backup's state and "Restore from Backup…".
+/// backup's state and "Restore from Backup…". Also there when the library
+/// could not be opened, so a backup can bring it back; saving memories as
+/// text needs the library, so that row waits for it.
 struct BackupSettingsSection: View {
+    var hasStore = true
+
     var body: some View {
         Section {
             BackupSettingsRow()
-            MemoryArchiveSettingsRow()
+            if hasStore { MemoryArchiveSettingsRow() }
         } header: {
             Text(String(localized: "Backup"))
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(String(localized: "Moments backs up the library each day it changes and keeps the last 14 backups. Original photos are not in the backup."))
-                Text(String(localized: "“Save Memories as Text” keeps what you both wrote as one text file, without photos, that any text app can open."))
+                if hasStore {
+                    Text(String(localized: "“Save Memories as Text” keeps what you both wrote as one text file, without photos, that any text app can open."))
+                }
             }
             .font(.caption)
             .foregroundStyle(Paper.muted)
@@ -133,6 +139,9 @@ struct RestoreBackupSheet: View {
                 .accessibilityIdentifier("backup.done")
         }
         .frame(width: 520)
+        // A container, so the buttons inside keep their own identifiers
+        // instead of all taking the sheet's.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("backup.restore-sheet")
         .alert(
             confirming.map { String(format: String(localized: "Restore the backup from %@?"), BackupDateText.string($0.manifest.createdAt)) } ?? "",

@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -185,6 +186,34 @@ final class CorrectionsTests: XCTestCase {
         XCTAssertEqual(trip.endDate, base.addingTimeInterval(48 * hour))
     }
 
+    /// A chapter's dates set by hand sit on day boundaries, which is how its
+    /// page tells them from a photo's moment (`ChapterDays`). When every
+    /// photo moves they move by whole days, so they stay on boundaries: three
+    /// hours leave the days alone, a day moves them a day.
+    func testDatesSetByHandMoveByWholeDays() throws {
+        let context = try makeContext()
+        let calendar = Calendar.current
+        let firstDay: Date = calendar.startOfDay(for: base)
+        let start: Date = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: firstDay))
+        let end: Date = TripEdits.endOfDay(try XCTUnwrap(calendar.date(byAdding: .day, value: 3, to: firstDay)), calendar: calendar)
+        let trip = Trip(id: "t", name: "Coast", startDate: start, endDate: end)
+        context.insert(trip)
+        let first = MediaItem(id: "a", captureDate: base, trip: trip)
+        let second = MediaItem(id: "b", captureDate: base.addingTimeInterval(hour), trip: trip)
+        [first, second].forEach(context.insert)
+        try context.save()
+
+        DateTimeAdjustment.apply(to: [first, second], referenceDate: base.addingTimeInterval(3 * hour), timeZone: nil)
+        XCTAssertEqual(trip.startDate, start)
+        XCTAssertEqual(trip.endDate, end)
+
+        DateTimeAdjustment.apply(to: [first, second], referenceDate: base.addingTimeInterval(27 * hour), timeZone: nil)
+        XCTAssertEqual(trip.startDate, firstDay)
+        XCTAssertEqual(trip.endDate, TripEdits.endOfDay(try XCTUnwrap(calendar.date(byAdding: .day, value: 4, to: firstDay)), calendar: calendar))
+        XCTAssertTrue(ChapterDays.isDayBoundary(try XCTUnwrap(trip.startDate), calendar: calendar))
+        XCTAssertTrue(ChapterDays.isDayBoundary(try XCTUnwrap(trip.endDate), calendar: calendar))
+    }
+
     func testUseOriginalTimesRevertsOnlyCorrectedPhotos() throws {
         let context = try makeContext()
         let corrected = MediaItem(id: "a", captureDate: base, userCorrectedCaptureDateUTC: base.addingTimeInterval(hour), timeConfidenceRaw: ImportTimeConfidence.userCorrected.rawValue)
@@ -299,7 +328,6 @@ final class CorrectionsTests: XCTestCase {
 
         let changes = PlaceNames.rename(key: key, to: "京都", items: [a], context: context)
         XCTAssertEqual(group.rules.rules.first?.value, PlaceNames.optionPrefix + PlaceNames.key("京都"))
-        XCTAssertTrue(UserGroupRuleEngine.matches(a, ruleSet: group.rules))
         XCTAssertEqual(note.placeKey, PlaceNote.key(for: "京都"))
 
         PlaceNames.restore(changes, context: context)

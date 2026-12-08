@@ -23,6 +23,7 @@ scripts/check_ui_core_tests.py
 scripts/check_high_risk.py
 scripts/mac_pick.py
 scripts/trim_app_defaults.py
+scripts/stop_stale_app.py
 scripts/ui_screen_watch.py
 scripts/mac_session_state.py
 scripts/already_passed.py
