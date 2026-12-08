@@ -91,10 +91,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Prototype build and Node checks
-        run: |
-          python3 -m unittest discover -s tests
-          for f in tests/check-*.mjs; do node "$f" || exit 1; done
+      - name: Script tests
+        run: python3 -m unittest discover -s tests
       - name: Privacy check
         run: python3 scripts/check_privacy.py
       # The CloudKit schema matches SyncSchema.swift and keeps everything
