@@ -61,12 +61,12 @@ Moments is a private app for two people to organize photos, places and shared me
 - Sessions on the owner's Mac (started by the coordinator; cloud threads reach them only through it): at most 3 at a time, so one can stay free for the owner's own requests.
   Only one at a time runs anything that opens a window or measures speed (UI tests, the page probe, timing runs), because the Mac runs one UI test at a time and a second build skews the numbers; the others do only work that opens no window, and pause builds while a measurement runs.
   While the owner is using the Mac, nothing takes the foreground.
-- Model and effort when starting a thread: lookups, checks and setup guidance: Sonnet 5.5 medium; documentation and copy: Sonnet 5.5 high; ordinary bug fixes and small features: Opus 5.5 medium; cross-module work, performance, algorithms and planning: Opus 5.5 xhigh.
-  A mixed task takes the highest tier it needs.
-  The independent review (see Review) is a separate job at Opus 5.5 high.
+- Model and effort when starting a thread: code threads: Opus 5.5 (bug fixes and small features medium; cross-module work, performance, algorithms and planning xhigh); per-batch check threads (open the PR, queue it, read failures, fix small things, merge): Sonnet 5.5; purely mechanical work (watching checks, re-running a flaky job, queueing, changing a setting): Haiku subtasks of the check thread; lookups and setup guidance: Sonnet 5.5 medium; documentation and copy: Sonnet 5.5 high;.
+  A mixed task takes the highest tier it needs. Open no new threads for polish, animation or performance work until the Mac version is released (owner, 12-08); the per-batch check threads still open as usual.
+  The independent review (see Review) is a separate job at Opus 5.5 high, at most one round.
   Do not use Fable unless the owner names it.
 - After a thread's PR merges, reset its branch to the latest `main` before the next PR on that branch.
-- **iPhone work is split by folder.** A page thread changes only its page's folder in the iPhone app (`Chapters`, `ChapterRead`, `Writing`, `Comments`, `Recent`, `Welcome`, `Status`, `Settings`, later `People`, `Moments`, `Map`), its own test and tour files, and its `docs/design/approved/iphone-<page>.md`.
+- **iPhone work is paused** until the Mac version is released and the owner and partner have tried it (owner, 12-08): open no iPhone page threads and do not run iPhone-only checks for it. When it resumes, **iPhone work is split by folder.** A page thread changes only its page's folder in the iPhone app (`Chapters`, `ChapterRead`, `Writing`, `Comments`, `Recent`, `Welcome`, `Status`, `Settings`, later `People`, `Moments`, `Map`), its own test and tour files, and its `docs/design/approved/iphone-<page>.md`.
   Everything else has one owner thread at a time, and other threads ask it through the coordinator: the iPhone app's `App/` folder and the iPhone part of `macos/project.yml` (the app thread); its `Design/` folder, the colour pairs in `Paper.swift` and the iPhone section of `docs/design/ui.md` (the design-foundation thread); the package's `Sync/`, the app's `Sharing/`, `SyncSchema.swift` and the CloudKit schema (the sync thread, alone); the iPhone test targets, their tour framework and the iPhone workflow (the test-foundation thread); `PhotoReplica.swift` and `ReplicaRecords.swift` (the replica thread).
   Where a package needs a change in someone else's file, it queues behind that thread.
 - Each thread writes, tests and checks its own code; work is not handed to coding agents or services outside the project.
@@ -79,7 +79,7 @@ Moments is a private app for two people to organize photos, places and shared me
 - Split a PR that mixes fixes with a product decision, so the fixes can merge while the decision waits.
 - Open the PR as a **draft** while iterating: drafts get only the fast Linux checks.
   Mark it ready once Linux is green and your own checks have run; that starts the Mac checks, once per push (see CI).
-- **Right after opening a PR, subscribe to its activity (`subscribe_pr_activity`) and end the turn.** CI results, reviews and merge conflicts wake the thread.
+- **A coding thread only writes code:** it runs unit tests, type check and lint, pushes the branch and ends. A per-batch check thread then opens the PR, queues it, reads failures, fixes small things and merges; a one- or two-file fix is pushed and queued by its own author with no check thread. **Whoever holds the PR subscribes to its activity (`subscribe_pr_activity`) right after opening it and ends the turn.** CI results, reviews and merge conflicts wake the thread.
   Never sleep, poll, or schedule a "check CI every few minutes" routine.
   A scheduled check-in is only for something time-based that no event announces; space such check-ins further apart each time and stop after a few with no change.
 - Tell the owner about a PR at most twice: when it is up, and when it needs them. Fixes in between go on the checklist.
@@ -89,7 +89,7 @@ Moments is a private app for two people to organize photos, places and shared me
 
 ## Merging
 
-- The author thread squash-merges its own PR once every check is green on the head commit and its self-test passed, then tells the owner.
+- The check thread (the author, for a one- or two-file fix) squash-merges the PR once every check is green on the head commit and its self-test passed, then tells the owner.
   Use the PR title with its number as the commit title.
 - Before merging confirm that every workflow finished successfully on the head commit **after** the PR was marked ready, and that `main`'s latest batch is not red (the `batch-checks` status on `main`'s commits).
   `macos.yml`, `ui-tests.yml` and `ios.yml` run on every ready PR; the jobs "Mac checks passed", "UI checks passed" and "iPhone result" say whether they are green.
@@ -107,7 +107,7 @@ Moments is a private app for two people to organize photos, places and shared me
 ## Review
 
 Default quality comes from the author's self-test plus CI.
-An extra independent review by Opus 5.5 at high effort is required before merging only for schema or migration changes, cross-module changes, performance work, and CI or workflow changes; there is no other review tier.
+An extra independent review by Opus 5.5 at high effort is required, at most one round, only for sync, data structures and migrations, privacy and secrets; there is no other review tier (owner, 12-08: cross-module, performance and CI changes no longer need one).
 The reviewer is read-only: it checks the diff against `main`, the acceptance criteria, the privacy rules and the named tests, reports findings with file and line references (most severe first), lists missing tests and risks, and ends with exactly one verdict: `APPROVED` or `CHANGES_REQUESTED`.
 
 ## CI
@@ -227,7 +227,7 @@ Cloud threads cannot reach the owner's Mac themselves; work for it goes through 
    A change to a shared file or the package builds and tests both apps.
    The Mac app ships for Apple silicon Macs on macOS 15 and later: every check runs on the newest macOS (`macos-latest`, or the owner's Mac), and main's daily check runs the core UI tests, `MomentsTests` and the `MomentsCore` tests on GitHub's macOS 15 image, built with the newest Xcode that image has and without the app icon or its tests, as that Xcode cannot compile the icon on macOS 15 (`.github/actions/newest-xcode`; see CI).
    To reproduce something on macOS 15, dispatch `macos.yml` or `ui-tests.yml` with `runner: macos-15`.
-3. **Sessions on the owner's Mac (through the coordinator, see Threads and work split):** what needs a real Mac of the owner's kind but not the owner in person: page-probe and timing runs (at night, when it is the checking machine), the large map, UI or unit tests when the hosted Macs are stuck in a queue, and two-person sharing as a run of the sharing lab (`docs/sharing-lab.md`): one script runs the whole flow between two macOS users set aside for it, on CloudKit's development environment with synthetic photos, and writes a report.
+3. **Sessions on the owner's Mac (through the coordinator, see Threads and work split):** what needs a real Mac of the owner's kind but not the owner in person: page-probe and timing runs (at night, when it is the checking machine), the large map, UI or unit tests only when no runner can do them (the runner pick sends jobs to the owner's Mac or GitHub's Macs by itself; do not hand queue-stuck checks over by hand), and two-person sharing as a run of the sharing lab (`docs/sharing-lab.md`): one script runs the whole flow between two macOS users set aside for it, on CloudKit's development environment with synthetic photos, and writes a report.
    Hand one over for any change to sharing or sync.
    Nothing there opens a window while the owner is using the Mac.
 4. **The owner's handover list (only what no runner can do):** the real Photos library and real user data, anything that needs a real iPhone (a device install, background sync and notifications over time, the camera roll, TestFlight), signing and notarization with `scripts/release_mac.sh`, the final check of sharing with both real accounts and the release build (the only part of sharing that needs the two people), upgrading a copy of the real store before a release, and problems seen only on the owner's newer macOS.
@@ -262,8 +262,8 @@ Do not state why something is slow or failing until the cause is checked.
   Suspects (loading every photo at once, database queries or image decoding on the main thread, grids without on-demand loading, whole-page recomputation on every change, background work after import saturating the main thread) are directions, not conclusions.
 - The page probe measures, on synthetic libraries of 5,000, 20,000 and 50,000 items: first import, post-import work, the large map, Chapters, Library, viewer open/close, chapter open/close, repeat navigation, one person's photos, a Library search (pasted and typed), and the refresh after a memory is written.
   Each report gives ready time, longest main-thread stall, count of stalls over 100 ms, main-thread busy time, memory and a stack sample.
-- Each performance fix carries a focused test and the independent review, and fixes the shared mechanism when the same slowness appears on several pages.
-  It merges once its unit tests and core UI tests pass; speed is measured in batches: after every 3 to 5 merged performance PRs, one before/after page-probe run on `main` (batch before against batch after).
+- Each performance fix carries a focused test (no independent review unless it touches sync, data or privacy), and fixes the shared mechanism when the same slowness appears on several pages.
+  Performance work other than real bugs waits until the Mac version is released (owner, 12-08). It merges once its unit tests and core UI tests pass; speed is measured in batches: after every 3 to 5 merged performance PRs, one before/after page-probe run on `main` (batch before against batch after).
   Only when the batch is slower are its PRs measured one by one.
   A high-risk change (for example opening a copy of the real store) is measured on its own before merging.
 - Page-probe and timing runs go to the owner's Mac at night (it is the checking machine then), not to the hosted Macs, which the PRs need; the large map is measured only there.
@@ -349,7 +349,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   Small means no mock-up: bug fixes, spacing or alignment, wording of existing strings (still the owner's call, see Who decides), icon swaps, moving one control within the same container, and adding a state to an existing view in the existing style.
   When unsure, treat it as small if the owner can judge it from one screenshot after the fact, otherwise as big.
 - **What the owner approves in a mock-up is written down and compared, row by row.** When the owner approves a mock-up (an HTML sample, a before/after picture, a review's after picture), the thread that made it writes it into a list in `docs/design/approved/` the same day: one row per state of a page, saying what must be there, when it was approved, where the mock-up is, the release-tour stop that shows it, and the UI test that holds it where one can (see its `README.md`).
-  A PR that changes a file a list covers puts a comparison table in its description, one row per list row: done (with a GitHub Mac screenshot), untouched (a row whose look the PR leaves alone, with the reason; any visible change to that state, however small, is done or goes to the owner, and a state that could not be screenshotted is not untouched for that reason), changed or not done (with the reason).
+  A PR that changes a file a list covers puts a comparison table in its description, one row per list row: done (screenshots are sampled: per batch only the 2 or 3 most changed screens, one phone and one desktop each, not every row, language, appearance or before/after), untouched (a row whose look the PR leaves alone, with the reason; any visible change to that state, however small, is done or goes to the owner, and a state that could not be screenshotted is not untouched for that reason), changed or not done (with the reason).
   A changed or not-done row goes to the owner on a decision card first, and the PR merges only after their answer is linked in the table; a design the owner has seen merges once green without asking again only when every row is done or untouched.
   Dropping or rewriting an approved row also needs the owner's answer, and the lists change only through a PR, never by a push straight to `main`.
 - Respect reduced motion. Never lose user input, memories, tags or filter state on view switches.
@@ -366,7 +366,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   Stage 3 widens what it may add and change, never that last line.
   Until S3 part 2 turns round every `testKnownGap…` test in `PhoneWriteRuleModelTests`, nothing in the app syncs through `PhoneSyncWriter`.
 - iPhone code is clean from its first line: it never goes on `scripts/design_baseline.json`, and the iPhone's own components live in its `Design/` folder (`docs/design/ui.md`, iPhone).
-- Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with screenshots from the iOS simulator on a GitHub Mac, light and dark.
+- Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with sampled screenshots from the iOS simulator on a GitHub Mac (the iPhone app is paused, see Threads and work split).
 - **Both apps stay alike** (from the iPhone app's stage-1 acceptance on): a PR that adds or changes something visible in one app says, in a line `Other-app: <what>` (or `另一端：…`) in its description or a commit message, what the other app does about it: the same change in this PR, a named later package, or why it belongs to one app only (no camera on the Mac, no menu bar on the iPhone).
   `scripts/check_tour.py` enforces it for a new page, sheet, alert, menu or other surface the tour counts; a changed one is on the author.
   The thread that passes stage-1 acceptance turns the check on (`ONE_RELEASE`); until then it only suggests the line.
