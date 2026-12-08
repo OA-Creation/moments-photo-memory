@@ -66,17 +66,16 @@ enum ChapterJudgeText {
         }
     }
 
-    /// "11.06 – 11.09 · Fri to Mon · 460 km from work"
-    static func facts(start: Date?, end: Date?, verdict: ChapterVerdict) -> String {
+    /// "November 6 – 9, 2026 · Fri to Mon · 460 km from work": the chapter's
+    /// days as its card counts and writes them (see `ChapterDays` and
+    /// `ChapterDateRange`).
+    static func facts(days: ChapterDays?, verdict: ChapterVerdict) -> String {
         var parts: [String] = []
-        if let start {
-            let end = max(end ?? start, start)
-            let formatter = DateIntervalFormatter()
-            formatter.dateTemplate = "MMMd"
-            parts.append(formatter.string(from: start, to: end))
-            let first = start.formatted(.dateTime.weekday(.abbreviated))
-            let last = end.formatted(.dateTime.weekday(.abbreviated))
-            if !Calendar.autoupdatingCurrent.isDate(start, inSameDayAs: end) {
+        if let days {
+            parts.append(ChapterDateRange.text(days, locale: .autoupdatingCurrent))
+            if days.count > 1 {
+                let first = days.first.formatted(.dateTime.weekday(.abbreviated))
+                let last = days.last.formatted(.dateTime.weekday(.abbreviated))
                 parts.append(String(localized: "\(first) to \(last)"))
             }
         }
@@ -669,7 +668,7 @@ struct ChapterJudgeSettingsSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: "\(example.title) → \(example.kind.label)")
                             Text(verbatim: [
-                                DateIntervalFormatter.chapterDays.string(from: example.evidence.start, to: max(example.evidence.end, example.evidence.start)),
+                                ChapterDateRange.text(from: example.evidence.start, to: example.evidence.end, locale: .autoupdatingCurrent, calendar: .current),
                                 example.corrected ? String(localized: "You changed it") : String(localized: "You confirmed it"),
                             ].joined(separator: " · "))
                             .font(.callout)
@@ -710,14 +709,4 @@ struct ChapterJudgeSettingsSection: View {
     private func change(_ edit: (inout ChapterJudgeBook) -> Void) {
         book = ChapterJudgeStore.change(edit)
     }
-}
-
-extension DateIntervalFormatter {
-    /// "Jun 3 – 4, 2026"
-    static let chapterDays: DateIntervalFormatter = {
-        let formatter = DateIntervalFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter
-    }()
 }

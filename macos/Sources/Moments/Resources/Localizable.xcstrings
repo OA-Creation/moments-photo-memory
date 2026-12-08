@@ -17517,50 +17517,6 @@
         }
       }
     },
-    "%lld photos · previews" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld Fotos · Vorschauen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld photos · previews"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 张 · 预览图"
-          }
-        }
-      }
-    },
-    "%lld photos · you %lld memories, your partner %lld" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld Fotos · du %lld Erinnerungen, dein Partner %lld"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld photos · you %lld memories, your partner %lld"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 张 · 你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
     "Stop sharing “%@” with your partner?" : {
       "localizations" : {
         "de" : {
@@ -33603,6 +33559,116 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "These memories were made with a newer version of Moments" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Erinnerungen wurden mit einer neueren Version von Moments angelegt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These memories were made with a newer version of Moments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这份回忆是新版本的 Moments 建的"
+          }
+        }
+      }
+    },
+    "Install the newer version again to open them. Your photos and memories are all there, unchanged." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiere die neuere Version wieder, um sie zu öffnen. Deine Fotos und Erinnerungen sind alle noch da, unverändert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install the newer version again to open them. Your photos and memories are all there, unchanged."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请装回新版本再打开。你的照片和回忆都在，没有改动。"
+          }
+        }
+      }
+    },
+    "The library isn't open" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Mediathek ist nicht geöffnet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The library isn't open"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "资料库没打开"
+          }
+        }
+      }
+    },
+    "previews" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorschauen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "previews"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览图"
+          }
+        }
+      }
+    },
+    "you %lld memories, your partner %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "du %lld Erinnerungen, dein Partner %lld"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "you %lld memories, your partner %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你 %lld 条回忆，对方 %lld 条"
           }
         }
       }

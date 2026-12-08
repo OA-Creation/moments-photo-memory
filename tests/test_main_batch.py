@@ -452,8 +452,11 @@ class DailyCheck(unittest.TestCase):
         # The newest-xcode action sets SKIP_ICON_TESTS where it leaves the
         # app icon out of the build (GitHub's macOS 15 image); the app's
         # test run passes it on, and the class it names is the icon's tests.
-        line = next(l for l in MAC.splitlines() if 'build test' in l and '-scheme Moments ' in l)
-        self.assertTrue(line.endswith(' build test ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"}'), line)
+        # The step runs xcodebuild through a function, so that on the owner's
+        # Mac it can run the tests once more (12-07).
+        line = next(l for l in MAC.splitlines() if '"$@"' in l and 'SKIP_ICON_TESTS' in l)
+        self.assertTrue(line.strip().startswith('"$@" ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"}'), line)
+        self.assertIn('run_xcodebuild build test || status=$?', MAC)
         action = (ROOT / '.github/actions/newest-xcode/action.yml').read_text()
         self.assertIn('echo "SKIP_ICON_TESTS=-skip-testing:MomentsTests/AppIconTests" >> "$GITHUB_ENV"', action)
         self.assertIn('final class AppIconTests: XCTestCase', (ROOT / 'macos/Tests/MomentsTests/AppIconTests.swift').read_text())

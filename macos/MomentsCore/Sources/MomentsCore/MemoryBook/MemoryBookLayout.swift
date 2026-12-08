@@ -140,7 +140,7 @@ public enum MemoryBookLayout {
     public typealias Measure = @Sendable (_ text: MemoryBookText, _ width: Double) -> Double
 
     public struct Input: Sendable {
-        /// A prepared book (see ``MemoryBookPlan/prepared(_:options:)``).
+        /// A prepared book (see ``MemoryBookPlan/prepared(_:options:calendar:)``).
         public var document: MemoryBookDocument
         public var strings: MemoryBookStrings
         /// Width over height of each photo; 4:3 when unknown.

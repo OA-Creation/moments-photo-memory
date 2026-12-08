@@ -2039,6 +2039,121 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(afterIDs.isSubset(of: cardIDs), "Undo left the split-off trip behind: \(afterIDs.subtracting(cardIDs))")
     }
 
+    /// A chapter's card and its page count the same days and photos, on
+    /// the calendar: with a day taken out of the middle, the demo chapter
+    /// still covers January 1 to 7, and the 4th is still day 4.
+    func testChapterCardAndPageCountTheSameDaysAndPhotos() {
+        // The demo's dates are in UTC; on a Mac at UTC+7, say, two of
+        // January 3's photos would fall on other days.
+        let app = launch(language: "en", timeZone: "UTC")
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let summary = element(in: app, identifier: "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: launchTimeout), "The chapter page has no summary line")
+
+        // Take January 3 out: its two photos leave, its day stays a day of
+        // the chapter.
+        let third = element(in: app, identifier: "trips.day.menu.2000-01-03")
+        XCTAssertTrue(third.waitForExistence(timeout: launchTimeout), "January 3 has no day menu")
+        third.click()
+        let takeOut = app.menuItems["Take this day out of the trip"]
+        XCTAssertTrue(takeOut.waitForExistence(timeout: launchTimeout), "The day menu cannot take the day out")
+        takeOut.click()
+        let twelve = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "12 photos", "12 photos")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(summaryText(summary))")
+        let page: String = summaryText(summary)
+        XCTAssertTrue(page.hasPrefix("7 days"), "The page counts days with photos, not calendar days: \(page)")
+        let fourth = element(in: app, identifier: "trips.day.number.2000-01-04")
+        XCTAssertTrue(fourth.waitForExistence(timeout: launchTimeout), "January 4 has no day number")
+        XCTAssertEqual(shownText(fourth), "Day 4", "Day numbers skip the day without photos")
+        capture(app, named: "trips-counts-01-page-evidence")
+
+        // The card says the same.
+        element(in: app, identifier: "window.back").click()
+        let dates = element(in: app, identifier: "trips.card.dates.journeyA")
+        XCTAssertTrue(dates.waitForExistence(timeout: launchTimeout), "Back did not return to the chapters")
+        let counts = element(in: app, identifier: "trips.card.counts.journeyA")
+        XCTAssertTrue(counts.waitForExistence(timeout: launchTimeout), "The card has no count line")
+        // The dates are a button that opens the date editor: its words are
+        // its label, or a text inside it.
+        let cardDates: String = shownText(dates).isEmpty ? shownText(dates.staticTexts.firstMatch) : shownText(dates)
+        XCTAssertTrue(cardDates.hasSuffix("· 7 days"), "The card's days differ from the page's: \(cardDates) / \(page)")
+        XCTAssertTrue(cardDates.contains("January"), "The card writes its dates another way: \(cardDates)")
+        XCTAssertEqual(shownText(counts), "12 photos", "The card's photos differ from the page's: \(shownText(counts)) / \(page)")
+        capture(app, named: "trips-counts-02-card-evidence")
+    }
+
+    /// The review's after-image for item 19 (`docs/design/approved/chapter-counts.md`),
+    /// in Chinese: the Moments heading, the card and the chapter's page write
+    /// journeyB's days the same way, count calendar days, and count its 13
+    /// photos and the synthetic video apart.
+    func testChapterDatesAndCountsReadAsTheAfterImageInChinese() {
+        // In UTC, as the test above: the demo's dates are UTC.
+        let app = launch(language: "zh-Hans", timeZone: "UTC", extraArguments: ["-MomentsUITestVideo"])
+        let days = "2000 年 2 月 1 日至 7 日"
+        let media = "13 张照片 · 1 段视频"
+        let reads = { (element: XCUIElement, words: String) -> Bool in
+            let shows = NSPredicate(format: "label == %@ OR value == %@", words, words)
+            let waited: XCTWaiter.Result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: shows, object: element)], timeout: self.launchTimeout)
+            return waited == .completed
+        }
+        // A button's words are its label, or a text inside it.
+        let words = { (element: XCUIElement) -> String in
+            let own: String = self.shownText(element)
+            return own.isEmpty ? self.shownText(element.staticTexts.firstMatch) : own
+        }
+
+        // Moments: the chapter's heading.
+        let headingDays = element(in: app, identifier: "library.heading.dates.trip:journeyB")
+        XCTAssertTrue(headingDays.waitForExistence(timeout: launchTimeout), "journeyB has no heading on Moments")
+        let headingMedia = element(in: app, identifier: "library.heading.counts.trip:journeyB")
+        let headingReads: Bool = reads(headingDays, days) && reads(headingMedia, media)
+        capture(app, named: "chapter-counts-01-moments-heading-evidence")
+        XCTAssertTrue(headingReads, "The Moments heading reads \(shownText(headingDays)) / \(shownText(headingMedia))")
+
+        // Chapters: the card.
+        element(in: app, identifier: "sidebar.trips").click()
+        let cardDates = element(in: app, identifier: "trips.card.dates.journeyB")
+        XCTAssertTrue(cardDates.waitForExistence(timeout: launchTimeout), "journeyB has no card")
+        let cardMedia = element(in: app, identifier: "trips.card.counts.journeyB")
+        let cardCounts: Bool = reads(cardMedia, media)
+        capture(app, named: "chapter-counts-02-card-evidence")
+        let cardLine: String = words(cardDates)
+        XCTAssertTrue(cardLine.contains("\(days) · 7 天"), "The card writes its days another way: \(cardLine)")
+        XCTAssertTrue(cardCounts, "The card counts \(shownText(cardMedia))")
+
+        // The chapter's page: its dates, its line, and the day numbers.
+        element(in: app, identifier: "trips.card.journeyB").click()
+        let summary = element(in: app, identifier: "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: launchTimeout), "The chapter page has no summary line")
+        let third = element(in: app, identifier: "trips.day.number.2000-02-03")
+        let hasThird: Bool = third.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "chapter-counts-03-page-evidence")
+        let pageLine: String = summaryText(summary)
+        XCTAssertTrue(pageLine.hasPrefix("7 天 · "), "The page counts other days than the card: \(pageLine)")
+        XCTAssertTrue(pageLine.hasSuffix(media), "The page counts its photos and videos another way: \(pageLine)")
+        let pageDates = element(in: app, identifier: "trips.dates")
+        XCTAssertTrue(pageDates.waitForExistence(timeout: launchTimeout), "The chapter page has no dates")
+        XCTAssertTrue(words(pageDates).contains(days), "The page writes its days another way: \(words(pageDates))")
+        XCTAssertTrue(hasThird, "February 3 has no day number")
+        XCTAssertEqual(shownText(third), "第 3 天", "Day numbers do not count the calendar")
+    }
+
+    /// What a text shows: macOS gives a SwiftUI text's words as its value,
+    /// and sometimes as its label.
+    private func shownText(_ element: XCUIElement) -> String {
+        (element.value as? String).flatMap { (text: String) -> String? in text.isEmpty ? nil : text } ?? element.label
+    }
+
+    /// A chapter page's summary line ("7 days · 1 place · …"): on the cover
+    /// it follows the dates after a "· ".
+    private func summaryText(_ element: XCUIElement) -> String {
+        let text: String = shownText(element)
+        return text.hasPrefix("· ") ? String(text.dropFirst(2)) : text
+    }
+
     func testTripPlaceShowsItsPhotosInLibrary() {
         let app = launch(language: "en")
         tripPlaceShowsItsPhotosInLibrary(app)
@@ -2345,9 +2460,13 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "window.back").click()
     }
 
-    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, extraArguments: [String] = []) -> XCUIApplication {
+    /// `timeZone` (an identifier such as "UTC") sets the app's clock, for a
+    /// test whose expected days depend on it: the demo photos carry no day
+    /// of their own, so the Mac's time zone decides the day each is on.
+    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, timeZone: String? = nil, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", language] + extraArguments
+        if let timeZone { app.launchEnvironment["TZ"] = timeZone }
         if mapProbe { app.launchArguments += ["-MomentsUITestMapProbe"] }
         if darkMode { app.launchArguments += ["-MomentsUITestDarkMode"] }
         if smallWindow { app.launchArguments += ["-MomentsUITestSmallWindow"] }

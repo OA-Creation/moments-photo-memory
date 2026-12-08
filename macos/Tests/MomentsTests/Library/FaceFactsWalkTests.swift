@@ -97,6 +97,13 @@ final class FaceFactsWalkTests: XCTestCase {
         }.map(\.id)
     }
 
+    /// The people in each photo, from every face model.
+    private func oldPersonIndex(_ faces: [FaceObservation]) -> [String: Set<String>] {
+        faces.reduce(into: [:]) { (index: inout [String: Set<String>], face: FaceObservation) in
+            if let personID = face.personID { index[face.mediaID, default: []].insert(personID) }
+        }
+    }
+
     private func assertWalksMatch(_ store: LibraryStore, file: StaticString = #filePath, line: UInt = #line) {
         for personID in ["anna", "ben", "carl"] {
             let newPhotos: Set<String> = store.shownPhotoIDs { (face: FaceFacts) -> Bool in face.personID == personID }
@@ -115,7 +122,7 @@ final class FaceFactsWalkTests: XCTestCase {
             file: file,
             line: line
         )
-        XCTAssertEqual(store.personIDsByPhoto(), UserGroupRuleEngine.makePersonIndex(store.faces), file: file, line: line)
+        XCTAssertEqual(store.personIDsByPhoto(), oldPersonIndex(store.faces), file: file, line: line)
     }
 
     func testEveryWalkMatchesTheWalkOverTheModels() throws {

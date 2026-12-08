@@ -52,8 +52,10 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Motion | the eight tempos, shared with the iPhone app, through `Motion`; the rules in `docs/design/motion.md` | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift`, `Motion` in `Paper.swift` |
 | User-visible text | String Catalogs with English, German and Chinese; add with the script; names, glossary and punctuation in the copy guide | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py`, `docs/design/copy.md` |
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
+| A chapter's days, photo and video counts, and how a run of days is written | `ChapterDays` (calendar days from the first photo day to the last, widened by dates set by hand), `MediaCounts` and `ChapterSummary` (photos and videos apart), `ChapterDateRange` (one wording on every page); the app turns them into words with `TripText` | `macos/MomentsCore/Sources/MomentsCore/Chapters/ChapterSummary.swift`, `TripText` in `macos/Sources/Moments/Timeline/TripsScreen.swift` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
 | Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
+| What the iPhone may send to iCloud | one rule for the app and its tests: only its person's own words and choices, deletions only of what they deleted by hand, never a clean-up from what is missing on the phone | `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift` |
 | App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh`, `scripts/release_ios.sh` |
 
 ## Where iPhone code goes
@@ -227,7 +229,7 @@ screens from here together with the shared app files listed in
 |---|---|
 | `macos/MomentsCore/Sources/MomentsCore/AI` | Asking a cloud AI model: the request for each kind of service, reading its answer, and what its failures mean |
 | `macos/MomentsCore/Sources/MomentsCore/Backup` | Which backups are kept |
-| `macos/MomentsCore/Sources/MomentsCore/Chapters` | Chapter kinds, the rule judge, the question put to a language model, the person's own decisions |
+| `macos/MomentsCore/Sources/MomentsCore/Chapters` | Chapter kinds, the rule judge, the question put to a language model, the person's own decisions, a chapter's days, counts and date wording |
 | `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
 | `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |

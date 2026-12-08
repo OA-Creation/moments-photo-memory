@@ -444,6 +444,7 @@ struct TripsScreen: View {
                     stay: longStay(trip.id),
                     kindLabel: kindLabel(of: trip.id),
                     cover: coverItem(of: trip),
+                    frequent: frequentPlace(trip.id),
                     onOpenOuting: openChapter
                 )
                 .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
@@ -1544,10 +1545,20 @@ struct TripsScreen: View {
             place: ChapterEvidenceBuilder.placeName(of: items),
             photos: photos,
             photoIDs: items.map(\.id),
-            facts: ChapterJudgeText.facts(start: trip.startDate, end: trip.endDate, verdict: verdict),
+            facts: ChapterJudgeText.facts(days: shownDays(of: trip), verdict: verdict),
             verdict: verdict,
             options: options
         )
+    }
+
+    /// The chapter's days as its card counts them (see `ChapterDays`): from
+    /// the chapter as the page laid it out, else from its photos' own days
+    /// and its dates.
+    private func shownDays(of trip: Trip) -> ChapterDays? {
+        if let shown = document.trips.first(where: { (chapter: TimelineTrip) -> Bool in chapter.id == trip.id }) {
+            return TripText.days(shown)
+        }
+        return TripText.days(trip)
     }
 
     /// "Later" on the banner: the questions wait a week.
@@ -1927,16 +1938,14 @@ struct TripsScreen: View {
         createTrip(named: place.name, start: place.candidate.firstDate, end: place.candidate.lastDate)
     }
 
-    /// "Oct 10 – 12, 2026 · 86 photos"
+    /// "October 10 – 12, 2026 · 86 photos", written as the chapter's card
+    /// writes its dates and counts.
     private func notTripSummary(_ trip: Trip) -> String {
         var parts: [String] = []
-        if let start = trip.startDate {
-            let formatter = DateIntervalFormatter()
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            parts.append(formatter.string(from: start, to: max(trip.endDate ?? start, start)))
+        if let days = shownDays(of: trip) {
+            parts.append(ChapterDateRange.text(days, locale: .autoupdatingCurrent))
         }
-        parts.append(String(localized: "\(trip.shownItemCount) photos"))
+        parts.append(TripText.counts(trip.shownMedia))
         return parts.joined(separator: " · ")
     }
 
@@ -2658,6 +2667,7 @@ private struct TripCoverCard: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
+                    .accessibilityIdentifier("trips.card.counts.\(trip.id)")
                 CompanionFaces(entries: companions)
                     .padding(.top, 1)
                 if let memory {
@@ -3003,6 +3013,9 @@ private struct TripDetailView: View {
     var kindLabel: (title: String, symbol: String)? = nil
     /// The photo at the top of the page, with the name and dates on it.
     var cover: MediaItem? = nil
+    /// Set when the chapter is a place visited again and again: its days are
+    /// its visits' days.
+    var frequent: FrequentPlaceChapter? = nil
     var onOpenOuting: (String) -> Void = { (_: String) in }
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
@@ -3046,29 +3059,23 @@ private struct TripDetailView: View {
         return rows
     }
 
-    /// For a long stay, each month's days with photos and photos.
-    private var monthCounts: [String: (days: Int, photos: Int)] {
+    /// For a long stay, each month's days with photos, and its photos and
+    /// videos.
+    private var monthCounts: [String: (days: Int, media: MediaCounts)] {
         guard stay != nil else { return [:] }
-        var counts: [String: (days: Int, photos: Int)] = [:]
+        var counts: [String: (days: Int, media: MediaCounts)] = [:]
         for day in trip.days {
             guard let key = day.memoryKey else { continue }
             let month = String(key.prefix(7))
-            let photos: Int = day.places.reduce(0) { (sum: Int, place: TimelinePlace) -> Int in sum + place.photoCount }
-            let current = counts[month] ?? (days: 0, photos: 0)
-            counts[month] = (days: current.days + 1, photos: current.photos + photos)
+            let current = counts[month] ?? (days: 0, media: MediaCounts.zero)
+            counts[month] = (days: current.days + 1, media: current.media + day.media)
         }
         return counts
     }
 
-    /// Day numbers count dated days only, from the trip's first day.
+    /// "Day 3", counted as the chapter's days are (see `TripText.dayNumbers`).
     private var dayNumbers: [String: Int] {
-        var numbers: [String: Int] = [:]
-        var next = 1
-        for day in trip.days where day.date != nil {
-            numbers[day.id] = next
-            next += 1
-        }
-        return numbers
+        TripText.dayNumbers(trip, visits: frequent?.visitDays)
     }
 
     private var firstDatedDayID: String? { trip.days.first { $0.date != nil }?.id }
@@ -3164,7 +3171,7 @@ private struct TripDetailView: View {
                     tripID: trip.id,
                     item: cover,
                     name: TripText.name(trip),
-                    detail: TripText.summary(trip, spanDays: stay != nil),
+                    detail: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     shared: isTogether,
                     entering: flight?.isEntering(trip.id) ?? false
                 ) {
@@ -3197,9 +3204,10 @@ private struct TripDetailView: View {
                     HStack(spacing: 8) {
                         // On the cover when there is one.
                         if cover == nil {
-                            Text(TripText.summary(trip, spanDays: stay != nil))
+                            Text(TripText.summaryLine(trip, visits: frequent?.visitDays))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(Paper.muted)
+                                .accessibilityIdentifier("trips.summary")
                         }
                         if let model, let judged = actions.judged(model.id) {
                             ChapterKindTag(kind: judged.kind, verdict: judged.verdict, action: judged.action, choices: judged.choices) {
@@ -3292,7 +3300,7 @@ private struct TripDetailView: View {
                         case let .day(whole):
                             if let day: TimelineDay = Self.shown(whole, passing: passing) {
                             if starts.contains(day.id), let date = day.date {
-                                monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, photos: Int)? in counts[String(key.prefix(7))] })
+                                monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, media: MediaCounts)? in counts[String(key.prefix(7))] })
                             }
                             TripDaySection(
                                 day: day,
@@ -3332,7 +3340,7 @@ private struct TripDetailView: View {
         // While the cover is under it, the name is on the cover instead.
         .modifier(TripWindowTitle(
             name: TripText.name(trip),
-            compactLine: TripWindowTitle.compactLine(trip, locale: locale),
+            compactLine: TripWindowTitle.compactLine(trip, visits: frequent?.visitDays, locale: locale),
             onCover: cover != nil && flight?.coverUnderTitleBar == trip.id,
             target: target,
             rename: actions.rename
@@ -3403,7 +3411,13 @@ private struct TripDetailView: View {
             }
         }
         .sheet(isPresented: $exportingBook) {
-            MemoryBookSheet(trip: trip, title: TripText.name(trip), startDate: target?.startDate, endDate: target?.endDate)
+            MemoryBookSheet(
+                trip: trip,
+                title: TripText.name(trip),
+                startDate: target?.startDate,
+                endDate: target?.endDate,
+                visits: frequent?.visitDays.visits ?? []
+            )
                 .modelContext(modelContext)
         }
         .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel))
@@ -3418,12 +3432,12 @@ private struct TripDetailView: View {
     }
 
     /// "October 2026", and for a long stay how much of it has photos.
-    private func monthHeading(date: Date, counts: (days: Int, photos: Int)?) -> some View {
+    private func monthHeading(date: Date, counts: (days: Int, media: MediaCounts)?) -> some View {
         HStack(spacing: 6) {
             Text(date, format: .dateTime.month(.wide).year().locale(locale))
                 .textCase(.uppercase)
             if let counts {
-                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, photos: counts.photos))")
+                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, media: counts.media))")
             }
         }
         .font(.caption.weight(.semibold))
@@ -3547,7 +3561,6 @@ struct TripDaySection: View {
     var dayActions: TripDayActions? = nil
     @Environment(\.locale) private var locale
 
-    private var photoCount: Int { day.places.reduce(0) { $0 + $1.photoCount } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -3556,6 +3569,7 @@ struct TripDaySection: View {
                     Text(String(localized: "Day \(number)"))
                         .font(PaperType.title)
                         .foregroundStyle(Paper.ink)
+                        .accessibilityIdentifier("trips.day.number.\(day.memoryKey ?? day.id)")
                     if let date = day.date {
                         Text(date, format: .dateTime.weekday(.wide).month(.wide).day().year().locale(locale))
                             .font(.caption)
@@ -3574,7 +3588,7 @@ struct TripDaySection: View {
                         .foregroundStyle(Paper.muted)
                 }
                 Spacer()
-                Text(String(localized: "\(photoCount) photos"))
+                Text(TripText.counts(day.media))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                 if let dayActions {
@@ -3919,7 +3933,7 @@ private struct TripDatesEditor: View {
 
 /// The window title is the trip's name, editable in place like a document
 /// title; photos in no trip get a plain title.
-private struct TripWindowTitle: ViewModifier {
+struct TripWindowTitle: ViewModifier {
     let name: String
     /// Under the name once the cover has scrolled away: "Nov 27 – Dec 1 · 5 days".
     let compactLine: String?
@@ -3951,10 +3965,12 @@ private struct TripWindowTitle: ViewModifier {
         return compactLine ?? Self.subtitle(for: target)
     }
 
-    static func compactLine(_ trip: TimelineTrip, locale: Locale) -> String? {
+    /// The dates and the days, counted as the page counts them: a place
+    /// visited again and again counts its visits' days.
+    static func compactLine(_ trip: TimelineTrip, visits: VisitDays? = nil, locale: Locale) -> String? {
         guard let span = TripText.dateSpan(trip, locale: locale) else { return nil }
-        let days: Int = trip.datedDayCount
-        return days > 0 ? span + " · " + String(localized: "\(days) days") : span
+        guard let visits else { return TripText.dateLine(span: span, trip: trip) }
+        return visits.count > 0 ? "\(span) · \(TripText.words(.days(visits.count)))" : span
     }
 
     /// A chapter the other person made is theirs to rename (issue #28).
@@ -3988,72 +4004,88 @@ enum TripText {
         return trip.name
     }
 
-    static func dateSpan(_ trip: TimelineTrip, locale: Locale) -> String? {
-        guard let start = trip.startDate ?? trip.orderedItems.compactMap(\.date).min() else { return nil }
-        let formatter: DateIntervalFormatter = SpanFormatters.shared.formatter(for: locale)
-        return formatter.string(from: start, to: max(trip.endDate ?? start, start))
+    /// The chapter's days on the calendar (see `TimelineTrip.chapterDays`).
+    static func days(_ trip: TimelineTrip, calendar: Calendar = .current) -> ChapterDays? {
+        trip.chapterDays(calendar: calendar)
     }
 
-    /// One medium-date interval formatter per locale, time zone and
-    /// calendar, shared by every card: a card lays its text out up to three
-    /// times to fit its width, and making a formatter each time cost more
-    /// than the formatting. Every caller is on the main thread; the lock
-    /// only keeps the table whole if one ever is not.
-    private final class SpanFormatters: @unchecked Sendable {
-        static let shared = SpanFormatters()
-        private let lock = NSLock()
-        private var byKey: [String: DateIntervalFormatter] = [:]
-
-        func formatter(for locale: Locale) -> DateIntervalFormatter {
-            let timeZone: TimeZone = TimeZone.current
-            let calendar: Calendar = Calendar.current
-            let key: String = "\(locale.identifier)|\(timeZone.identifier)|\(calendar.identifier)"
-            lock.lock()
-            defer { lock.unlock() }
-            if let formatter = byKey[key] { return formatter }
-            let formatter = DateIntervalFormatter()
-            formatter.locale = locale
-            formatter.timeZone = timeZone
-            formatter.calendar = calendar
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            byKey[key] = formatter
-            return formatter
+    /// A stored chapter's days, for a page without the chapter as the
+    /// Chapters page laid it out: the first and last of its shown photos'
+    /// own days, widened by its dates (see `ChapterDays`).
+    static func days(_ trip: Trip, calendar: Calendar = .current) -> ChapterDays? {
+        let keys: [String] = trip.items.compactMap { (item: MediaItem) -> String? in
+            Trip.isShown(item) ? PhotoNoteDay.key(for: item) : nil
         }
+        let photoDays: [Date] = [keys.min(), keys.max()].compactMap { (key: String?) -> Date? in
+            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: calendar) }
+        }
+        return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: calendar)
     }
 
-    /// "Apr 20 – 25, 2026 · 6 days"
+    /// "February 1 – 7, 2000", written as every page writes a run of days
+    /// (see `ChapterDateRange`).
+    static func dateSpan(_ trip: TimelineTrip, locale: Locale) -> String? {
+        guard let days = days(trip) else { return nil }
+        return ChapterDateRange.text(days, locale: locale)
+    }
+
+    /// "February 1 – 7, 2000 · 7 days"
     static func dateLine(span: String, trip: TimelineTrip) -> String {
-        let days = dayCount(trip)
-        guard days > 0 else { return span }
-        return "\(span) · \(String(localized: "\(days) days"))"
+        guard let days = days(trip) else { return span }
+        return "\(span) · \(words(.days(days.count)))"
     }
 
-    /// Calendar days from the trip's start to its end, both included.
-    static func dayCount(_ trip: TimelineTrip, calendar: Calendar = .current) -> Int {
-        guard let start = trip.startDate, let end = trip.endDate else { return trip.datedDayCount }
-        let from = calendar.startOfDay(for: start)
-        let to = calendar.startOfDay(for: max(start, end))
-        return (calendar.dateComponents([.day], from: from, to: to).day ?? 0) + 1
+    /// The chapter's days, places, photos and videos (see `ChapterSummary`).
+    /// A place visited again and again counts only its visits' days, as its
+    /// card does.
+    static func summary(_ trip: TimelineTrip, visits: VisitDays? = nil) -> ChapterSummary {
+        ChapterSummary(days: visits?.count ?? days(trip)?.count ?? 0, places: trip.placeCount, media: trip.media)
     }
 
-    /// "128 photos · 156 videos"; videos only when there are any.
+    /// "7 days · 1 place · 13 photos · 2 videos", for the chapter page.
+    static func summaryLine(_ trip: TimelineTrip, visits: VisitDays? = nil) -> String {
+        line(summary(trip, visits: visits).parts)
+    }
+
+    /// Each day's number on the chapter page, by the day's id: calendar days
+    /// from the chapter's first day, as its day count counts them (with
+    /// photos on the 1st and the 3rd, the 3rd is day 3); for a place visited
+    /// again and again, on through its visits' days only.
+    static func dayNumbers(_ trip: TimelineTrip, visits: VisitDays? = nil, calendar: Calendar = .current) -> [String: Int] {
+        let chapter: ChapterDays? = visits == nil ? days(trip, calendar: calendar) : nil
+        var numbers: [String: Int] = [:]
+        for day in trip.days {
+            guard let date = day.date else { continue }
+            if let visits {
+                numbers[day.id] = visits.number(of: date)
+            } else if let chapter {
+                numbers[day.id] = chapter.number(of: date)
+            }
+        }
+        return numbers
+    }
+
+    /// "13 photos · 2 videos"; videos only when there are any, photos only
+    /// when there are any or nothing else.
     static func counts(_ trip: TimelineTrip) -> String {
-        let videos = trip.videoCount
-        let photos = String(localized: "\(trip.itemCount - videos) photos")
-        guard videos > 0 else { return photos }
-        return "\(photos) · \(String(localized: "\(videos) videos"))"
+        counts(trip.media)
     }
 
-    /// "4 days · 6 places · 38 photos"; parts that are zero are left out.
-    /// `spanDays` counts every day from the start to the end, as a long
-    /// stay's card does, instead of only the days with photos.
-    static func summary(_ trip: TimelineTrip, spanDays: Bool = false) -> String {
-        var parts: [String] = []
-        let days: Int = spanDays ? dayCount(trip) : trip.datedDayCount
-        if days > 0 { parts.append(String(localized: "\(days) days")) }
-        if trip.placeCount > 0 { parts.append(String(localized: "\(trip.placeCount) places")) }
-        parts.append(String(localized: "\(trip.itemCount) photos"))
-        return parts.joined(separator: " · ")
+    static func counts(_ media: MediaCounts) -> String {
+        line(ChapterSummary.mediaParts(media))
+    }
+
+    /// The parts in words, joined with " · ".
+    static func line(_ parts: [ChapterSummary.Part]) -> String {
+        parts.map(words).joined(separator: " · ")
+    }
+
+    static func words(_ part: ChapterSummary.Part) -> String {
+        switch part {
+        case let .days(count): return String(localized: "\(count) days")
+        case let .places(count): return String(localized: "\(count) places")
+        case let .photos(count): return String(localized: "\(count) photos")
+        case let .videos(count): return String(localized: "\(count) videos")
+        }
     }
 }
