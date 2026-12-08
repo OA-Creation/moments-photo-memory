@@ -379,9 +379,9 @@ private struct SharingLibrarySections: View {
         case .signedOut:
             return String(localized: "This Mac is signed out of iCloud, so syncing stopped. Sign in and come back here, and it picks up by itself.")
         case .notSavedHere:
-            return String(localized: "Some changes couldn't be saved on this Mac.")
+            return String(localized: "Some changes couldn't be saved on this Mac. Send diagnostics so the cause can be found.")
         case .other:
-            return String(localized: "Something went wrong while syncing.")
+            return String(localized: "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found.")
         }
     }
 

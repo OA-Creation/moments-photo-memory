@@ -187,7 +187,9 @@ final class SharingController {
         }
         if Self.uiTestStorageFull {
             phase = .shared(isOwner: true)
-            sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: true)
+            // With `-MomentsUITestSyncTrouble` as well, a sync problem the
+            // full iCloud's line goes before.
+            sync = CloudSyncEngine.Status(pendingCount: 3, trouble: Self.uiTestSyncTrouble, storageFull: true)
             return
         }
         if let trouble = Self.uiTestSyncTrouble {
@@ -825,6 +827,12 @@ final class SharingController {
         let confirmShare: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in await self?.confirmShareAfterRestore() }
         }
+        // The page says to wait (no connection, iCloud busy) or something
+        // else a pass may end: a pass that reads the zone, so it goes as
+        // soon as iCloud answers, with nobody pressing Sync now.
+        let retry: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
@@ -834,6 +842,7 @@ final class SharingController {
             await engine.setConfirmShareHandler(confirmShare)
             // A full iCloud's wait is over: one more pass tries the send.
             await engine.setStorageRetryHandler(settled)
+            await engine.setTroubleRetryHandler(retry)
             await engine.start()
         }
         observeSaves()

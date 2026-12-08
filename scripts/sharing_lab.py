@@ -728,12 +728,13 @@ class Scenario:
 
     def step_busy(self) -> str:
         """Review item 11: she writes while iCloud is pretended busy (each
-        save refused the way CloudKit refuses it when it is busy; no real
-        service is made busy). Her page says iCloud is busy, with nothing to
-        press, and the memory waits on her Mac. Then iCloud is free again:
-        her app's next pass sends it with nobody pressing Sync now (she gets
-        only `pass`, never `sync`), it reaches him, and her page stops saying
-        anything is wrong by itself."""
+        save and delete refused the way CloudKit refuses them when it is
+        busy; no real service is made busy). Her page says iCloud is busy,
+        with nothing to press, the memory waits on her Mac while he syncs,
+        and the line stays while iCloud still refuses. Then iCloud is free
+        again, and nobody does anything on her Mac: her app tries again by
+        itself (the lab only reads her page), the memory reaches him, and
+        her page stops saying anything is wrong."""
         writer, reader, photo = self.partner, self.owner, "lab-trip-1-p1"
         text = f"Lab memory from the partner while iCloud was busy {self.run_id}"
         writer.send("pretendBusy", busy="true")
@@ -753,6 +754,8 @@ class Scenario:
                 reader.send("sync")
             if wrote(reader.send("snapshot"), photo, text, mine=False):
                 raise LabError(f"{reader.name}: the memory arrived while {writer.name}'s iCloud was busy")
+            if trouble(writer.send("snapshot")) != "busy":
+                raise LabError(f"{writer.name}: stopped saying iCloud is busy while it still refused every change")
             switched = True
         finally:
             try:
@@ -761,12 +764,16 @@ class Scenario:
                 self.report.notes.append(f"{writer.name}: could not end the pretended busy iCloud: {error}")
                 if switched:
                     raise LabError(f"{writer.name}: could not end the pretended busy iCloud: {error}") from error
-        writer.send("pass")
+        # Her app's own tries: after 30 s, then longer each time, so within
+        # a few minutes.
+        started = self.clock()
         self.wait_for(reader, "showing the memory written while iCloud was busy",
                       lambda s: wrote(s, photo, text, mine=False), sync_both=False, reopen=True)
+        took = self.clock() - started
         self.wait_for(writer, "back to saying nothing is wrong", lambda s: trouble(s) is None, read_only=True,
                       timeout=min(60.0, self.wait_timeout))
-        return f"{pending} change(s) held while iCloud was busy, then sent; the page then said nothing was wrong"
+        return (f"{pending} change(s) held while iCloud was busy; {took:.0f} s after it was free her app "
+                "had sent them by itself, and her page said nothing was wrong")
 
     def step_restore(self) -> str:
         """He restores a backup of his library while they share. The app is

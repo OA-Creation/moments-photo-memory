@@ -33931,46 +33931,46 @@
         }
       }
     },
-    "Some changes couldn't be saved on this Mac." : {
+    "Some changes couldn't be saved on this Mac. Send diagnostics so the cause can be found." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Einige Änderungen konnten auf diesem Mac nicht gesichert werden."
+            "value" : "Einige Änderungen konnten auf diesem Mac nicht gesichert werden. Sende eine Diagnose, damit sich die Ursache finden lässt."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Some changes couldn't be saved on this Mac."
+            "value" : "Some changes couldn't be saved on this Mac. Send diagnostics so the cause can be found."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有些改动没能存进这台 Mac。"
+            "value" : "有些改动没能存进这台 Mac。发送诊断，好查清原因。"
           }
         }
       }
     },
-    "Something went wrong while syncing." : {
+    "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Beim Synchronisieren ist etwas schiefgelaufen."
+            "value" : "Beim Synchronisieren ist etwas schiefgelaufen, einige Änderungen wurden vielleicht nicht synchronisiert. Sende eine Diagnose, damit sich die Ursache finden lässt."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Something went wrong while syncing."
+            "value" : "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同步时出了问题。"
+            "value" : "同步时出了问题，有的改动可能没同步上。发送诊断，好查清原因。"
           }
         }
       }

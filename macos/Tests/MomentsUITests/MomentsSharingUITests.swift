@@ -52,6 +52,37 @@ final class MomentsSharingUITests: XCTestCase {
         signedOut.terminate()
     }
 
+    /// Review item 11, the lines the mock-up did not draw: a busy iCloud
+    /// waits with a clock, as no connection does; what could not be saved
+    /// here, and anything else, have Send Diagnostics beside them, as being
+    /// signed out does. A full iCloud's own line goes before any of them.
+    func testTheOtherSyncProblemsAndAFullICloudFirst() {
+        let lines: [(state: String, words: String, diagnostics: Bool)] = [
+            ("busy", "iCloud 现在太忙，稍后自动重试。", false),
+            ("notSavedHere", "有些改动没能存进这台 Mac。发送诊断，好查清原因。", true),
+            ("other", "同步时出了问题，有的改动可能没同步上。发送诊断，好查清原因。", true),
+        ]
+        for line in lines {
+            let app = launch(as: ["-MomentsUITestSyncTrouble", line.state])
+            XCTAssertTrue(troubleLine(in: app).exists, "\(line.state): the Sharing page shows no sync problem")
+            XCTAssertTrue(words(line.words, in: app).exists, "\(line.state): the page does not say \(line.words)")
+            if line.diagnostics {
+                XCTAssertTrue(sendDiagnostics(in: app).waitForExistence(timeout: launchTimeout), "\(line.state): no Send Diagnostics beside the line")
+            } else {
+                XCTAssertFalse(sendDiagnostics(in: app).exists, "\(line.state): a line that only waits offers Send Diagnostics")
+            }
+            XCTAssertFalse(app.buttons["立即同步"].exists, "\(line.state): the line offers Sync now")
+            app.terminate()
+        }
+
+        let full = launch(as: ["-MomentsUITestStorageFull", "-MomentsUITestSyncTrouble", "other"])
+        _ = syncLine(in: full, containing: "iCloud 空间已满")
+        let trouble = full.descendants(matching: .any).matching(identifier: "sharing.sync-trouble").firstMatch
+        XCTAssertFalse(trouble.exists, "A sync problem shows instead of the full iCloud's line")
+        XCTAssertFalse(sendDiagnostics(in: full).exists, "A full iCloud is no error, yet its line offers Send Diagnostics")
+        full.terminate()
+    }
+
     /// Review item 9: Leave names the changes not sent yet and offers to
     /// sync first. Offline, neither way leaves; each says a connection is
     /// needed, and the changes still wait.

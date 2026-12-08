@@ -3,9 +3,10 @@ import XCTest
 @testable import MomentsCore
 
 /// Which sync problem the person is told about, and when it goes away
-/// (review item 11): CloudKit's errors in the app's own words, and a
-/// problem that only says iCloud could not be reached goes away with the
-/// next pass iCloud answers, by itself or asked for.
+/// (review item 11): CloudKit's errors in the app's own words; a problem
+/// that only says iCloud could not be reached goes away with the next pass
+/// iCloud answers, by itself or asked for; the most serious one shows; and
+/// the app tries a pass by itself while one a pass can end shows.
 final class SyncTroubleTests: XCTestCase {
     // MARK: What an error means
 
@@ -36,6 +37,7 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertEqual(SyncTrouble.of(cloudKit(6)), .busy, "serviceUnavailable")
         XCTAssertEqual(SyncTrouble.of(cloudKit(7)), .busy, "requestRateLimited")
         XCTAssertEqual(SyncTrouble.of(cloudKit(23)), .busy, "zoneBusy")
+        XCTAssertEqual(SyncTrouble.of(cloudKit(15)), .busy, "serverResponseLost: ask again")
     }
 
     func testAnAccountProblemIsSignedOut() {
@@ -49,11 +51,14 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertNil(SyncTrouble.of(cloudKit(25)), "quotaExceeded: the page says iCloud is full on its own")
         XCTAssertNil(SyncTrouble.of(cloudKit(26)), "zoneNotFound: the share ends, or the owner makes the zone again")
         XCTAssertNil(SyncTrouble.of(cloudKit(28)), "userDeletedZone")
+        XCTAssertNil(SyncTrouble.of(cloudKit(11)), "unknownItem: the record is gone, which the sync layer takes")
+        XCTAssertNil(SyncTrouble.of(cloudKit(14)), "serverRecordChanged: the sync layer takes the server's copy")
+        XCTAssertNil(SyncTrouble.of(cloudKit(22)), "batchRequestFailed: the item that failed the batch says what")
         XCTAssertNil(SyncTrouble.of(CancellationError()))
     }
 
     func testAnythingElseIsOther() {
-        for code in [1, 5, 8, 10, 12, 14, 15, 22, 27, 31, 34] {
+        for code in [1, 5, 8, 10, 12, 27, 31, 34] {
             XCTAssertEqual(SyncTrouble.of(cloudKit(code)), .other, "CKError \(code)")
         }
         XCTAssertEqual(SyncTrouble.of(NSError(domain: "NSCocoaErrorDomain", code: 134030)), .other)
@@ -63,6 +68,9 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertEqual(SyncTrouble.of(cloudKit(2, items: [4, 4])), .offline)
         XCTAssertEqual(SyncTrouble.of(cloudKit(2, items: [4, 7])), .busy, "the most serious of its items")
         XCTAssertEqual(SyncTrouble.of(cloudKit(2, items: [3, 12])), .other)
+        XCTAssertEqual(SyncTrouble.of(cloudKit(2, items: [12, 9])), .signedOut, "signed out stops everything")
+        XCTAssertEqual(SyncTrouble.of(cloudKit(2, items: [23, 22, 22])), .busy, "items that failed only with their batch say nothing")
+        XCTAssertNil(SyncTrouble.of(cloudKit(2, items: [14, 11])), "what the sync layer takes by itself")
         XCTAssertNil(SyncTrouble.of(cloudKit(2, items: [20])), "items only cancelled")
         XCTAssertNil(SyncTrouble.of(cloudKit(2)), "no items")
     }
@@ -70,7 +78,7 @@ final class SyncTroubleTests: XCTestCase {
     func testOnlyWaitingProblemsClearThemselves() {
         let clearing: [SyncTrouble] = SyncTrouble.allCases.filter { (trouble: SyncTrouble) -> Bool in trouble.clearsItself }
         XCTAssertEqual(clearing, [.offline, .busy])
-        XCTAssertEqual(SyncTrouble.allCases.sorted(), [.offline, .busy, .signedOut, .notSavedHere, .other])
+        XCTAssertEqual(SyncTrouble.allCases.sorted(), [.offline, .busy, .other, .notSavedHere, .signedOut])
     }
 
     // MARK: When it goes away
@@ -114,16 +122,33 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertNil(state.shown, "iCloud answered, so the problem is over")
     }
 
-    func testABusyICloudOrASignedOutMacClearsWithAnyPassICloudAnswers() {
-        for trouble in [SyncTrouble.busy, .signedOut] {
-            var state = SyncTroubleState()
-            state.began(.fetch)
-            state.failed(trouble, during: .fetch)
-            state.ended(.fetch)
-            XCTAssertEqual(state.shown, trouble)
-            answeredPass(.send, &state)
-            XCTAssertNil(state.shown, "\(trouble): a send iCloud took says it knows this account again")
-        }
+    func testASignedOutMacClearsWithAnyPassICloudAnswers() {
+        var state = SyncTroubleState()
+        state.began(.fetch)
+        state.failed(.signedOut, during: .fetch)
+        state.ended(.fetch)
+        XCTAssertEqual(state.shown, .signedOut)
+        answeredPass(.send, &state)
+        XCTAssertNil(state.shown, "a send iCloud took says it knows this account again")
+    }
+
+    func testABusyICloudEndsOnlyWithAPassOfTheKindItHeldBack() {
+        var state = SyncTroubleState()
+        state.began(.send)
+        state.failed(.busy, during: .send)
+        state.ended(.send)
+        answeredPass(.fetch, &state)
+        XCTAssertEqual(state.shown, .busy, "a fetch iCloud answers says nothing about the sends it holds back")
+        answeredPass(.send, &state)
+        XCTAssertNil(state.shown)
+
+        state.began(.fetch)
+        state.failed(.busy, during: .fetch)
+        state.ended(.fetch)
+        answeredPass(.send, &state)
+        XCTAssertEqual(state.shown, .busy, "nor a send about a fetch it held back")
+        answeredPass(.fetch, &state)
+        XCTAssertNil(state.shown)
     }
 
     func testSigningInEndsSignedOutAtOnce() {
@@ -180,15 +205,31 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertEqual(state.shown, .offline, "the newest failure shows")
     }
 
-    func testANewerProblemTakesThePlaceOfAnOlderOne() {
+    func testTheMostSeriousProblemShows() {
         var state = SyncTroubleState()
         state.began(.send)
-        state.failed(.other, during: .send)
-        state.failed(.offline, during: .send)
+        XCTAssertTrue(state.failed(.other, during: .send))
+        XCTAssertFalse(state.failed(.offline, during: .send), "being offline is less than a change iCloud refused")
         state.ended(.send)
-        XCTAssertEqual(state.shown, .offline)
+        XCTAssertEqual(state.shown, .other)
         answeredPass(.fetch, &state)
-        XCTAssertNil(state.shown, "the refused change was replaced by being offline, which a fetch clears")
+        XCTAssertEqual(state.shown, .other, "the refused change still waits for a send iCloud takes")
+        state.began(.fetch)
+        XCTAssertTrue(state.failed(.signedOut, during: .fetch), "signed out stops everything")
+        state.ended(.fetch)
+        XCTAssertEqual(state.shown, .signedOut)
+    }
+
+    func testOfTwoAlikeTheNewerShows() {
+        var state = SyncTroubleState()
+        state.began(.send)
+        state.failed(.busy, during: .send)
+        state.ended(.send)
+        state.began(.fetch)
+        XCTAssertTrue(state.failed(.busy, during: .fetch))
+        state.ended(.fetch)
+        answeredPass(.fetch, &state)
+        XCTAssertNil(state.shown, "the fetch iCloud held back went through; the next send says again if it is still busy")
     }
 
     func testAnAnswerIsNotCarriedIntoTheNextPass() {
@@ -239,17 +280,67 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertEqual(state.shown, .signedOut)
     }
 
-    func testANewerProblemEndsWaitingForABatchToBePutIn() {
+    func testAProblemThatPassesNeverHidesWhatCouldNotBeSavedHere() {
         var state = SyncTroubleState()
         state.notSavedHere(applying: true)
         state.began(.send)
         state.failed(.offline, during: .send)
         state.ended(.send)
-        answeredPass(.send, &state)
+        XCTAssertEqual(state.shown, .notSavedHere, "what came in and was not put in is more than being offline")
+        state.began(.fetch)
+        state.failed(.signedOut, during: .fetch)
+        state.ended(.fetch)
+        XCTAssertEqual(state.shown, .signedOut, "being signed out stops everything")
+        answeredPass(.fetch, &state)
+        XCTAssertEqual(state.shown, .notSavedHere, "once iCloud answers again, what was not put in shows again")
+        state.savedHere(applied: true)
         XCTAssertNil(state.shown)
-        state.notSavedHere(applying: false)
-        state.savedHere(applied: false)
-        XCTAssertNil(state.shown, "the earlier batch no longer holds this one up")
+    }
+
+    func testSigningOutShowsUntilSigningInAndWaitsForThePerson() {
+        var state = SyncTroubleState()
+        state.began(.send)
+        state.failed(.other, during: .send)
+        state.ended(.send)
+        // The account changed: syncing stops and forgets, then says why.
+        state.reset()
+        state.signedOut()
+        XCTAssertEqual(state.shown, .signedOut)
+        XCTAssertFalse(state.wantsRetry, "no pass can end it")
+        XCTAssertNil(state.nextRetry())
+        state.began(.fetch)
+        state.ended(.fetch)
+        XCTAssertEqual(state.shown, .signedOut)
+        state.signedIn()
+        XCTAssertNil(state.shown)
+    }
+
+    func testTheAppTriesAPassByItselfWhileAProblemAPassCanEndShows() {
+        var state = SyncTroubleState()
+        XCTAssertNil(state.nextRetry(), "nothing to try while syncing works")
+        state.began(.fetch)
+        state.failed(.busy, during: .fetch)
+        state.ended(.fetch)
+        XCTAssertTrue(state.wantsRetry)
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            if let wait = state.nextRetry() { waits.append(wait) }
+        }
+        XCTAssertEqual(waits, [30, 60, 120, 300, 300, 300], "longer each time, then every 5 minutes")
+        answeredPass(.fetch, &state)
+        XCTAssertNil(state.nextRetry(), "over")
+
+        state.began(.send)
+        state.failed(.offline, during: .send)
+        state.ended(.send)
+        XCTAssertEqual(state.nextRetry(), 30, "a new problem starts from the shortest wait")
+        state.failed(.other, during: .send)
+        XCTAssertEqual(state.nextRetry(), 60, "one that took another's place keeps counting")
+
+        var local = SyncTroubleState()
+        local.notSavedHere(applying: true)
+        XCTAssertEqual(local.shown, .notSavedHere)
+        XCTAssertNil(local.nextRetry(), "a save here is tried again with the next change, not by a pass")
     }
 
     func testResetForgetsEverything() {

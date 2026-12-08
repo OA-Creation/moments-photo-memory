@@ -39,8 +39,8 @@ The app's lab commands:
   Everything after that is the app's own handling, and the log says the lab did it.
 - `retryStorage`: what the app does when a full iCloud's wait is over, without the wait.
 - `pretendBusy`: `busy` true or false.
-  While on, nothing is saved to CloudKit and each save is refused the way CloudKit refuses it when iCloud is busy (`serviceUnavailable`), and the sync engine forgets it, as for a full iCloud.
-  What the page says and when the change goes are the app's own.
+  While on, nothing is saved to or deleted from CloudKit: each change is refused the way CloudKit refuses it when iCloud is busy (`serviceUnavailable`), and the sync engine forgets it, as for a full iCloud.
+  What the page says and when the change goes are the app's own: while the page says to wait, the app tries a pass by itself after 30 seconds, then longer each time, up to every 5 minutes.
 - `backup`: a backup of the library like the daily one; answers its folder name.
 - `restoreBackup`: `backup` is that folder's name.
   It asks for its restore as Restore… in Settings does, short of starting the app again: the restore runs when the helper's `reopen` starts it.
@@ -65,8 +65,8 @@ The scenario:
    Space comes back, but until the app's next try its own passes send nothing and she does not get it.
    Then the wait is over, and it reaches her with nobody pressing Sync now.
 6. The same with a memory she writes (the shared trip uses his storage).
-7. iCloud is busy while she writes: her page says so, with nothing to press, and the memory waits on her Mac while he syncs.
-   Once it is free, her app's next pass sends it with nobody pressing Sync now, it reaches him, and her page stops saying anything is wrong by itself.
+7. iCloud is busy while she writes: her page says so, with nothing to press, and the memory waits on her Mac while he syncs; the line stays while iCloud still refuses.
+   Once it is free, nobody does anything on her Mac (the lab only reads her page): her app tries again by itself, the memory reaches him, and her page stops saying anything is wrong.
 8. He restores a backup made a moment before, with the second trip shared again for it, and sharing goes on by itself.
    What reached her after the backup stays with her and comes back to him (a memory he wrote, the shared trip's new name).
    The second trip, unshared after the backup, stays unshared, and a change only his Mac had (a private trip's new name) is undone.

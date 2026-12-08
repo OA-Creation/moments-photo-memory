@@ -1191,6 +1191,25 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("06", "同步：这台 Mac 退出了 iCloud", "设置里没有同步出错的那一行")
         }
+        app.terminate()
+        // The lines the mock-up did not draw.
+        if let settings = settingsWithSyncTrouble("busy") {
+            shot("07", "同步：iCloud 太忙", base: settings)
+        } else {
+            missing("07", "同步：iCloud 太忙", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithSyncTrouble("notSavedHere") {
+            shot("08", "同步：有些改动没能存进这台 Mac", base: settings)
+        } else {
+            missing("08", "同步：有些改动没能存进这台 Mac", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithSyncTrouble("other") {
+            shot("09", "同步：出了别的问题", base: settings)
+        } else {
+            missing("09", "同步：出了别的问题", "设置里没有同步出错的那一行")
+        }
         finish()
     }
 

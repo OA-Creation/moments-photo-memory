@@ -69,8 +69,9 @@ class FakeApp(threading.Thread):
         self.storage_full = False
         self.held = set()
         # The lab's "iCloud is busy" switch: memories written meanwhile wait
-        # on this Mac and its page says iCloud is busy, until a pass after it
-        # is free again sends them (review item 11).
+        # on this Mac and its page says iCloud is busy; while it says so the
+        # app tries again by itself, which sends them once iCloud is free
+        # (review item 11).
         self.busy_switch = False
         # What the Sharing page says went wrong (`SyncTrouble`), or None.
         self.trouble = None
@@ -168,6 +169,10 @@ class FakeApp(threading.Thread):
                           'seconds': 0.0, 'result': result}
                 (self.mailbox / 'outbox' / path.name).write_text(json.dumps(answer))
                 path.unlink(missing_ok=True)
+            # While the page says to wait, the app tries again by itself
+            # (unless the 'never-retries' fault says it does not).
+            if self.trouble in ('busy', 'offline') and 'never-retries' not in self.faults:
+                self.sync()
             time.sleep(0.005)
 
     def status(self):
@@ -201,7 +206,12 @@ class FakeApp(threading.Thread):
         if op == 'ping':
             return self.status()
         if op == 'snapshot':
-            return self.snapshot()
+            shown = self.snapshot()
+            if 'busy-forgets' in self.faults and self.trouble == 'busy':
+                # The line goes once read, as if a fetch iCloud answered had
+                # ended it while iCloud still refuses every change.
+                self.trouble = None
+            return shown
         if op == 'seed':
             for spec in json.loads(args['trips']):
                 self.trips.setdefault(spec['id'], {'name': spec['name'], 'partner': False,
@@ -801,17 +811,18 @@ class ScenarioTests(unittest.TestCase):
         step = next(s for s in report.steps if s.name == 'busy')
         self.assertEqual(step.status, 'passed', step.detail)
         self.assertIn('1 change(s) held while iCloud was busy', step.detail)
+        self.assertIn('had sent them by itself', step.detail)
         self.assertEqual([e['args'].get('busy') for e in partner.transcript if e['op'] == 'pretendBusy'],
                          ['true', 'false'])
         self.assertFalse(any(e['op'] == 'pretendBusy' for e in owner.transcript))
         ops = [entry['op'] for entry in partner.transcript]
         on = ops.index('pretendBusy')
         off = ops.index('pretendBusy', on + 1)
-        # Nobody presses Sync now on her Mac: a pass after her save, then
-        # one after iCloud is free again, then only reading.
+        # Nobody presses Sync now on her Mac: a pass after her save, then,
+        # once iCloud is free, the lab only reads her page.
         self.assertNotIn('sync', ops[on:off])
         self.assertEqual(ops[on:off].count('pass'), 1)
-        self.assertEqual(ops[off + 1:off + 3], ['pass', 'snapshot'])
+        self.assertEqual(ops[off + 1], 'snapshot')
 
     def busy_step_fails(self, message, partner_faults):
         owner, partner = self.start(partner_faults=partner_faults)
@@ -831,6 +842,12 @@ class ScenarioTests(unittest.TestCase):
 
     def test_a_page_that_still_says_busy_after_the_memory_went_fails_that_step(self):
         self.busy_step_fails('still not back to saying nothing is wrong', {'busy-stays'})
+
+    def test_an_app_that_does_not_try_again_by_itself_fails_that_step(self):
+        self.busy_step_fails('still not showing the memory written while iCloud was busy', {'never-retries'})
+
+    def test_a_page_that_stops_saying_busy_while_icloud_still_refuses_fails_that_step(self):
+        self.busy_step_fails('stopped saying iCloud is busy while it still refused', {'busy-forgets'})
 
     def test_after_a_restore_sharing_goes_on_and_nothing_is_lost(self):
         owner, partner = self.start()

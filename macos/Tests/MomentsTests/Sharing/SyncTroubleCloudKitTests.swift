@@ -26,11 +26,15 @@ final class SyncTroubleCloudKitTests: XCTestCase {
             (.zoneBusy, .busy),
             (.notAuthenticated, .signedOut),
             (.accountTemporarilyUnavailable, .signedOut),
+            (.serverResponseLost, .busy),
             (.operationCancelled, nil),
             (.changeTokenExpired, nil),
             (.quotaExceeded, nil),
             (.zoneNotFound, nil),
             (.userDeletedZone, nil),
+            (.serverRecordChanged, nil),
+            (.unknownItem, nil),
+            (.batchRequestFailed, nil),
             (.permissionFailure, .other),
             (.invalidArguments, .other),
             (.internalError, .other),
@@ -51,6 +55,10 @@ final class SyncTroubleCloudKitTests: XCTestCase {
         let busyAndRefused: [CKRecord.ID: CKError] = [first: CKError(.zoneBusy), second: CKError(.permissionFailure)]
         let refused: CKError = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: busyAndRefused])
         XCTAssertEqual(SyncTrouble.of(refused), .other)
+
+        let withItsBatch: [CKRecord.ID: CKError] = [first: CKError(.zoneBusy), second: CKError(.batchRequestFailed)]
+        let batch: CKError = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: withItsBatch])
+        XCTAssertEqual(SyncTrouble.of(batch), .busy, "an item that failed only with its batch says nothing")
 
         let full: CKError = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [first: CKError(.quotaExceeded)]])
         XCTAssertNil(SyncTrouble.of(full), "A full iCloud is said on its own, not as a sync problem")
