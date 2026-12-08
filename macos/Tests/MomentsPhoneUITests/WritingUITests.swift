@@ -1,0 +1,71 @@
+import XCTest
+
+/// UI tests for the iPhone photo writing page (package U3 part 1):
+/// typing directly on an unwritten photo, debounced draft autosave, leaving
+/// and returning without losing the draft, finishing offline or online,
+/// reading order (partner above, own below), favorite toggling, and the
+/// unsent cloud indicator.
+final class WritingUITests: PhoneUITestCase {
+    func testTypingAutosavesDraftSwitchesAwayWithoutLossAndFinishes() {
+        launch(open: "photo/D0001")
+
+        let editor: XCUIElement = expect("writing.editor", "opening an unwritten photo should enter typing mode")
+        _ = expect("writing.done", "typing mode should show the Done button")
+        let back: XCUIElement = expect("writing.back", "writing page should show the Back button")
+
+        editor.tap()
+        editor.typeText("Synthetic evening walk.")
+        _ = expect("writing.draftSaved", "pausing while typing should save the draft locally")
+
+        back.tap()
+        let firstPhoto: XCUIElement = expect("chapter.photo", "going back should return to the chapter's photos")
+        firstPhoto.tap()
+
+        let resumedEditor: XCUIElement = expect("writing.editor", "returning to a photo with an active draft should resume typing")
+        let resumedText: String = resumedEditor.value as? String ?? ""
+        XCTAssertTrue(resumedText.contains("Synthetic evening walk."), "leaving and returning should keep the typed draft, got: \(resumedText)")
+
+        expect("writing.done", "Done button should still be shown while resuming a draft").tap()
+        _ = expect("writing.panel.reading", "tapping Done should settle into reading mode")
+        _ = expect("writing.favorite", "reading mode should replace Done with the Favorite button")
+        let ownMemory: XCUIElement = expect("writing.memory.own", "finished memory should appear in the reading panel")
+        XCTAssertTrue(ownMemory.label.contains("Synthetic evening walk."), "own memory should show the saved words, got: \(ownMemory.label)")
+    }
+
+    func testReadingOrderFavoriteToggleAndOfflineUnsentMark() {
+        launch(scenario: "offline", open: "memory/demo-memory-D0029-me")
+
+        _ = expect("writing.panel.reading", "opening from a memory link should land in reading mode")
+        let partner: XCUIElement = expect("writing.memory.partner", "partner's memory should be visible")
+        let own: XCUIElement = expect("writing.memory.opened", "opened own memory should be visible")
+        _ = expect("writing.unsent", "an unsent memory should show the offline cloud mark")
+        XCTAssertLessThan(partner.frame.minY, own.frame.minY, "partner's memory should sit above own memory")
+
+        let favorite: XCUIElement = expect("writing.favorite", "reading mode should show the Favorite button")
+        let initiallyUnfavorite: Bool = favorite.label == "Unfavorite" || favorite.isSelected
+        favorite.tap()
+        let toggled: Bool = waitForCondition(timeout: 5) {
+            (favorite.label == "Unfavorite" || favorite.isSelected) != initiallyUnfavorite
+        }
+        XCTAssertTrue(toggled, "tapping Favorite should toggle the favorite state")
+        favorite.tap()
+        let restored: Bool = waitForCondition(timeout: 5) {
+            (favorite.label == "Unfavorite" || favorite.isSelected) == initiallyUnfavorite
+        }
+        XCTAssertTrue(restored, "tapping Favorite again should restore the favorite state")
+
+        own.tap()
+        _ = expect("writing.editor", "tapping own memory should open the typing editor")
+        expect("writing.done", "typing editor should show Done").tap()
+        _ = expect("writing.panel.reading", "finishing offline should return to reading mode")
+    }
+
+    private func waitForCondition(timeout seconds: TimeInterval, condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            settle(0.1)
+        }
+        return condition()
+    }
+}
