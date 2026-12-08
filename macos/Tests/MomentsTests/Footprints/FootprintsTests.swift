@@ -237,8 +237,13 @@ final class FootprintsTests: XCTestCase {
         XCTAssertEqual(town.englishName, "Hong Kong")
         XCTAssertEqual(unnamed.map(\.id), [FootprintsCitySummary.nearTownID(code: "HK", town: town)])
         XCTAssertEqual(unnamed.first?.name, FootprintsPlaceText.near(town, countryCode: "HK"))
-        XCTAssertTrue(unnamed.first?.name.contains(town.name(forLanguage: FootprintsPlaceText.language)) == true)
-        XCTAssertTrue(unnamed.first?.name.hasPrefix(FootprintsPlaceText.countryName(for: "HK")) == true, "The country first, as in Japan · Near Kyoto")
+        let townName: String = town.name(forLanguage: FootprintsPlaceText.language)
+        let row: String = try XCTUnwrap(unnamed.first?.name)
+        XCTAssertTrue(row.contains(townName), row)
+        // macOS calls the region by the town's own name ("Hong Kong"), so
+        // the row says it once, as for Singapore; the country-first rule is
+        // `testANearbyTownRowSaysTheCountryFirst`.
+        XCTAssertFalse(row.hasPrefix("\(townName) · "), "Hong Kong said twice: \(row)")
         XCTAssertEqual(unnamed.first?.flag, "🇭🇰")
         XCTAssertEqual(unnamed.first?.photoCount, 2)
 

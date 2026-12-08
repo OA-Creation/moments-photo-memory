@@ -491,11 +491,11 @@ enum FootprintsCalculator {
             geocoding: geocoding
         )
         // Before any city name is known (empty cache, first lookup still
-        // running) the places still waiting for one are the closest true
-        // answer. A place named only by the built-in map, or by nothing, is
-        // no city.
+        // running, old cache entries with a country only) the places that
+        // may still get one are the closest true answer. A place named only
+        // by the built-in map, or by nothing, is no city.
         let waiting: Int = snapshot.cityClusters.filter { (cluster: PlaceCluster) in
-            geocoding[cluster.id] == nil && offline[cluster.id] == nil && !nothingFound.contains(cluster.id)
+            offline[cluster.id] == nil && !nothingFound.contains(cluster.id)
         }.count
         return FootprintsStatistics(
             countryCount: countryCodes.count,
