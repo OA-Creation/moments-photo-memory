@@ -19,7 +19,7 @@ list exactly the directories that hold Swift sources.
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
 | Repository checks and tools | `scripts/`, their tests in `tests/` | Linux |
-| The web prototype: an interaction reference only, never extended | `src/`, `vendor/`, `demo/` | Linux (`tests/check-*.mjs`) |
+| The app's sample data (synthetic, bundled into the app) | `demo/sample-data.json` | `scripts/check_privacy.py` keeps it synthetic |
 
 New logic that needs none of AppKit, SwiftUI, SwiftData, CoreGraphics or
 ImageIO goes into `macos/MomentsCore`, so Linux checks it in minutes.
@@ -41,6 +41,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | The library's photos, faces and places for every page | `LibraryStore`: fetched once for all pages, then patched from each save | `macos/Sources/Moments/Library/LibraryStore.swift` |
 | Reading photos to build a page off the main thread | the photo replica's records and snapshots; pages only read it, and a missing field is added there | `macos/Sources/Moments/Library/PhotoReplica.swift`, `ReplicaRecords.swift`, `ReplicaSnapshotFile.swift` |
 | Background work on the main thread | ask the shared turn budget before each unit of work | `macos/Sources/Moments/MainThreadTurns.swift`, `macos/MomentsCore/Sources/MomentsCore/Scheduling/` |
+| Vision requests (chapter scenes, cover looks, stacks, screen images) | on `VisionLane`, two at a time on threads of its own, the task waiting through a continuation: a request run on a task's own thread holds it while Vision works, and once every task thread waited that way nothing in the app went on (12-07); the face scan still runs on its own actor and moves to the lane in its next change | `macos/MomentsCore/Sources/MomentsCore/Scheduling/VisionLane.swift` |
 | Background scans of photos (faces, stacks, screen images) | an error from Vision or the face model is not a result: the photo is tried again, up to three tries, and only its last try is recorded as read | `ScanRetry` in `macos/MomentsCore/Sources/MomentsCore/Scheduling/ScanRetry.swift` |
 | Images | decoded off the main thread; thumbnails from the cache; loads from Apple Photos through one source | `macos/Sources/Moments/Library/ImageDecoding.swift`, `ThumbnailCache.swift`, `macos/Sources/Moments/Import/Photos/PhotoKitAssetSource.swift` |
 | Deleting photos | every way of deleting goes through one place, into Recently Deleted | `macos/Sources/Moments/Library/DeletionViews.swift`, `RecentlyDeleted.swift` |
@@ -51,8 +52,10 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Motion | the eight tempos, shared with the iPhone app, through `Motion`; the rules in `docs/design/motion.md` | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift`, `Motion` in `Paper.swift` |
 | User-visible text | String Catalogs with English, German and Chinese; add with the script; names, glossary and punctuation in the copy guide | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py`, `docs/design/copy.md` |
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
+| A chapter's days, photo and video counts, and how a run of days is written | `ChapterDays` (calendar days from the first photo day to the last, widened by dates set by hand), `MediaCounts` and `ChapterSummary` (photos and videos apart), `ChapterDateRange` (one wording on every page); the app turns them into words with `TripText` | `macos/MomentsCore/Sources/MomentsCore/Chapters/ChapterSummary.swift`, `TripText` in `macos/Sources/Moments/Timeline/TripsScreen.swift` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
 | Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
+| What the iPhone may send to iCloud | one rule for the app and its tests: only its person's own words and choices, deletions only of what they deleted by hand, never a clean-up from what is missing on the phone | `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift` |
 | App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh`, `scripts/release_ios.sh` |
 
 ## Where iPhone code goes
@@ -227,7 +230,7 @@ screens from here together with the shared app files listed in
 |---|---|
 | `macos/MomentsCore/Sources/MomentsCore/AI` | Asking a cloud AI model: the request for each kind of service, reading its answer, and what its failures mean |
 | `macos/MomentsCore/Sources/MomentsCore/Backup` | Which backups are kept |
-| `macos/MomentsCore/Sources/MomentsCore/Chapters` | Chapter kinds, the rule judge, the question put to a language model, the person's own decisions |
+| `macos/MomentsCore/Sources/MomentsCore/Chapters` | Chapter kinds, the rule judge, the question put to a language model, the person's own decisions, a chapter's days, counts and date wording |
 | `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
 | `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
@@ -239,7 +242,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
 | `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules |
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
-| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again |
+| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again; the lane Vision's requests run on |
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
@@ -252,11 +255,9 @@ screens from here together with the shared app files listed in
 | Directory | What lives here |
 |---|---|
 | `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
-| `demo` | The web prototype's synthetic sample data |
+| `demo` | The app's synthetic sample data |
 | `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
 | `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |
 | `scripts` | Repository checks, CI helpers, release and measuring tools |
-| `src` | The web prototype (reference only) |
-| `tests` | Tests of the scripts and the web prototype |
-| `vendor` | Third-party code the web prototype uses |
+| `tests` | Tests of the scripts |
 <!-- end directories -->

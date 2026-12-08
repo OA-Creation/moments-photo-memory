@@ -900,6 +900,53 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A style in the people's own words: the words, then the sample with
+    /// how Claude understood them, against the in-memory relay.
+    func test09eFilmOwnStyle() {
+        begin("09e", "做动画：自己描述的画风", arguments: ["-MomentsUITestFilm", "owner", "-MomentsUITestFilmCharacters"])
+        guard let trips = find("sidebar.trips") else { return finish() }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "做动画：自己描述", "篇章页没有卡片")
+            missing("02", "做动画：小样好了", "篇章页没有卡片")
+            return finish()
+        }
+        card.click()
+        guard let film = find("film.button", timeout: 10) else {
+            missing("01", "做动画：自己描述", "篇章没有「动画」按钮")
+            missing("02", "做动画：小样好了", "篇章没有「动画」按钮")
+            return finish()
+        }
+        film.click()
+        guard let own = find("film.style.custom") else {
+            missing("01", "做动画：自己描述", "挑画风里没有「自己描述」")
+            missing("02", "做动画：小样好了", "挑画风里没有「自己描述」")
+            escapeAll()
+            return finish()
+        }
+        own.click()
+        if let words = find("film.start.words") {
+            words.click()
+            words.typeText("Coloured pencils in a squared exercise book, colour over the lines")
+        }
+        settle(0.6)
+        shot("01", "做动画：自己描述")
+        find("film.start.go")?.click()
+        if let look = find("film.banner.sample", timeout: 60) {
+            look.click()
+            if find("film.sample.take") != nil {
+                settle(0.8)
+                shot("02", "做动画：小样好了")
+            } else {
+                missing("02", "做动画：小样好了", "点「看看」没有小样")
+            }
+        } else {
+            missing("02", "做动画：小样好了", "小样一直没画好")
+        }
+        escapeAll()
+        finish()
+    }
+
     /// Making a chapter into a film, against the in-memory relay: the
     /// characters first, their card, the styles, the script to read, the
     /// progress line and the poster. Nothing reaches a network or Claude.
@@ -984,11 +1031,70 @@ final class MomentsVisualTourUITests: XCTestCase {
             } else {
                 missing("09", "做动画：播放（存成视频…）", "点海报没有打开动画")
             }
+            tourChangesTheFilm()
         } else {
             missing("08", "做动画：做好了的海报", "动画一直没做好")
             missing("09", "做动画：播放（存成视频…）", "动画一直没做好")
+            missing("10", "做动画：换画风", "动画一直没做好")
+            missing("11", "做动画：改一改", "动画一直没做好")
+            missing("12", "做动画：换回之前的版本", "动画一直没做好")
         }
         finish()
+    }
+
+    /// 09c-10 to 12: from the player, "Change Style" (closed again), "Change
+    /// It" (started), and once the changed film is in, the versions menu.
+    private func tourChangesTheFilm() {
+        if let restyle = find("film.player.restyle"), restyle.isEnabled {
+            restyle.click()
+            if find("film.restyle.go") != nil {
+                settle(0.6)
+                shot("10", "做动画：换画风")
+                app.typeKey(.escape, modifierFlags: [])
+            } else {
+                missing("10", "做动画：换画风", "点「换画风」没有挑画风")
+            }
+        } else {
+            missing("10", "做动画：换画风", "播放页没有能点的「换画风」")
+        }
+        guard let revise = find("film.player.revise"), revise.isEnabled else {
+            missing("11", "做动画：改一改", "播放页没有能点的「改一改」")
+            missing("12", "做动画：换回之前的版本", "没能改一改")
+            return escapeAll()
+        }
+        revise.click()
+        guard let wish = find("film.revise.wish") else {
+            missing("11", "做动画：改一改", "点「改一改」没有改一改")
+            missing("12", "做动画：换回之前的版本", "没能改一改")
+            return escapeAll()
+        }
+        wish.click()
+        wish.typeText("Make the cat a little rounder")
+        find("film.revise.shot.s02")?.click()
+        settle(0.6)
+        shot("11", "做动画：改一改")
+        find("film.revise.go")?.click()
+        guard waitForSecondVersion(), let poster = find("film.poster", timeout: 10) else {
+            missing("12", "做动画：换回之前的版本", "改过的动画一直没做好")
+            return
+        }
+        poster.click()
+        guard let versions = find("film.player.versions") else {
+            missing("12", "做动画：换回之前的版本", "播放页没有版本菜单")
+            return escapeAll()
+        }
+        versions.click()
+        settle(0.6)
+        shot("12", "做动画：换回之前的版本")
+        app.typeKey(.escape, modifierFlags: [])
+        escapeAll()
+    }
+
+    /// The progress row goes away once the changed film is collected.
+    private func waitForSecondVersion() -> Bool {
+        guard let steps = find("film.steps", timeout: 10) else { return false }
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: steps)
+        return XCTWaiter().wait(for: [gone], timeout: 90) == .completed
     }
 
     /// "Send Diagnostics…": the report first, before anything is sent. The
@@ -1042,18 +1148,21 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
-    /// The first launch: an empty Library, Chapters and map.
+    /// The first launch: an empty Library, Chapters and map. The test Mac
+    /// keeps "first launch completed" from earlier runs, so the launch says
+    /// it is not, as on a new person's Mac: the Library then shows its
+    /// first-launch page, not the plain empty state.
     func test12Empty() {
         let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("moments-tour-empty-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: store) }
-        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path])
-        if find("library.firstLaunch", timeout: 20) != nil || find("library.importFolder", timeout: 2) != nil {
+        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path, "-moments.library.firstLaunchCompleted", "NO"])
+        if find("library.firstLaunch", timeout: 20) != nil {
             settle(0.8)
-            shot("01", "时刻：还没有照片")
+            shot("01", "时刻：第一次打开")
         } else {
-            missing("01", "时刻：还没有照片", "空的「时刻」没有引导")
+            missing("01", "时刻：第一次打开", "第一次打开没有出现「把照片带进 Moments」")
         }
         if let trips = find("sidebar.trips") {
             trips.click()
@@ -1100,10 +1209,62 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A library Moments can't open (a newer version made it): the window
+    /// says so and offers a backup, and Settings still has Backup while
+    /// Sharing says the library isn't open. No library opens; the throwaway
+    /// folder stands in for its folder.
+    func test13LibraryUnopened() {
+        let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-tour-unopened-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: store) }
+        begin("13", "资料库打不开", arguments: ["-MomentsUITestStoreDirectory", store.path, "-MomentsUITestOpenProblem", "newer"])
+        if find("store-unavailable", timeout: 20) != nil {
+            settle(0.6)
+            shot("01", "打不开：新版本建的")
+        } else {
+            missing("01", "打不开：新版本建的", "没有打不开时的页面")
+        }
+        if let restore = find("store-unavailable.restore", timeout: 6), restore.isEnabled {
+            restore.click()
+            if find("backup.restore-sheet") != nil {
+                settle(0.6)
+                shot("02", "打不开：从备份恢复")
+            } else {
+                missing("02", "打不开：从备份恢复", "没有打开恢复")
+            }
+            if let done = find("backup.done", timeout: 3) { done.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("02", "打不开：从备份恢复", "「从备份恢复」按不了")
+        }
+        app.typeKey(",", modifierFlags: .command)
+        if find("settings.page", timeout: 20) != nil, find("settings.sharing-no-library", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.8)
+            shot("03", "设置：资料库没打开", base: settings)
+        } else {
+            missing("03", "设置：资料库没打开", "设置里没有「资料库没打开」")
+        }
+        // A library that could not be read was set aside for a new, empty
+        // one: the notice says where it went and leads to a backup.
+        app.terminate()
+        launch(["-MomentsUITestStoreDirectory", store.path, "-MomentsUITestLibrarySetAside"])
+        let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
+        let notice: XCUIElement = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", alertTypes)).firstMatch
+        if notice.waitForExistence(timeout: 20) {
+            settle(0.6)
+            shot("04", "资料库另存后：提示")
+        } else {
+            missing("04", "资料库另存后：提示", "没有另存后的提示")
+        }
+        finish()
+    }
+
     /// Importing from Apple Photos, last: it asks for Photos access, and the
     /// system's prompt covers everything after it.
-    func test13PhotosImport() {
-        begin("13", "从「照片」App 导入", arguments: [])
+    func test14PhotosImport() {
+        begin("14", "从「照片」App 导入", arguments: [])
         guard find("sidebar.library") != nil else { return finish() }
         app.typeKey("p", modifierFlags: [.command, .shift])
         if app.sheets.firstMatch.waitForExistence(timeout: timeout) {

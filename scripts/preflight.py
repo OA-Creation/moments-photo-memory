@@ -11,8 +11,8 @@ every page and sheet for the owner to look over.
 Three parts, each reported in Chinese:
 
 1. This machine: what guard.yml and linux.yml run (documents, design rules,
-   the tour file, privacy, the core UI-test list, the script and prototype
-   tests, the Node checks) and the MomentsCore package tests when Swift is installed.
+   the tour file, privacy, the core UI-test list, the scripts' tests) and
+   the MomentsCore package tests when Swift is installed.
 2. GitHub, on this exact commit: linux.yml and guard.yml as they ran on it,
    and the Mac checks: main's batch status (`batch-checks`) when this commit
    was a batch; otherwise macos.yml and the whole UI suite are started on
@@ -31,7 +31,9 @@ tour's shot of it (an iPhone list's beside the iPhone tour's, light and
 dark) in DIR/mockups/, listed in DIR/mockups.md, for the thread running the
 check to compare one by one.
 
-DIR/report.md lists every result with its link. The exit code is 0 when
+DIR/report.md lists every result with its link; DIR/result.json says which
+commit was checked, whether every part ran and whether all passed, which is
+what scripts/release_mac.sh goes by. The exit code is 0 when
 everything passed, 1 when something failed, 3 when GitHub is still running
 (after --no-wait or --timeout). Needs git and, for parts 2 and 3, the gh
 command line signed in to this repository. Waiting polls GitHub once a
@@ -106,6 +108,11 @@ class Report:
             return RUNNING
         return PASS
 
+    def result(self, complete: bool) -> dict:
+        """result.json: the commit checked, whether every part ran (no
+        --local-only, --no-mac-checks or --no-tour) and the verdict."""
+        return {"commit": self.sha, "ref": self.ref, "complete": complete, "state": self.state}
+
     def markdown(self) -> str:
         verdict = {PASS: "全部通过", FAIL: "有没通过的项", RUNNING: "GitHub 上还在跑，过会儿用同样的命令再运行一次取结果"}[self.state]
         lines = [f"# 发版前巡检：{verdict}", "",
@@ -138,7 +145,6 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
     """(name, commands, why it is skipped). The commands of one check run in
     order and stop at the first failure."""
     python = sys.executable or "python3"
-    node_checks = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "tests").glob("check-*.mjs"))
     checks: list[tuple[str, list[list[str]] | None, str]] = [
         ("文档没有过时（check_docs）", [[python, "scripts/check_docs.py"]], ""),
         ("设计规范（check_design）", [[python, "scripts/check_design.py"]], ""),
@@ -149,12 +155,8 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
         # A build that writes a record type or field Production lacks cannot
         # sync for real users: the deploy (with the owner's go-ahead) comes first.
         ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[python, "scripts/cloudkit_schema.py", "--release"]], ""),
-        ("脚本和网页原型的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
+        ("脚本的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
     ]
-    if have("node"):
-        checks.append(("Node 检查", [["node", path] for path in node_checks], ""))
-    else:
-        checks.append(("Node 检查", None, "这台机器没有 node，看 GitHub 上 linux.yml 的结果"))
     if have("swift"):
         checks.append(("MomentsCore 包测试", [["swift", "test", "--package-path", "macos/MomentsCore"]], ""))
     else:
@@ -597,9 +599,15 @@ def main(argv: list[str] | None = None) -> int:
             report.add(Result("GitHub 上这个提交的检查", "连上 GitHub", FAIL, str(error)))
         finally:
             state_file.write_text(json.dumps(state, indent=2))
-    (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+    write_report(out, report, complete=not (args.local_only or args.no_mac_checks or args.no_tour))
     print(f"\n报告：{out / 'report.md'}")
     return {PASS: 0, FAIL: 1, RUNNING: 3}[report.state]
+
+
+def write_report(out: Path, report: Report, complete: bool) -> None:
+    """report.md for the owner, result.json for scripts/release_mac.sh."""
+    (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+    (out / "result.json").write_text(json.dumps(report.result(complete), indent=2) + "\n", encoding="utf-8")
 
 
 def remote(report: Report, args, out: Path, state: dict) -> None:

@@ -7,7 +7,8 @@ import SwiftUI
 /// its own (the language follows the Mac, photos are organized after every
 /// import), so there is nothing else to set.
 struct SettingsView: View {
-    /// Without a store there is nothing to share or back up yet.
+    /// Without a store there is nothing to share yet; a backup can still be
+    /// restored, which is how a library that can't be opened comes back.
     var hasStore = true
 
     var body: some View {
@@ -18,7 +19,7 @@ struct SettingsView: View {
                 AISettingsSections()
                 if hasStore { FilmSettingsSection() }
                 if hasStore { ChapterJudgeSettingsSection() }
-                if hasStore { BackupSettingsSection() }
+                BackupSettingsSection(hasStore: hasStore)
                 AboutSettingsSection(hasStore: hasStore)
             }
             .formStyle(.grouped)

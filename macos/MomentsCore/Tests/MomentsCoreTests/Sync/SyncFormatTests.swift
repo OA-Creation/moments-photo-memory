@@ -217,6 +217,31 @@ final class SyncDeviceRegistryTests: XCTestCase {
         registry.fetchedDevice(recordName: entry.recordName, fields: entry.fields, systemFields: systemFields, modifiedAt: modifiedAt)
     }
 
+    /// A listing of the whole zone that could not read every record: only
+    /// what the device list or refused records need keeps it from counting
+    /// as a read from the zone's start.
+    func testAListingThatMissedRecordsCountsOnlyWhatTheDeviceListNeeds() throws {
+        let registry: SyncDeviceRegistry = makeRegistry()
+        let device = SyncDeviceRegistry.ListedRecord(recordName: "device-other", recordType: SyncSchema.deviceRecordType, format: 1)
+        let old = SyncDeviceRegistry.ListedRecord(recordName: "memory-a", recordType: "Memory", format: 1)
+        let newer = SyncDeviceRegistry.ListedRecord(recordName: "memory-b", recordType: "Memory", format: 2)
+        let present: Set<String> = ["device-other", "memory-a", "memory-b", "trip-c", "device-unlisted"]
+        let listed: [SyncDeviceRegistry.ListedRecord] = [device, old, newer]
+
+        XCTAssertEqual(registry.missedByListing(present: present, listed: listed, failed: ["memory-a", "memory-b"]), 1,
+                       "library records are left to the engine; an entry named but not listed counts")
+        XCTAssertEqual(registry.missedByListing(present: present, listed: listed, failed: ["device-other"]), 2)
+        XCTAssertEqual(registry.missedByListing(present: ["memory-a"], listed: [old], failed: ["gone-meanwhile"]), 0)
+
+        XCTAssertFalse(registry.admits(format: 2))
+        try registry.flush()
+        let updated: SyncDeviceRegistry = makeRegistry(reads: 2)
+        XCTAssertTrue(updated.hasRefusedRecords)
+        XCTAssertEqual(updated.missedByListing(present: present, listed: listed, failed: ["memory-a"]), 2,
+                       "while refused records wait: anything not listed counts, a format-1 record does not")
+        XCTAssertEqual(updated.missedByListing(present: present, listed: listed, failed: ["memory-b"]), 3)
+    }
+
     func testNothingGoesOutBeforeTheFirstFetchSinceLaunch() throws {
         let registry: SyncDeviceRegistry = makeRegistry()
         registry.fetchFromStartCompleted()

@@ -1,6 +1,7 @@
 // high-risk: sharing: the settings that invite the other person and choose what is shared
 import AppKit
 import CloudKit
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -14,7 +15,19 @@ struct SharingSettingsSections: View {
     var hasStore = true
 
     var body: some View {
-        switch hasStore ? sharing.phase : .unavailable {
+        if hasStore {
+            phaseSections
+        } else {
+            // The library could not be opened: that, not iCloud, is why.
+            Section(String(localized: "Sharing")) {
+                SharingMessageRow(symbol: "externaldrive", title: String(localized: "The library isn't open"), identifier: "settings.sharing-no-library")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var phaseSections: some View {
+        switch sharing.phase {
         case .unavailable:
             Section(String(localized: "Sharing")) {
                 SharingMessageRow(
@@ -52,8 +65,10 @@ struct SharingSettingsSections: View {
 private struct SharingMessageRow: View {
     let symbol: String
     let title: String
-    let detail: String
+    var detail: String?
     var action: (String, () -> Void)?
+    /// For UI tests: on the title, which is always its own element.
+    var identifier: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -62,11 +77,15 @@ private struct SharingMessageRow: View {
                 .foregroundStyle(Paper.accent)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).foregroundStyle(Paper.ink)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title)
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier(identifier ?? "")
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let action {
                     Button(action.0, action: action.1).padding(.top, 4)
                 }
@@ -79,6 +98,7 @@ private struct SharingMessageRow: View {
 /// The sections that list trips: invite, owner and partner.
 private struct SharingLibrarySections: View {
     @Environment(SharingController.self) private var sharing
+    @Environment(\.locale) private var locale
     @Query(sort: \Trip.startDate, order: .reverse) private var trips: [Trip]
     @State private var chosen: Set<String> = []
     @State private var isInviting = false
@@ -232,7 +252,7 @@ private struct SharingLibrarySections: View {
                 ForEach(receivedTrips) { trip in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trip.effectiveName)
-                        Text(String(localized: "\(trip.shownItemCount) photos · previews")).font(.caption).foregroundStyle(Paper.muted)
+                        Text(TripText.counts(trip.shownMedia) + " · " + String(localized: "previews")).font(.caption).foregroundStyle(Paper.muted)
                     }
                 }
             } header: {
@@ -411,19 +431,19 @@ private struct SharingLibrarySections: View {
         String(localized: "Stop sharing “\(tripToUnshare?.effectiveName ?? "")” with your partner?")
     }
 
+    /// "October 10 – 12, 2026 · 80 photos · 6 videos", as the chapter's card
+    /// writes its dates and counts.
     private func tripDateLine(_ trip: Trip) -> String {
-        let photos = String(localized: "\(trip.shownItemCount) photos")
-        guard let start = trip.startDate else { return photos }
-        let range = trip.endDate.map { (start..<max(start, $0)).formatted(.interval.month(.abbreviated).day()) }
-            ?? start.formatted(.dateTime.month(.abbreviated).day())
-        return range + " · " + photos
+        let counts: String = TripText.counts(trip.shownMedia)
+        guard let days = TripText.days(trip) else { return counts }
+        return ChapterDateRange.text(days, locale: locale) + " · " + counts
     }
 
     private func tripDetail(_ trip: Trip) -> String {
         let memories = trip.items.flatMap(\.memories)
         let mine = memories.filter { $0.author == .me }.count
         let theirs = memories.count - mine
-        return String(localized: "\(trip.shownItemCount) photos · you \(mine) memories, your partner \(theirs)")
+        return TripText.counts(trip.shownMedia) + " · " + String(localized: "you \(mine) memories, your partner \(theirs)")
     }
 }
 
