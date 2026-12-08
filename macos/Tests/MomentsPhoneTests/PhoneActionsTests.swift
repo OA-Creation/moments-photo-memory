@@ -32,12 +32,14 @@ final class PhoneActionsTests: XCTestCase {
         let photoID: String = try XCTUnwrap(session.shelf.cards.first?.coverPhotoIDs.first)
 
         XCTAssertNil(session.thumbnails.cachedImage(for: photoID, width: 200, height: 150))
-        let image: ThumbnailImage = try XCTUnwrap(await session.thumbnails.image(for: photoID, width: 200, height: 150))
+        let loaded: ThumbnailImage? = await session.thumbnails.image(for: photoID, width: 200, height: 150)
+        let image: ThumbnailImage = try XCTUnwrap(loaded)
         XCTAssertEqual(image.cgImage?.width, 200)
         XCTAssertEqual(image.cgImage?.height, 150)
         XCTAssertNotNil(session.thumbnails.cachedImage(for: photoID, width: 200, height: 150))
 
-        let scaled: ThumbnailImage = try XCTUnwrap(await session.thumbnails.image(for: photoID, size: CGSize(width: 80, height: 60), scale: 2))
+        let loadedScaled: ThumbnailImage? = await session.thumbnails.image(for: photoID, size: CGSize(width: 80, height: 60), scale: 2)
+        let scaled: ThumbnailImage = try XCTUnwrap(loadedScaled)
         XCTAssertEqual(scaled.cgImage?.width, 160)
         XCTAssertEqual(scaled.cgImage?.height, 120)
 
