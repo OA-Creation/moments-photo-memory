@@ -164,6 +164,25 @@ private struct Stored: Equatable {
 /// closure here, except in the last test, which reads the shipped one.
 @MainActor
 final class ImportZoneFromBuiltInMapTests: XCTestCase {
+    /// The switch is on unless set off: by the user default, or by the launch
+    /// argument `-MomentsZoneFromBuiltInMap NO`, which leaves the word "NO".
+    func testTheSwitchIsOnUnlessSetOff() throws {
+        let suite: String = "ImportZoneFromBuiltInMapTests.\(UUID().uuidString)"
+        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key: String = ImportZoneFromBuiltInMap.defaultsKey
+
+        XCTAssertTrue(ImportZoneFromBuiltInMap.isOn(in: defaults))
+        defaults.set(false, forKey: key)
+        XCTAssertFalse(ImportZoneFromBuiltInMap.isOn(in: defaults))
+        defaults.set("NO", forKey: key)
+        XCTAssertFalse(ImportZoneFromBuiltInMap.isOn(in: defaults))
+        defaults.set(true, forKey: key)
+        XCTAssertTrue(ImportZoneFromBuiltInMap.isOn(in: defaults))
+        // The unit tests the app hosts keep the old paths.
+        XCTAssertFalse(ImportZoneFromBuiltInMap.isOn)
+    }
+
     // MARK: Folder photos: an EXIF wall-clock time without an offset
 
     /// Offline, a camera photo is read in the zone the built-in map gives its

@@ -204,21 +204,27 @@ public enum BuiltInMapZone: Hashable, Sendable {
     case sea
 }
 
-/// Review item 15's switch: off until the hold-out exam (E5) shows the
-/// chapters no worse, then a pull request of its own turns it on. The launch
-/// argument `-MomentsZoneFromBuiltInMap YES` (or the user default
-/// `MomentsZoneFromBuiltInMap`) turns it on for a build.
+/// Review item 15's switch: on, since the hold-out exam offline (E5,
+/// `HoldoutExamOfflineTests`) scores no lower with it than without. The
+/// launch argument `-MomentsZoneFromBuiltInMap NO` (or the user default
+/// `MomentsZoneFromBuiltInMap` set to false) turns it off for a build.
 public enum ImportZoneFromBuiltInMap {
     public static let defaultsKey: String = "MomentsZoneFromBuiltInMap"
 
     public static var isOn: Bool {
 #if DEBUG
-        // The unit tests the app hosts set the switch themselves: a
-        // developer's `defaults write` must not turn it on under the
-        // existing import and backfill tests.
+        // The unit tests the app hosts set the switch themselves: the
+        // existing import and backfill tests keep the old paths, whatever a
+        // developer's defaults say.
         if UnitTestHostDelegate.isUnitTestHost { return false }
 #endif
-        return UserDefaults.standard.bool(forKey: defaultsKey)
+        return isOn(in: .standard)
+    }
+
+    /// On unless set off. The launch argument gives the word "NO", which
+    /// reads as off.
+    static func isOn(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: defaultsKey) == nil || defaults.bool(forKey: defaultsKey)
     }
 
     /// What the map built into the app says about a point: its zone, as
