@@ -135,8 +135,9 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         lock.lock()
         for asset in assets { assetCache[asset.localIdentifier] = asset }
         lock.unlock()
-        // Screenshots are never imported (`PhotosAssetDescriptor.isSkippedOnImport`).
-        let found = Set(assets.filter { !$0.mediaSubtypes.contains(.photoScreenshot) }.map(\.localIdentifier))
+        // Screenshots are left out unless asked for (`PhotosAssetDescriptor.isSkippedOnImport`).
+        let skipsScreenshots = !ScreenshotImportChoice.includesScreenshots()
+        let found = Set(assets.filter { !skipsScreenshots || !$0.mediaSubtypes.contains(.photoScreenshot) }.map(\.localIdentifier))
         return identifiers.filter(found.contains)
     }
 
@@ -170,7 +171,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         return candidates
     }
 
-    /// Screenshots are never imported (`PhotosAssetDescriptor.isSkippedOnImport`).
+    /// Screenshots are left out unless asked for (`PhotosAssetDescriptor.isSkippedOnImport`).
     private static func collectCandidates(
         _ result: PHFetchResult<PHAsset>,
         into candidates: inout [PhotosLibraryCandidate],
@@ -178,8 +179,9 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
     ) {
         var found: [PhotosLibraryCandidate] = []
         found.reserveCapacity(result.count)
+        let skipsScreenshots = !ScreenshotImportChoice.includesScreenshots()
         result.enumerateObjects { asset, _, _ in
-            guard !asset.mediaSubtypes.contains(.photoScreenshot) else { return }
+            guard !skipsScreenshots || !asset.mediaSubtypes.contains(.photoScreenshot) else { return }
             found.append(PhotosLibraryCandidate(localIdentifier: asset.localIdentifier, creationDate: asset.creationDate))
         }
         for candidate in found where seen.insert(candidate.localIdentifier).inserted {

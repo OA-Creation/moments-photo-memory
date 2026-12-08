@@ -45,6 +45,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_commits  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 LISTS = 'docs/design/approved/'
 TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
@@ -244,7 +247,7 @@ def changed(root: Path, base: str) -> list[str]:
 
 
 def commit_messages(root: Path, base: str) -> str:
-    return git(root, 'log', '--format=%B', f'{base}..HEAD')
+    return pr_commits.own_messages(root, base)
 
 
 def base_lists(root: Path, base: str) -> dict[str, ApprovedList]:
