@@ -26205,6 +26205,28 @@
         }
       }
     },
+    "Couldn't open the original" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original konnte nicht geöffnet werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't open the original"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原图没能打开"
+          }
+        }
+      }
+    },
     "Joining the shared chapters. The photos appear here in a moment." : {
       "localizations" : {
         "de" : {
@@ -33617,28 +33639,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
-    "Couldn't open the original" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Original konnte nicht geöffnet werden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn't open the original"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原图没能打开"
           }
         }
       }
