@@ -71,4 +71,20 @@ final class SyncTroubleCloudKitTests: XCTestCase {
         XCTAssertEqual(SyncTrouble.of(URLError(.cannotFindHost)), .offline)
         XCTAssertEqual(SyncTrouble.of(URLError(.badServerResponse)), .other)
     }
+
+    /// maple chose to send CloudKit's own words in diagnostics (2026-12-08),
+    /// with paths and identifiers taken out.
+    func testCloudKitsOwnWordsGoIntoDiagnosticsWithPathsAndNamesTakenOut() {
+        let record = CKRecord.ID(recordName: "memory-synthetic-1", zoneID: zoneID)
+        let said = "recordName=memory-synthetic-1 could not be uploaded from /Volumes/Synthetic Disk/Library/photo.jpg"
+        let error: CKError = CKError(.serviceUnavailable, userInfo: [NSLocalizedDescriptionKey: said])
+        XCTAssertEqual(DiagnosticSanitizer.errorMessages(of: error), "recordName=<name> could not be uploaded from <path>")
+        let partial: CKError = CKError(.partialFailure, userInfo: [
+            NSLocalizedDescriptionKey: "Failed to modify some records",
+            CKPartialErrorsByItemIDKey: [record: CKError(.zoneBusy, userInfo: [NSLocalizedDescriptionKey: "Zone busy"])],
+        ])
+        XCTAssertEqual(DiagnosticSanitizer.errorMessages(of: partial), "Failed to modify some records > Zone busy")
+        let offline = URLError(.notConnectedToInternet, userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."])
+        XCTAssertEqual(DiagnosticSanitizer.errorMessages(of: offline), "The Internet connection appears to be offline.")
+    }
 }

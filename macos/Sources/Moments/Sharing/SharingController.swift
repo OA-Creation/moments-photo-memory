@@ -296,6 +296,7 @@ final class SharingController {
             isSyncing: sync.isSyncing,
             lastSync: sync.lastSync,
             lastSyncError: sync.lastErrorCode,
+            lastSyncErrorMessage: sync.lastErrorMessage,
             lastSharingError: lastErrorCode
         )
     }

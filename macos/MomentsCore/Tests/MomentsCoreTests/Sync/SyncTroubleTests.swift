@@ -394,6 +394,24 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertNil(local.nextRetry(), "a save here is tried again with the next change, not by a pass")
     }
 
+    func testCloudKitsWordsGoWithWhatShows() {
+        var state = SyncTroubleState()
+        state.began(.send)
+        state.failed(.other, during: .send, code: "CKErrorDomain/12", message: "Invalid arguments")
+        state.ended(.send)
+        state.began(.fetch)
+        state.failed(.busy, during: .fetch, code: "CKErrorDomain/6", message: "Service unavailable")
+        state.ended(.fetch)
+        XCTAssertEqual(state.shownMessage, "Invalid arguments", "the words of what shows")
+        answeredPass(.send, &state)
+        XCTAssertEqual(state.shownMessage, "Service unavailable")
+        state.notSavedHere(applying: true, code: "NSCocoaErrorDomain/1570")
+        XCTAssertNil(state.shownMessage, "the library's own errors give their codes only")
+        state.reset()
+        state.signedOut()
+        XCTAssertNil(state.shownMessage)
+    }
+
     func testARefusedChangeAloneIsNotTriedAgain() {
         var state = SyncTroubleState()
         state.began(.send)

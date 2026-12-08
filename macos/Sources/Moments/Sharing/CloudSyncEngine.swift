@@ -19,9 +19,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// nil while syncing works (``SyncTroubleState``).
         var trouble: SyncTrouble?
         /// The codes of the error behind `trouble` or `storageFull`, for
-        /// diagnostics. CloudKit's own words are never kept: they can hold
-        /// record and account identifiers.
+        /// diagnostics.
         var lastErrorCode: String?
+        /// What CloudKit said of that error, for diagnostics, with paths,
+        /// addresses and identifiers taken out
+        /// (`DiagnosticSanitizer.errorMessages(of:)`); never shown on the
+        /// page. maple chose to send these words (2026-12-08).
+        var lastErrorMessage: String?
         var isSyncing = false
         /// iCloud refuses saves for lack of space; the changes wait on
         /// this Mac meanwhile.
@@ -112,9 +116,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// report, when it goes away, and the codes of the error behind it for
     /// diagnostics (``SyncTroubleState``).
     private var troubles = SyncTroubleState()
-    /// The codes of the error behind a full iCloud, for diagnostics
-    /// (``Status/lastErrorCode``), while the page says so.
+    /// The codes of the error behind a full iCloud and what CloudKit said
+    /// of it, for diagnostics (``Status/lastErrorCode``), while the page
+    /// says so.
     private var storageCode: String?
+    private var storageMessage: String?
     /// While the page shows a problem a pass can end, the app tries one by
     /// itself now and then (``planTroubleRetry()``): CloudKit tries again
     /// only what it still has to send, and without a push the engine's
@@ -1337,6 +1343,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storageRetry = nil
         status.storageFull = false
         storageCode = nil
+        storageMessage = nil
         publish()
     }
 
@@ -1428,16 +1435,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// A fetch or a send failed: the page says what that means
-    /// (``SyncTrouble/of(_:)``), and diagnostics get its codes. Its message
-    /// is never kept: it can hold record and account identifiers.
+    /// (``SyncTrouble/of(_:)``), and diagnostics get its codes and what
+    /// CloudKit said, with paths, addresses and identifiers taken out.
     private func noteFailure(_ error: any Error, during pass: SyncTroubleState.Pass, file: StaticString = #fileID, line: UInt = #line) {
         MomentsLog.error(.sharing, "sync-failed", error: error, count: coordinator.pending.count, file: file, line: line)
         if let trouble = SyncTrouble.of(error) {
-            // Its codes go into diagnostics while the page says it.
-            troubles.failed(trouble, during: pass, code: DiagnosticSanitizer.errorChain(of: error))
+            // Its codes and words go into diagnostics while the page says it.
+            troubles.failed(trouble, during: pass, code: DiagnosticSanitizer.errorChain(of: error),
+                            message: DiagnosticSanitizer.errorMessages(of: error))
         } else if (error as? CKError)?.code == .quotaExceeded {
             // The page says iCloud is full on its own (``storageIsFull()``).
             storageCode = DiagnosticSanitizer.errorChain(of: error)
+            storageMessage = DiagnosticSanitizer.errorMessages(of: error)
         }
         publish()
     }
@@ -1450,16 +1459,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publish()
     }
 
-    /// Tells the app when what the page says changed, or the codes behind
+    /// Tells the app when what the page says changed, or the error behind
     /// it, and nothing else did.
     private func publishIfTroubleChanged() {
-        if status.trouble != troubles.shown || status.lastErrorCode != errorCodeShown { publish() }
+        if status.trouble != troubles.shown || status.lastErrorCode != errorCodeShown || status.lastErrorMessage != errorMessageShown {
+            publish()
+        }
     }
 
     /// The codes of what the page says, and only while it says it: a full
     /// iCloud first, as on the page.
     private var errorCodeShown: String? {
         status.storageFull ? storageCode : troubles.shownCode
+    }
+
+    /// What CloudKit said of it, the same way.
+    private var errorMessageShown: String? {
+        status.storageFull ? storageMessage : troubles.shownMessage
     }
 
     /// Keeps one try of the app's own scheduled while the page shows a
@@ -1503,6 +1519,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         status.pendingCount = coordinator.pending.count
         status.trouble = troubles.shown
         status.lastErrorCode = errorCodeShown
+        status.lastErrorMessage = errorMessageShown
         planTroubleRetry()
         let needsUpdate = formats?.needsUpdate ?? false
         if needsUpdate != status.needsUpdate {

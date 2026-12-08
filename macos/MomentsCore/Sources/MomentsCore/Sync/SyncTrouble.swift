@@ -2,9 +2,9 @@
 import Foundation
 
 /// A sync problem as the person is told it: in plain words of the app's
-/// own, never CloudKit's. An error's domain and code go into diagnostics,
-/// never its message, which can hold record or account identifiers and
-/// file paths.
+/// own, never CloudKit's. Diagnostics get the error's domain and code, and
+/// CloudKit's own words with paths, addresses and identifiers taken out
+/// (`DiagnosticSanitizer.errorMessages(of:)`).
 ///
 /// Ordered by what the person most needs to know, least first: a problem
 /// that passes by itself, then one the app has no words for, one with this
@@ -115,8 +115,8 @@ extension SyncTrouble {
 }
 
 /// Which ``SyncTrouble`` one database's sync shows, from what its fetches,
-/// sends and saves report, and the codes of the error behind it, for
-/// diagnostics.
+/// sends and saves report, and the codes and CloudKit's words of the error
+/// behind it, for diagnostics.
 ///
 /// What fetches reported and what sends reported are kept apart, the
 /// newest of each kind of problem, each until iCloud answers a later pass
@@ -148,11 +148,13 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// again for as long as the problem lasts.
     public static let retryWaits: [TimeInterval] = [30, 60, 120, 300]
 
-    /// A problem as it was reported: the codes of the error behind it, and
-    /// when (``reports``), so that of two alike the newer shows.
+    /// A problem as it was reported: the codes of the error behind it and
+    /// what CloudKit said of it, and when (``reports``), so that of two
+    /// alike the newer shows.
     private struct Report: Equatable, Sendable {
         let trouble: SyncTrouble
         let code: String?
+        let message: String?
         let order: Int
 
         /// Less serious than `other`, or as serious and older.
@@ -192,6 +194,14 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// signed out, which no error told.
     public var shownCode: String? {
         showing?.code
+    }
+
+    /// What CloudKit said of the error behind what the page says, for
+    /// diagnostics (`DiagnosticSanitizer.errorMessages(of:)`): nil while
+    /// nothing shows, for what could not be saved here, and for being
+    /// signed out.
+    public var shownMessage: String? {
+        showing?.message
     }
 
     private var showing: Report? {
@@ -236,12 +246,12 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     /// Something failed during a fetch or a send, as ``SyncTrouble/of(_:)``
-    /// tells it; `code` is the error's, for diagnostics. It is kept with
-    /// what that kind of pass reported before, in place of an older one of
-    /// its kind.
-    public mutating func failed(_ trouble: SyncTrouble, during pass: Pass, code: String? = nil) {
+    /// tells it; `code` and `message` are the error's, for diagnostics. It
+    /// is kept with what that kind of pass reported before, in place of an
+    /// older one of its kind.
+    public mutating func failed(_ trouble: SyncTrouble, during pass: Pass, code: String? = nil, message: String? = nil) {
         failing.insert(pass)
-        reported[pass, default: [:]][trouble] = newReport(trouble, code: code)
+        reported[pass, default: [:]][trouble] = newReport(trouble, code: code, message: message)
         settle()
     }
 
@@ -276,15 +286,16 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// means signing out first), and syncing stopped: shown until it signs
     /// in again or syncing starts over.
     public mutating func signedOut() {
-        signedOutOfAccount = newReport(.signedOut, code: nil)
+        signedOutOfAccount = newReport(.signedOut, code: nil, message: nil)
         settle()
     }
 
     /// Something could not be saved on this device; `code` is the error's,
-    /// for diagnostics. `applying`: something that came in could not be put
-    /// into the library.
+    /// for diagnostics (never its message, which can quote the library).
+    /// `applying`: something that came in could not be put into the
+    /// library.
     public mutating func notSavedHere(applying: Bool, code: String? = nil) {
-        let failure = newReport(.notSavedHere, code: code)
+        let failure = newReport(.notSavedHere, code: code, message: nil)
         if applying {
             applyFailure = failure
         } else {
@@ -323,9 +334,9 @@ public struct SyncTroubleState: Equatable, Sendable {
         if reported[pass]?.isEmpty == true { reported[pass] = nil }
     }
 
-    private mutating func newReport(_ trouble: SyncTrouble, code: String?) -> Report {
+    private mutating func newReport(_ trouble: SyncTrouble, code: String?, message: String?) -> Report {
         reports += 1
-        return Report(trouble: trouble, code: code, order: reports)
+        return Report(trouble: trouble, code: code, message: message, order: reports)
     }
 
     /// Once nothing asks the app to try passes by itself, its next tries
