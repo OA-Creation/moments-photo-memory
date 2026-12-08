@@ -16813,6 +16813,58 @@
         }
       }
     },
+    "Leave anyway (these %lld won't be sent)" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Trotzdem verlassen (%lld Änderung wird nicht gesendet)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Trotzdem verlassen (diese %lld werden nicht gesendet)"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Leave anyway (%lld change won't be sent)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Leave anyway (these %lld won't be sent)"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "仍然退出（这 %lld 条不发了）"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Record together" : {
       "localizations" : {
         "de" : {
@@ -17117,6 +17169,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同步"
+          }
+        }
+      }
+    },
+    "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erst synchronisieren, dann verlassen: So bekommt dein Partner, was du zuletzt geschrieben hast. Ohne Verbindung musst du erst online gehen, bevor du das Teilen verlassen kannst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先同步再退出，对方才收得到你最后写的这些。没联网时要先联网才能退出。"
+          }
+        }
+      }
+    },
+    "Sync first, then leave" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erst synchronisieren, dann verlassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync first, then leave"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先同步再退出"
           }
         }
       }
@@ -21935,6 +22031,50 @@
         }
       }
     },
+    "You need to be online to leave the share" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um das Teilen zu verlassen, musst du online sein"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You need to be online to leave the share"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要联网才能退出共享"
+          }
+        }
+      }
+    },
+    "You need to be online to stop sharing" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um das Teilen zu beenden, musst du online sein"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You need to be online to stop sharing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要联网才能停止共享"
+          }
+        }
+      }
+    },
     "Sure enough to sort it without asking." : {
       "localizations" : {
         "de" : {
@@ -24589,6 +24729,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 的照片里，有 %lld 张在这台 Mac 上只有共享预览图。导出会用预览图，打印出来可能稍微有点糊。"
+          }
+        }
+      }
+    },
+    "%lld changes haven't been sent yet" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Änderung wurde noch nicht gesendet"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Änderungen wurden noch nicht gesendet"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld change hasn't been sent yet"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld changes haven't been sent yet"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "还有 %lld 条改动没发出去"
+                }
+              }
+            }
           }
         }
       }
@@ -33617,198 +33809,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你 %lld 条回忆，对方 %lld 条"
-          }
-        }
-      }
-    },
-    "You need to be online to stop sharing" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um das Teilen zu beenden, musst du online sein"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "You need to be online to stop sharing"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要联网才能停止共享"
-          }
-        }
-      }
-    },
-    "You need to be online to leave the share" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um das Teilen zu verlassen, musst du online sein"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "You need to be online to leave the share"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要联网才能退出共享"
-          }
-        }
-      }
-    },
-    "Sync first, then leave" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erst synchronisieren, dann verlassen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sync first, then leave"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先同步再退出"
-          }
-        }
-      }
-    },
-    "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erst synchronisieren, dann verlassen: So bekommt dein Partner, was du zuletzt geschrieben hast. Ohne Verbindung musst du erst online gehen, bevor du das Teilen verlassen kannst."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先同步再退出，对方才收得到你最后写的这些。没联网时要先联网才能退出。"
-          }
-        }
-      }
-    },
-    "%lld changes haven't been sent yet" : {
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld Änderung wurde noch nicht gesendet"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld Änderungen wurden noch nicht gesendet"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld change hasn't been sent yet"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld changes haven't been sent yet"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "还有 %lld 条改动没发出去"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "Leave anyway (these %lld won't be sent)" : {
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Trotzdem verlassen (%lld Änderung wird nicht gesendet)"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Trotzdem verlassen (diese %lld werden nicht gesendet)"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Leave anyway (%lld change won't be sent)"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "Leave anyway (these %lld won't be sent)"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "仍然退出（这 %lld 条不发了）"
-                }
-              }
-            }
           }
         }
       }
