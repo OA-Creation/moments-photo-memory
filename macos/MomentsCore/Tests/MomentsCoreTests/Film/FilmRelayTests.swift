@@ -287,6 +287,19 @@ final class FilmRelayStandInTests: XCTestCase {
         XCTAssertEqual(relay.answeredFiles(of: job.id), ["p003.jpg"])
     }
 
+    func testAPartnersChangeWaitsForTheOwnerAndCarriesItsSentence() async throws {
+        let relay = FilmRelayStandIn()
+        let (owner, partner, _) = try await pair(relay)
+        let created = try await partner.createJob(.init(kind: .revise, title: "雨城三日", style: "flat",
+                                                        note: "猫再胖一点。\n\nOnly the shots: s07"))
+        _ = try await partner.uploadPackage(job: created.id, package: Data([1]))
+        XCTAssertEqual(relay.status(of: created.id), .waiting)
+        XCTAssertEqual(relay.request(of: created.id)?.kind, .revise)
+        XCTAssertEqual(relay.request(of: created.id)?.note, "猫再胖一点。\n\nOnly the shots: s07")
+        _ = try await owner.confirm(job: created.id)
+        XCTAssertNotEqual(relay.status(of: created.id), .waiting)
+    }
+
     private func pair(_ relay: FilmRelayStandIn, autoConfirm: Bool = false) async throws -> (owner: FilmRelayClient, partner: FilmRelayClient, partnerID: String) {
         let ownerJoin = try await FilmRelayClient(base: relay.address, signer: nil, transport: relay.transport)
             .join(code: relay.invite(owner: true).code, deviceName: "his Mac", publicKey: Data(count: 32))

@@ -285,6 +285,20 @@ struct TimelineTrip: Identifiable, Sendable {
     var videoCount: Int {
         orderedItems.filter { $0.kindRaw == MediaKind.video.rawValue }.count
     }
+
+    /// Its photos and videos, counted apart, as every page shows them.
+    var media: MediaCounts {
+        days.reduce(MediaCounts.zero) { (sum: MediaCounts, day: TimelineDay) -> MediaCounts in sum + day.media }
+    }
+
+    /// Its days on the calendar: its own dates (else its first and last
+    /// photo's), taking in every day it has photos on. Every count of its
+    /// days and every "Day 3", on the Mac and the iPhone, comes from here
+    /// (see `ChapterDays`).
+    func chapterDays(calendar: Calendar = .current) -> ChapterDays? {
+        let photoDays: [Date] = days.compactMap(\.date)
+        return ChapterDays(start: startDate, end: endDate, photoDays: photoDays, calendar: calendar)
+    }
 }
 
 struct TimelineDay: Identifiable, Sendable {
@@ -299,6 +313,11 @@ struct TimelineDay: Identifiable, Sendable {
             if case let .place(place) = event { return place }
             return nil
         }
+    }
+
+    /// The day's photos and videos, counted apart.
+    var media: MediaCounts {
+        places.reduce(MediaCounts.zero) { (sum: MediaCounts, place: TimelinePlace) -> MediaCounts in sum + place.media }
     }
 }
 
@@ -346,7 +365,14 @@ struct TimelinePlace: Identifiable, Sendable {
     let items: [TimelineItemSnapshot]
 
     var itemIDs: [String] { items.map(\.id) }
+    /// Photos and videos together; `media` counts them apart.
     var photoCount: Int { items.count }
+    var media: MediaCounts {
+        let videos: Int = items.reduce(0) { (sum: Int, item: TimelineItemSnapshot) -> Int in
+            item.kindRaw == MediaKind.video.rawValue ? sum + 1 : sum
+        }
+        return MediaCounts(all: items.count, videos: videos)
+    }
     var memoryCount: Int { items.reduce(0) { $0 + $1.memories.count } }
 }
 

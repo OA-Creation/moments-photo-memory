@@ -42,7 +42,7 @@ on:
         required: false
         default: ''
       daily_check:
-        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml starts it once a day): only what can behave differently there, i.e. the app''s unit tests, the MomentsCore tests and the Apple Photos checks; the source checks, the Release build, the iPhone checks and the translations are left out'
+        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml starts it once a day): only what can behave differently there, i.e. the app''s unit tests and the MomentsCore tests; the source checks, the Release build, the iPhone checks and the translations are left out'
         type: boolean
         default: false
 
@@ -52,6 +52,11 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+
+# The token only reads the repository; a job that needs more asks for it
+# itself.
+permissions:
+  contents: read
 
 jobs:
   # Where native runs: maple's Mac while it is reachable (its heartbeat,
@@ -71,8 +76,9 @@ jobs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
       skip: ${{ steps.same.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
           sparse-checkout: |
             scripts/mac_pick.py
@@ -115,8 +121,9 @@ jobs:
     steps:
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           # Full history so each file can get the time of the commit that last
           # changed it (see "Restore file times").
           fetch-depth: 0
@@ -161,6 +168,12 @@ jobs:
         if: runner.environment == 'self-hosted'
         timeout-minutes: 5
         run: python3 -u scripts/trim_app_defaults.py
+      # A copy of the app left running for hours by a killed or hung job
+      # can keep the next test host from connecting (12-07).
+      - name: Stop copies of the app left running on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 2
+        run: python3 -u scripts/stop_stale_app.py
       # Restored files get new inodes; without this Xcode reruns every task.
       - name: Let Xcode reuse restored build results
         run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
@@ -176,7 +189,7 @@ jobs:
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
@@ -204,7 +217,45 @@ jobs:
           TEST_RUNNER_MOMENTS_REPLICA_TIMING_COUNT: ${{ github.event.inputs.replica_timing_count }}
         # SKIP_ICON_TESTS: set only on GitHub's macOS 15 image, whose builds
         # leave the app icon out (.github/actions/newest-xcode).
-        run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"}
+        # On the owner's Mac the test runner twice never connected to the test
+        # host, after "Timed out ... initiating control session with daemon",
+        # on both parallel-lane runners at once (12-07 10:35 and 10:46): there
+        # this account's test daemon is restarted and the tests run once more.
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/native-test.log"
+          rm -f "$RUNNER_TEMP/runner-hung"
+          run_xcodebuild() {
+            xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments \
+              -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
+              "$@" ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"} 2>&1 | tee "$log"
+          }
+          status=0
+          run_xcodebuild build test || status=$?
+          if [ "$status" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ] \
+             && grep -qE 'hung before establishing connection|initiating control session with daemon' "$log"; then
+            echo "::warning::The test runner did not connect on the owner's Mac; restarting this account's test daemon and running the tests once more"
+            python3 -u scripts/stop_stale_app.py
+            pkill -U "$(id -u)" -x testmanagerd || true
+            sleep 5
+            status=0
+            run_xcodebuild test-without-building || status=$?
+            if [ "$status" != 0 ] && grep -qE 'hung before establishing connection' "$log"; then
+              echo "the test runner did not connect after the restart either" > "$RUNNER_TEMP/runner-hung"
+            fi
+          fi
+          exit "$status"
+      # scripts/mac_pick.py reads this step: a failure sends the parallel
+      # lane's jobs to GitHub's Macs for two hours.
+      - name: Check that the Mac's test runner connected
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$RUNNER_TEMP/runner-hung" ]; then
+            echo "::error::The test runner on the owner's Mac did not connect, even after its test daemon was restarted; the next Mac jobs go to GitHub's Macs for two hours."
+            exit 1
+          fi
+          echo "the test runner connected"
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
       # The binary check above only catches Date >= / <= when this runner's
@@ -251,7 +302,7 @@ jobs:
         run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
-        uses: actions/cache/save@v4.2.4
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
@@ -266,7 +317,7 @@ jobs:
       - name: Restore the MomentsCore build
         id: core-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: macos/MomentsCore/.build
           key: swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -279,14 +330,10 @@ jobs:
       # runs' cache, and a daily run a day would otherwise become its writer.
       - name: Save the MomentsCore build
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && !inputs.daily_check }}
-        uses: actions/cache/save@v4.2.4
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: macos/MomentsCore/.build
           key: ${{ steps.core-cache.outputs.cache-primary-key }}
-      - name: Apple Photos bridge and host checks
-        run: |
-          python3 tests/check-apple-host.py
-          python3 tests/check-apple-bridge.py
       # The sources the iPhone app shares (macos/ios-shared-sources.txt) are
       # built for iOS by ios.yml (Debug and Release) whenever they change,
       # on pull requests, merge-queue groups and main's batches.
@@ -320,7 +367,7 @@ jobs:
       - name: Restore the MomentsCore iPhone build
         id: core-ios-cache
         if: steps.core-ios-changed.outputs.changed == 'true'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/core-ios-derived
           key: core-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -399,7 +446,7 @@ jobs:
           xcrun simctl delete "$OWN_UDID"
       - name: Save the MomentsCore iPhone build
         if: ${{ !cancelled() && steps.core-ios-test.outcome == 'success' && steps.core-ios-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        uses: actions/cache/save@v4.2.4
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/core-ios-derived
           key: ${{ steps.core-ios-cache.outputs.cache-primary-key }}

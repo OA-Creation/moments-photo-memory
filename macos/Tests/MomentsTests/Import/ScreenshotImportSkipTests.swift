@@ -5,8 +5,10 @@ import SwiftData
 import XCTest
 @testable import Moments
 
-/// Screenshots are never imported, from Apple Photos or from a folder. Ones a
-/// version before this imported stay in the store untouched.
+/// Screenshots are left out of imports, from Apple Photos or from a folder,
+/// unless the person ticks "Also import screenshots"; then they come in as
+/// ordinary photos. Ones a version before this imported stay in the store
+/// untouched.
 @MainActor
 final class ScreenshotImportSkipTests: XCTestCase {
     /// Settings for one test, never the app's own.
@@ -147,6 +149,105 @@ final class ScreenshotImportSkipTests: XCTestCase {
         XCTAssertEqual(summary.unreadableFiles, [])
         XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<MediaItem>()).isEmpty)
         XCTAssertTrue(try container.mainContext.fetch(FetchDescriptor<ImportSource>()).isEmpty, "a folder nothing came from is not a source")
+    }
+
+    // MARK: - "Also import screenshots" (maple 2026-12-06)
+
+    /// Ticks the box for one test, and unticks it after.
+    private func tickAlsoImportScreenshots() {
+        ScreenshotImportChoice.set(true)
+        addTeardownBlock { ScreenshotImportChoice.store.removeObject(forKey: ScreenshotImportChoice.key) }
+    }
+
+    func testTheBoxStartsUnticked() throws {
+        let defaults: UserDefaults = try makeTestDefaults()
+        XCTAssertFalse(ScreenshotImportChoice.includesScreenshots(defaults))
+        XCTAssertFalse(ScreenshotImportChoice.hintSeen(defaults), "the first import says what the box is for")
+    }
+
+    func testTheCountSaysHowManyScreenshotsAreLeftOut() async throws {
+        let source = ScreenshotSkipPhotosSource(assets: [photo("synthetic-photo"), screenshot("synthetic-shot", offset: 60)])
+        let importer = PhotosImporter(source: source, geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
+
+        let preview: PhotosImportPreview = try await importer.preview(selection: .all)
+        XCTAssertEqual(preview.count, 1)
+        XCTAssertEqual(preview.screenshotCount, 1)
+        XCTAssertFalse(preview.includesScreenshots)
+    }
+
+    func testWithTheBoxTickedPhotosScreenshotsComeInAsOrdinaryPhotos() async throws {
+        tickAlsoImportScreenshots()
+        let source = ScreenshotSkipPhotosSource(assets: [photo("synthetic-photo"), screenshot("synthetic-shot", offset: 60)])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let importer = PhotosImporter(source: source, geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
+
+        let preview: PhotosImportPreview = try await importer.preview(selection: .all)
+        XCTAssertEqual(preview.count, 2)
+        XCTAssertEqual(preview.screenshotCount, 0)
+        XCTAssertTrue(preview.includesScreenshots)
+
+        let summary = try await importer.importPhotos(selection: .all, container: container)
+        XCTAssertEqual(summary.importedCount, 2)
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let shot: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-shot" })
+        XCTAssertFalse(shot.isScreenshot, "a screenshot asked for shows like any photo")
+        XCTAssertTrue(ScreenImageRecordStore.record().isKept(shot.id), "the screen-image sweep must never hide it")
+    }
+
+    func testWithTheBoxTickedANewScreenshotIsOfferedAsANewPhoto() async throws {
+        tickAlsoImportScreenshots()
+        let source = ScreenshotSkipPhotosSource(assets: [photo("synthetic-existing")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let importer = PhotosImporter(source: source, geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
+        controller.configure(container: container)
+        controller.start(selection: .all)
+        try await waitFor { controller.state == .finished }
+
+        source.assets += [screenshot("synthetic-new-shot", offset: 60)]
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-new-shot"]))
+        try await waitFor { !controller.pendingNewAssetIdentifiers.isEmpty }
+        XCTAssertEqual(controller.pendingNewAssetIdentifiers, ["synthetic-new-shot"])
+    }
+
+    func testAFolderImportHandsBackTheScreenshotsItLeftOut() async throws {
+        let folder = try SyntheticMediaFixture.makeFolder()
+        defer { SyntheticMediaFixture.removeFolder(folder) }
+        let shot: URL = folder.appendingPathComponent("Screenshot 2026-01-01 at 10.00.00.jpg")
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("IMG_0001.jpg"), date: date, marker: 1)
+        try SyntheticMediaFixture.writeJPEG(at: shot, date: date.addingTimeInterval(60), marker: 2)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let importer = FolderImporter(geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
+
+        let summary = try await importer.importFolder(folder, includingScreenshots: false, container: container)
+        XCTAssertEqual(summary.screenshotCount, 1)
+        XCTAssertEqual(summary.screenshotFiles.map(\.lastPathComponent), [shot.lastPathComponent])
+
+        // "Also Import": just those files, after all.
+        let after = try await importer.importFiles(summary.screenshotFiles, in: folder, includingScreenshots: true, container: container)
+        XCTAssertEqual(after.importedCount, 1)
+        XCTAssertEqual(after.screenshotCount, 0)
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(Set(items.map(\.title)), ["IMG_0001.jpg", shot.lastPathComponent])
+        let brought: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.title == shot.lastPathComponent })
+        XCTAssertFalse(brought.isScreenshot)
+        XCTAssertTrue(ScreenImageRecordStore.record().isKept(brought.id), "the screen-image sweep must never hide it")
+    }
+
+    func testWithTheBoxTickedAFolderOfOnlyScreenshotsComesIn() async throws {
+        let folder = try SyntheticMediaFixture.makeFolder()
+        defer { SyntheticMediaFixture.removeFolder(folder) }
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("Screenshot_2026-01-01.jpg"), date: date, marker: 1)
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("微信截图_20260101.jpg"), date: date.addingTimeInterval(60), marker: 2)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let importer = FolderImporter(geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
+
+        let summary = try await importer.importFolder(folder, includingScreenshots: true, container: container)
+        XCTAssertEqual(summary.importedCount, 2)
+        XCTAssertEqual(summary.screenshotCount, 0)
+        XCTAssertEqual(summary.screenshotFiles, [])
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.filter { (item: MediaItem) -> Bool in item.isScreenshot }.count, 0)
     }
 
     private func waitFor(_ predicate: @escaping () -> Bool) async throws {

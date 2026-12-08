@@ -29,11 +29,10 @@ public enum LongStayLayout {
         return max(1, Int((Double(days) / 30).rounded()))
     }
 
-    /// The calendar days from the first to the last, both counted.
+    /// The calendar days from the first to the last, both counted, as every
+    /// chapter counts its days (`ChapterDays.count(from:to:calendar:)`).
     public static func dayCount(from first: Date, to last: Date, calendar: Calendar) -> Int {
-        let start: Date = calendar.startOfDay(for: first)
-        let end: Date = calendar.startOfDay(for: last)
-        return (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
+        ChapterDays.count(from: first, to: last, calendar: calendar)
     }
 
     /// The trips that start and end within the stay's days: the outings made

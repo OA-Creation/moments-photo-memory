@@ -75,6 +75,7 @@ Import/PlaceNameBackfill.swift
 Import/ScreenImageRecordStore.swift
 Import/ScreenImageSweep.swift
 Import/ScreenshotFileName.swift
+Import/ScreenshotImportChoice.swift
 Import/TripNaming.swift
 Import/TripRegrouping.swift
 

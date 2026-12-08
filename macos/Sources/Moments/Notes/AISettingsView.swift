@@ -205,7 +205,7 @@ struct AISettingsSections: View {
             // Switched to the on-device model, and it can run here: words
             // kept from failed tries go to it.
             if switched, enabled, engine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
-                NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
+                AISettings.noteSetupWorks()
             }
             return
         }
@@ -230,8 +230,9 @@ struct AISettingsSections: View {
             guard !Task.isCancelled else { return }
             guard var failure else {
                 status = .connected
-                // Words kept from failed tries go now.
-                NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
+                // Words kept from failed tries go now, and chapters the
+                // model missed are judged again.
+                AISettings.noteSetupWorks()
                 return
             }
             MomentsLog.aiConnectionTestFailed(failure)

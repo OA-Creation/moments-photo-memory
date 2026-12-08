@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -108,7 +109,7 @@ class ContactSheetTests(unittest.TestCase):
         self.assertTrue(all(item[4] == sheet.PHONE_TILE_WIDTH for item in shots))
         self.assertEqual(width, 2 * sheet.MARGIN + sheet.PHONE_COLUMNS * sheet.PHONE_TILE_WIDTH + (sheet.PHONE_COLUMNS - 1) * sheet.GAP)
         # The names the iPhone tour prints come back from a log.
-        for name in ('overview-iphone-zh-Hans-dark.jpg', 'shots/iphone-en-light/03-01.jpg'):
+        for name in ('overview-iphone-zh-Hans-dark.jpg', 'shots/iphone-en-light/03-01.jpg', 'shots/zh-Hans/09e-02.jpg'):
             self.assertTrue(sheet.PRINTED_NAME.fullmatch(name), name)
         self.assertEqual(sheet.attachment_base(f'tour.iphone-en-dark_0_{UUID}.03-01'), 'tour.iphone-en-dark.03-01')
 
@@ -304,7 +305,7 @@ class PreflightTests(unittest.TestCase):
         checks = {name: (commands, why) for name, commands, why in preflight.local_checks(have=lambda tool: None)}
         self.assertIsNone(checks['MomentsCore 包测试'][0])
         self.assertIn('linux.yml', checks['MomentsCore 包测试'][1])
-        self.assertIsNone(checks['Node 检查'][0])
+        self.assertNotIn('Node 检查', checks)
         everything = preflight.local_checks(have=lambda tool: '/usr/bin/' + tool)
         commands = [c for _, cs, _ in everything for c in cs]
         for script in ('scripts/check_docs.py', 'scripts/check_design.py', 'scripts/check_privacy.py'):
@@ -321,6 +322,16 @@ class PreflightTests(unittest.TestCase):
         self.assertIn('✓ 隐私（check_privacy）（不到 1 秒）', text)
         self.assertIn('没截到 01-02 时刻 · 筛选：没有按钮', text)
         self.assertIn('[看运行](https://example.invalid/9)', text)
+
+    def test_result_json_names_the_commit_its_parts_and_the_verdict(self):
+        # What scripts/release_mac.sh goes by (tests/test_release_config.py).
+        report = preflight.Report('d' * 40, 'main', echo=False)
+        report.results.append(preflight.Result('本机检查', '隐私（check_privacy）', preflight.PASS))
+        with tempfile.TemporaryDirectory() as folder:
+            preflight.write_report(Path(folder), report, complete=False)
+            result = json.loads((Path(folder) / 'result.json').read_text())
+            self.assertEqual(result, {'commit': 'd' * 40, 'ref': 'main', 'complete': False, 'state': 'pass'})
+            self.assertTrue((Path(folder) / 'report.md').read_text().startswith('# 发版前巡检：全部通过'))
 
 
 class TourWorkflowTests(unittest.TestCase):
@@ -340,6 +351,15 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertNotIn('MomentsVisualTourUITests', (ROOT / 'scripts/ui_core_tests.txt').read_text())
         self.assertEqual(UI.count("inputs.suite == 'smoke' || inputs.suite == 'both'"), 2)
         self.assertIn("inputs.suite == 'probe' || inputs.suite == 'both'", UI, 'the page probe must not start with the tour')
+
+    def test_the_empty_stop_is_a_new_persons_first_launch(self):
+        # The test Mac keeps the app's "first launch completed" flag from
+        # earlier runs; the empty stop says it is not, with the app's key.
+        library = (ROOT / 'macos/Sources/Moments/Library/LibraryModel.swift').read_text()
+        key = re.search(r'static let appStorageKey = "([^"]+)"', library).group(1)
+        empty = TOUR[TOUR.index('func test12Empty()'):]
+        begin = empty[:empty.index('\n', empty.index('begin("12"'))]
+        self.assertIn(f'"-{key}", "NO"', begin)
 
     def test_a_new_tour_stop_keeps_the_core_list(self):
         # check_tour asks every PR with a new sheet for a tour stop; the suite
@@ -423,6 +443,10 @@ class CheckTourTests(unittest.TestCase):
             self.assertIsNone(check_tour.override_reason('main', 'Tour-not-needed: <原因>', root))
             self.assertEqual(check_tour.override_reason('main', 'text\nTour-not-needed: 换了写法', root), '换了写法')
             git('commit', '-q', '--allow-empty', '-m', 'x\n\nTour-not-needed: same sheet')
+            self.assertIsNone(check_tour.override_reason('main', '', root), 'a branch with no change of its own')
+            screen = root / check_tour.APP / 'Screen.swift'
+            screen.write_text(screen.read_text() + '.sheet(isPresented: $c) { C() }\n')
+            git('commit', '-qam', 'swap the sheet\n\nTour-not-needed: same sheet')
             self.assertEqual(check_tour.override_reason('main', '', root), 'same sheet')
 
     def test_counts_and_groups(self):

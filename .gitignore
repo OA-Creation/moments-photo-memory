@@ -5,6 +5,8 @@
 /backups/
 /research/
 /qa/
+# Nothing builds dist/ any more, but an old clone may still hold the first
+# prototype's build there, with previews of personal photos in it.
 /dist/
 assets.local.json
 *.local.json
