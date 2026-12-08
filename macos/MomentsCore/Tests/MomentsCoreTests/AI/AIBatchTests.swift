@@ -428,6 +428,7 @@ final class AIBatchTests: XCTestCase {
         _ = try await throttle.ask(endpoint, .background) { "proven" }
         let service = Service()
         let hold = Hold()
+        let secondOut = Hold()
         let desk = Desk()
         let run = Task {
             await desk.run(count: 3) { question in
@@ -436,10 +437,15 @@ final class AIBatchTests: XCTestCase {
                     defer { service.leave() }
                     switch question {
                     case "chapter 1":
-                        // Turned down, with ten minutes to wait.
+                        // Turned down, with ten minutes to wait, once chapter 2
+                        // is out: the batch makes chapter 2 ready only after
+                        // sending chapter 1, and a refusal before chapter 2 went
+                        // would hold chapter 2 in line too (it did on GitHub's Mac).
+                        await secondOut.pass()
                         throw AIFailure.http(status: 429, headers: ["Retry-After": "600"], body: Data(#"{"error":{"message":"Too fast","code":"rate_limit_exceeded"}}"#.utf8))
                     case "chapter 2":
                         // Out meanwhile; then the key stops working.
+                        await secondOut.open()
                         await hold.pass()
                         throw AIFailure.http(status: 401, body: Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8))
                     default:
