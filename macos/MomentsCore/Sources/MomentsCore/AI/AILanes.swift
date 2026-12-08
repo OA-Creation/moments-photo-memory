@@ -138,7 +138,7 @@ public struct AILanes: Equatable, Sendable {
     public mutating func serve(now: Date) -> Served {
         var served = Served()
         if let pausedUntil {
-            guard pausedUntil <= now else { return served }
+            guard !(now < pausedUntil) else { return served }
             self.pausedUntil = nil
             served.spread = min(Self.longestSpread, lastPause / 5)
         }
@@ -212,7 +212,7 @@ public struct AILanes: Equatable, Sendable {
             // It took the setup; only the pace was wrong. Requests sent
             // before the last change were counted in it.
             proven = true
-            if sentAt >= changedAt {
+            if !(sentAt < changedAt) {
                 if lanes == 1 { refusedAtOneLane = true }
                 slowDowns += 1
                 lanes = max(1, lanes / 2)
