@@ -112,6 +112,7 @@ struct FolderImporter {
     func importFolder(
         _ folderURL: URL,
         relocatingSourceID: String? = nil,
+        includingScreenshots: Bool = ScreenshotImportChoice.includesScreenshots(),
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async throws -> ImportSummary {
@@ -142,14 +143,16 @@ struct FolderImporter {
         let found: [URL] = scan(folderURL)
         // Gone between that look and the scan: nothing found is not "no photos".
         if found.isEmpty, let gone = Self.folderGone(folderURL) { throw gone }
-        return try await importMedia(found, from: folderURL, wholeFolder: true, relocatingSourceID: relocatingSourceID, container: container, progress: progress)
+        return try await importMedia(found, from: folderURL, wholeFolder: true, relocatingSourceID: relocatingSourceID, includingScreenshots: includingScreenshots, container: container, progress: progress)
     }
 
     /// Imports some files of one folder, as when they are dropped on the
-    /// window. The folder is recorded as their source.
+    /// window, or the screenshots an import left out when the person asks
+    /// for them after all. The folder is recorded as their source.
     func importFiles(
         _ files: [URL],
         in folderURL: URL,
+        includingScreenshots: Bool = ScreenshotImportChoice.includesScreenshots(),
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async throws -> ImportSummary {
@@ -157,7 +160,7 @@ struct FolderImporter {
             SupportedMediaFile.isSupported(pathExtension: url.pathExtension)
                 && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
         })
-        return try await importMedia(urls, from: folderURL, wholeFolder: false, relocatingSourceID: nil, container: container, progress: progress)
+        return try await importMedia(urls, from: folderURL, wholeFolder: false, relocatingSourceID: nil, includingScreenshots: includingScreenshots, container: container, progress: progress)
     }
 
     /// `wholeFolder`: the folder was picked, and is open to the import;
@@ -167,17 +170,23 @@ struct FolderImporter {
         from folderURL: URL,
         wholeFolder: Bool,
         relocatingSourceID: String?,
+        includingScreenshots: Bool,
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> ImportSummary {
-        // Screenshots (known screenshot file names) are never imported and
-        // never read, only counted. Ones imported before stay as they are.
-        let urls = found.filter { !ScreenshotFileName.looksLikeScreenshot($0.lastPathComponent) }
-        let screenshotCount = found.count - urls.count
+        // Screenshots (known screenshot file names) are left out, never
+        // read, only counted, unless the person asked for them
+        // (`ScreenshotImportChoice`). Ones imported before stay as they are.
+        let screenshotFiles: [URL] = includingScreenshots
+            ? []
+            : found.filter { (url: URL) -> Bool in ScreenshotFileName.looksLikeScreenshot(url.lastPathComponent) }
+        let leftOut: Set<URL> = Set(screenshotFiles)
+        let urls = screenshotFiles.isEmpty ? found : found.filter { !leftOut.contains($0) }
+        let screenshotCount = screenshotFiles.count
         guard !urls.isEmpty else {
             guard screenshotCount > 0 else { throw FolderImportError.noSupportedMedia }
             // Only screenshots: nothing to bring in, and nothing went wrong.
-            return Self.nothingIn(screenshots: screenshotCount, unreadable: [])
+            return Self.nothingIn(screenshots: screenshotFiles, unreadable: [])
         }
         // Each line of the status bar names the folder: another may wait
         // behind this one. Its files are found: reading them starts.
@@ -190,7 +199,7 @@ struct FolderImporter {
             // No file could be read (not photos, or damaged): nothing goes
             // in, and the files are named so the person can look at them.
             await resumeStore.remove(forFolder: folderKey)
-            return Self.nothingIn(screenshots: screenshotCount, unreadable: unreadable)
+            return Self.nothingIn(screenshots: screenshotFiles, unreadable: unreadable)
         }
         let organizer = ImportOrganizer(
             configuration: configuration,
@@ -257,7 +266,7 @@ struct FolderImporter {
             await resumeStore.remove(forFolder: folderKey)
             return ImportSummary(
                 importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [],
-                importedItemIDs: recovered.map(\.id), screenshotCount: screenshotCount, unreadableFiles: unreadable
+                importedItemIDs: recovered.map(\.id), screenshotCount: screenshotCount, screenshotFiles: screenshotFiles, unreadableFiles: unreadable
             )
         }
 
@@ -358,6 +367,13 @@ struct FolderImporter {
             progress(ImportProgress(phase: .saving, completed: index + 1, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
         }
         try context.save()
+        if includingScreenshots {
+            // Brought in on purpose: the screen-image sweep never hides them.
+            let screenshots: [String] = plan.media
+                .filter { (organized: OrganizedMedia) -> Bool in ScreenshotFileName.looksLikeScreenshot(organized.metadata.fileName) }
+                .map(\.metadata.id)
+            ScreenshotImportChoice.keep(screenshots)
+        }
         // Saved: the next import of this folder starts afresh.
         await resumeStore.remove(forFolder: folderKey)
         // Review item 16: now that the photos are saved in chapters of their
@@ -383,16 +399,17 @@ struct FolderImporter {
             conflicts: plan.conflicts,
             importedItemIDs: plan.media.map(\.metadata.id) + recovered.map(\.id),
             screenshotCount: screenshotCount,
+            screenshotFiles: screenshotFiles,
             unreadableFiles: unreadable,
             joined: joined
         )
     }
 
     /// An import that found nothing to bring in.
-    private static func nothingIn(screenshots: Int, unreadable: [URL]) -> ImportSummary {
+    private static func nothingIn(screenshots: [URL], unreadable: [URL]) -> ImportSummary {
         ImportSummary(
             importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [],
-            screenshotCount: screenshots, unreadableFiles: unreadable
+            screenshotCount: screenshots.count, screenshotFiles: screenshots, unreadableFiles: unreadable
         )
     }
 

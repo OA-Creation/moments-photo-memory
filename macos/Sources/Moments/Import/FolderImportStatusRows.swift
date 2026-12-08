@@ -87,6 +87,10 @@ struct FolderImportStatusRows: View {
                     .help(String(localized: "Put these photos back in chapters of their own"))
                     .accessibilityIdentifier("import.summary.undoJoins")
             }
+            // "· 7 screenshots skipped  Also Import": just those, once.
+            if !controller.line.leftOutScreenshots.isEmpty {
+                alsoImportButton("import.summary.alsoImport") { controller.importLeftOutScreenshots() }
+            }
             if unreadableBeside {
                 unreadablePart(controller.line.unreadableFiles, closesSummary: true)
             } else if count > 0 {
@@ -202,7 +206,7 @@ struct FolderImportStatusRows: View {
     }
 
     /// A folder that held nothing to bring in: "“shots” has only 7
-    /// screenshots, and Moments doesn't import screenshots." or "None of the
+    /// screenshots, so nothing was imported.  Also Import" or "None of the
     /// 5 files in “junk” can be read (…), so nothing was imported.  View".
     private func leftOutRow(_ leftOut: ImportController.Line.LeftOut) -> some View {
         let text: String = Self.leftOutText(leftOut)
@@ -214,6 +218,9 @@ struct FolderImportStatusRows: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(text)
+                if !leftOut.screenshotFiles.isEmpty {
+                    alsoImportButton("import.leftOut.alsoImport") { controller.importScreenshots(leftOut) }
+                }
             } else {
                 PaperStatus(.problem, text)
                     .monospacedDigit()
@@ -242,9 +249,18 @@ struct FolderImportStatusRows: View {
             return sentence.trimmingCharacters(in: CharacterSet(charactersIn: ".。")) + " · " + skipped
         }
         if leftOut.screenshots == 1 {
-            return String(localized: "“\(name)” has only one screenshot, and Moments doesn't import screenshots.")
+            return String(localized: "“\(name)” has only one screenshot, so nothing was imported.")
         }
-        return String(localized: "“\(name)” has only \(leftOut.screenshots) screenshots, and Moments doesn't import screenshots.")
+        return String(localized: "“\(name)” has only \(leftOut.screenshots) screenshots, so nothing was imported.")
+    }
+
+    /// Brings in the screenshots an import left out, after all. The box in
+    /// the folder picker stays as it was.
+    private func alsoImportButton(_ identifier: String, action: @escaping () -> Void) -> some View {
+        Button("Also Import", action: action)
+            .buttonStyle(.borderless)
+            .help(String(localized: "Import the screenshots that were skipped"))
+            .accessibilityIdentifier(identifier)
     }
 
     private func showInFinderButton(_ files: [URL], identifier: String) -> some View {

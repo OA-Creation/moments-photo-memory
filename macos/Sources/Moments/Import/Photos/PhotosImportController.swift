@@ -343,9 +343,12 @@ public final class PhotosImportController {
 
     /// The count for this selection, or `nil` when the last count was for
     /// another one: after the selection changes, the window asks to count
-    /// again rather than show the old number next to Import.
+    /// again rather than show the old number next to Import. The same after
+    /// "Also import screenshots" is ticked or unticked.
     public func preview(for selection: PhotosImportSelection) -> PhotosImportPreview? {
-        previewSelection == selection ? preview : nil
+        guard previewSelection == selection, let preview,
+              preview.includesScreenshots == ScreenshotImportChoice.includesScreenshots() else { return nil }
+        return preview
     }
 
     /// Reads Photos access again, without asking: it may have been given or
@@ -1300,6 +1303,19 @@ public struct PhotosImportStatusView: View {
         self.onImport = onImport
     }
 
+    /// "52,418 photos or videos selected (1,206 more are screenshots)":
+    /// the screenshots the import leaves out unless the box is ticked.
+    static func countText(_ preview: PhotosImportPreview) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(String(localized: "\(preview.count) photos or videos selected"))
+            if preview.screenshotCount > 0 {
+                Text(String(localized: "(\(preview.screenshotCount) more are screenshots)"))
+                    .foregroundStyle(Paper.muted)
+            }
+        }
+        .monospacedDigit()
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -1310,16 +1326,14 @@ public struct PhotosImportStatusView: View {
                 case .limited:
                     VStack(alignment: .leading, spacing: 4) {
                         if let preview = controller.preview(for: selection) {
-                            Text(String(localized: "\(preview.count) photos or videos selected"))
-                                .monospacedDigit()
+                            Self.countText(preview)
                         }
                         Label("Apple Photos access is limited", systemImage: "photo.on.rectangle.angled")
                             .foregroundStyle(Paper.muted)
                     }
                 default:
                     if let preview = controller.preview(for: selection) {
-                        Text(String(localized: "\(preview.count) photos or videos selected"))
-                            .monospacedDigit()
+                        Self.countText(preview)
                     } else {
                         Label("Apple Photos", systemImage: "photo.on.rectangle")
                     }
@@ -1377,6 +1391,7 @@ public struct PhotosImportSheet: View {
     @State private var selectedAlbums = Set<String>()
     @State private var startDate = Calendar.current.date(byAdding: .month, value: -1, to: .now) ?? .now
     @State private var endDate = Date.now
+    @State private var includesScreenshots = ScreenshotImportChoice.includesScreenshots()
 
     public init(controller: PhotosImportController) {
         self.controller = controller
@@ -1440,6 +1455,14 @@ public struct PhotosImportSheet: View {
                     controller.start(selection: selection)
                 }
                 .paperWell(padding: 12)
+                // Remembered, and followed by the automatic adding below.
+                ScreenshotChoiceToggle(includes: $includesScreenshots)
+                    .onChange(of: includesScreenshots) { _, value in
+                        let counted: Bool = controller.preview != nil
+                        ScreenshotImportChoice.set(value)
+                        // The count said with or without screenshots: count again.
+                        if counted { controller.preview(selection: selection) }
+                    }
                 Toggle("Add new photos automatically from now on", isOn: $controller.addsNewPhotosAutomatically)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("photosImport.automatic")

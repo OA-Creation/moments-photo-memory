@@ -160,6 +160,23 @@ final class FolderImportQueueTests: XCTestCase {
         XCTAssertNil(queue.resumeAll(), "nothing to run again")
     }
 
+    /// "Also Import" needs the screenshots each import left out, by folder.
+    func testTheScreenshotsLeftOutAreKeptForAlsoImport() {
+        var queue = Queue()
+        let shots: [URL] = (1...2).map { URL(fileURLWithPath: "/synthetic/a/Screenshot \($0).png") }
+        let only: [URL] = [URL(fileURLWithPath: "/synthetic/shots/Screenshot 1.png")]
+        _ = queue.add([("a", "a"), ("b", "b"), ("shots", "shots")])
+        _ = queue.finish(count: 10, alreadyThere: 0, itemIDs: ["x"], screenshots: 2, screenshotFiles: shots)
+        _ = queue.finish(count: 5, alreadyThere: 0, itemIDs: ["y"])
+        XCTAssertNil(queue.finish(count: 0, alreadyThere: 0, itemIDs: [], screenshots: 1, screenshotFiles: only))
+
+        XCTAssertEqual(queue.leftOutScreenshots.map(\.entry.job), ["a"], "only imports that left screenshots out")
+        XCTAssertEqual(queue.leftOutScreenshots.first?.files, shots)
+        XCTAssertEqual(queue.leftOut.first?.screenshotFiles, only)
+        queue.dismissSummary()
+        XCTAssertTrue(queue.leftOutScreenshots.isEmpty, "they go with the summary")
+    }
+
     func testUnreadableFilesBesidePhotosAreSaidUntilTheirLineIsClosed() {
         var queue = Queue()
         let bad: [URL] = (1...10).map { URL(fileURLWithPath: "/synthetic/mixed/IMG_900\($0).jpg") }

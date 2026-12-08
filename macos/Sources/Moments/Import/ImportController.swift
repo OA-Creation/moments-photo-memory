@@ -26,6 +26,9 @@ final class ImportController {
         case files(in: URL, [URL])
         /// An imported folder that moved, at its new place.
         case relocate(sourceID: String, URL)
+        /// Screenshots an import of this folder left out, brought in after
+        /// all with "Also Import".
+        case screenshots(in: URL, [URL])
 
         /// The same folder asked for twice is one import, however its
         /// address is written.
@@ -34,6 +37,7 @@ final class ImportController {
             case .folder(let url): return ["folder", Self.path(url)]
             case .files(let folder, let files): return ["files", Self.path(folder)] + files.map(Self.path).sorted()
             case .relocate(let sourceID, let url): return ["relocate", sourceID, Self.path(url)]
+            case .screenshots(let folder, let files): return ["screenshots", Self.path(folder)] + files.map(Self.path).sorted()
             }
         }
 
@@ -45,7 +49,7 @@ final class ImportController {
 
         var folder: URL {
             switch self {
-            case .folder(let url), .files(let url, _), .relocate(_, let url): return url
+            case .folder(let url), .files(let url, _), .relocate(_, let url), .screenshots(let url, _): return url
             }
         }
     }
@@ -147,7 +151,22 @@ final class ImportController {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = String(localized: "Import Folder…")
+        // "Also import screenshots" beside the panel's buttons, where the
+        // eye is before clicking Import; the first time with a line saying
+        // what it is for.
+        let defaults: UserDefaults = ScreenshotImportChoice.store
+        let accessory = NSHostingView(rootView: ScreenshotChoiceAccessory(
+            includes: ScreenshotImportChoice.includesScreenshots(defaults),
+            explains: !ScreenshotImportChoice.hintSeen(defaults)
+        ) { (includes: Bool) -> Void in
+            ScreenshotImportChoice.set(includes, defaults)
+        })
+        accessory.frame = NSRect(origin: .zero, size: accessory.fittingSize)
+        accessory.autoresizingMask = [.width]
+        panel.accessoryView = accessory
+        panel.isAccessoryViewDisclosed = true
         guard panel.runModal() == .OK, let folder = panel.url else { return }
+        ScreenshotImportChoice.noteHintSeen(defaults)
         start(folder: folder)
     }
 
@@ -221,6 +240,25 @@ final class ImportController {
 
     func dismiss(_ leftOut: Line.LeftOut) {
         line.dismissLeftOut(leftOut.id)
+    }
+
+    /// "Also Import" beside the summary: brings in the screenshots the last
+    /// imports left out, just these, whatever the box says next time.
+    func importLeftOutScreenshots() {
+        let jobs: [Job] = line.leftOutScreenshots.map { (found: (entry: Line.Entry, files: [URL])) -> Job in
+            Job.screenshots(in: found.entry.job.folder, found.files)
+        }
+        guard !jobs.isEmpty else { return }
+        dismissSummary()
+        start(jobs)
+    }
+
+    /// "Also Import" on the line of a folder that had only screenshots.
+    func importScreenshots(_ leftOut: Line.LeftOut) {
+        guard !leftOut.screenshotFiles.isEmpty else { return }
+        let job: Job = .screenshots(in: leftOut.entry.job.folder, leftOut.screenshotFiles)
+        dismiss(leftOut)
+        start([job])
     }
 
     /// Closes the line of the files that could not be read. Beside the
@@ -319,6 +357,12 @@ final class ImportController {
                 return try await importer.importFiles(files, in: folder, container: modelContainer, progress: report)
             case .relocate(let sourceID, let folder):
                 return try await importer.importFolder(folder, relocatingSourceID: sourceID, container: modelContainer, progress: report)
+            case .screenshots(let folder, let files):
+                // A folder found again from its bookmark is only readable
+                // inside its access.
+                let access = folder.startAccessingSecurityScopedResource()
+                defer { if access { folder.stopAccessingSecurityScopedResource() } }
+                return try await importer.importFiles(files, in: folder, includingScreenshots: true, container: modelContainer, progress: report)
             }
         }
         importTask = task
@@ -352,6 +396,7 @@ final class ImportController {
                 alreadyThere: summary.skippedCount,
                 itemIDs: summary.importedItemIDs,
                 screenshots: summary.screenshotCount,
+                screenshotFiles: summary.screenshotFiles,
                 unreadable: summary.unreadableFiles,
                 joined: summary.joined
             )

@@ -255,6 +255,7 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertFalse(element(in: app, identifier: "import.progress").exists, "A progress line is still turning")
         XCTAssertFalse(element(in: app, identifier: "import.failed").exists, "Only screenshots was said as a failure")
         XCTAssertEqual(photoCount(in: app), smallCount, "Screenshots came in")
+        XCTAssertTrue(element(in: app, identifier: "import.leftOut.alsoImport").exists, "The line has no Also Import")
         capture(app, named: "import-errors-01-screenshots-evidence")
         element(in: app, identifier: "import.leftOut.close").click()
         XCTAssertTrue(waitForDisappearance(element(in: app, identifier: "import.leftOut"), seconds: 5), "Closing the line did not close it")
@@ -268,6 +269,37 @@ final class MomentsImportUITests: XCTestCase {
         // The summary goes by itself; the files that couldn't be read stay.
         XCTAssertTrue(waitForDisappearance(element(in: app, identifier: "import.summary"), seconds: 20), "The summary did not go by itself")
         XCTAssertTrue(element(in: app, identifier: "import.unreadable").exists, "The files that couldn't be read went with the summary")
+    }
+
+    /// "Also import screenshots" (maple 2026-12-06): the box sits right
+    /// above the folder picker's Import button, unticked, with a line saying
+    /// what it is for on the first import. Ticked, a folder of only
+    /// screenshots comes in, and they show like any photo. In Chinese, to
+    /// set beside the agreed picture.
+    func testTickingAlsoImportScreenshotsBringsThemIn() throws {
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let shots = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("shots", isDirectory: true)
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-screenshots-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans")
+
+        try importFolder(shots, in: app, screenshotPrefix: "import-screenshots-00") { (panel: XCUIElement) -> Void in
+            let box: XCUIElement = panel.checkBoxes["import.screenshots"]
+            XCTAssertTrue(box.waitForExistence(timeout: 5), "The folder picker has no Also import screenshots box")
+            XCTAssertEqual("\(box.value ?? "")", "0", "The box starts ticked")
+            let hint: XCUIElement = panel.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "聊天记录", "聊天记录")).firstMatch
+            XCTAssertTrue(hint.exists, "The first import does not say what the box is for")
+            self.capture(app, named: "import-screenshots-00-panel-evidence")
+            box.click()
+        }
+        XCTAssertEqual(waitForPhotoCount(7, in: app), 7, "The 7 screenshots did not come in")
+        XCTAssertFalse(element(in: app, identifier: "import.leftOut").exists, "The screenshots were still left out")
+        capture(app, named: "import-screenshots-01-shown-evidence")
     }
 
     /// Review item 3 on a first import: a folder of 5 files that aren't
@@ -464,7 +496,13 @@ final class MomentsImportUITests: XCTestCase {
 
     /// `holdsSummary`: the pointer rests on the summary once the import
     /// ends, so it stays (it goes by itself a few seconds later otherwise).
-    private func importFolder(_ folder: URL, in app: XCUIApplication, screenshotPrefix: String, holdsSummary: Bool = false) throws {
+    private func importFolder(
+        _ folder: URL,
+        in app: XCUIApplication,
+        screenshotPrefix: String,
+        holdsSummary: Bool = false,
+        beforeChoosing: ((XCUIElement) -> Void)? = nil
+    ) throws {
         // The app counts the folder imports that ran to the end.
         let probe = element(in: app, identifier: "import.finished")
         guard probe.waitForExistence(timeout: timeout) else {
@@ -478,7 +516,7 @@ final class MomentsImportUITests: XCTestCase {
             return
         }
         let before = probe.label
-        guard openImportPanel(folder, in: app) else {
+        guard openImportPanel(folder, in: app, beforeChoosing: beforeChoosing) else {
             XCTFail("The folder import panel could not be opened")
             return
         }
@@ -522,7 +560,7 @@ final class MomentsImportUITests: XCTestCase {
 
     /// Picks `folder` in the folder panel, opened by `button` or else by
     /// File > Import Folder… (which works whether or not the library is empty).
-    private func openImportPanel(_ folder: URL, in app: XCUIApplication, from button: XCUIElement? = nil) -> Bool {
+    private func openImportPanel(_ folder: URL, in app: XCUIApplication, from button: XCUIElement? = nil, beforeChoosing: ((XCUIElement) -> Void)? = nil) -> Bool {
         if let button {
             button.click()
         } else {
@@ -548,6 +586,7 @@ final class MomentsImportUITests: XCTestCase {
         let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import Folder…", "导入文件夹…"], ["Import Folder…", "导入文件夹…"])
         let chooseButton = panel.buttons.matching(titled).firstMatch
         guard chooseButton.waitForExistence(timeout: timeout) else { return false }
+        beforeChoosing?(panel)
         chooseButton.click()
         return true
     }

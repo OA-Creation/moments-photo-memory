@@ -36,7 +36,9 @@ public extension PhotosAssetDescriptor {
     /// Screenshots never come into Moments: they are rarely memories, and no
     /// page shows them. Every Apple Photos path (import, the count before it,
     /// the new-photos note) asks this one rule.
-    var isSkippedOnImport: Bool { mediaSubtypes.contains(.screenshot) }
+    /// Screenshots are left out unless the person ticked "Also import
+    /// screenshots" (`ScreenshotImportChoice`).
+    var isSkippedOnImport: Bool { mediaSubtypes.contains(.screenshot) && !ScreenshotImportChoice.includesScreenshots() }
 }
 
 public enum PhotosImportSelection: Equatable, Sendable {
