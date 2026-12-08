@@ -37,8 +37,8 @@ final class MomentsSharingUITests: XCTestCase {
                       "The question does not say why to sync first")
         // A question's buttons are found by their words: an alert's buttons
         // need not carry SwiftUI's identifiers.
-        XCTAssertTrue(app.buttons["仍然退出（这 3 条不发了）"].firstMatch.exists, "No way to leave anyway that names the 3 changes")
-        XCTAssertTrue(app.buttons["取消"].firstMatch.exists, "No Cancel")
+        XCTAssertTrue(questionButton("仍然退出（这 3 条不发了）", in: app).exists, "No way to leave anyway that names the 3 changes")
+        XCTAssertTrue(questionButton("取消", in: app).exists, "No Cancel")
         capture(app, named: "leave-share-unsent-evidence")
 
         syncFirst.click()
@@ -51,12 +51,12 @@ final class MomentsSharingUITests: XCTestCase {
 
         // "Leave anyway" does not leave offline either, and the changes still wait.
         _ = askToLeave(in: app)
-        app.buttons["仍然退出（这 3 条不发了）"].firstMatch.click()
+        questionButton("仍然退出（这 3 条不发了）", in: app).click()
         XCTAssertTrue(problem.waitForExistence(timeout: launchTimeout), "Leaving anyway offline says nothing")
         XCTAssertTrue(words("要联网才能退出共享", in: app).exists, "Leaving anyway offline does not say a connection is needed")
         XCTAssertTrue(syncLine(in: app, containing: "3 处改动等待发出").exists, "The 3 changes no longer wait after leaving anyway offline")
         _ = askToLeave(in: app)
-        app.buttons["取消"].firstMatch.click()
+        questionButton("取消", in: app).click()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sharing.leave").firstMatch.waitForExistence(timeout: launchTimeout),
                       "Cancel left the share")
         app.terminate()
@@ -73,9 +73,17 @@ final class MomentsSharingUITests: XCTestCase {
         leave.click()
         XCTAssertTrue(words("还有 3 条改动没发出去", in: app).waitForExistence(timeout: launchTimeout),
                       "Leave does not say 3 changes have not been sent")
-        let syncFirst = app.buttons["先同步再退出"].firstMatch
+        let syncFirst = questionButton("先同步再退出", in: app)
         XCTAssertTrue(syncFirst.exists, "No \"Sync first, then leave\"")
         return syncFirst
+    }
+
+    /// A button of the question on screen, by its words, in the question
+    /// itself: the Touch Bar shows copies of an alert's buttons, and those
+    /// can't be clicked.
+    private func questionButton(_ label: String, in app: XCUIApplication) -> XCUIElement {
+        let types: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue, XCUIElement.ElementType.alert.rawValue]
+        return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types)).buttons[label].firstMatch
     }
 
     /// Text on screen, also inside a longer label (a status line reads its
