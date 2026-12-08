@@ -6,6 +6,10 @@ import SwiftUI
 /// a custom model is whatever service the person points it at. Only
 /// sections, so it can sit in any settings Form.
 struct AISettingsSections: View {
+    /// Which time Settings is open (`SettingsView` counts its closings), to
+    /// tell it opening again from this section's first row coming back
+    /// into sight.
+    var opening = 0
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var enabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
@@ -32,6 +36,8 @@ struct AISettingsSections: View {
     /// Tests started here, to tell a check that waited out typing from a
     /// test clicked meanwhile.
     @State private var testsStarted = 0
+    /// The `opening` this section last started afresh for.
+    @State private var openingShown: Int?
     /// The throttle has heard of every edit here (`AIThrottle`): saving the
     /// key tells it, and so do the connection test, a whole setup left
     /// untested, and closing Settings first.
@@ -77,8 +83,13 @@ struct AISettingsSections: View {
                     keptHost = AISettings.load().keyHost
                     apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL)
                     keyEdited = false
-                    // Nothing changed yet this time Settings is open.
-                    edits.appeared()
+                    // Settings opened again, not this row back in sight:
+                    // nothing changed yet, and a result from before goes.
+                    if openingShown != opening {
+                        openingShown = opening
+                        edits.appeared()
+                        if status != .testing { stopTest() }
+                    }
                 }
                 .onDisappear {
                     storeKey()
