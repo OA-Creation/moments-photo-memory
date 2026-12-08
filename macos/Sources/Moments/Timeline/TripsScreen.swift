@@ -92,6 +92,15 @@ struct TripsScreen: View {
     /// The chapter judge: what each trip was, and the trips it asks about.
     @State private var judge = ChapterJudgeRunner()
     @State private var judgeBook = ChapterJudgeStore.book()
+    /// Moves when chapters the model missed are to be asked again while the
+    /// page is open: Settings found the setup working, or a pause ended.
+    @State private var judgeAgain = 0
+    /// The photos' revision the places were last looked for at.
+    @State private var placesRevision: Int?
+    /// Whether a pass of finding places and judging is under way, and
+    /// whether another was asked for meanwhile.
+    @State private var judgePacing = JudgePassPacing()
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @State private var asking: [ChapterQuestion] = []
     /// Which question is open and what was typed, kept while a photo is large.
     @State private var askProgress = ChapterAskProgressBox()
@@ -463,6 +472,7 @@ struct TripsScreen: View {
                     onNew: { isCreatingTrip = true }
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
+                    let misses = judgeMisses
                     VStack(spacing: 8) {
                         if let place = newPlace {
                             NewPlaceBanner(
@@ -473,19 +483,25 @@ struct TripsScreen: View {
                             )
                         } else if judge.isRunning {
                             ChapterJudgeProgressBanner(done: judge.done, total: judge.total)
-                        } else if !questionTrips.isEmpty {
-                            ChapterQuestionBanner(
-                                count: questionTrips.count,
-                                onLook: {
-                                    askProgress.value = ChapterAskProgress()
-                                    asking = questionTrips.map(question(for:))
-                                },
-                                onLater: deferQuestions
-                            )
+                        } else {
+                            // Why the kinds are the rules' for now, above any question.
+                            if let misses {
+                                ChapterJudgeMissBanner(count: misses.count, failure: misses.failure)
+                            }
+                            if !questionTrips.isEmpty {
+                                ChapterQuestionBanner(
+                                    count: questionTrips.count,
+                                    onLook: {
+                                        askProgress.value = ChapterAskProgress()
+                                        asking = questionTrips.map(question(for:))
+                                    },
+                                    onLater: deferQuestions
+                                )
+                            }
                         }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty ? 12 : 0)
+                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty || misses != nil ? 12 : 0)
                     .transition(.opacity)
                 }
                 .transition(motionReduced ? ChapterMotion.fade : ChapterMotion.shelf)
@@ -551,9 +567,45 @@ struct TripsScreen: View {
             )
             .interactiveDismissDisabled()
         }
-        .task(id: store.photoPlaceRevision) {
-            await findPlaces()
+        // One pass at a time: asking missed chapters again restarts it.
+        .task(id: JudgePass(revision: store.photoPlaceRevision, again: judgeAgain)) {
+            // Kept only while chapters the model missed are asked again.
+            let paced = ChapterJudgeMisses.isEnabled
+            let started = Date.now
+            if paced { judgePacing.started(at: started) }
+            defer {
+                // One more pass when one was asked for meanwhile, or a
+                // chapter came due while this one ran.
+                let finished = !Task.isCancelled
+                if paced, judgePacing.ended(startedAt: started, finished: finished, cameDue: finished && judgeCameDue(since: started)) {
+                    judgeAgain &+= 1
+                }
+            }
+            // Places change with the photos: when only chapters the model
+            // missed are asked again, the places found stay.
+            if placesRevision != store.photoPlaceRevision {
+                await findPlaces()
+                guard !Task.isCancelled else { return }
+                placesRevision = store.photoPlaceRevision
+            }
             await judgeChapters()
+        }
+        .task(id: judgeAgainTimes) {
+            // Each time a chapter the model missed is due while the page is
+            // open, a pass asks it again (one due already was asked as the
+            // page opened); a pass under way is left to finish, as starting
+            // over would throw its work away. A pass that marks the chapter
+            // again restarts this.
+            for next in judgeAgainTimes where next > .now {
+                do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 1)) } catch { return }
+                if judgePacing.ask() { judgeAgain &+= 1 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
+            // Chapters the model missed are asked again now, or right after
+            // the pass under way, which may miss some yet.
+            guard ChapterJudgeMisses.isEnabled, aiEnabled, judgeMisses != nil || judgePacing.passStart != nil else { return }
+            if judgePacing.ask() { judgeAgain &+= 1 }
         }
         .task(id: staysKey) {
             await findStays()
@@ -1433,6 +1485,35 @@ struct TripsScreen: View {
 
     // MARK: Chapter kinds
 
+    /// What starts a pass of finding places and judging chapters.
+    private struct JudgePass: Equatable {
+        let revision: Int
+        let again: Int
+    }
+
+    /// Chapters whose kind the model couldn't judge, and why (its newest
+    /// miss): they show the rules' kind until it is asked again and
+    /// answers (12-05 review, item 7). Nothing while AI is off.
+    private var judgeMisses: (count: Int, failure: AIFailure)? {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return nil }
+        let misses = judgeBook.misses(among: trips.map(\.id))
+        guard let newest = misses.values.max(by: { $0.at < $1.at }) else { return nil }
+        return (misses.count, newest.failure)
+    }
+
+    /// When chapters the model missed are asked again by themselves.
+    private var judgeAgainTimes: [Date] {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return [] }
+        return judgeBook.askAgainTimes(among: trips.map(\.id))
+    }
+
+    /// True when a chapter the model missed came due after `started`: read
+    /// from the book as saved, which the page's copy may not show yet.
+    private func judgeCameDue(since started: Date) -> Bool {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return false }
+        return ChapterJudgeStore.book().cameDue(among: trips.map(\.id), after: started, by: .now)
+    }
+
     /// Trips the judge is not sure about and has not put off, newest first.
     /// The other person's trips are theirs to answer for.
     private var questionTrips: [Trip] {
@@ -1501,10 +1582,19 @@ struct TripsScreen: View {
     /// ordinary days.
     private func judgeChapters() async {
         guard !items.isEmpty else { return }
-        guard !ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") else {
+        // UI tests judge for real only with the test's own AI service.
+        let arguments = ProcessInfo.processInfo.arguments
+        guard !arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestJudgeWithAI") else {
             askAboutNewestChapterForUITests()
             return
         }
+        #if DEBUG
+        // The synthetic chapters leave the rules unsure: asking less, the
+        // kinds they found show on the cards instead of as questions.
+        if arguments.contains("-MomentsUITestJudgeAskLess"), judgeBook.askLevel != .less {
+            judgeBook = ChapterJudgeStore.change { $0.askLevel = .less }
+        }
+        #endif
         await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces, store: store)
         guard !Task.isCancelled else { return }
         settleOrdinaryDays()

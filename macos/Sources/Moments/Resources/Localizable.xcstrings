@@ -32359,6 +32359,50 @@
         }
       }
     },
+    "AI couldn't judge the kind of 1 chapter (%@), so it follows the rules for now. It will be judged again once that's fixed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI konnte die Art von 1 Kapitel nicht bestimmen (%@), vorerst gelten die Regeln. Sobald das behoben ist, wird neu bestimmt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI couldn't judge the kind of 1 chapter (%@), so it follows the rules for now. It will be judged again once that's fixed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 没判成 1 个篇章的类型（%@），先按规则写着。修好以后会重新判断。"
+          }
+        }
+      }
+    },
+    "AI couldn't judge the kind of %lld chapters (%@), so they follow the rules for now. They will be judged again once that's fixed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI konnte die Art von %lld Kapiteln nicht bestimmen (%@), vorerst gelten die Regeln. Sobald das behoben ist, wird neu bestimmt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI couldn't judge the kind of %lld chapters (%@), so they follow the rules for now. They will be judged again once that's fixed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 没判成 %lld 个篇章的类型（%@），先按规则写着。修好以后会重新判断。"
+          }
+        }
+      }
+    },
     "Syncing everything with your partner again" : {
       "localizations" : {
         "de" : {
