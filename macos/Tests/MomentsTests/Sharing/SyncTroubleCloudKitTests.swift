@@ -36,6 +36,7 @@ final class SyncTroubleCloudKitTests: XCTestCase {
             (.unknownItem, nil),
             (.batchRequestFailed, nil),
             (.permissionFailure, .other),
+            (.serverRejectedRequest, .other),
             (.invalidArguments, .other),
             (.internalError, .other),
         ]

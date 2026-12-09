@@ -39,7 +39,7 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertEqual(SyncTrouble.of(cloudKit(6)), .busy, "serviceUnavailable")
         XCTAssertEqual(SyncTrouble.of(cloudKit(7)), .busy, "requestRateLimited")
         XCTAssertEqual(SyncTrouble.of(cloudKit(23)), .busy, "zoneBusy")
-        XCTAssertEqual(SyncTrouble.of(cloudKit(15)), .busy, "serverResponseLost: ask again")
+        XCTAssertEqual(SyncTrouble.of(cloudKit(34)), .busy, "serverResponseLost: ask again")
     }
 
     func testAnAccountProblemIsSignedOut() {
@@ -60,7 +60,7 @@ final class SyncTroubleTests: XCTestCase {
     }
 
     func testAnythingElseIsOther() {
-        for code in [1, 5, 8, 10, 12, 27, 31, 34] {
+        for code in [1, 5, 8, 10, 12, 15, 27, 31] {
             XCTAssertEqual(SyncTrouble.of(cloudKit(code)), .other, "CKError \(code)")
         }
         XCTAssertEqual(SyncTrouble.of(NSError(domain: "NSCocoaErrorDomain", code: 134030)), .other)

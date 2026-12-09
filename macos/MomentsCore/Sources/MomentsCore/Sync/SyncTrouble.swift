@@ -93,7 +93,7 @@ extension SyncTrouble {
         case 9, 36:
             // notAuthenticated, accountTemporarilyUnavailable
             return .signedOut
-        case 15:
+        case 34:
             // serverResponseLost: the request went out and its answer did
             // not come back; asking again is all there is to do.
             return .busy
