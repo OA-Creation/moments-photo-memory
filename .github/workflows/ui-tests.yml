@@ -542,10 +542,22 @@ jobs:
             exit 1
           fi
           echo "no sign of a silent screen"
-      # Tells *-again a failure of the code (the UI tests ran and gave a
-      # verdict) from a failure of the machine (runner loss, Set up job,
-      # silent screen, or xcodebuild/testmanagerd startup failure).
-      - name: Note that the UI tests gave a verdict
+      # scripts/mac_pick.py gave_verdict() reads this step: a failure marks a
+      # UI machine/runner startup failure as no-verdict so queue_trouble pauses
+      # only the window lane (mac_pick.py's runner_hung() reads macos.yml only).
+      - name: Check that the Mac's test runner connected
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$RUNNER_TEMP/ui-machine-failure" ]; then
+            echo "::error::The UI test runner on the owner's Mac hit a machine/startup failure without a test verdict ($(cat "$RUNNER_TEMP/ui-machine-failure"))."
+            exit 1
+          fi
+          echo "the UI test runner connected"
+      # Tells *-again (and scripts/mac_pick.py gave_verdict) a failure of the
+      # code (the UI tests ran and gave a verdict) from a failure of the
+      # machine (runner loss, Set up job, silent screen, or xcodebuild/testmanagerd
+      # startup failure).
+      - name: Note that the tests gave a verdict
         id: verdict
         if: always() && (steps.run-ui.outcome == 'success' || steps.run-ui.outcome == 'failure')
         run: |

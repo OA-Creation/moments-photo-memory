@@ -590,8 +590,29 @@ class HighRiskPullRequests(unittest.TestCase):
             self.assertIn(f"needs.{primary_id}.outputs.verdict != 'true'", jobs[retry_id]['if'])
             self.assertIn('!inputs.daily_check', jobs[retry_id]['if'])
         step_names = [s.get('name') for s in jobs['ui']['steps']]
-        self.assertIn('Note that the UI tests gave a verdict', step_names)
+        self.assertIn("Check that the Mac's test runner connected", step_names)
+        self.assertIn('Note that the tests gave a verdict', step_names)
         self.assertIn('Run quarantined UI tests (post-merge observability)', step_names)
+        # Verify mac_pick.gave_verdict() compatibility with ui-tests.yml step names.
+        mp_spec = importlib.util.spec_from_file_location('mac_pick', ROOT / 'scripts' / 'mac_pick.py')
+        mp = importlib.util.module_from_spec(mp_spec)
+        mp_spec.loader.exec_module(mp)
+        self.assertIn(mp.VERDICT_STEP, step_names)
+        self.assertIn(mp.RUNNER_STEP, step_names)
+        self.assertIn(mp.SCREEN_STEP, step_names)
+        self.assertIn(mp.SUITE_STEP, step_names)
+        self.assertTrue(mp.gave_verdict({'steps': [
+            {'name': mp.SUITE_STEP, 'conclusion': 'failure'},
+            {'name': mp.SCREEN_STEP, 'conclusion': 'success'},
+            {'name': mp.RUNNER_STEP, 'conclusion': 'success'},
+            {'name': mp.VERDICT_STEP, 'conclusion': 'success'},
+        ]}))
+        self.assertFalse(mp.gave_verdict({'steps': [
+            {'name': mp.SUITE_STEP, 'conclusion': 'failure'},
+            {'name': mp.SCREEN_STEP, 'conclusion': 'success'},
+            {'name': mp.RUNNER_STEP, 'conclusion': 'failure'},
+            {'name': mp.VERDICT_STEP, 'conclusion': 'success'},
+        ]}))
 
     def test_ui_checks_passed_step_accepts_retry_pass_and_rejects_unretried_failure(self):
         script = step_script(UI, 'Every job above passed or was skipped')
