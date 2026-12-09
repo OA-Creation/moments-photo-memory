@@ -295,6 +295,28 @@ final class SharingLabRemote {
             }
             try await sharing.labPretendNewerFormat(format: format)
             return status()
+        case "stampUnknownField":
+            try requireDevelopment()
+            let tripID = try command.argument("trip")
+            let field = try Self.validateUnknownField(command.args["field"] ?? Self.defaultUnknownField)
+            let value = try command.argument("value")
+            let tag = try await sharing.labStampUnknownField(tripID: tripID, field: field, value: value)
+            var result = status()
+            result["field"] = .string(field)
+            result["value"] = .string(value)
+            result["changeTag"] = .optional(tag)
+            return result
+        case "readUnknownField":
+            try requireDevelopment()
+            let tripID = try command.argument("trip")
+            let field = try Self.validateUnknownField(command.args["field"] ?? Self.defaultUnknownField)
+            let read = try await sharing.labReadUnknownField(tripID: tripID, field: field)
+            var result = status()
+            result["field"] = .string(field)
+            result["value"] = .optional(read.value)
+            result["overrideName"] = .optional(read.overrideName)
+            result["changeTag"] = .optional(read.changeTag)
+            return result
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
             return try saveLog(minutes: minutes)
@@ -368,6 +390,24 @@ final class SharingLabRemote {
         guard current == "development" else {
             throw SharingLabError.refused("the lab only uses CloudKit's development environment; this build uses \(current)")
         }
+    }
+
+    static let defaultUnknownField = "labUnknownField"
+
+    /// Ensures a lab unknown-field name is a valid CloudKit field identifier
+    /// and is not a system field or any field Moments already writes on Trip.
+    static func validateUnknownField(_ name: String) throws -> String {
+        guard !name.isEmpty,
+              let first = name.first, first.isASCII && first.isLetter,
+              name.allSatisfy({ (character: Character) -> Bool in character.isASCII && (character.isLetter || character.isNumber || character == "_") }) else {
+            throw SharingLabError.refused("field name must be a CloudKit identifier, not \(name)")
+        }
+        let known: Set<String> = SyncRecordType.trip.spec.fieldNames
+            .union([SyncSchema.idField, SyncSchema.formatField])
+        guard !known.contains(name) else {
+            throw SharingLabError.refused("field '\(name)' is already part of Trip's sync schema")
+        }
+        return name
     }
 
     // MARK: Reading

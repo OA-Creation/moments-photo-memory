@@ -1337,6 +1337,33 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         return true
     }
+
+    /// Writes a string field outside `SyncSchema` straight onto a synced trip's
+    /// CloudKit record in the development environment, to verify that CloudKit
+    /// keeps fields an older build never writes when it saves the record again.
+    func labStampUnknownField(tripID: String, field: String, value: String) async throws -> String? {
+        let key = SyncRecordKey(.trip, tripID)
+        guard let recordName = state.baseEntry(for: key)?.recordName else {
+            throw SharingLabError.notFound("synced trip \(tripID)")
+        }
+        let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
+        let record = try await database.record(for: recordID)
+        record[field] = value as NSString
+        let saved = try await database.save(record)
+        return saved.recordChangeTag
+    }
+
+    /// Reads an unknown string field straight from a synced trip's CloudKit
+    /// record, along with its `overrideName` and server change tag.
+    func labReadUnknownField(tripID: String, field: String) async throws -> (value: String?, overrideName: String?, changeTag: String?) {
+        let key = SyncRecordKey(.trip, tripID)
+        guard let recordName = state.baseEntry(for: key)?.recordName else {
+            throw SharingLabError.notFound("synced trip \(tripID)")
+        }
+        let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
+        let record = try await database.record(for: recordID)
+        return (record[field] as? String, record["overrideName"] as? String, record.recordChangeTag)
+    }
     #endif
 
     private func shareEnded() {

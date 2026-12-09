@@ -40,6 +40,8 @@ class FakeCloud:
     def __init__(self):
         self.lock = threading.Lock()
         self.trips = {}       # id -> {"name", "photos"}
+        self.trip_extra = {}  # id -> {unknown_field: value}
+        self.trip_tags = {}   # id -> int change tag
         self.memories = {}    # id -> {"photo", "text", "by"}
         self.invited = None
         self.accepted = False
@@ -220,6 +222,35 @@ class FakeApp(threading.Thread):
         if op == 'renameTrip':
             self.trips[args['trip']]['name'] = args['name']
             return self.snapshot()
+        if op == 'stampUnknownField':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            tid = args['trip']
+            field = args.get('field', 'labUnknownField')
+            value = args['value']
+            with c.lock:
+                if tid not in c.trips:
+                    raise RuntimeError(f'not found: synced trip {tid}')
+                c.trip_extra.setdefault(tid, {})[field] = value
+                c.trip_tags[tid] = c.trip_tags.get(tid, 1) + 1
+                tag = str(c.trip_tags[tid])
+            result = self.status()
+            result.update({'field': field, 'value': value, 'changeTag': tag})
+            return result
+        if op == 'readUnknownField':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            tid = args['trip']
+            field = args.get('field', 'labUnknownField')
+            with c.lock:
+                if tid not in c.trips:
+                    raise RuntimeError(f'not found: synced trip {tid}')
+                value = c.trip_extra.get(tid, {}).get(field)
+                override_name = c.trips[tid]['name']
+                tag = str(c.trip_tags.get(tid, 1))
+            result = self.status()
+            result.update({'field': field, 'value': value, 'overrideName': override_name, 'changeTag': tag})
+            return result
         if op in ('shareTrip', 'unshareTrip'):
             if 'share-noop' not in self.faults:
                 (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
@@ -325,6 +356,8 @@ class FakeApp(threading.Thread):
             with c.lock:
                 c.zone, c.invited, c.accepted = False, None, False
                 c.trips.clear()
+                c.trip_extra.clear()
+                c.trip_tags.clear()
                 c.memories.clear()
             self.shared.clear()
             self.phase = 'notShared'
@@ -385,8 +418,15 @@ class FakeApp(threading.Thread):
                     for tid, t in c.trips.items():
                         if tid in self.trips:
                             self.trips[tid]['name'] = t['name']
+                old_trips = c.trips
                 c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
                            for tid in self.shared if tid in self.trips}
+                for tid, saved in c.trips.items():
+                    if old_trips.get(tid) != saved:
+                        if 'unknown-field-no-save' not in self.faults:
+                            c.trip_tags[tid] = c.trip_tags.get(tid, 1) + 1
+                        if 'drops-unknown-field' in self.faults:
+                            c.trip_extra.pop(tid, None)
                 shared_photos = {p for t in c.trips.values() for p in t['photos']}
                 if self.catching_up and 'restore-deletes-after-backup' in self.faults:
                     # The old way: what the restored library lacks reads as
@@ -972,6 +1012,32 @@ class ScenarioTests(unittest.TestCase):
         text = json.dumps(owner.transcript)
         self.assertNotIn('partner@example.invalid', text)
         self.assertIn('<redacted>', text)
+
+    def test_unknown_field_kept_across_save_passes(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'unknown-field')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('labUnknownField kept across save', step.detail)
+        ops = [entry['op'] for entry in owner.transcript]
+        stamped = ops.index('stampUnknownField')
+        read = ops.index('readUnknownField')
+        self.assertLess(stamped, read)
+        self.assertIn('renameTrip', ops[stamped:read])
+
+    def test_a_cloud_that_drops_an_unknown_field_fails_that_step(self):
+        owner, partner = self.start(owner_faults={'drops-unknown-field'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'unknown-field')
+        self.assertIn('did not keep labUnknownField', failed.detail)
+
+    def test_an_unchanged_server_record_fails_the_unknown_field_step(self):
+        owner, partner = self.start(owner_faults={'unknown-field-no-save'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'unknown-field')
+        self.assertIn('kept the same change tag', failed.detail)
 
 
 class FakeLab:

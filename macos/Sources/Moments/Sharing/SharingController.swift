@@ -1139,6 +1139,20 @@ extension SharingController {
         }
     }
 
+    /// Writes an unknown string field onto a synced trip's CloudKit record in
+    /// the development environment (`CloudSyncEngine.labStampUnknownField`).
+    func labStampUnknownField(tripID: String, field: String, value: String) async throws -> String? {
+        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        return try await engine.labStampUnknownField(tripID: tripID, field: field, value: value)
+    }
+
+    /// Reads an unknown string field straight from a synced trip's CloudKit
+    /// record (`CloudSyncEngine.labReadUnknownField`).
+    func labReadUnknownField(tripID: String, field: String) async throws -> (value: String?, overrideName: String?, changeTag: String?) {
+        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        return try await engine.labReadUnknownField(tripID: tripID, field: field)
+    }
+
     /// Ends whatever an earlier lab run left in iCloud: this account's
     /// shared zone, and any share it joined.
     func labWipeCloud() async throws {

@@ -262,5 +262,59 @@ final class SyncReleaseFormatTests: XCTestCase {
             }
         }
     }
+
+    func testUnknownFieldCommandsRequireDevelopmentValidFieldAndSyncingMac() async throws {
+        let modelContainer: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = modelContainer
+
+        func makeRemote(environment: String) -> SharingLabRemote {
+            SharingLabRemote(
+                mailbox: SharingLabMailbox(folder: folder.appending(path: "mailbox-uf-\(environment)")),
+                sharing: SharingController(),
+                container: modelContainer,
+                originals: folder.appending(path: "originals-uf-\(environment)"),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "previews-uf-\(environment)")),
+                environment: { () -> String in environment }
+            )
+        }
+
+        for environment in ["none", "production"] {
+            let remote: SharingLabRemote = makeRemote(environment: environment)
+            for (op, args) in [
+                ("stampUnknownField", ["trip": "lab-trip-1", "field": "labUnknownField", "value": "v1"]),
+                ("readUnknownField", ["trip": "lab-trip-1", "field": "labUnknownField"]),
+            ] {
+                do {
+                    _ = try await remote.perform(SharingLabCommand(id: "1", op: op, args: args))
+                    XCTFail("\(op) should be refused in \(environment)")
+                } catch let error as SharingLabError {
+                    guard case .refused(let why) = error else { return XCTFail("\(op): \(error)") }
+                    XCTAssertTrue(why.contains(environment), why)
+                }
+            }
+        }
+
+        let devRemote: SharingLabRemote = makeRemote(environment: "development")
+        let refusedCases: [(op: String, args: [String: String], expected: String)] = [
+            ("stampUnknownField", ["trip": "lab-trip-1", "field": "", "value": "v1"], "CloudKit identifier"),
+            ("stampUnknownField", ["trip": "lab-trip-1", "field": "___etag", "value": "v1"], "CloudKit identifier"),
+            ("stampUnknownField", ["trip": "lab-trip-1", "field": "1bad", "value": "v1"], "CloudKit identifier"),
+            ("stampUnknownField", ["trip": "lab-trip-1", "field": "overrideName", "value": "v1"], "already part of Trip"),
+            ("stampUnknownField", ["trip": "lab-trip-1", "field": "mid", "value": "v1"], "already part of Trip"),
+            ("stampUnknownField", ["trip": "lab-trip-1", "field": "fmt", "value": "v1"], "already part of Trip"),
+            ("stampUnknownField", ["trip": "lab-trip-1", "value": "v1"], "not syncing"),
+            ("readUnknownField", ["trip": "lab-trip-1", "field": "name"], "already part of Trip"),
+            ("readUnknownField", ["trip": "lab-trip-1"], "not syncing"),
+        ]
+        for item in refusedCases {
+            do {
+                _ = try await devRemote.perform(SharingLabCommand(id: "2", op: item.op, args: item.args))
+                XCTFail("\(item.op) \(item.args) should be refused")
+            } catch let error as SharingLabError {
+                guard case .refused(let why) = error else { return XCTFail("\(item.op): \(error)") }
+                XCTAssertTrue(why.contains(item.expected), why)
+            }
+        }
+    }
     #endif
 }
