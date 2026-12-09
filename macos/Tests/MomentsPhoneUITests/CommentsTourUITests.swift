@@ -6,14 +6,15 @@ import XCTest
 final class CommentsTourUITests: PhoneTourCase {
     func test06Comments() {
         begin("06", "留言", open: "photo/D0017")
-        if scrollTo("comments.row.demo-comment-1") != nil {
+        if find("writing.memory") != nil, scrollTo("comments.row.demo-comment-1") != nil {
             shot("01", "回忆下的留言")
         } else {
             missing("01", "回忆下的留言", "打开照片后没找到回忆下面缩进的留言")
         }
 
         relaunch(open: "memory/demo-memory-D0017-partner")
-        if scrollTo("comments.notificationCard") != nil,
+        if find("writing.memory.opened") != nil,
+           scrollTo("comments.notificationCard") != nil,
            find("comments.newDot", timeout: 5) != nil,
            find("comments.composer.send", timeout: 5) != nil {
             shot("02", "点通知进来回留言")

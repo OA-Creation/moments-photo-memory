@@ -36,10 +36,21 @@ struct CommentsSection: View {
                 return routeMemoryID
             }
         }
+        for path in [router.chaptersPath, router.recentPath, router.momentsPath] {
+            for route in path.reversed() {
+                if case .photo(let routePhotoID, memoryID: let routeMemoryID) = route,
+                   routePhotoID == photoID {
+                    return routeMemoryID
+                }
+            }
+        }
         return nil
     }
 
     var body: some View {
+        // Subscribe to ChapterShelf rebuilds (`photos` itself is @ObservationIgnored).
+        let _: Bool = shelf.isBuilt
+        let _: Int = shelf.cards.count
         let photo: TimelineItemSnapshot? = shelf.photo(id: photoID)
         let writtenMemories: [TimelineMemorySnippet] = (photo?.memories ?? []).filter { (snippet: TimelineMemorySnippet) -> Bool in
             CommentsRule.normalizedText(snippet.text) != nil && !snippet.memoryID.isEmpty
@@ -61,6 +72,9 @@ struct CommentsSection: View {
                     activeTarget: $activeTarget,
                     focusedTarget: $focusedTarget
                 )
+                .task(id: arrivalTaskKey(arrival)) {
+                    await focusNotificationArrivalIfNeeded(arrival)
+                }
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -72,10 +86,6 @@ struct CommentsSection: View {
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             }
-        }
-        .accessibilityIdentifier("comments")
-        .task(id: arrivalTaskKey(arrival)) {
-            await focusNotificationArrivalIfNeeded(arrival)
         }
     }
 

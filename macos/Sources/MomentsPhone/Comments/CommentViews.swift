@@ -9,6 +9,7 @@ struct CommentNewDot: View {
             .fill(Paper.accent)
             .frame(width: 7, height: 7)
             .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isImage)
             .accessibilityLabel("What's new")
             .accessibilityIdentifier("comments.newDot")
     }
@@ -52,6 +53,7 @@ struct CommentEntryRow: View {
                 .foregroundStyle(Paper.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("comments.row.\(comment.id)")
 
             HStack(spacing: 12) {
                 Button("Reply", action: onReply)
@@ -70,8 +72,6 @@ struct CommentEntryRow: View {
             }
             .padding(.top, 2)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("comments.row.\(comment.id)")
         .confirmationDialog("Delete this reply?", isPresented: $confirmsDelete) {
             Button("Delete", role: .destructive, action: onDelete)
             Button("Cancel", role: .cancel) {}
@@ -157,8 +157,6 @@ struct CommentComposerBar: View {
         }
         .padding(4)
         .background(Paper.well, in: shape)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("comments.composer")
     }
 
     private func send() {
@@ -219,7 +217,6 @@ struct MemoryCommentsBlock: View {
                         .frame(width: 2)
                         .accessibilityHidden(true)
                 }
-                .accessibilityIdentifier("comments.threads.\(memoryID)")
             }
 
             if showsBottomComposer {
@@ -237,8 +234,6 @@ struct MemoryCommentsBlock: View {
                 .accessibilityIdentifier("comments.writeBack.\(memoryID)")
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("comments.memory.\(memoryID)")
     }
 
     @ViewBuilder
@@ -283,7 +278,6 @@ struct MemoryCommentsBlock: View {
                 .transition(.opacity)
             }
         }
-        .accessibilityIdentifier("comments.thread.\(thread.id)")
     }
 
     private func openComposer(_ target: CommentsComposerTarget) {
@@ -362,6 +356,7 @@ struct NotificationReplyCard: View {
                     .foregroundStyle(Paper.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("comments.notificationCard")
             }
 
             MemoryCommentsBlock(
@@ -374,8 +369,6 @@ struct NotificationReplyCard: View {
             )
         }
         .phoneGlassPanel(solid: true)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("comments.notificationCard")
     }
 
     @ViewBuilder

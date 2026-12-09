@@ -7,6 +7,7 @@ import XCTest
 final class CommentsUITests: PhoneUITestCase {
     func testIndentedCommentThreadShowsReplyAndSendsInlineReply() {
         launch(open: "photo/D0017")
+        _ = expect("writing.memory", "photo page did not open for D0017")
 
         let partnerComment: XCUIElement = expectScrolled("comments.row.demo-comment-1", "partner's comment is missing under the memory")
         XCTAssertTrue(partnerComment.exists)
@@ -24,7 +25,7 @@ final class CommentsUITests: PhoneUITestCase {
 
         field.tap()
         field.typeText("Synthetic inline reply.")
-        XCTAssertTrue(send.isEnabled, "send button should enable once text is entered")
+        XCTAssertTrue(waitForEnabled(send), "send button should enable once text is entered")
         send.tap()
 
         let posted: XCUIElement = app.staticTexts["Synthetic inline reply."].firstMatch
@@ -33,6 +34,7 @@ final class CommentsUITests: PhoneUITestCase {
 
     func testNotificationOpensWithFocusedReplyComposerAndSends() {
         launch(open: "memory/demo-memory-D0017-partner")
+        _ = expect("writing.memory.opened", "photo page did not open for the notification memory")
 
         _ = expectScrolled("comments.notificationCard", "opening from a notification did not show the reply card")
         _ = expect("comments.newDot", "the partner's newly written memory did not show the small dot")
@@ -43,11 +45,20 @@ final class CommentsUITests: PhoneUITestCase {
 
         field.tap()
         field.typeText("Synthetic notification reply.")
-        XCTAssertTrue(send.isEnabled, "send button should enable once text is typed")
+        XCTAssertTrue(waitForEnabled(send), "send button should enable once text is typed")
         send.tap()
 
         let posted: XCUIElement = app.staticTexts["Synthetic notification reply."].firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the reply sent from the notification card did not appear under the memory")
+    }
+
+    private func waitForEnabled(_ element: XCUIElement, timeout wait: TimeInterval = 5) -> Bool {
+        let deadline: Date = Date().addingTimeInterval(wait)
+        while Date() < deadline {
+            if element.isEnabled { return true }
+            settle(0.1)
+        }
+        return element.isEnabled
     }
 
     @discardableResult
