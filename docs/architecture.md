@@ -192,7 +192,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Map` | The large map, the small map growing into it, where the map reads its photos |
 | `macos/Sources/Moments/Notes` | The memory field under a photo, AI organizing of what was written, applying it with undo, AI settings, author names |
 | `macos/Sources/Moments/People` | Finding and recognizing faces (bundled SFace model), the People screen, relations, groups, the stored People answers |
-| `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model |
+| `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model, loading the built-in offline map |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
 | `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
@@ -239,7 +239,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
 | `macos/MomentsCore/Sources/MomentsCore/Pages` | What the iPhone's pages show worked out without the store: how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
-| `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules |
+| `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules, the built-in offline map of countries, towns and time zones (`OfflinePlaces.swift`, data built by `scripts/build_offline_places.py`), photos taken on the way (`InTransitPhotos.swift`) |
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
 | `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again; the lane Vision's requests run on |
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |

@@ -8,6 +8,7 @@ targets:
       - path: Sources/Moments/DemoSeeder.swift
       - path: Sources/Moments/MainThreadTurns.swift
       - path: Sources/Moments/Models.swift
+      - path: Sources/Moments/NetworkStatus.swift
       - path: Sources/Moments/ProbeStandIns.swift
       - path: Sources/Moments/SchemaV10Frozen.swift
       - path: Sources/Moments/SchemaV7Frozen.swift
@@ -86,6 +87,7 @@ targets:
       - path: Sources/Moments/Places/KnownPlaceStore.swift
       - path: Sources/Moments/Places/ManualLocationEditing.swift
       - path: Sources/Moments/Places/NearestPlaceIndex+Places.swift
+      - path: Sources/Moments/Places/OfflinePlaces+Shipped.swift
       - path: Sources/Moments/Places/PlaceDisplayName.swift
       - path: Sources/Moments/Places/PlaceSearch.swift
       - path: Sources/Moments/Places/PlacesViewModel.swift

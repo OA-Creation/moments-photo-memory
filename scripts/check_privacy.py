@@ -67,6 +67,15 @@ PINNED={
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/FilmStyle-pixel.jpg':'7323f40ad9c94f1e758ab6e4a527342e7bba17799cb9906d4aca292c8b75c23f',
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/FilmStyle-chalk.jpg':'a3abae38555f7b27af726dd11e57011574389a1207015ac55c0de4fc300827b4',
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
+ # Offline place names for the map when Apple's lookup has no answer:
+ # Natural Earth 1:10m countries and towns (public domain) and
+ # timezone-boundary-builder 2026f zones (ODbL); Chinese names simplified
+ # with OpenCC's table while building. Rebuild with
+ # scripts/build_offline_places.py and update these hashes in the same commit.
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineCountries.bin':'b99e0c07883e37b2fd5ee158505a155a2e76bc8a09414e8522623a920ce0e915',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin':'77358dd83f08c7f7e479b748bbe0ab7587dd49eb9fdcea449be9f71c67db9a75',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTimeZones.bin':'938d52cc26ebed1fbf221cf491131e8ebbe2391dfcca129eadd7d2d511f9efb9',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflinePlaces-LICENSE.txt':'4da7a4739a08d0092c02253989ecfb499270ba70189009a226b8e91fee5191c2',
  # Light app icon rendered from AppIcon.icon (256x256 PNG, no metadata) so tools
  # like Orca's sidebar show the project icon without bundling it into the app.
  'icon.png':'150fbb3ec0d8c4ef8b86fd6de0b0449553e5b700323ffa2e2f1dfbd3ce8348a7',
