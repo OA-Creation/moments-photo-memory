@@ -37,7 +37,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV11`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift` and `SchemaV10Frozen.swift` |
 | Saving | `context.saveOrReport()`: a failed save is logged and shown, never dropped | `macos/Sources/Moments/Diagnostics/SaveProblems.swift` |
 | Logging | `MomentsLog`, the app's one logger | `macos/Sources/Moments/Diagnostics/MomentsLog.swift` |
-| Asking a cloud AI model (organizing a memory, judging a chapter, testing the connection, choosing a chapter's cover) | one request and answer reader for every service, and one reading of its failures by what the person has to do (`AIService`, `AIFailure`); the words for each failure in the app | `macos/MomentsCore/Sources/MomentsCore/AI/`, `macos/Sources/Moments/Notes/NoteOrganizers.swift`, `AIFailureWords.swift` |
+| Asking a cloud AI model (organizing a memory, judging a chapter, testing the connection, choosing a chapter's cover) | one request and answer reader for every service, and one reading of its failures by what the person has to do (`AIService`, `AIFailure`); every request through the app's one throttle for its service (`AIThrottle.shared`: background work waits in line, a person's request never does), and many questions through `AIBatch`; the words for each failure in the app | `macos/MomentsCore/Sources/MomentsCore/AI/`, `macos/Sources/Moments/Notes/NoteOrganizers.swift`, `AIFailureWords.swift` |
 | The library's photos, faces and places for every page | `LibraryStore`: fetched once for all pages, then patched from each save | `macos/Sources/Moments/Library/LibraryStore.swift` |
 | Reading photos to build a page off the main thread | the photo replica's records and snapshots; pages only read it, and a missing field is added there | `macos/Sources/Moments/Library/PhotoReplica.swift`, `ReplicaRecords.swift`, `ReplicaSnapshotFile.swift` |
 | Background work on the main thread | ask the shared turn budget before each unit of work | `macos/Sources/Moments/MainThreadTurns.swift`, `macos/MomentsCore/Sources/MomentsCore/Scheduling/` |
@@ -245,7 +245,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
-| `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, an in-memory server for tests |
+| `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
 <!-- end directories -->
 
 ## Top-level folders
@@ -253,6 +253,7 @@ screens from here together with the shared app files listed in
 <!-- directories: . -->
 | Directory | What lives here |
 |---|---|
+| `.agents` | Antigravity coordinator rules (companion entrypoint to `AGENTS.md`) |
 | `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
 | `demo` | The app's synthetic sample data |
 | `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |

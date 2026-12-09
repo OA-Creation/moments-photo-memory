@@ -45,6 +45,7 @@ targets:
       - path: Sources/Moments/Import/Photos/PhotosLibraryCatchUp.swift
       - path: Sources/Moments/Import/Photos/PhotosMetadataMapper.swift
       - path: Sources/Moments/Import/PlaceNameBackfill.swift
+      - path: Sources/Moments/Import/SameTripImport.swift
       - path: Sources/Moments/Import/ScreenImageRecordStore.swift
       - path: Sources/Moments/Import/ScreenImageSweep.swift
       - path: Sources/Moments/Import/ScreenshotFileName.swift

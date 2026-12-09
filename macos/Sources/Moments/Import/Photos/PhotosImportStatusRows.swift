@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 
 /// Apple Photos in the window's import status bar: an import the person
@@ -59,9 +60,25 @@ struct PhotosImportStatusRows: View {
                 row {
                     switch result {
                     case .finished(let importedCount, let skippedCount):
-                        Text(String(localized: "\(importedCount) imported · \(skippedCount) already present"))
-                            .monospacedDigit()
-                            .lineLimit(1)
+                        let text: String = Self.finishedText(importedCount: importedCount, skippedCount: skippedCount, joined: photos.joinedResult)
+                        if photos.joinedResult.isEmpty {
+                            Text(text)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        } else {
+                            // Longer with the chapters named: the full line on hover.
+                            Text(text)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(text)
+                            // Photos that went into chapters already in Moments
+                            // go back to chapters of their own.
+                            Button("Undo") { photos.undoJoins() }
+                                .buttonStyle(.borderless)
+                                .help(String(localized: "Put these photos back in chapters of their own"))
+                                .accessibilityIdentifier("photosImport.undoJoins")
+                        }
                     case .cancelled(let message):
                         Text(message)
                             .lineLimit(1)
@@ -113,6 +130,14 @@ struct PhotosImportStatusRows: View {
                 .accessibilityIdentifier("photosImport.relinked")
             }
         }
+    }
+
+    /// "186 imported · 3 already present", then the photos that went into
+    /// chapters already in Moments: "· 120 joined “Kyoto”" (review item 16).
+    static func finishedText(importedCount: Int, skippedCount: Int, joined: [SameTripJoin.Joined]) -> String {
+        let text: String = String(localized: "\(importedCount) imported · \(skippedCount) already present")
+        guard let part = FolderImportStatusRows.joinedPart(joined, ofThem: false) else { return text }
+        return text + " · " + part
     }
 
     /// One line: the Apple Photos mark, then what it says.

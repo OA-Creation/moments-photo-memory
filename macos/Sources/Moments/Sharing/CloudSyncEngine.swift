@@ -229,6 +229,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         // An engine that forgot its state is never started again: the app
         // makes a new one.
         guard engine == nil, !forgotten else { return }
+        // A new engine has fetched nothing yet. One let go of mid-fetch
+        // (stop(), stopAndForget()) never reports the end of that fetch,
+        // its events being ignored, and direct reads wait for that end.
+        engineFetching = false
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
         // After a restore the engine starts without its state, so it
@@ -383,7 +387,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publish()
         if readZone || formatsWaitForARead {
             await readZoneDirectly()
-            // The read found the zone gone and ended the share.
+            // The read found the zone gone and ended the share, or syncing
+            // stopped meanwhile (stop()).
             guard self.engine === engine else {
                 status.isSyncing = false
                 publish()
@@ -448,6 +453,34 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// Stops syncing and keeps this database's sync state: the queue, the
+    /// server versions and how far the engine got stay as they are on disk,
+    /// so a later ``start()`` goes on from there, as after a relaunch.
+    ///
+    /// The engine it lets go of sends nothing more: it is asked for no
+    /// records (``nextRecordZoneChangeBatch(_:syncEngine:)``), its events are
+    /// ignored (``handleEvent(_:syncEngine:)``), and the zone save that
+    /// ``start()`` queued is taken out of that engine's own memory, so the
+    /// owner's zone deleted from now on is not made again by a pass still
+    /// finishing. A direct read under way applies nothing and keeps its
+    /// token (``readZoneDirectly()`` checks the engine). This device's entry
+    /// in the zone's device list, if a send of that engine carried it, is
+    /// no longer waited for: that send's end is never heard, and the next
+    /// engine sends the entry again when it is due. Awaits nothing, so a
+    /// delegate callback may call it.
+    func stop() {
+        if let engine {
+            let zoneSaves = engine.state.pendingDatabaseChanges.filter { (change: CKSyncEngine.PendingDatabaseChange) -> Bool in
+                if case .saveZone(let zone) = change { return zone.zoneID == zoneID }
+                return false
+            }
+            if !zoneSaves.isEmpty { engine.state.remove(pendingDatabaseChanges: zoneSaves) }
+        }
+        engine = nil
+        inFlight.removeAll()
+        registrationInFlight = nil
     }
 
     /// Stops syncing and forgets this database's sync state. Local photos

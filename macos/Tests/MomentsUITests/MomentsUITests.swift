@@ -580,14 +580,17 @@ final class MomentsUITests: XCTestCase {
 
     /// When the original doesn't come, the viewer says why in one line where
     /// "Disk not connected" sits, with "Try Again" where trying again can
-    /// help, for a video too (review item 13). Each launch tells the first
-    /// load it came back for one reason; trying again asks for real, and the
-    /// demo photos have no original anywhere, so then nothing is said.
+    /// help, for a video too (review item 13); with no reason it can name, it
+    /// says it couldn't open the original (owner, 12-07). Each launch tells
+    /// the first load it came back for one reason; trying again asks for
+    /// real, and the demo photos have no original anywhere, so then nothing
+    /// is said.
     func testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain() {
         let reasons: [(problem: String, identifier: String, words: String, tryAgain: Bool)] = [
             ("needsNetwork", "viewer.originalNeedsNetwork", "要联网才能从 iCloud 取原图", true),
             ("noPhotosAccess", "viewer.noPhotosAccess", "没有「照片」App 的权限", true),
             ("gone", "viewer.originalMissing", "找不到原图", false),
+            ("couldNotOpen", "viewer.originalCouldNotOpen", "原图没能打开", true),
         ]
         for (index, reason) in reasons.enumerated() {
             let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestOriginalProblem", reason.problem])
@@ -631,10 +634,36 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(tryAgain.exists, "No Try Again for the video")
         XCTAssertTrue(tryAgain.frame.width > 0 && line.frame.insetBy(dx: -1, dy: -1).contains(tryAgain.frame),
                       "Try Again is squeezed out of the line (\(tryAgain.frame) in \(line.frame))")
-        capture(app, named: "viewer-original-04-video-small-window-evidence")
+        capture(app, named: "viewer-original-05-video-small-window-evidence")
         tryAgain.click()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
         waitForExpectations(timeout: launchTimeout)
+    }
+
+    /// A video whose file is on this Mac but won't play says it couldn't
+    /// open the original, with Try Again, where the other lines sit, and the
+    /// player that failed leaves the screen (owner, 12-07). Nothing is
+    /// forced: the player's own failure on a file that isn't a movie brings
+    /// the line. After Try Again the file still isn't a movie, so the viewer
+    /// settles the same way again.
+    func testAVideoThatWontPlaySaysItCouldNotOpen() {
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBrokenVideo"])
+        let video = element(in: app, identifier: "library.photo.demo-video-broken")
+        XCTAssertTrue(video.waitForExistence(timeout: launchTimeout), "The synthetic video that won't play is not in the grid")
+        video.doubleClick()
+        let line = element(in: app, identifier: "viewer.originalCouldNotOpen")
+        let player = element(in: app, identifier: "viewer.video")
+        XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "A video that won't play says nothing")
+        XCTAssertTrue(says(line, "原图没能打开"), "The line does not say 原图没能打开")
+        XCTAssertFalse(player.exists, "The player that failed stays on screen under the line")
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for a video that won't play")
+        capture(app, named: "viewer-original-06-broken-video-evidence")
+        tryAgain.click()
+        let settled = NSPredicate { (_: Any?, _: [String: Any]?) -> Bool in line.exists && !player.exists }
+        expectation(for: settled, evaluatedWith: nil)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertEqual(app.state, .runningForeground, "Moments quit after trying the video again")
     }
 
     /// Whether an element or one of its texts shows these words: a SwiftUI
@@ -1196,6 +1225,72 @@ final class MomentsUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
     }
 
+    /// Review item 20 (`docs/design/approved/text-fixes.md`), in Chinese at
+    /// the small window size: the search field says 搜索, as search fields
+    /// do on the Mac, and once clicked says what it finds on a line under
+    /// it; the memory book's names line says where else the names are used.
+    func testSearchSaysSearchAndTheBookSaysWhereItsNamesGo() {
+        let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
+            "-moments.people.myName", "Synthetic Robin",
+            "-moments.people.partnerName", "Synthetic Kai",
+        ])
+        let search = app.searchFields.firstMatch
+        let hasSearch: Bool = search.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-01-search-evidence")
+        XCTAssertTrue(hasSearch, "Moments has no search field in the small window")
+        XCTAssertEqual(search.placeholderValue, "搜索", "The search field does not just say 搜索")
+        search.click()
+        let hint = element(in: app, identifier: "search.hint")
+        let hinted: Bool = hint.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-02-search-clicked-evidence")
+        XCTAssertTrue(hinted, "Clicking the search field does not say what it finds")
+        XCTAssertTrue(says(hint, "搜索人物、地点、篇章、年份、回忆和留言"), "The line under the search field says something else")
+        app.typeKey(.escape, modifierFlags: [])
+
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "journeyA has no card")
+        card.click()
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout), "The chapter has no More menu")
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "做成回忆册…")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no memory book")
+        item.click()
+        let note = element(in: app, identifier: "memoryBook.namesNote")
+        let noted: Bool = note.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-03-book-names-evidence")
+        XCTAssertTrue(noted, "The memory book has no line under the names")
+        XCTAssertTrue(says(note, "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"), "The line under the names says something else")
+        element(in: app, identifier: "memoryBook.cancel").click()
+    }
+
+    /// Review item 20: a backup that failed says why in full, on more lines
+    /// when it must, never cut in the middle (`docs/design/approved/text-fixes.md`).
+    func testAFailedBackupSaysWhyInFull() {
+        let reason = "备份文件夹所在的磁盘在复制资料库时断开了，今天的备份只做了一半，已经删掉"
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBackupFailure", reason])
+        app.typeKey(",", modifierFlags: .command)
+        let status = element(in: app, identifier: "settings.backup-status")
+        XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
+        // The backup row is near the bottom of the page.
+        let page = element(in: app, identifier: "settings.page")
+        for _ in 0..<6 where !status.isHittable {
+            page.scroll(byDeltaX: 0, deltaY: -420)
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        let window = app.windows.containing(.any, identifier: "settings.backup-status").firstMatch
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "text-fixes-04-backup-failed-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(says(status, "没能备份：\(reason)"), "The backup row does not say the whole reason")
+        // More than one line high: the reason wraps instead of being cut.
+        XCTAssertGreaterThan(status.frame.height, 24, "The reason stays on one line (\(status.frame))")
+        XCTAssertTrue(element(in: app, identifier: "settings.backup-restore").isHittable, "The reason pushed Restore from Backup out of reach")
+        app.terminate()
+    }
+
     /// Settings: AI starts on, and a custom model is an address, a model
     /// name and a key, tied to no one provider.
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {
@@ -1260,6 +1355,26 @@ final class MomentsUITests: XCTestCase {
         attachment.name = "settings-03-backup-evidence"
         attachment.lifetime = .keepAlways
         add(attachment)
+        app.terminate()
+    }
+
+    /// Settings › 我的地点: the line under "a stay this long is no trip" says
+    /// the shortest it goes, as the review's after-image for item 26 writes
+    /// it (`docs/design/approved/stay-length.md`).
+    func testStayLengthSaysItsShortestInChinese() {
+        let app = launch(language: "zh-Hans")
+        app.typeKey(",", modifierFlags: .command)
+        let days = element(in: app, identifier: "settings.places.days")
+        XCTAssertTrue(days.waitForExistence(timeout: launchTimeout), "Settings has no stay length")
+        let note = element(in: app, identifier: "settings.places.days.note")
+        XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "The stay length has no line under it")
+        let window = app.windows.containing(.any, identifier: "settings.places.days").firstMatch
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "stay-length-01-settings-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let words = "住满这么多天（最少 21 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
+        XCTAssertEqual(shownText(note), words, "The line under the stay length says something else")
         app.terminate()
     }
 

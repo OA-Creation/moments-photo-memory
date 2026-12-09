@@ -10,8 +10,8 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 IGNORED={'.git','dist','private-data','local-data','exports','backups','research','qa',
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
-EXACT={'.gitignore','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
-       'scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
+EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
+       'scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/make_synthetic_trip_folders.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
        'docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
        # The prototype-era UI principles, superseded by docs/design/ui.md.
        'docs/archive/ui-quality-principles.md',
@@ -76,6 +76,9 @@ PINNED={
  'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin':'77358dd83f08c7f7e479b748bbe0ab7587dd49eb9fdcea449be9f71c67db9a75',
  'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTimeZones.bin':'938d52cc26ebed1fbf221cf491131e8ebbe2391dfcca129eadd7d2d511f9efb9',
  'macos/Sources/Moments/Resources/OfflinePlaces/OfflinePlaces-LICENSE.txt':'4da7a4739a08d0092c02253989ecfb499270ba70189009a226b8e91fee5191c2',
+ # Light app icon rendered from AppIcon.icon (256x256 PNG, no metadata) so tools
+ # like Orca's sidebar show the project icon without bundling it into the app.
+ 'icon.png':'150fbb3ec0d8c4ef8b86fd6de0b0449553e5b700323ffa2e2f1dfbd3ce8348a7',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.

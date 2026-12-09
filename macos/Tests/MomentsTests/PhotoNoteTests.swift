@@ -488,12 +488,14 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(found.string(forKey: AISettings.baseURLKey), "https://api.anthropic.com/v1", "A stale address from trying another service is replaced")
         XCTAssertEqual(found.string(forKey: AISettings.modelKey), CloudProvider.claude.defaultModel)
         XCTAssertEqual(found.string(forKey: AISettings.providerKey), CloudProvider.openAICompatible.rawValue)
+        XCTAssertEqual(found.string(forKey: AISettings.keyHostKey), "api.anthropic.com", "The key is Anthropic's, and goes nowhere else")
 
         // No key: just the custom model from now on.
         let none = try makeDefaults()
         AISettings.moveOldAnthropicSetup(defaults: none, lookup: { _ in .notFound }, store: { _, _ in XCTFail("Nothing to store"); return false })
         XCTAssertEqual(none.string(forKey: AISettings.providerKey), CloudProvider.openAICompatible.rawValue)
         XCTAssertNil(none.string(forKey: AISettings.baseURLKey))
+        XCTAssertNil(none.string(forKey: AISettings.keyHostKey))
 
         // Keychain locked or access denied: nothing changes, tried again later.
         let locked = try makeDefaults()
@@ -1473,6 +1475,90 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in nil }), .failure(AIFailure(.notSetUp, detail: "no key")))
     }
 
+    /// A key typed for one service never goes to another, a letter off or
+    /// half-typed (12-05 review, item 25).
+    func testTheKeyGoesOnlyToTheHostItWasTypedFor() throws {
+        var settings = AISettings()
+        settings.provider = .openAICompatible
+        settings.model = "some-model"
+        settings.keyHost = "api.deepseek.com"
+        for address in ["https://api.deepseek.com/v1", "https://API.deepseek.com:443/beta"] {
+            settings.baseURL = address
+            XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().apiKey, "k", address)
+        }
+        for address in ["https://api.deepseek.co/v1", "https://api.deeps", "https://example.com/api.deepseek.com", ""] {
+            settings.baseURL = address
+            let endpoint = NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { (_: CloudProvider) -> String? in
+                XCTFail("The key is not even read for “\(address)”")
+                return "k"
+            })
+            XCTAssertEqual(endpoint, .failure(AIFailure(.notSetUp, detail: "no key")), address)
+        }
+
+        // Typed before any address: it goes nowhere.
+        settings.baseURL = "https://api.deepseek.com/v1"
+        settings.keyHost = ""
+        XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }), .failure(AIFailure(.notSetUp, detail: "no key")))
+        // Kept from before keys were tied: as before, until the app ties it.
+        settings.keyHost = nil
+        XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().apiKey, "k")
+        // A key saved for Anthropic before the custom model goes to Anthropic only.
+        settings.provider = .claude
+        settings.keyHost = "api.deepseek.com"
+        XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().url, AIService.anthropicMessagesURL)
+    }
+
+    /// The key kept before this version goes on with the address it was used
+    /// with, tied once at launch; a key typed later is tied to its own.
+    func testAKeyKeptFromBeforeIsTiedOnceToTheAddressItWasUsedWith() throws {
+        let defaults = try makeDefaults()
+        defaults.set("https://api.deepseek.com/v1", forKey: AISettings.baseURLKey)
+        XCTAssertNil(AISettings.load(from: defaults).keyHost)
+        AISettings.tieKeptKey(defaults: defaults)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.deepseek.com")
+        defaults.set("https://api.openai.com/v1", forKey: AISettings.baseURLKey)
+        AISettings.tieKeptKey(defaults: defaults)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.deepseek.com", "Only once: an address changed later doesn't take the key along")
+        AISettings.tieKey(toAddress: "https://api.openai.com/v1", defaults: defaults)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+
+        let empty = try makeDefaults()
+        AISettings.tieKeptKey(defaults: empty)
+        XCTAssertEqual(AISettings.load(from: empty).keyHost, "", "No address yet: the key, if any, goes nowhere")
+    }
+
+    /// A key is tied to no host while it goes into the keychain, so the app
+    /// stopping in between sends neither key anywhere new; a keychain that
+    /// says no leaves the key kept before tied as it was.
+    func testAKeyIsTiedToNoHostWhileItGoesIntoTheKeychain() throws {
+        let defaults = try makeDefaults()
+        AISettings.tieKey(toAddress: "https://api.deepseek.com/v1", defaults: defaults)
+        var tieWhileStoring: String?
+        XCTAssertTrue(AISettings.keepKey("test-key-2", forAddress: "https://api.openai.com/v1", defaults: defaults, store: { (_: String, _: CloudProvider) -> Bool in
+            tieWhileStoring = AISettings.load(from: defaults).keyHost
+            return true
+        }))
+        XCTAssertEqual(tieWhileStoring, AIKeyGuard.keyBeingKept)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+
+        // Stopped in between: no address gets the key, and none shows it.
+        var caught = AISettings.load(from: defaults)
+        caught.provider = .openAICompatible
+        caught.model = "some-model"
+        caught.keyHost = tieWhileStoring
+        for address in ["https://api.deepseek.com/v1", "https://api.openai.com/v1"] {
+            caught.baseURL = address
+            XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: caught, apiKey: { _ in "k" }), .failure(AIFailure(.notSetUp, detail: "no key")), address)
+        }
+
+        // The keychain says no: the key kept before is still the one tied.
+        XCTAssertFalse(AISettings.keepKey("test-key-3", forAddress: "https://api.example.com/v1", defaults: defaults, store: { _, _ in false }))
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+        let untied = try makeDefaults()
+        XCTAssertFalse(AISettings.keepKey("test-key-3", forAddress: "https://api.example.com/v1", defaults: untied, store: { _, _ in false }))
+        XCTAssertNil(AISettings.load(from: untied).keyHost, "Nothing was tied before, and nothing is now")
+    }
+
     func testMissingKeyIsReportedBeforeAnyRequest() async {
         var organizer = NoteOrganizerFactory.cloudOrganizer(settings: AISettings(), apiKey: { _ in nil })
         organizer.send = { _ in
@@ -1536,6 +1622,8 @@ final class PhotoNoteTests: XCTestCase {
     func testFailuresSayWhatToDo() async throws {
         func failure(_ send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) async -> AIFailure? {
             var organizer = CloudOrganizer(endpoint: .success(.anthropic(apiKey: "k", model: ClaudeModel.opus.rawValue)))
+            // A throttle of its own: the slow-downs below pause no other test's service.
+            organizer.throttle = AIThrottle()
             organizer.send = send
             do {
                 _ = try await organizer.organize(NoteOrganizerContext(noteText: "x"))
