@@ -67,6 +67,9 @@ PINNED={
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/FilmStyle-pixel.jpg':'7323f40ad9c94f1e758ab6e4a527342e7bba17799cb9906d4aca292c8b75c23f',
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/FilmStyle-chalk.jpg':'a3abae38555f7b27af726dd11e57011574389a1207015ac55c0de4fc300827b4',
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
+ # Light app icon rendered from AppIcon.icon (256x256 PNG, no metadata) so tools
+ # like Orca's sidebar show the project icon without bundling it into the app.
+ 'icon.png':'150fbb3ec0d8c4ef8b86fd6de0b0449553e5b700323ffa2e2f1dfbd3ce8348a7',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.
