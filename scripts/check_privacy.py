@@ -10,7 +10,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 IGNORED={'.git','dist','private-data','local-data','exports','backups','research','qa',
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
-EXACT={'.gitignore','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
+EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
        'scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
        'docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
        # The prototype-era UI principles, superseded by docs/design/ui.md.

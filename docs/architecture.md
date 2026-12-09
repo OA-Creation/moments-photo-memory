@@ -253,6 +253,7 @@ screens from here together with the shared app files listed in
 <!-- directories: . -->
 | Directory | What lives here |
 |---|---|
+| `.agents` | Antigravity coordinator rules (companion entrypoint to `AGENTS.md`) |
 | `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
 | `demo` | The app's synthetic sample data |
 | `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
