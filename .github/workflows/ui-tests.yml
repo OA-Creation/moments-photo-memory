@@ -308,7 +308,10 @@ jobs:
       # are the same, named like the folders in the review's picture. The
       # import problem tests (review item 3) add shots (7 copies named like
       # screenshots, never read), junk (5 files of random bytes named .jpg)
-      # and mixed (30 synthetic photos and 10 such files). Only for
+      # and mixed (30 synthetic photos and 10 such files). The same-trip test
+      # (review item 16) adds same-trip: a phone's 240 photos of 200 days with
+      # two trips, and two cameras' 16 photos of those trips, without GPS
+      # (scripts/make_synthetic_trip_folders.swift). Only for
       # runs that include that class (the second part of the whole suite, or a
       # manual run naming one of its tests, the class or the whole target); the
       # core list does not. A partial match from an older script would be
@@ -323,7 +326,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-sametrip-${{ hashFiles('scripts/make_synthetic_photo_folder.swift', 'scripts/make_synthetic_trip_folders.swift') }}
       - name: Make the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
         run: |
@@ -334,6 +337,7 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$root/Camera 2024" 1500 640 480
           swift scripts/make_synthetic_photo_folder.swift "$root/Weekend" 500 720 540
           swift scripts/make_synthetic_photo_folder.swift "$root/mixed" 30 600 450
+          swift scripts/make_synthetic_trip_folders.swift "$root/same-trip"
           mkdir -p "$root/junk" "$root/shots"
           for i in 1 2 3 4 5 6 7 8 9 10; do head -c 30000 /dev/urandom > "$root/mixed/IMG_9$(printf %03d "$i").jpg"; done
           for i in 1 2 3 4 5; do head -c 30000 /dev/urandom > "$root/junk/IMG_8$(printf %03d "$i").jpg"; done
@@ -351,7 +355,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-sametrip-${{ hashFiles('scripts/make_synthetic_photo_folder.swift', 'scripts/make_synthetic_trip_folders.swift') }}
       # Test launches pile window-size keys into the app's defaults on the
       # owner's Mac; past 4 MB macOS refuses every write there (12-06).
       - name: Trim the app's saved window sizes on the owner's Mac

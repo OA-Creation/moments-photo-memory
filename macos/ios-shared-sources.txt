@@ -70,6 +70,7 @@ Import/Photos/PhotosImporter.swift
 Import/Photos/PhotosLibraryCatchUp.swift
 Import/Photos/PhotosMetadataMapper.swift
 Import/PlaceNameBackfill.swift
+Import/SameTripImport.swift
 Import/ScreenImageRecordStore.swift
 Import/ScreenImageSweep.swift
 Import/ScreenshotFileName.swift

@@ -170,6 +170,7 @@ final class SharingController {
         if saved.ownerSharesEverything {
             let all: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
             sharing.tripIDs.formUnion(all.map(\.id))
+            sharing.sharesEverything = true
         }
         return sharing
     }
