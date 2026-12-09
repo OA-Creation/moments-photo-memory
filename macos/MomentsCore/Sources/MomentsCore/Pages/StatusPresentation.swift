@@ -36,18 +36,44 @@ public struct SyncProgressTracker: Equatable, Sendable {
     }
 }
 
-/// Pure presentation rules for the iPhone status overlay (`StatusLayer`) and
-/// welcome states, derived strictly from `SyncStatusFacts`.
+/// Pure presentation rules for iPhone status notices, derived strictly from
+/// `SyncStatusFacts`.
 public enum StatusNoticePresentation {
-    /// Notices shown in the top overlay for `facts`. While `sharing == .joining`,
-    /// the Chapters page already shows `JoiningBanner`, so the duplicate
-    /// `.syncing` bar is suppressed while `.updateNeeded` and `.offline` stay.
+    /// Where a status notice sits: floating over every page (C6 offline), or
+    /// inline below the Chapters title so it scrolls with the list (C7 syncing,
+    /// C11 update needed).
+    public enum NoticePlacement: Equatable, Sendable {
+        case floating
+        case inline
+    }
+
+    /// Every notice shown for `facts`, in `PhoneStatusRule` order. While
+    /// `sharing == .joining`, `.syncing` stays visible alongside the joining
+    /// banner (joining above, syncing below).
     public static func visibleNotices(for facts: SyncStatusFacts) -> [StatusNotice] {
-        let notices = PhoneStatusRule.notices(facts)
-        guard facts.sharing == .joining else { return notices }
-        return notices.filter { (notice: StatusNotice) -> Bool in
-            if case .syncing = notice { return false }
-            return true
+        PhoneStatusRule.notices(facts)
+    }
+
+    /// Where `notice` is placed according to the approved mock-ups.
+    public static func placement(for notice: StatusNotice) -> NoticePlacement {
+        switch notice {
+        case .offline: .floating
+        case .updateNeeded, .syncing: .inline
+        }
+    }
+
+    /// Notices that float over every page (`StatusLayer`: C6 offline).
+    public static func floatingNotices(for facts: SyncStatusFacts) -> [StatusNotice] {
+        visibleNotices(for: facts).filter { (notice: StatusNotice) -> Bool in
+            placement(for: notice) == .floating
+        }
+    }
+
+    /// Notices embedded at the top of the Chapters list (`StatusNoticeStack`:
+    /// C7 syncing, C11 update needed) so they scroll with the chapter cards.
+    public static func inlineNotices(for facts: SyncStatusFacts) -> [StatusNotice] {
+        visibleNotices(for: facts).filter { (notice: StatusNotice) -> Bool in
+            placement(for: notice) == .inline
         }
     }
 

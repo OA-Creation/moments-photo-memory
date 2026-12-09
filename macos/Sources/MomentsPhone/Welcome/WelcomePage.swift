@@ -112,28 +112,38 @@ struct NoSharedChaptersView: View {
 /// Over the Chapters page while an accepted invitation brings the shared
 /// chapters in for the first time (mock-up C3).
 struct JoiningBanner: View {
+    @Environment(\.inlineStatusInJoiningBanner) private var appendsInlineStatus
+    @Environment(PhoneStatus.self) private var status: PhoneStatus?
+
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.subheadline)
-                .foregroundStyle(Paper.muted)
-                .accessibilityHidden(true)
-            Text("Joining the shared chapters. The photos appear here in a moment.")
-                .font(.subheadline)
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
+        let hasInlineNotices: Bool = appendsInlineStatus && status.map { !StatusNoticePresentation.inlineNotices(for: $0.facts).isEmpty } == true
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.subheadline)
+                    .foregroundStyle(Paper.muted)
+                    .accessibilityHidden(true)
+                Text("Joining the shared chapters. The photos appear here in a moment.")
+                    .font(.subheadline)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassEffect(
+                .regular.tint(Paper.raised.opacity(0.75)),
+                in: RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous)
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chapters.joining")
+
+            if hasInlineNotices {
+                InlineStatusNoticeList()
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(
-            .regular.tint(Paper.raised.opacity(0.75)),
-            in: RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous)
-        )
         .padding(.horizontal, PhoneMetrics.screenInset)
         .padding(.vertical, 8)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chapters.joining")
     }
 }
 

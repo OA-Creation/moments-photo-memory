@@ -28,12 +28,13 @@ final class WelcomeStatusUITests: PhoneUITestCase {
         XCTAssertNil(find("status.syncing", timeout: 1), "joined empty library should stay quiet")
     }
 
-    func testJoiningShowsBannerWithoutDuplicateSyncNotice() {
+    func testJoiningShowsBannerAndSyncNoticeTogether() {
         launch(scenario: "joining")
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
-        expect("chapters.joining", "joining scenario should show the joining banner")
+        let joining: XCUIElement = expect("chapters.joining", "joining scenario should show the joining banner")
+        let syncing: XCUIElement = expect("status.syncing", "joining scenario should also show the syncing notice")
         expect("chapters.card", "joining scenario should show arriving chapter cards")
-        XCTAssertNil(find("status.syncing", timeout: 1), "joining banner should not be doubled by the syncing notice")
+        XCTAssertLessThan(joining.frame.minY, syncing.frame.minY, "joining banner should appear above the syncing notice")
     }
 
     func testThreeChaptersIsQuietWithoutStatusNotices() {

@@ -35,10 +35,17 @@ final class StatusPresentationTests: XCTestCase {
         XCTAssertEqual(SyncProgressTracker.fraction(remaining: 0, peak: 50), 1)
     }
 
-    func testVisibleNoticesSuppressesDuplicateSyncingWhileJoining() {
+    func testJoiningKeepsSyncingNoticeAlongsideJoiningBanner() {
         let joining = DemoScenario.joining.facts
-        XCTAssertEqual(PhoneStatusRule.notices(joining), [.syncing(remaining: DemoScenario.syncingRemaining)])
-        XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: joining), [])
+        XCTAssertEqual(
+            StatusNoticePresentation.visibleNotices(for: joining),
+            [.syncing(remaining: DemoScenario.syncingRemaining)]
+        )
+        XCTAssertEqual(StatusNoticePresentation.floatingNotices(for: joining), [])
+        XCTAssertEqual(
+            StatusNoticePresentation.inlineNotices(for: joining),
+            [.syncing(remaining: DemoScenario.syncingRemaining)]
+        )
 
         let joiningOffline = SyncStatusFacts(
             account: .signedIn,
@@ -52,30 +59,54 @@ final class StatusPresentationTests: XCTestCase {
             StatusNoticePresentation.visibleNotices(for: joiningOffline),
             [.updateNeeded, .offline(unsent: 2)]
         )
-    }
-
-    func testVisibleNoticesMatchesAllDemoScenarios() {
-        XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: DemoScenario.empty.facts), [])
-        XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: DemoScenario.threeChapters.facts), [])
-        XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: DemoScenario.signedOut.facts), [])
-        XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: DemoScenario.notShared.facts), [])
-        XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: DemoScenario.joining.facts), [])
         XCTAssertEqual(
-            StatusNoticePresentation.visibleNotices(for: DemoScenario.offline.facts),
-            [.offline(unsent: 3)]
+            StatusNoticePresentation.floatingNotices(for: joiningOffline),
+            [.offline(unsent: 2)]
         )
         XCTAssertEqual(
-            StatusNoticePresentation.visibleNotices(for: DemoScenario.syncing.facts),
-            [.syncing(remaining: DemoScenario.syncingRemaining)]
-        )
-        XCTAssertEqual(
-            StatusNoticePresentation.visibleNotices(for: DemoScenario.updateNeeded.facts),
+            StatusNoticePresentation.inlineNotices(for: joiningOffline),
             [.updateNeeded]
         )
     }
 
-    func testNoticeIdentifiersSymbolsAndSyncingExtraction() {
+    func testFloatingAndInlinePlacementMatchesAllDemoScenarios() {
+        for scenario in [DemoScenario.empty, .threeChapters, .signedOut, .notShared] {
+            XCTAssertEqual(StatusNoticePresentation.visibleNotices(for: scenario.facts), [])
+            XCTAssertEqual(StatusNoticePresentation.floatingNotices(for: scenario.facts), [])
+            XCTAssertEqual(StatusNoticePresentation.inlineNotices(for: scenario.facts), [])
+        }
+
+        XCTAssertEqual(StatusNoticePresentation.floatingNotices(for: DemoScenario.joining.facts), [])
+        XCTAssertEqual(
+            StatusNoticePresentation.inlineNotices(for: DemoScenario.joining.facts),
+            [.syncing(remaining: DemoScenario.syncingRemaining)]
+        )
+
+        XCTAssertEqual(
+            StatusNoticePresentation.floatingNotices(for: DemoScenario.offline.facts),
+            [.offline(unsent: 3)]
+        )
+        XCTAssertEqual(StatusNoticePresentation.inlineNotices(for: DemoScenario.offline.facts), [])
+
+        XCTAssertEqual(StatusNoticePresentation.floatingNotices(for: DemoScenario.syncing.facts), [])
+        XCTAssertEqual(
+            StatusNoticePresentation.inlineNotices(for: DemoScenario.syncing.facts),
+            [.syncing(remaining: DemoScenario.syncingRemaining)]
+        )
+
+        XCTAssertEqual(StatusNoticePresentation.floatingNotices(for: DemoScenario.updateNeeded.facts), [])
+        XCTAssertEqual(
+            StatusNoticePresentation.inlineNotices(for: DemoScenario.updateNeeded.facts),
+            [.updateNeeded]
+        )
+    }
+
+    func testNoticePlacementIdentifiersSymbolsAndSyncingExtraction() {
         let notices: [StatusNotice] = [.updateNeeded, .offline(unsent: 3), .syncing(remaining: 12)]
+        XCTAssertEqual(StatusNoticePresentation.placement(for: .offline(unsent: 0)), .floating)
+        XCTAssertEqual(StatusNoticePresentation.placement(for: .syncing(remaining: 5)), .inline)
+        XCTAssertEqual(StatusNoticePresentation.placement(for: .updateNeeded), .inline)
+
         XCTAssertEqual(StatusNoticePresentation.identifier(for: .updateNeeded), "status.updateNeeded")
         XCTAssertEqual(StatusNoticePresentation.identifier(for: .offline(unsent: 0)), "status.offline")
         XCTAssertEqual(StatusNoticePresentation.identifier(for: .syncing(remaining: 5)), "status.syncing")

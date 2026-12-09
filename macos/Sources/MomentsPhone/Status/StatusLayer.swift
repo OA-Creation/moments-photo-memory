@@ -1,18 +1,89 @@
 import MomentsCore
 import SwiftUI
 
-/// The notices laid over the pages, most important first: update needed,
-/// no network, or a large batch coming down (mock-ups C6, C7 and C11).
-/// `PhoneStatus` provides the facts; `StatusNoticePresentation` decides which
-/// notices show. When everything is in step, nothing is drawn.
+/// Floating notices laid over every page: currently offline (mock-up C6).
+/// Syncing (C7) and update needed (C11) scroll with the Chapters list instead
+/// (`StatusNoticeStack`). When nothing floats, nothing is drawn.
 struct StatusLayer: View {
+    @Environment(PhoneStatus.self) private var status
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let notices: [StatusNotice] = StatusNoticePresentation.floatingNotices(for: status.facts)
+        Group {
+            if !notices.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(notices, id: \.statusIdentifier) { (notice: StatusNotice) in
+                        if case .offline(let unsent) = notice {
+                            OfflineNoticeBar(unsent: unsent)
+                                .accessibilityIdentifier(notice.statusIdentifier)
+                                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.top, PhoneMetrics.control + 12)
+            }
+        }
+        .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: notices)
+    }
+}
+
+/// Inline status notices meant to be embedded at the top of the Chapters list
+/// (below the page title and `JoiningBanner`, above chapter cards) so they
+/// scroll with the chapters: syncing progress (C7) and update needed (C11).
+/// Renders nothing when there is no inline notice to show.
+struct StatusNoticeStack: View {
+    var horizontalInset: CGFloat = 0
+    @Environment(PhoneStatus.self) private var status
+
+    var body: some View {
+        if !StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty {
+            InlineStatusNoticeList(horizontalInset: horizontalInset)
+                .preference(key: InlineStatusHostedKey.self, value: true)
+        }
+    }
+}
+
+/// Temporary host around `ChaptersPage` until U1 embeds `StatusNoticeStack()`
+/// inside the Chapters scroll view. Once `ChaptersPage` mounts
+/// `StatusNoticeStack()`, `InlineStatusHostedKey` disables this fallback
+/// automatically so notices never appear twice.
+struct ChaptersStatusHost<Content: View>: View {
+    @ViewBuilder var content: Content
+    @Environment(PhoneStatus.self) private var status
+    @Environment(ChapterShelf.self) private var shelf
+    @State private var hostsInlineStatus = false
+
+    var body: some View {
+        let isJoining: Bool = status.shelf(hasChapters: shelf.mayHoldChapters) == .joining
+        let hasInlineNotices: Bool = !StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty
+        content
+            .environment(\.inlineStatusInJoiningBanner, !hostsInlineStatus)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !hostsInlineStatus && !isJoining && hasInlineNotices {
+                    InlineStatusNoticeList(horizontalInset: PhoneMetrics.screenInset)
+                        .padding(.vertical, 8)
+                }
+            }
+            .onPreferenceChange(InlineStatusHostedKey.self) { (hosted: Bool) in
+                hostsInlineStatus = hosted
+            }
+    }
+}
+
+/// Renders inline notices (`.updateNeeded`, `.syncing`) without setting
+/// `InlineStatusHostedKey`, so fallback hosts never oscillate.
+struct InlineStatusNoticeList: View {
+    var horizontalInset: CGFloat = 0
+
     @Environment(PhoneStatus.self) private var status
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     @State private var syncProgress = SyncProgressTracker()
 
     var body: some View {
-        let notices: [StatusNotice] = StatusNoticePresentation.visibleNotices(for: status.facts)
+        let notices: [StatusNotice] = StatusNoticePresentation.inlineNotices(for: status.facts)
         let syncingRemaining: Int? = StatusNoticePresentation.syncingRemaining(in: notices)
         Group {
             if !notices.isEmpty {
@@ -22,8 +93,7 @@ struct StatusLayer: View {
                             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     }
                 }
-                .padding(.horizontal, PhoneMetrics.screenInset)
-                .padding(.top, PhoneMetrics.control + 12)
+                .padding(.horizontal, horizontalInset)
             }
         }
         .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: notices)
@@ -41,9 +111,6 @@ struct StatusLayer: View {
         case .updateNeeded:
             UpdateNeededNoticeCard { openTestFlight() }
                 .accessibilityIdentifier(notice.statusIdentifier)
-        case .offline(let unsent):
-            OfflineNoticeBar(unsent: unsent)
-                .accessibilityIdentifier(notice.statusIdentifier)
         case .syncing(let remaining):
             let fraction: Double = SyncProgressTracker.fraction(
                 remaining: remaining,
@@ -51,6 +118,8 @@ struct StatusLayer: View {
             )
             SyncingNoticeBar(remaining: remaining, progress: fraction)
                 .accessibilityIdentifier(notice.statusIdentifier)
+        case .offline:
+            EmptyView()
         }
     }
 
@@ -102,8 +171,8 @@ private struct OfflineNoticeBar: View {
     }
 }
 
-/// Floating frosted-glass progress bar during initial sync or a large batch
-/// (mock-up C7). Quiet when nothing large is coming down.
+/// Frosted-glass progress bar during initial sync or a large batch (mock-up C7).
+/// Quiet when nothing large is coming down.
 private struct SyncingNoticeBar: View {
     let remaining: Int
     let progress: Double
@@ -163,6 +232,21 @@ struct UnsentMemoryMark: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("status.unsent")
     }
+}
+
+private struct InlineStatusHostedKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+extension EnvironmentValues {
+    /// True while the placeholder Chapters page has not yet mounted
+    /// `StatusNoticeStack()`, so `JoiningBanner` keeps inline notices ordered
+    /// below it (joining above, syncing below).
+    @Entry var inlineStatusInJoiningBanner: Bool = false
 }
 
 private extension StatusNotice {
