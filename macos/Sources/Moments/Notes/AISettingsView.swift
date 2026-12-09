@@ -17,6 +17,9 @@ struct AISettingsSections: View {
     /// The connection is tested only after the person changes something
     /// here, never just because Settings opened.
     @State private var fieldsEdited = false
+    /// The throttle has heard of every edit here (`AIThrottle`): saving the
+    /// key tells it, and so do the connection test and closing Settings first.
+    @State private var throttleHeard = true
     @State private var status: ConnectionStatus = .idle
     @State private var showsDetails = false
     /// AI on or off and which model, as last checked, to tell a switch from
@@ -52,7 +55,13 @@ struct AISettingsSections: View {
                     apiKey = AIKeychain.key(for: .openAICompatible) ?? ""
                     keyEdited = false
                 }
-                .onDisappear { storeKey() }
+                .onDisappear {
+                    storeKey()
+                    // Closed before the test could start: the throttle
+                    // hears of the change all the same, or the key before
+                    // would stay its service's.
+                    if !throttleHeard { tellTheThrottle() }
+                }
                 // Saves the key and checks the connection once typing
                 // settles; a newer edit cancels the wait.
                 .task(id: "\(enabled)|\(engineRaw)|\(baseURL)|\(model)|\(apiKey)") { await checkConnection() }
@@ -141,6 +150,7 @@ struct AISettingsSections: View {
     /// an old Anthropic setup could not be moved over yet.
     private func markEdited() {
         fieldsEdited = true
+        throttleHeard = false
         AISettings.store.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
     }
 
@@ -189,7 +199,18 @@ struct AISettingsSections: View {
         guard keyEdited else { return }
         AIKeychain.setKey(apiKey, for: .openAICompatible)
         keyEdited = false
+        // Before anything can ask with it: tested or not, the key saved is
+        // its service's from now on.
+        tellTheThrottle()
         NotificationCenter.default.post(name: .aiKeySaved, object: nil)
+    }
+
+    /// Tells the throttle of the setup here now (`AIThrottle`); told again
+    /// unchanged, what its service has out still counts.
+    private func tellTheThrottle() {
+        throttleHeard = true
+        let setUp = customSetUp()
+        Task { await AIThrottle.shared.forget(setUp: setUp) }
     }
 
     private func checkConnection() async {
@@ -215,6 +236,9 @@ struct AISettingsSections: View {
         storeKey()
         let filledIn = [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard filledIn, Self.looksLikeAddress(baseURL) else {
+            // Not tested (an address the test won't try, say), but a whole
+            // setup all the same: the throttle hears of it now.
+            if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .incomplete
             return
         }
@@ -222,6 +246,12 @@ struct AISettingsSections: View {
             status = .idle
             return
         }
+        // The throttle hears of the setup before the test asks it
+        // (`AIThrottle`): every service starts over, or just its pace for
+        // its own service set up again as it was, and the key set up now is
+        // its service's: one a page read before the change is an old one.
+        throttleHeard = true
+        await AIThrottle.shared.forget(setUp: customSetUp())
         status = .testing
         // A failure that comes right by itself is tested again after the
         // wait the service asked for (or 20 seconds); any edit here starts over.
@@ -244,6 +274,13 @@ struct AISettingsSections: View {
             guard let pause else { return }
             do { try await Task.sleep(for: .seconds(pause)) } catch { return }
         }
+    }
+
+    /// The custom model as set up here now; nil while something is missing.
+    private func customSetUp() -> AIEndpoint? {
+        var settings = AISettings.load()
+        settings.provider = .openAICompatible
+        return try? NoteOrganizerFactory.cloudEndpoint(settings: settings).get()
     }
 
     /// Asks the custom model to organize a sample note, waiting half a

@@ -237,6 +237,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
                     try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)
                 }
+                if let count = Self.launchValue(after: "-MomentsUITestChapters").flatMap({ (value: String) -> Int? in Int(value) }) {
+                    try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
+                }
             }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
                 // -MomentsUITestStressNoTrip: no chapter, so the Library lists them by month.

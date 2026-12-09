@@ -14,10 +14,18 @@ public protocol NoteOrganizing: Sendable {
     /// (`PhotoNote.staysOnDevice`).
     var staysOnDevice: Bool { get }
     func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult
+    /// The same, for a person waiting (words just written) or for work that
+    /// goes on by itself (words kept from failed tries): a cloud model is
+    /// asked through `AIThrottle`, which never keeps a person waiting.
+    func organize(_ context: NoteOrganizerContext, for priority: AIPriority) async throws -> NoteOrganizerResult
 }
 
 extension NoteOrganizing {
     public var staysOnDevice: Bool { false }
+
+    public func organize(_ context: NoteOrganizerContext, for priority: AIPriority) async throws -> NoteOrganizerResult {
+        try await organize(context)
+    }
 }
 
 // MARK: - Settings
@@ -49,6 +57,10 @@ public struct AISettings: Equatable, Sendable {
     /// On unless the person turns it off. The words are the memory either
     /// way; AI only adds next to them, marked and undoable.
     public static let enabledKey = "moments.ai.enabled"
+    /// How many requests at once each service took lately (`AIThrottle`):
+    /// a lane count and a time under a fingerprint of the address and model,
+    /// never the key.
+    public static let lanesKey = "moments.ai.lanes"
 
     /// Where the choice is kept. UI tests keep theirs in a suite of their
     /// own, emptied at each launch, so no test changes the Mac's real setup.
@@ -351,6 +363,7 @@ struct CloudOrganizer: NoteOrganizing {
     var send: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
         try await AIConnection.organizing.data(for: request)
     }
+    var throttle: AIThrottle = .shared
 
     var label: String {
         switch endpoint {
@@ -362,17 +375,43 @@ struct CloudOrganizer: NoteOrganizing {
     }
 
     func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
+        try await organize(context, for: .person)
+    }
+
+    func organize(_ context: NoteOrganizerContext, for priority: AIPriority) async throws -> NoteOrganizerResult {
         let endpoint = try endpoint.get()
-        let text = try await AIService.ask(NotePrompt.question(for: context, wait: wait), of: endpoint, send: send)
+        let question = NotePrompt.question(for: context, wait: wait)
+        let send = self.send
+        let text = try await throttle.ask(endpoint, priority) {
+            try await AIService.ask(question, of: endpoint, send: send)
+        }
         return try NoteOrganizerParser.parse(text)
     }
+}
+
+extension AIThrottle {
+    /// The one throttle every request to a cloud model goes through, so a
+    /// service's lanes are shared by chapter kinds, chapter covers, words
+    /// tried again and what a person waits for (the 12-06 throttling plan).
+    /// What it learns is kept with the AI settings for a day; a unit-test
+    /// host keeps nothing.
+    static let shared: AIThrottle = {
+        #if DEBUG
+        if UnitTestHostDelegate.isUnitTestHost { return AIThrottle() }
+        #endif
+        return AIThrottle(memory: .defaults(AISettings.store, key: AISettings.lanesKey))
+    }()
 }
 
 /// The connections questions to a cloud model go through. A question may
 /// go `…Wait` seconds without a byte back. A busy service may hold it longer
 /// while it sends keep-alive blank lines (DeepSeek does, and closes a
 /// question it hasn't started within ten minutes), up to `longest` in all.
-/// Settings' test is told within half a minute either way.
+/// Settings' test is told within half a minute either way. Chapter kinds
+/// and chapter covers share `judging`. Each takes as many connections to a
+/// service at once as its throttle may send (`AIThrottle`): left at the
+/// system's few, a service on plain HTTP/1.1 would have the rest wait
+/// unseen in the session.
 enum AIConnection {
     static let organizingWait: Double = 120
     static let judgingWait: Double = 60
@@ -385,10 +424,15 @@ enum AIConnection {
     static let judging = session(silence: judgingWait, whole: longest)
     static let testing = session(silence: testingWait, whole: testingWait)
 
-    private static func session(silence: Double, whole: Double) -> URLSession {
+    /// Connections to one service at once: every lane the throttle may
+    /// open, and the ones it keeps for a person.
+    static let connectionsPerService = AILanes.most + AILanes.forPeople
+
+    static func session(silence: Double, whole: Double) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = silence
         configuration.timeoutIntervalForResource = whole
+        configuration.httpMaximumConnectionsPerHost = connectionsPerService
         return URLSession(configuration: configuration)
     }
 }

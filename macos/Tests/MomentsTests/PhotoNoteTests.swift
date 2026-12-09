@@ -1536,6 +1536,8 @@ final class PhotoNoteTests: XCTestCase {
     func testFailuresSayWhatToDo() async throws {
         func failure(_ send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) async -> AIFailure? {
             var organizer = CloudOrganizer(endpoint: .success(.anthropic(apiKey: "k", model: ClaudeModel.opus.rawValue)))
+            // A throttle of its own: the slow-downs below pause no other test's service.
+            organizer.throttle = AIThrottle()
             organizer.send = send
             do {
                 _ = try await organizer.organize(NoteOrganizerContext(noteText: "x"))

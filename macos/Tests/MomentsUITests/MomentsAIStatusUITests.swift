@@ -251,7 +251,9 @@ final class MomentsAIStatusUITests: XCTestCase {
 /// An OpenAI-compatible chat service on this Mac's loopback address only.
 /// The model name picks the answer: "ok" organizes the note (and says what
 /// kind a chapter was, when asked that), "slow" takes the question and
-/// never answers, the others answer with one error as the services' own
+/// never answers, "paced" answers a chapter's question after two seconds
+/// and turns down any that would make more than twelve at once (a 429 that
+/// names no wait), the others answer with one error as the services' own
 /// documentation shows it.
 final class FakeAIService: @unchecked Sendable {
     enum Failure: Error { case notListening }
@@ -272,7 +274,27 @@ final class FakeAIService: @unchecked Sendable {
     private var chapterQuestions: [String: Int] = [:]
     /// Questions about a chapter's kind answered with a kind.
     private var chapterAnswers = 0
+    /// What "paced" saw: questions, at once now and at most, turned down,
+    /// and answers by the question's words (one chapter, one question).
+    private var paced = Paced()
     private(set) var port: UInt16 = 0
+
+    struct Paced {
+        var asked = 0
+        var out = 0
+        var mostOut = 0
+        var refused = 0
+        var answered: [String: Int] = [:]
+    }
+
+    /// "paced": the most questions at once it takes, and how long each takes.
+    static let pacedLimit = 12
+    static let pacedDelay: TimeInterval = 2
+
+    /// What "paced" saw so far.
+    func pacedTally() -> Paced {
+        queue.sync { paced }
+    }
 
     /// The key the model "wrongkey" turns down, as a service does a key it
     /// took back: the made-up key the tests launch with. Any other key it takes.
@@ -368,11 +390,45 @@ final class FakeAIService: @unchecked Sendable {
             (message["content"] as? String)?.contains("Stretch to judge:") ?? false
         }
         if aboutAChapter { chapterQuestions[model, default: 0] += 1 }
+        if model == "paced", aboutAChapter {
+            let words: String = messages.compactMap { (message: [String: Any]) -> String? in message["content"] as? String }.joined(separator: "\n")
+            pace(words, on: connection)
+            return
+        }
         guard let reply = Self.reply(for: model, key: key, aboutAChapter: aboutAChapter) else {
             held.append(connection)
             return
         }
         if aboutAChapter, reply.status == 200 { chapterAnswers += 1 }
+        send(reply, on: connection)
+    }
+
+    /// "paced", on the service's queue: two seconds for each question, more
+    /// than twelve at once turned down at once.
+    private func pace(_ words: String, on connection: NWConnection) {
+        paced.asked += 1
+        guard paced.out < Self.pacedLimit else {
+            paced.refused += 1
+            let error: [String: Any] = ["message": "Rate limit reached for requests", "type": "requests", "param": NSNull(), "code": "rate_limit_exceeded"]
+            let body: Data = (try? JSONSerialization.data(withJSONObject: ["error": error])) ?? Data()
+            send(Reply(status: 429, reason: "Too Many Requests", body: body), on: connection)
+            return
+        }
+        paced.out += 1
+        paced.mostOut = max(paced.mostOut, paced.out)
+        queue.asyncAfter(deadline: .now() + Self.pacedDelay) { [weak self] in
+            guard let self else { return }
+            self.paced.out -= 1
+            self.paced.answered[words, default: 0] += 1
+            self.chapterAnswers += 1
+            let message: [String: Any] = ["role": "assistant", "content": #"{"kind":"trip","confidence":"high","reason":"Synthetic: a few days away for their own sake."}"#]
+            let choice: [String: Any] = ["index": 0, "message": message, "finish_reason": "stop"]
+            let body: Data = (try? JSONSerialization.data(withJSONObject: ["id": "chatcmpl-fake", "object": "chat.completion", "model": "paced", "choices": [choice]])) ?? Data()
+            self.send(Reply(status: 200, reason: "OK", body: body), on: connection)
+        }
+    }
+
+    private func send(_ reply: Reply, on connection: NWConnection) {
         var head = "HTTP/1.1 \(reply.status) \(reply.reason)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n"
         for (name, value) in reply.headers { head += "\(name): \(value)\r\n" }
         head += "\r\n"
