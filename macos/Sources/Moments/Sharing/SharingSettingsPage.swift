@@ -15,7 +15,19 @@ struct SharingSettingsSections: View {
     var hasStore = true
 
     var body: some View {
-        switch hasStore ? sharing.phase : .unavailable {
+        if hasStore {
+            phaseSections
+        } else {
+            // The library could not be opened: that, not iCloud, is why.
+            Section(String(localized: "Sharing")) {
+                SharingMessageRow(symbol: "externaldrive", title: String(localized: "The library isn't open"), identifier: "settings.sharing-no-library")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var phaseSections: some View {
+        switch sharing.phase {
         case .unavailable:
             Section(String(localized: "Sharing")) {
                 SharingMessageRow(
@@ -53,8 +65,10 @@ struct SharingSettingsSections: View {
 private struct SharingMessageRow: View {
     let symbol: String
     let title: String
-    let detail: String
+    var detail: String?
     var action: (String, () -> Void)?
+    /// For UI tests: on the title, which is always its own element.
+    var identifier: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -63,11 +77,15 @@ private struct SharingMessageRow: View {
                 .foregroundStyle(Paper.accent)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).foregroundStyle(Paper.ink)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title)
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier(identifier ?? "")
+                if let detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let action {
                     Button(action.0, action: action.1).padding(.top, 4)
                 }

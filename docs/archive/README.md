@@ -7,5 +7,5 @@
 | 文件 | 是什么 | 归档 |
 |---|---|---|
 | `sharing-design.md` | 两人共享（CloudKit）开工前的方案，issue #14 | 2026-12-05 |
-| `design-notes.html` | 早期网页原型的「设计说明」页；`scripts/build.py` 仍把它打包进原型 | 2026-12-05 |
+| `design-notes.html` | 早期网页原型的「设计说明」页；原型已移到分支 `archive/first-web-prototype` | 2026-12-05 |
 | `ui-quality-principles.md` | 网页原型时期的界面质感准则，已并进 `docs/design/ui.md` | 2026-12-05 |

@@ -305,7 +305,7 @@ class PreflightTests(unittest.TestCase):
         checks = {name: (commands, why) for name, commands, why in preflight.local_checks(have=lambda tool: None)}
         self.assertIsNone(checks['MomentsCore 包测试'][0])
         self.assertIn('linux.yml', checks['MomentsCore 包测试'][1])
-        self.assertIsNone(checks['Node 检查'][0])
+        self.assertNotIn('Node 检查', checks)
         everything = preflight.local_checks(have=lambda tool: '/usr/bin/' + tool)
         commands = [c for _, cs, _ in everything for c in cs]
         for script in ('scripts/check_docs.py', 'scripts/check_design.py', 'scripts/check_privacy.py'):
