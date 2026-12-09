@@ -10,11 +10,9 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 IGNORED={'.git','dist','private-data','local-data','exports','backups','research','qa',
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
-EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
-       'scripts/apple_photos_bridge.swift','scripts/apple_photos_host.swift',
-       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
-       'vendor/leaflet/leaflet.js','vendor/leaflet/leaflet.css','vendor/leaflet/LICENSE',
-       'vendor/leaflet/manifest.json','docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
+EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
+       'scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/make_synthetic_trip_folders.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
+       'docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
        # The prototype-era UI principles, superseded by docs/design/ui.md.
        'docs/archive/ui-quality-principles.md',
        # Cases that broke a design rule before scripts/check_design.py existed.
@@ -71,6 +69,18 @@ PINNED={
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/FilmStyle-pixel.jpg':'7323f40ad9c94f1e758ab6e4a527342e7bba17799cb9906d4aca292c8b75c23f',
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/FilmStyle-chalk.jpg':'a3abae38555f7b27af726dd11e57011574389a1207015ac55c0de4fc300827b4',
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
+ # Offline place names for the map when Apple's lookup has no answer:
+ # Natural Earth 1:10m countries and towns (public domain) and
+ # timezone-boundary-builder 2026f zones (ODbL); Chinese names simplified
+ # with OpenCC's table while building. Rebuild with
+ # scripts/build_offline_places.py and update these hashes in the same commit.
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineCountries.bin':'b99e0c07883e37b2fd5ee158505a155a2e76bc8a09414e8522623a920ce0e915',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTowns.bin':'77358dd83f08c7f7e479b748bbe0ab7587dd49eb9fdcea449be9f71c67db9a75',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflineTimeZones.bin':'938d52cc26ebed1fbf221cf491131e8ebbe2391dfcca129eadd7d2d511f9efb9',
+ 'macos/Sources/Moments/Resources/OfflinePlaces/OfflinePlaces-LICENSE.txt':'4da7a4739a08d0092c02253989ecfb499270ba70189009a226b8e91fee5191c2',
+ # Light app icon rendered from AppIcon.icon (256x256 PNG, no metadata) so tools
+ # like Orca's sidebar show the project icon without bundling it into the app.
+ 'icon.png':'150fbb3ec0d8c4ef8b86fd6de0b0449553e5b700323ffa2e2f1dfbd3ce8348a7',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.
@@ -116,8 +126,7 @@ def allowed(name):
         return True
     if len(path.parts) == 4 and path.parts[:2] == ('.github', 'actions') and path.name in {'action.yml', 'action.yaml'}:
         return True
-    return (len(path.parts)==2 and path.parts[0] in {'src','scripts','tests'}
-       and path.suffix in {'.html','.css','.js','.mjs','.py'})
+    return len(path.parts)==2 and path.parts[0] in {'scripts','tests'} and path.suffix=='.py'
 
 def candidates(staged=False):
     if staged:

@@ -7,18 +7,23 @@ import SwiftUI
 /// its own (the language follows the Mac, photos are organized after every
 /// import), so there is nothing else to set.
 struct SettingsView: View {
-    /// Without a store there is nothing to share or back up yet.
+    /// Without a store there is nothing to share yet; a backup can still be
+    /// restored, which is how a library that can't be opened comes back.
     var hasStore = true
+    /// Times the page was closed, so a section can tell Settings opening
+    /// again from its rows scrolling back into sight (a grouped Form drops
+    /// the rows it doesn't show).
+    @State private var closings = 0
 
     var body: some View {
         ScrollViewReader { proxy in
             Form {
                 SharingSettingsSections(hasStore: hasStore)
                 if hasStore { KnownPlacesSettingsSection() }
-                AISettingsSections()
+                AISettingsSections(opening: closings)
                 if hasStore { FilmSettingsSection() }
                 if hasStore { ChapterJudgeSettingsSection() }
-                if hasStore { BackupSettingsSection() }
+                BackupSettingsSection(hasStore: hasStore)
                 AboutSettingsSection(hasStore: hasStore)
             }
             .formStyle(.grouped)
@@ -30,6 +35,7 @@ struct SettingsView: View {
             // A section asked for elsewhere ("Go to Settings" under a
             // memory), when Settings opens or while it is open.
             .onAppear { jump(proxy) }
+            .onDisappear { closings += 1 }
             .onReceive(NotificationCenter.default.publisher(for: SettingsJump.notification)) { _ in jump(proxy) }
         }
     }

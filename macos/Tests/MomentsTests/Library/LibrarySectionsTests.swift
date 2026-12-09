@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -7,7 +8,8 @@ import XCTest
 /// photo's id, date and title once into a cached entry and sorts those instead
 /// of the models. These tests hold it to the old behaviour: the same sections,
 /// titles, item order and date spans for every grouping and sort order,
-/// including date ties and undated photos.
+/// including date ties and undated photos. Each section also counts its
+/// videos, which its heading shows apart from the photos.
 @MainActor
 final class LibrarySectionsTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
@@ -126,7 +128,8 @@ final class LibrarySectionsTests: XCTestCase {
                 title: bucket.title,
                 itemIDs: ordered.map({ (item: MediaItem) -> String in item.id }),
                 startDate: allDates.min(),
-                endDate: allDates.max()
+                endDate: allDates.max(),
+                videoCount: ordered.filter({ (item: MediaItem) -> Bool in item.kind == .video }).count
             )
         }
 
@@ -241,6 +244,8 @@ final class LibrarySectionsTests: XCTestCase {
                     XCTAssertEqual(actualSection.itemIDs, expectedSection.itemIDs, label, file: file, line: line)
                     XCTAssertEqual(actualSection.startDate, expectedSection.startDate, label, file: file, line: line)
                     XCTAssertEqual(actualSection.endDate, expectedSection.endDate, label, file: file, line: line)
+                    // The heading counts videos apart from photos.
+                    XCTAssertEqual(actualSection.videoCount, expectedSection.videoCount, label, file: file, line: line)
                 }
             }
         }
@@ -338,5 +343,16 @@ final class LibrarySectionsTests: XCTestCase {
         XCTAssertEqual(places.count, 1)
         XCTAssertEqual(places.first?.title, "Synthetic title place")
         XCTAssertEqual(places.first?.itemIDs, ["photo-place-a", "photo-place-b"])
+    }
+
+    /// A burst folds into one cell, and the heading still counts each of its
+    /// photos, as the chapter's card does; the videos stay apart.
+    func testAHeadingCountsEachPhotoOfAFoldedBurst() {
+        let section = LibrarySection(id: "trip:t", title: "Trip", itemIDs: ["a", "b", "c", "d", "v"], startDate: nil, endDate: nil, videoCount: 1)
+        let index = PhotoStackIndex([PhotoStack(id: "s", memberIDs: ["a", "b", "c"], coverID: "a", isCoverChosen: false)])
+        let folded: [LibrarySection] = LibraryFilterEngine.folding([section], with: index).sections
+        XCTAssertEqual(folded.first?.count, 3, "the burst is one cell")
+        XCTAssertEqual(folded.first?.media, MediaCounts(photos: 4, videos: 1))
+        XCTAssertEqual(section.media, MediaCounts(photos: 4, videos: 1), "the same before folding")
     }
 }

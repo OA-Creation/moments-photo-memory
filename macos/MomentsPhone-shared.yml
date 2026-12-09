@@ -8,6 +8,7 @@ targets:
       - path: Sources/Moments/DemoSeeder.swift
       - path: Sources/Moments/MainThreadTurns.swift
       - path: Sources/Moments/Models.swift
+      - path: Sources/Moments/NetworkStatus.swift
       - path: Sources/Moments/ProbeStandIns.swift
       - path: Sources/Moments/SchemaV10Frozen.swift
       - path: Sources/Moments/SchemaV7Frozen.swift
@@ -46,9 +47,11 @@ targets:
       - path: Sources/Moments/Import/Photos/PhotosLibraryCatchUp.swift
       - path: Sources/Moments/Import/Photos/PhotosMetadataMapper.swift
       - path: Sources/Moments/Import/PlaceNameBackfill.swift
+      - path: Sources/Moments/Import/SameTripImport.swift
       - path: Sources/Moments/Import/ScreenImageRecordStore.swift
       - path: Sources/Moments/Import/ScreenImageSweep.swift
       - path: Sources/Moments/Import/ScreenshotFileName.swift
+      - path: Sources/Moments/Import/ScreenshotImportChoice.swift
       - path: Sources/Moments/Import/TripNaming.swift
       - path: Sources/Moments/Import/TripRegrouping.swift
       - path: Sources/Moments/Library/ChunkedFetch.swift
@@ -86,6 +89,7 @@ targets:
       - path: Sources/Moments/Places/KnownPlaceStore.swift
       - path: Sources/Moments/Places/ManualLocationEditing.swift
       - path: Sources/Moments/Places/NearestPlaceIndex+Places.swift
+      - path: Sources/Moments/Places/OfflinePlaces+Shipped.swift
       - path: Sources/Moments/Places/PlaceDisplayName.swift
       - path: Sources/Moments/Places/PlaceSearch.swift
       - path: Sources/Moments/Places/PlacesViewModel.swift

@@ -97,6 +97,9 @@ public final class PhotosImportController {
     /// The import Resume or Try Again on that line runs again: still the
     /// same one after Moments added new photos by itself meanwhile.
     private var statusResultAttempt: Attempt?
+    /// Photos the person's import on that line put into chapters already in
+    /// Moments (review item 16): said on the line, with Undo, until it goes.
+    public private(set) var joinedResult: [SameTripJoin.Joined] = []
     /// Photos still in the library whose Apple Photos asset was deleted.
     public private(set) var missingAssetCount = 0
     /// Photos found again in this Mac's Apple Photos by their cloud
@@ -340,9 +343,12 @@ public final class PhotosImportController {
 
     /// The count for this selection, or `nil` when the last count was for
     /// another one: after the selection changes, the window asks to count
-    /// again rather than show the old number next to Import.
+    /// again rather than show the old number next to Import. The same after
+    /// "Also import screenshots" is ticked or unticked.
     public func preview(for selection: PhotosImportSelection) -> PhotosImportPreview? {
-        previewSelection == selection ? preview : nil
+        guard previewSelection == selection, let preview,
+              preview.includesScreenshots == ScreenshotImportChoice.includesScreenshots() else { return nil }
+        return preview
     }
 
     /// Reads Photos access again, without asking: it may have been given or
@@ -456,24 +462,39 @@ public final class PhotosImportController {
         if !automatic {
             statusResult = nil
             statusResultAttempt = nil
+            joinedResult = []
         }
         summary = nil
+        // Review item 16, behind its switch: chapters of the same trip
+        // already in Moments take the photos of an import the person starts.
+        // Tests set their own.
+        var configured: PhotosImporter = importer
+        if !automatic, configured.sameTrip == nil, SameTripImport.isOn {
+            configured.sameTrip = SameTripImport.setting(context: container.mainContext)
+        }
+        let runImporter: PhotosImporter = configured
         task = Task { [weak self] in
             defer { PlaceNameBackfillScheduler.shared.endImport() }
             guard let self else { return }
             do {
-                authorizationStatus = await importer.requestAccess()
+                authorizationStatus = await runImporter.requestAccess()
                 guard authorizationStatus.canRead else { throw PhotosImportError.permissionDenied(authorizationStatus) }
                 registerChangeObservationIfNeeded()
                 // A few updates a second reach the screen, not one per photo.
                 let gate = ProgressGate<ImportProgress.Phase>()
-                let value = try await importer.importPhotos(selection: selection, container: container) { [weak self] progress in
+                let value = try await runImporter.importPhotos(selection: selection, container: container) { [weak self] progress in
                     guard gate.shouldPass(phase: progress.phase, completed: progress.completed, total: progress.total) else { return }
                     Task { @MainActor [weak self] in
                         // A replaced import's late updates never reach the new one.
                         guard let self, self.taskRun == run else { return }
                         self.progress = progress
                     }
+                }
+                // Stopped, or replaced by a newer import, while its photos
+                // joined chapters already in Moments: they go back to the
+                // chapters the import made, as when it is stopped before.
+                if run != taskRun || Task.isCancelled, !value.joined.isEmpty {
+                    SameTripImport.undoLater(value.joined, container: container)
                 }
                 guard run == taskRun else { return }
                 guard !Task.isCancelled else {
@@ -495,6 +516,7 @@ public final class PhotosImportController {
                 } else {
                     showsResult = true
                     statusResult = .finished(importedCount: value.importedCount, skippedCount: value.skippedCount)
+                    joinedResult = value.joined
                 }
                 saveChangeTokenIfCaughtUp()
                 // Counted while the import's own work goes on.
@@ -531,6 +553,7 @@ public final class PhotosImportController {
                     state = .failed(error.localizedDescription)
                     showsResult = true
                     statusResult = .failed(message: error.localizedDescription)
+                    joinedResult = []
                     statusResultAttempt = lastAttempt
                     // Try Again stays in the status bar; no retrying in a loop.
                     if automatic { automaticStopped = true }
@@ -550,6 +573,7 @@ public final class PhotosImportController {
         state = .cancelled
         showsResult = true
         statusResult = .cancelled(message: progress.message)
+        joinedResult = []
         statusResultAttempt = lastAttempt
         // Stopped by hand: not started again by itself this session.
         if automatic { automaticStopped = true }
@@ -953,6 +977,18 @@ public final class PhotosImportController {
         showsResult = false
         statusResult = nil
         statusResultAttempt = nil
+        joinedResult = []
+    }
+
+    /// Undo on the line: the photos the import put into chapters already in
+    /// Moments go back to chapters of their own (`SameTripImport.undo`),
+    /// queued after the chapter edits before it.
+    func undoJoins() {
+        guard let container else { return }
+        let joined: [SameTripJoin.Joined] = joinedResult
+        guard !joined.isEmpty else { return }
+        joinedResult = []
+        SameTripImport.undoLater(joined, container: container)
     }
 
     private func dismissAutomaticResult() {
@@ -1267,6 +1303,19 @@ public struct PhotosImportStatusView: View {
         self.onImport = onImport
     }
 
+    /// "52,418 photos or videos selected (1,206 more are screenshots)":
+    /// the screenshots the import leaves out unless the box is ticked.
+    static func countText(_ preview: PhotosImportPreview) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(String(localized: "\(preview.count) photos or videos selected"))
+            if preview.screenshotCount > 0 {
+                Text(String(localized: "(\(preview.screenshotCount) more are screenshots)"))
+                    .foregroundStyle(Paper.muted)
+            }
+        }
+        .monospacedDigit()
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -1277,16 +1326,14 @@ public struct PhotosImportStatusView: View {
                 case .limited:
                     VStack(alignment: .leading, spacing: 4) {
                         if let preview = controller.preview(for: selection) {
-                            Text(String(localized: "\(preview.count) photos or videos selected"))
-                                .monospacedDigit()
+                            Self.countText(preview)
                         }
                         Label("Apple Photos access is limited", systemImage: "photo.on.rectangle.angled")
                             .foregroundStyle(Paper.muted)
                     }
                 default:
                     if let preview = controller.preview(for: selection) {
-                        Text(String(localized: "\(preview.count) photos or videos selected"))
-                            .monospacedDigit()
+                        Self.countText(preview)
                     } else {
                         Label("Apple Photos", systemImage: "photo.on.rectangle")
                     }
@@ -1344,6 +1391,7 @@ public struct PhotosImportSheet: View {
     @State private var selectedAlbums = Set<String>()
     @State private var startDate = Calendar.current.date(byAdding: .month, value: -1, to: .now) ?? .now
     @State private var endDate = Date.now
+    @State private var includesScreenshots = ScreenshotImportChoice.includesScreenshots()
 
     public init(controller: PhotosImportController) {
         self.controller = controller
@@ -1407,6 +1455,14 @@ public struct PhotosImportSheet: View {
                     controller.start(selection: selection)
                 }
                 .paperWell(padding: 12)
+                // Remembered, and followed by the automatic adding below.
+                ScreenshotChoiceToggle(includes: $includesScreenshots)
+                    .onChange(of: includesScreenshots) { _, value in
+                        let counted: Bool = controller.preview != nil
+                        ScreenshotImportChoice.set(value)
+                        // The count said with or without screenshots: count again.
+                        if counted { controller.preview(selection: selection) }
+                    }
                 Toggle("Add new photos automatically from now on", isOn: $controller.addsNewPhotosAutomatically)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier("photosImport.automatic")

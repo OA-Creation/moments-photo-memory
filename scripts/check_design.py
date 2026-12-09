@@ -60,6 +60,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_commits  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 APP = 'macos/Sources/Moments/'
 CORE = 'macos/MomentsCore/Sources/MomentsCore/'
@@ -983,9 +986,7 @@ def glossary_removals(root: Path, base: str) -> list[str]:
     gone = sorted(before - now)
     if not gone:
         return []
-    messages = subprocess.run(['git', 'log', '--format=%B', f'{fork}..HEAD'], cwd=root, capture_output=True,
-                              text=True, check=True).stdout
-    if GLOSSARY_REMOVED.search(messages):
+    if GLOSSARY_REMOVED.search(pr_commits.own_messages(root, base)):
         return []
     names = '、'.join(f'{LANGUAGE_NAMES[language]}「{wrong}」' for language, wrong in gone)
     return [show(COPY_SPEC, 1, (

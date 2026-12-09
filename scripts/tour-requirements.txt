@@ -1,3 +1,3 @@
 # What scripts/contact_sheet.py needs to draw the release tour overview
 # (ui-tests.yml, job "tour"). The Actions pip cache is keyed on this file.
-pillow==12.3.0
+pillow==13.0.0

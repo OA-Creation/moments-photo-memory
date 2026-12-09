@@ -14,6 +14,12 @@ enum FilmPanel: String, Identifiable {
     case script
     /// Play the film, and save it as a video.
     case player
+    /// "Change it": one sentence, and the shots it is about.
+    case revise
+    /// The same script in another style.
+    case restyle
+    /// A self-described style's sample, before the whole film.
+    case sample
 
     var id: String { rawValue }
 }
@@ -43,7 +49,7 @@ struct FilmToolbarButton: View {
 
     private func isBusy(_ stage: FilmStage?) -> Bool {
         switch stage {
-        case .preparing, .writing, .drawing, .encoding: return true
+        case .preparing, .writing, .drawing, .encoding, .sampling: return true
         default: return false
         }
     }
@@ -54,6 +60,7 @@ struct FilmToolbarButton: View {
         if director.characterStage != nil { return nil }
         if !director.characters.approved { return .cast }
         if stage == .review { return .script }
+        if stage == .sampleReady { return .sample }
         if isBusy(stage) { return nil }
         return .start
     }
@@ -140,13 +147,26 @@ struct FilmProgressBanner: View {
         case .failed(let kind):
             let drawing: Bool = kind == .draw || kind == .revise
             banner(symbol: "exclamationmark.triangle", title: String(localized: "This time it didn't work"),
-                   detail: drawing ? String(localized: "The script is kept; try again and it goes on from drawing.") : String(localized: "Try again in a moment."),
+                   detail: drawing && director.folder.script(chapterID) != nil
+                       ? String(localized: "The script is kept; try again and it goes on from drawing.") : String(localized: "Try again in a moment."),
                    step: nil) {
                 Button(String(localized: "Not Now")) { director.dismiss(chapterID) }
                     .accessibilityIdentifier("film.banner.dismiss")
                 Button(String(localized: "Try Again"), action: onRetry)
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("film.banner.retry")
+            }
+        case .sampling:
+            banner(symbol: "paintpalette", title: String(format: String(localized: "Claude is drawing a sample for “%@”"), title),
+                   detail: String(localized: "A style in your own words · About 5 to 10 minutes; you'll both be told"),
+                   step: nil) { EmptyView() }
+        case .sampleReady:
+            banner(symbol: "paintpalette", title: String(format: String(localized: "The sample for “%@” is ready"), title),
+                   detail: String(localized: "See whether it looks the way you wanted before the whole film is made"),
+                   step: nil) {
+                Button(String(localized: "Look")) { panel = .sample }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("film.banner.sample")
             }
         case .finished, .waitingForYes:
             EmptyView()

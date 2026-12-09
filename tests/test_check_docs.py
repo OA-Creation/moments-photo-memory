@@ -236,6 +236,23 @@ class CheckDocsTests(unittest.TestCase):
         self.assertEqual(len(self.messages(base="main")), 1)
         self.assertEqual(self.messages(base="main", body="Fix.\n\n文档无需更新：只改了步骤名\n"), [])
 
+    def test_a_reason_from_an_earlier_squash_merged_pull_request_does_not_pass(self):
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\n")
+        self.repo.commit("Run on push\n\nDocs-not-needed: only the trigger changed")
+        # The first pull request is squash-merged; the branch carries on.
+        self.repo.git("checkout", "-q", "main")
+        self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\n")
+        self.repo.commit("Run on push (#1)")
+        self.repo.git("checkout", "-q", "topic")
+        self.repo.git("merge", "-q", "--no-edit", "main")
+        self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\njobs: {}\n")
+        self.repo.commit("Add the jobs")
+        messages = self.messages(base="main")
+        self.assertEqual(len(messages), 1)
+        self.assertIn("AGENTS.md", messages[0])
+        self.assertEqual(self.messages(base="main", body="Docs-not-needed: the jobs are empty\n"), [])
+
     def test_an_empty_reason_does_not_pass(self):
         self.repo.git("checkout", "-q", "-b", "topic")
         self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\n")

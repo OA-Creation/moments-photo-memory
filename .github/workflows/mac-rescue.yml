@@ -8,13 +8,13 @@ name: Move waiting Mac jobs to GitHub
 # a UI run that a silent screen stopped.
 #
 # GitHub fires schedules rarely here (12-05: about once a day), so this
-# also runs whenever one of our CI workflows starts or ends. It scans at most
+# also runs whenever one of our Mac CI workflows ends. It scans at most
 # every 5 minutes (a run that comes sooner cancels itself), because the
 # token's 1,000 API calls an hour are shared with every pick (12-06).
 on:
   workflow_run:
-    workflows: [Linux, macOS, macOS UI tests, iPhone, main batch]
-    types: [requested, completed]
+    workflows: [macOS, macOS UI tests, iPhone, main batch]
+    types: [completed]
   schedule:
     - cron: '4,19,34,49 * * * *'
   workflow_dispatch:
@@ -33,8 +33,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           sparse-checkout: scripts/mac_pick.py
           sparse-checkout-cone-mode: false
       - name: Move waiting Mac jobs

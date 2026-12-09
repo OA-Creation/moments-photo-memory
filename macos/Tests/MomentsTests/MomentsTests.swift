@@ -85,14 +85,6 @@ final class MomentsTests: XCTestCase {
 
         let all = LibraryFilterEngine.filteredItems([ordinary, possible, named, explicit], by: .default)
         XCTAssertEqual(Set(all.map { $0.id }), ["ordinary", "possible", "named"])
-        XCTAssertTrue(LibraryFilterEngine.isPossibleScreenshot(possible))
-        XCTAssertTrue(LibraryFilterEngine.isPossibleScreenshot(named))
-        XCTAssertFalse(LibraryFilterEngine.isPossibleScreenshot(explicit))
-
-        var possibleOnly = LibraryFilterCriteria.default
-        possibleOnly.screenshotFilter = .possibleOnly
-        let candidates = LibraryFilterEngine.filteredItems([ordinary, possible, named, explicit], by: possibleOnly)
-        XCTAssertEqual(Set(candidates.map { $0.id }), ["possible", "named"])
     }
 
     /// Measures the work Library redoes when its inputs change (filter + group) on

@@ -94,13 +94,31 @@ final class MomentsTitleBarUITests: XCTestCase {
 
     /// Double-clicks twice: the window changes size once, then goes back.
     private func assertDoubleClickTogglesZoom(_ window: XCUIElement, at point: XCUICoordinate, _ place: String) {
-        let before = window.frame
+        let before = settledFrame(window)
         point.doubleClick()
-        Thread.sleep(forTimeInterval: 1.2)
-        XCTAssertNotEqual(window.frame, before, "A double click on \(place) did not zoom the window")
+        XCTAssertNotEqual(settledFrame(window), before, "A double click on \(place) did not zoom the window")
         point.doubleClick()
-        Thread.sleep(forTimeInterval: 1.2)
-        XCTAssertEqual(window.frame, before, "A second double click on \(place) did not restore the window")
+        // AppKit puts the window back to the size it had, give or take a few
+        // points: on GitHub's Macs it came back 3 pt taller (674 -> 677) with
+        // the animation long over.
+        let after = settledFrame(window)
+        let close = abs(after.minX - before.minX) <= 4 && abs(after.minY - before.minY) <= 4
+            && abs(after.width - before.width) <= 4 && abs(after.height - before.height) <= 4
+        XCTAssertTrue(close, "A second double click on \(place) did not restore the window: \(after) is not \(before)")
+    }
+
+    /// The window's frame once it has stopped moving: two reads 0.4 s apart
+    /// agree (up to 4 s), instead of a fixed sleep that a slow Mac outlasts.
+    private func settledFrame(_ window: XCUIElement) -> CGRect {
+        Thread.sleep(forTimeInterval: 0.8)
+        var last = window.frame
+        for _ in 0..<8 {
+            Thread.sleep(forTimeInterval: 0.4)
+            let now = window.frame
+            if now == last { return now }
+            last = now
+        }
+        return last
     }
 
     private func assertDoubleClickLeavesWindow(_ window: XCUIElement, at point: XCUICoordinate, _ place: String) {

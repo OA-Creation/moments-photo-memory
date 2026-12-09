@@ -1,3 +1,4 @@
+import AppKit
 import MomentsCore
 import SwiftData
 import SwiftUI
@@ -22,7 +23,13 @@ struct FilmPanels: ViewModifier {
             case .script:
                 FilmScriptSheet(trip: trip, title: title, itemByID: itemByID) { panel = nil }
             case .player:
-                FilmPlayerSheet(chapterID: trip.id, title: title) { panel = nil }
+                FilmPlayerSheet(chapterID: trip.id, title: title, open: { panel = $0 }) { panel = nil }
+            case .revise:
+                FilmReviseSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
+            case .restyle:
+                FilmRestyleSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
+            case .sample:
+                FilmSampleSheet(trip: trip, title: title, onChangeWords: { panel = .start }) { panel = nil }
             }
         }
     }
@@ -187,7 +194,9 @@ struct FilmCharacterSheet: View {
 // MARK: - Starting a film
 
 /// "Make a film": the style (the last one used is picked) and something to
-/// put in. Length and tone are Claude's to choose from what is there.
+/// put in. Length and tone are Claude's to choose from what is there. "In
+/// your own words" asks for a few sentences and a sample comes first; a
+/// style kept from an earlier sample is a card like the others.
 struct FilmStartSheet: View {
     static let lastStyleKey = "film.lastStyle"
 
@@ -195,19 +204,35 @@ struct FilmStartSheet: View {
     let title: String
     var onClose: () -> Void
     @Environment(\.modelContext) private var modelContext
-    @AppStorage(FilmStartSheet.lastStyleKey) private var styleID = FilmStyle.defaultID
+    @AppStorage(FilmStartSheet.lastStyleKey) private var lastStyle = FilmStyle.defaultID
+    @State private var styleID = ""
+    @State private var words = ""
     @State private var note = ""
     private let director = FilmDirector.shared
+
+    private var ownWords: Bool { styleID == FilmCustomStyle.relayID }
 
     var body: some View {
         PaperSheet(String(localized: "Make a Film"),
                    subtitle: String(format: String(localized: "%@ · Its memories, replies, places and photos go to Claude and are cut like a vlog into a short film of about 50 seconds."), title)) {
+            // Scrolls when the words and the note don't fit a small window,
+            // so the buttons below always stay in sight.
+            ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(String(localized: "Style")).font(.headline)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), alignment: .leading, spacing: 14) {
-                    ForEach(FilmStyle.all) { style in
-                        tile(style)
-                    }
+                FilmStyleGrid(styleID: $styleID, offersOwn: true)
+                if ownWords {
+                    Text(String(localized: "The look you want")).font(.headline)
+                        .padding(.top, 6)
+                    TextField(String(localized: "For example: like a child's coloured pencils in a squared exercise book, colour going over the lines"),
+                              text: $words, axis: .vertical)
+                        .lineLimit(2...4)
+                        .textFieldStyle(.paper)
+                        .accessibilityIdentifier("film.start.words")
+                    Text(String(localized: "Claude draws a sample for you first (about 5 to 10 minutes); make the whole film once you like it, or change the words and try again. Name a film or an artist and Claude takes only the broad colours, lines and textures, never its characters."))
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Text(String(localized: "Something to put in")).font(.headline)
@@ -219,49 +244,59 @@ struct FilmStartSheet: View {
                     .textFieldStyle(.paper)
                     .accessibilityIdentifier("film.start.note")
             }
+            .padding(.bottom, 2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // A sheet takes its content's height and never shrinks to the
+            // window, so the scrolling part is held to what the window leaves.
+            .frame(maxHeight: Self.roomForContent())
         } footer: {
-            Text(String(localized: "Uses your Claude allowance · Claude writes the script first, for you to read"))
+            Text(ownWords ? String(localized: "Uses your Claude allowance · You'll both be told when it's done")
+                          : String(localized: "Uses your Claude allowance · Claude writes the script first, for you to read"))
                 .font(.callout)
                 .foregroundStyle(Paper.muted)
             Spacer(minLength: 12)
             Button(String(localized: "Cancel"), action: onClose)
                 .keyboardShortcut(.cancelAction)
-            Button(String(localized: "Write the Script")) {
+            Button(ownWords ? String(localized: "Draw a Sample First") : String(localized: "Write the Script")) {
                 let wish: String = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                let look: String = words.trimmingCharacters(in: .whitespacesAndNewlines)
                 let container = modelContext.container
                 let style = styleID
-                Task { await director.start(trip, title: title, style: style, note: wish.isEmpty ? nil : wish, container: container) }
+                if ownWords {
+                    Task { await director.sample(trip, title: title, words: look, note: wish.isEmpty ? nil : wish, container: container) }
+                } else {
+                    lastStyle = style
+                    Task { await director.start(trip, title: title, style: style, note: wish.isEmpty ? nil : wish, container: container) }
+                }
                 onClose()
             }
             .keyboardShortcut(.defaultAction)
+            .disabled(styleID.isEmpty || (ownWords && words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             .accessibilityIdentifier("film.start.go")
         }
         .frame(width: 820)
+        .onAppear(perform: begin)
     }
 
-    private func tile(_ style: FilmStyle) -> some View {
-        let selected: Bool = style.id == styleID
-        return Button {
-            styleID = style.id
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Image(style.imageName)
-                    .resizable()
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                Text(style.name)
-                    .foregroundStyle(Paper.ink)
-                Text(style.line)
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .lineLimit(1)
-            }
-            .paperCard(cornerRadius: PaperRadius.group, padding: 6, selected: selected)
-            .contentShape(Rectangle())
+    /// The height the window leaves for the sheet's middle, below its title
+    /// and above its buttons.
+    private static func roomForContent() -> CGFloat {
+        let window: CGFloat = NSApp.mainWindow?.contentLayoutRect.height ?? NSApp.keyWindow?.contentLayoutRect.height ?? 800
+        return max(240, window - 190)
+    }
+
+    /// The last style used; after "Change the words", the sample's words.
+    private func begin() {
+        let record = director.records[trip.id]
+        if let record, record.sampleReady, let asked = record.sampleWords {
+            styleID = FilmCustomStyle.relayID
+            words = asked
+            note = record.note ?? ""
+            return
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("film.style.\(style.id)")
+        let known: Bool = FilmStyle.all.contains { $0.id == lastStyle } || director.folder.customStyle(lastStyle) != nil
+        styleID = known ? lastStyle : FilmStyle.defaultID
     }
 }
 

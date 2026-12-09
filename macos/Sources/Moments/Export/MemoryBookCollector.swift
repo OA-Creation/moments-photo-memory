@@ -16,8 +16,10 @@ enum MemoryBookCollector {
     }
 
     /// The chapter as the Chapters page shows it: its days and places as
-    /// laid out there, with the memories, comments and notes of each.
-    static func book(_ trip: TimelineTrip, title: String, startDate: Date?, endDate: Date?, container: ModelContainer) throws -> Book {
+    /// laid out there, with the memories, comments and notes of each. A place
+    /// visited again and again passes its visits' days, so the book numbers
+    /// its days as the page does.
+    static func book(_ trip: TimelineTrip, title: String, startDate: Date?, endDate: Date?, visits: [ChapterDays] = [], container: ModelContainer) throws -> Book {
         let context = ModelContext(container)
         let ids = trip.orderedItems.map(\.id)
         let items = try mediaItems(ids, context: context)
@@ -77,7 +79,8 @@ enum MemoryBookCollector {
             endDate: endDate ?? trip.endDate,
             placeNames: Array(placeNames.prefix(5)),
             chapterMemories: chapterMemories,
-            days: days
+            days: days,
+            visits: visits
         )
         return Book(document: document, sources: sources, previewOnlyIDs: previewOnly)
     }

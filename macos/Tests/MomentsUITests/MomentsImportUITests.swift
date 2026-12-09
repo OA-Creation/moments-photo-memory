@@ -255,6 +255,7 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertFalse(element(in: app, identifier: "import.progress").exists, "A progress line is still turning")
         XCTAssertFalse(element(in: app, identifier: "import.failed").exists, "Only screenshots was said as a failure")
         XCTAssertEqual(photoCount(in: app), smallCount, "Screenshots came in")
+        XCTAssertTrue(element(in: app, identifier: "import.leftOut.alsoImport").exists, "The line has no Also Import")
         capture(app, named: "import-errors-01-screenshots-evidence")
         element(in: app, identifier: "import.leftOut.close").click()
         XCTAssertTrue(waitForDisappearance(element(in: app, identifier: "import.leftOut"), seconds: 5), "Closing the line did not close it")
@@ -268,6 +269,37 @@ final class MomentsImportUITests: XCTestCase {
         // The summary goes by itself; the files that couldn't be read stay.
         XCTAssertTrue(waitForDisappearance(element(in: app, identifier: "import.summary"), seconds: 20), "The summary did not go by itself")
         XCTAssertTrue(element(in: app, identifier: "import.unreadable").exists, "The files that couldn't be read went with the summary")
+    }
+
+    /// "Also import screenshots" (maple 2026-12-06): the box sits right
+    /// above the folder picker's Import button, unticked, with a line saying
+    /// what it is for on the first import. Ticked, a folder of only
+    /// screenshots comes in, and they show like any photo. In Chinese, to
+    /// set beside the agreed picture.
+    func testTickingAlsoImportScreenshotsBringsThemIn() throws {
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let shots = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("shots", isDirectory: true)
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-screenshots-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans")
+
+        try importFolder(shots, in: app, screenshotPrefix: "import-screenshots-00") { (panel: XCUIElement) -> Void in
+            let box: XCUIElement = panel.checkBoxes["import.screenshots"]
+            XCTAssertTrue(box.waitForExistence(timeout: 5), "The folder picker has no Also import screenshots box")
+            XCTAssertEqual("\(box.value ?? "")", "0", "The box starts ticked")
+            let hint: XCUIElement = panel.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "聊天记录", "聊天记录")).firstMatch
+            XCTAssertTrue(hint.exists, "The first import does not say what the box is for")
+            self.capture(app, named: "import-screenshots-00-panel-evidence")
+            box.click()
+        }
+        XCTAssertEqual(waitForPhotoCount(7, in: app), 7, "The 7 screenshots did not come in")
+        XCTAssertFalse(element(in: app, identifier: "import.leftOut").exists, "The screenshots were still left out")
+        capture(app, named: "import-screenshots-01-shown-evidence")
     }
 
     /// Review item 3 on a first import: a folder of 5 files that aren't
@@ -299,6 +331,94 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertEqual(line.label + (line.value as? String ?? ""), "「时刻」页还是空的，可以再选一个文件夹。")
         XCTAssertFalse(element(in: app, identifier: "import.progress").exists, "A progress line is still turning")
         capture(app, named: "import-errors-03-junk-evidence")
+    }
+
+    /// Review item 16, behind its switch (on here): a camera's photos of a
+    /// trip already in Moments, imported after the phone's, go into that
+    /// trip's chapter. An untouched chapter takes them in, and the summary
+    /// says so with Undo, which gives them a chapter of their own again. A
+    /// chapter the person touched (here: a cover picked by hand) is left as
+    /// it is, and offers them on its card until Move them here. In Chinese.
+    func testACamerasPhotosOfATripAlreadyInMomentsJoinItsChapter() throws {
+        // Made by ui-tests.yml with scripts/make_synthetic_trip_folders.swift:
+        // Phone holds 200 days at home and two four-day trips (days 60-63
+        // and 120-123 of 2024, the second with one more photo a day), Camera
+        // A and Camera B a camera's photos of those trips, without GPS.
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let folders = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("same-trip", isDirectory: true)
+        let phone: URL = folders.appendingPathComponent("Phone", isDirectory: true)
+        let cameraA: URL = folders.appendingPathComponent("Camera A", isDirectory: true)
+        let cameraB: URL = folders.appendingPathComponent("Camera B", isDirectory: true)
+        let phoneCount: Int = try photoFileCount(in: phone)
+        let cameraCount: Int = try photoFileCount(in: cameraA)
+        XCTAssertEqual(try photoFileCount(in: cameraB), cameraCount, "The two cameras' folders differ")
+        // The phone's photos of the second trip: IMG_<day>_<index>.jpg on days 120-123.
+        let secondTrip: Int = try FileManager.default.contentsOfDirectory(atPath: phone.path)
+            .filter { (name: String) -> Bool in name.hasPrefix("IMG_12") && name.split(separator: "_").count == 3 }
+            .count
+        XCTAssertGreaterThan(secondTrip, 0, "The phone's folder has no second trip")
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-same-trip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        // With -MomentsUITesting on the on-disk store, as the page probe runs:
+        // the Chapters page then neither asks about the phone's home nor runs
+        // the chapter judge or the cover picker, which this test is not
+        // about. Without it, on a hosted Mac the app answered no UI query for
+        // minutes around that question (12-07, runs 47758724952 and
+        // 47760911777; why is not known yet).
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITesting", "-MomentsJoinsSameTrip", "YES"])
+
+        try importFolder(phone, in: app, screenshotPrefix: "same-trip-00")
+        XCTAssertEqual(waitForPhotoCount(phoneCount, in: app), phoneCount, "The phone's photos did not come in whole")
+
+        // The first trip's chapter, untouched, takes the camera's photos.
+        // An import's line, and the probe that says it ended, are on the
+        // Moments page, above the photos.
+        try importFolder(cameraA, in: app, screenshotPrefix: "same-trip-01", holdsSummary: true)
+        let undo = element(in: app, identifier: "import.summary.undoJoins")
+        XCTAssertTrue(undo.waitForExistence(timeout: 5), "The summary has no Undo for photos that joined a chapter")
+        XCTAssertTrue(text(in: app, containing: "其中 \(cameraCount) 张并进了「").exists, "The summary does not say the photos joined a chapter")
+        capture(app, named: "same-trip-01-joined-evidence")
+        undo.click()
+        XCTAssertTrue(waitForDisappearance(undo, seconds: 5), "Undo stayed after it was clicked")
+        XCTAssertFalse(text(in: app, containing: "并进了「").exists, "The summary still says the photos joined a chapter")
+
+        // The second trip's chapter, touched by picking its cover, only offers
+        // them. It is told apart by its count. Most of the print behind lies
+        // under the one in front: the strip of it on the left is clicked, as
+        // a person would.
+        element(in: app, identifier: "sidebar.trips").click()
+        let tripID: String = try XCTUnwrap(chapterID(holding: secondTrip, in: app), "No chapter holds the phone's second trip")
+        let behind = element(in: app, identifier: "trips.cover.back.\(tripID)")
+        XCTAssertTrue(behind.exists, "The second trip's chapter has no cover to pick")
+        let front = element(in: app, identifier: "trips.cover.front.\(tripID)")
+        let behindID: String = (behind.value as? String) ?? ""
+        behind.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).click()
+        let picked = NSPredicate(format: "value == %@", behindID)
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [expectation(for: picked, evaluatedWith: front)], timeout: timeout), .completed,
+            "Clicking the print behind did not make it the cover"
+        )
+        element(in: app, identifier: "sidebar.library").click()
+        try importFolder(cameraB, in: app, screenshotPrefix: "same-trip-02")
+        XCTAssertFalse(element(in: app, identifier: "import.summary.undoJoins").exists, "The touched chapter took the photos without asking")
+        element(in: app, identifier: "sidebar.trips").click()
+        let offer = element(in: app, identifier: "trips.newPhotos.\(tripID)")
+        XCTAssertTrue(offer.waitForExistence(timeout: timeout), "The touched chapter does not offer the camera's photos")
+        XCTAssertTrue(text(in: app, containing: "这几天还有 \(cameraCount) 张新照片").exists, "The offer does not say how many photos")
+        let card = element(in: app, identifier: "trips.card.\(tripID)")
+        XCTAssertTrue(card.staticTexts.matching(says("\(secondTrip) 张")).firstMatch.exists, "The offer changed the chapter")
+        capture(app, named: "same-trip-02-offer-evidence")
+        element(in: app, identifier: "trips.newPhotos.add.\(tripID)").click()
+        XCTAssertTrue(waitForDisappearance(offer, seconds: timeout), "Move them here left the offer")
+        XCTAssertTrue(text(in: app, containing: "并进了 \(cameraCount) 张").waitForExistence(timeout: timeout), "Nothing says the photos moved")
+        let grown = card.staticTexts.matching(says("\(secondTrip + cameraCount) 张")).firstMatch
+        XCTAssertTrue(grown.waitForExistence(timeout: timeout), "The chapter does not hold the camera's photos")
+        capture(app, named: "same-trip-03-moved-evidence")
     }
 
     /// The Library's count once it reaches `expected`, or what it shows after
@@ -374,12 +494,29 @@ final class MomentsImportUITests: XCTestCase {
         return app
     }
 
-    private func importFolder(_ folder: URL, in app: XCUIApplication, screenshotPrefix: String) throws {
+    /// `holdsSummary`: the pointer rests on the summary once the import
+    /// ends, so it stays (it goes by itself a few seconds later otherwise).
+    private func importFolder(
+        _ folder: URL,
+        in app: XCUIApplication,
+        screenshotPrefix: String,
+        holdsSummary: Bool = false,
+        beforeChoosing: ((XCUIElement) -> Void)? = nil
+    ) throws {
         // The app counts the folder imports that ran to the end.
         let probe = element(in: app, identifier: "import.finished")
-        XCTAssertTrue(probe.waitForExistence(timeout: timeout), "The app does not say when an import ends")
+        guard probe.waitForExistence(timeout: timeout) else {
+            // What the window shows instead, printed in the job log.
+            capture(app, named: "\(screenshotPrefix)-no-probe-evidence")
+            let cards: Int = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card.")).count
+            let onMoments: Bool = element(in: app, identifier: "library.photoCount").exists
+            let viewer: Bool = element(in: app, identifier: "viewer").exists
+            XCTFail("The app does not say when an import ends (Moments page: \(onMoments), viewer: \(viewer), chapter cards: \(cards))")
+            return
+        }
         let before = probe.label
-        guard openImportPanel(folder, in: app) else {
+        guard openImportPanel(folder, in: app, beforeChoosing: beforeChoosing) else {
             XCTFail("The folder import panel could not be opened")
             return
         }
@@ -395,12 +532,35 @@ final class MomentsImportUITests: XCTestCase {
 
         let finished = NSPredicate(format: "label != %@", before)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: finished, evaluatedWith: probe)], timeout: 90), .completed, "The import did not finish (\(probe.label))")
+        if holdsSummary {
+            let summary = element(in: app, identifier: "import.summary")
+            XCTAssertTrue(summary.waitForExistence(timeout: 5), "No line says how many photos came in")
+            summary.hover()
+        }
         capture(app, named: "\(screenshotPrefix)-finished")
+    }
+
+    /// The id of the chapter whose card says it holds `count` photos.
+    private func chapterID(holding count: Int, in app: XCUIApplication) -> String? {
+        let cards = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card."))
+        guard cards.firstMatch.waitForExistence(timeout: timeout) else { return nil }
+        let holds: NSPredicate = says("\(count) 张")
+        for card in cards.allElementsBoundByIndex {
+            let id = String(card.identifier.dropFirst("trips.card.".count))
+            guard !id.hasPrefix("name."), !id.hasPrefix("dates."), card.staticTexts.matching(holds).firstMatch.exists else { continue }
+            return id
+        }
+        return nil
+    }
+
+    /// Text that says `part`: a Mac's text keeps its words in the value.
+    private func says(_ part: String) -> NSPredicate {
+        NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", part, part)
     }
 
     /// Picks `folder` in the folder panel, opened by `button` or else by
     /// File > Import Folder… (which works whether or not the library is empty).
-    private func openImportPanel(_ folder: URL, in app: XCUIApplication, from button: XCUIElement? = nil) -> Bool {
+    private func openImportPanel(_ folder: URL, in app: XCUIApplication, from button: XCUIElement? = nil, beforeChoosing: ((XCUIElement) -> Void)? = nil) -> Bool {
         if let button {
             button.click()
         } else {
@@ -426,6 +586,7 @@ final class MomentsImportUITests: XCTestCase {
         let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import Folder…", "导入文件夹…"], ["Import Folder…", "导入文件夹…"])
         let chooseButton = panel.buttons.matching(titled).firstMatch
         guard chooseButton.waitForExistence(timeout: timeout) else { return false }
+        beforeChoosing?(panel)
         chooseButton.click()
         return true
     }

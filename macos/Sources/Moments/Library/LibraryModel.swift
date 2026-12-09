@@ -43,11 +43,6 @@ enum LibraryLaunchState {
     }
 }
 
-enum LibraryScreenshotFilter: String, CaseIterable, Sendable {
-    case all
-    case possibleOnly
-}
-
 struct LibraryPlaceOption: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -65,9 +60,8 @@ struct LibraryFilterCriteria: Equatable, Sendable {
     var mediaType: LibraryMediaTypeFilter
     var favoritesOnly: Bool
     var tripKey: String?
-    var screenshotFilter: LibraryScreenshotFilter
     var memoryFilter: LibraryMemoryFilter
-    /// Optional tag identifier or normalized/display name used by smart groups.
+    /// Optional tag identifier or normalized/display name.
     var tagID: String?
     /// A local Person identifier. The relationship is intentionally resolved
     /// by the caller from FaceObservation records so the media schema stays
@@ -84,7 +78,6 @@ struct LibraryFilterCriteria: Equatable, Sendable {
         mediaType: LibraryMediaTypeFilter = .all,
         favoritesOnly: Bool = false,
         tripKey: String? = nil,
-        screenshotFilter: LibraryScreenshotFilter = .all,
         memoryFilter: LibraryMemoryFilter = .all,
         tagID: String? = nil,
         personID: String? = nil,
@@ -97,7 +90,6 @@ struct LibraryFilterCriteria: Equatable, Sendable {
         self.mediaType = mediaType == .favorite ? .all : mediaType
         self.favoritesOnly = favoritesOnly || mediaType == .favorite
         self.tripKey = tripKey
-        self.screenshotFilter = screenshotFilter
         self.memoryFilter = memoryFilter
         self.tagID = tagID
         self.personID = personID
@@ -117,8 +109,20 @@ struct LibrarySection: Identifiable, Equatable, Sendable {
     let itemIDs: [String]
     let startDate: Date?
     let endDate: Date?
+    /// The videos among `itemIDs`: the heading counts them apart from the
+    /// photos. (A burst is never a video.)
+    var videoCount: Int = 0
+    /// Photos and videos before bursts were folded, each photo of a burst
+    /// counted; `nil` for a section that was never folded (`itemIDs` holds
+    /// them all).
+    var unfoldedCount: Int? = nil
 
+    /// The cells: a folded burst is one.
     var count: Int { itemIDs.count }
+
+    /// The heading's photos and videos, each photo of a burst counted, as
+    /// the chapter's card counts them.
+    var media: MediaCounts { MediaCounts(all: unfoldedCount ?? count, videos: videoCount) }
 }
 
 struct LibraryMemorySnapshot: Equatable, Sendable {
@@ -229,8 +233,8 @@ enum LibraryMemoryPersistence {
 }
 
 /// The app-layer mapping from SwiftData to the package's privacy-safe descriptor.
-/// Explicit `true` is carried into the detector; `false` remains `nil` so a
-/// heuristic can be presented as a possible screenshot without hiding the item.
+/// Explicit `true` is carried over; `false` stays `nil`, so the grouper's
+/// screenshot detector still judges the photo itself.
 enum MediaDescriptorMapper {
     static func descriptor(for item: MediaItem) -> MediaDescriptor {
         MediaDescriptor(
@@ -259,20 +263,12 @@ enum LibraryFilterEngine {
                 title: section.title,
                 itemIDs: entries.map(\.id),
                 startDate: section.startDate,
-                endDate: section.endDate
+                endDate: section.endDate,
+                videoCount: section.videoCount,
+                unfoldedCount: section.itemIDs.count
             )
         }
         return (folded, counts)
-    }
-
-    private static let detector = ScreenshotDetector()
-
-    static func detection(for item: MediaItem) -> ScreenshotDetection {
-        detector.detect(MediaDescriptorMapper.descriptor(for: item))
-    }
-
-    static func isPossibleScreenshot(_ item: MediaItem) -> Bool {
-        !item.isScreenshot && detection(for: item).isScreenshot
     }
 
     static func filteredItems(
@@ -287,8 +283,8 @@ enum LibraryFilterEngine {
     }
 
     /// Evaluates a single item against the shared filter semantics. Screenshot
-    /// hiding belongs to the Library's normal segment; callers such as smart
-    /// groups can disable it while still using the same predicate.
+    /// hiding belongs to the Library's normal segment; a caller asking about
+    /// one photo can leave it off while still using the same predicate.
     static func matches(
         _ item: MediaItem,
         criteria: LibraryFilterCriteria,
@@ -304,7 +300,6 @@ enum LibraryFilterEngine {
             // The Library hides screenshots in every segment except Screenshots.
             guard !item.isScreenshot else { return false }
         }
-        if criteria.screenshotFilter == .possibleOnly && !isPossibleScreenshot(item) { return false }
         if let from = criteria.fromDate.map(calendar.startOfDay(for:)) {
             guard let captureDate = item.effectiveCaptureDate, captureDate.isOnOrAfter(from) else { return false }
         }
@@ -548,8 +543,9 @@ enum LibraryFilterEngine {
         sortOrder: LibrarySortOrder = .newestFirst
     ) -> [LibrarySection] {
         // Every model property read below is a SwiftData read, so each photo is
-        // read once here: its id and effective date, and its title only when it
-        // is the first photo of a new section, which is the only title kept.
+        // read once here: its id, effective date and kind, and its title only
+        // when it is the first photo of a new section, which is the only title
+        // kept.
         var bucketIndexByKey: [String: Int] = [:]
         var buckets: [(key: String, title: String, entries: [SectionEntry])] = []
         bucketIndexByKey.reserveCapacity(min(visible.count, 64))
@@ -557,7 +553,7 @@ enum LibraryFilterEngine {
 
         for item in visible {
             let key = groupKey(for: item, grouping: grouping)
-            let entry = SectionEntry(id: item.id, date: item.effectiveCaptureDate)
+            let entry = SectionEntry(id: item.id, date: item.effectiveCaptureDate, isVideo: item.kindRaw == MediaKind.video.rawValue)
             if let bucketIndex = bucketIndexByKey[key] {
                 buckets[bucketIndex].entries.append(entry)
             } else {
@@ -570,7 +566,9 @@ enum LibraryFilterEngine {
             let ordered = bucket.entries.sorted(by: sectionEntryOrder)
             var startDate: Date?
             var endDate: Date?
+            var videos = 0
             for entry in ordered {
+                if entry.isVideo { videos += 1 }
                 guard let date = entry.date else { continue }
                 if startDate == nil || date < startDate! { startDate = date }
                 if endDate == nil || date > endDate! { endDate = date }
@@ -580,7 +578,8 @@ enum LibraryFilterEngine {
                 title: bucket.title,
                 itemIDs: ordered.map(\.id),
                 startDate: startDate,
-                endDate: endDate
+                endDate: endDate,
+                videoCount: videos
             )
         }
 
@@ -610,6 +609,7 @@ enum LibraryFilterEngine {
     private struct SectionEntry {
         let id: String
         let date: Date?
+        let isVideo: Bool
     }
 
     /// The exact order of `canonicalOrder`, on the cached dates: earlier first
