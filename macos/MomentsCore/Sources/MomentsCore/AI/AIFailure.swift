@@ -183,19 +183,66 @@ extension AIFailure {
         }
     }
 
-    /// Seconds to wait, from `retry-after-ms`, `Retry-After` (seconds or a
-    /// date) or the words ("Please try again in 20s."), at most a day.
+    /// Seconds to wait, the longest the service names, at most a day:
+    /// `retry-after-ms`, `Retry-After` (seconds or a date), the words
+    /// ("Please try again in 20s."), and for a limit used up (none
+    /// remaining) the time until it is whole again: OpenAI's
+    /// `x-ratelimit-reset-*` ("1s", "6m0s") and Anthropic's
+    /// `anthropic-ratelimit-*-reset` (a time). A limit with some left is
+    /// not waited for.
     static func retryAfter(headers: [String: String], message: String?, now: Date) -> Double? {
         var lowered: [String: String] = [:]
         for (name, value) in headers { lowered[name.lowercased()] = value.trimmingCharacters(in: .whitespaces) }
-        func clamped(_ seconds: Double) -> Double { min(max(seconds, 0), 86_400) }
-        if let milliseconds = lowered["retry-after-ms"].flatMap(Double.init) { return clamped(milliseconds / 1000) }
+        var waits: [Double] = []
+        if let milliseconds = lowered["retry-after-ms"].flatMap(Double.init) { waits.append(milliseconds / 1000) }
         if let value = lowered["retry-after"], !value.isEmpty {
-            if let seconds = Double(value) { return clamped(seconds) }
-            if let date = httpDate(value) { return clamped(date.timeIntervalSince(now)) }
+            if let seconds = Double(value) {
+                waits.append(seconds)
+            } else if let date = httpDate(value) {
+                waits.append(date.timeIntervalSince(now))
+            }
         }
-        if let message, let seconds = secondsToWait(in: message) { return clamped(seconds) }
-        return nil
+        if let message, let seconds = secondsToWait(in: message) { waits.append(seconds) }
+        func usedUp(_ remaining: String) -> Bool { lowered[remaining].flatMap(Double.init) == 0 }
+        for (name, value) in lowered {
+            if name.hasPrefix("x-ratelimit-reset-") {
+                let limit = name.dropFirst("x-ratelimit-reset-".count)
+                if usedUp("x-ratelimit-remaining-\(limit)"), let seconds = duration(value) { waits.append(seconds) }
+            } else if name.hasPrefix("anthropic-ratelimit-"), name.hasSuffix("-reset") {
+                let limit = name.dropFirst("anthropic-ratelimit-".count).dropLast("-reset".count)
+                if usedUp("anthropic-ratelimit-\(limit)-remaining"), let date = internetDate(value) {
+                    waits.append(date.timeIntervalSince(now))
+                }
+            }
+        }
+        return waits.max().map { min(max($0, 0), 86_400) }
+    }
+
+    /// A time span as OpenAI writes it: "1s", "6m0s", "1h2m3.5s", "20ms".
+    static func duration(_ text: String) -> Double? {
+        var rest = Substring(text)
+        var total = 0.0
+        let units: [(String, Double)] = [("ms", 0.001), ("us", 0.000_001), ("µs", 0.000_001), ("ns", 0.000_000_001), ("h", 3600), ("m", 60), ("s", 1)]
+        guard !rest.isEmpty else { return nil }
+        while !rest.isEmpty {
+            let number = rest.prefix { $0.isNumber || $0 == "." }
+            guard !number.isEmpty, let amount = Double(number) else { return nil }
+            rest = rest.dropFirst(number.count)
+            guard let unit = units.first(where: { rest.hasPrefix($0.0) }) else { return nil }
+            rest = rest.dropFirst(unit.0.count)
+            total += amount * unit.1
+        }
+        return total
+    }
+
+    /// A time as Anthropic writes it (RFC 3339), with or without fractions
+    /// of a second.
+    static func internetDate(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
     }
 
     /// "try again in 20s", "in 1.5s", "in 300ms", "in 1m30s", "retry in 36s",

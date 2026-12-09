@@ -156,7 +156,7 @@ final class PhotoNoteService {
         let noteID = note.id
         running[noteID] = item.id
         Task {
-            let outcome = await run(note, item: item, context: context, organizers: organizers)
+            let outcome = await run(note, item: item, context: context, organizers: organizers, for: .person)
             if outcome == .gone {
                 forget(noteID)
             } else {
@@ -291,8 +291,16 @@ final class PhotoNoteService {
 
     /// Asks each model in turn, the next when one isn't set up or can't be
     /// reached, and never another once the on-device model was given the
-    /// words. Expects the note to be marked running already.
-    private func run(_ note: PhotoNote, item: MediaItem, context: ModelContext, organizers: [any NoteOrganizing]) async -> Outcome {
+    /// words. Expects the note to be marked running already. Words just
+    /// written go `for` the person; kept words go as background work, in
+    /// line behind nobody's waiting (`AIThrottle`).
+    private func run(
+        _ note: PhotoNote,
+        item: MediaItem,
+        context: ModelContext,
+        organizers: [any NoteOrganizing],
+        for priority: AIPriority
+    ) async -> Outcome {
         // Read once: the note and its photo may be deleted later.
         let noteID = note.id
         let mediaID = item.id
@@ -318,7 +326,7 @@ final class PhotoNoteService {
                 }
             }
             do {
-                let result = try await organizer.organize(request)
+                let result = try await organizer.organize(request, for: priority)
                 // Emptied from Recently Deleted, or removed by a sync, while
                 // the model read it: nothing to write to.
                 guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }
@@ -701,7 +709,7 @@ final class PhotoNoteService {
             reopenedDuringRound = false
             resetDuringRound = false
             running[noteID] = item.id
-            let outcome = await run(note, item: item, context: context, organizers: asked)
+            let outcome = await run(note, item: item, context: context, organizers: asked, for: .background)
             switch outcome {
             case .gone:
                 forget(noteID)
