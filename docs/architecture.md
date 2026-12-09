@@ -84,9 +84,10 @@ code goes:
 
 ### How a page gets its data
 
-- At launch `PhoneSession` (`macos/Sources/MomentsPhone/App/PhoneSession.swift`) opens one set for every page, wired as on the Mac: the store (`MomentsPersistence`), the decisions kept in it, the memory service, `LibraryStore` with its photo replica, sharing with its sync, and the chapters built from the replica.
-- A page reads products from the environment, never the store: `ChapterShelf` (`macos/Sources/Moments/Timeline/ChapterShelf.swift`, shared) for the chapters, their cards and their photos, `PhoneStatus` for how iCloud stands, and `PhoneRouter` for where to go.
-  What they mean is worked out in the package (`macos/MomentsCore/Sources/MomentsCore/Pages`): `PhoneStatusRule` reads `SyncStatusFacts` into the first screen, the Chapters page's state and the notices; `PageLink` reads a notification or a launch argument into a page to open; `LibraryOwnership` decides whose library is on the phone.
+- At launch `PhoneSession` (`macos/Sources/MomentsPhone/App/PhoneSession.swift`) opens one set for every page, wired as on the Mac: the store (`MomentsPersistence`), the decisions kept in it, the memory service (`PhotoNoteService`), `LibraryStore` with its photo replica, sharing with its sync, the chapters built from the replica, and the shared thumbnail cache (`ThumbnailCache`).
+- A page reads products and actions from the environment, never the store: `ChapterShelf` (`macos/Sources/Moments/Timeline/ChapterShelf.swift`, shared) for the chapters, their cards and their photos, `PhoneStatus` for how iCloud stands, `PhoneThumbnails` (`macos/Sources/MomentsPhone/App/PhoneThumbnails.swift`) for photo thumbnails by ID (`ThumbnailImage`), `PhoneActions` (`macos/Sources/MomentsPhone/App/PhoneActions.swift`) for writing memories (with debounced drafts, leave-without-loss and finishing through `PhotoNoteService`), comments and favorites, and `PhoneRouter` for where to go.
+  What status and links mean is worked out in the package (`macos/MomentsCore/Sources/MomentsCore/Pages`): `PhoneStatusRule` reads `SyncStatusFacts` into the first screen, the Chapters page's state and the notices; `PageLink` reads a notification or a launch argument into a page to open; `LibraryOwnership` decides whose library is on the phone.
+  In stage 1, writes through `PhoneActions` stay local in SwiftData (working offline too) and are not sent to iCloud until `PhoneSyncWriter` is wired in S3 part 2.
 - The Chapters page is the example: `macos/Sources/MomentsPhone/Chapters/ChaptersPage.swift` lays out the shelf's cards and holds no store code.
   A new page follows it, and when the products lack something, the shared layer grows for both apps.
 - Every page is pushed from the root (`PhoneRoute`), so a tapped notification about a memory opens its photo inside its chapter (`PhoneNotifications.swift`); a link the chapters do not hold yet waits for their next build.
@@ -210,11 +211,11 @@ screens from here together with the shared app files listed in
 <!-- directories: macos/Sources/MomentsPhone -->
 | Directory | What lives here |
 |---|---|
-| `macos/Sources/MomentsPhone/App` | Start-up and the system's calls (`PhoneAppDelegate`, the background refresh), the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/App` | Start-up and the system's calls (`PhoneAppDelegate`, the background refresh), the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, thumbnails in `PhoneThumbnails`, local memory/comment/favorite actions in `PhoneActions`, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
 | `macos/Sources/MomentsPhone/ChapterRead` | Reading one chapter (U2; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Chapters` | The Chapters tab, the shared chapters newest first (U1; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Comments` | Replies under a photo's memories (U4; a placeholder until then) |
-| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the test app's self-check page (looks up the Mac's photos by iCloud Photos identifier and times a new photo, for `scripts/iphone_selfcheck.sh`) and the design showcase (every shared piece in light, dark and any text size; `PhoneShowcase.isRequested` is the check start-up will make for `-MomentsPhoneShowcase`; not wired into `App/` yet) |
+| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the test app's self-check page (looks up the Mac's photos by iCloud Photos identifier and times a new photo, for `scripts/iphone_selfcheck.sh`) and the design showcase (every shared piece in light, dark and any text size, opened at launch for `-MomentsPhoneShowcase` via `PhoneShowcase.isRequested`) |
 | `macos/Sources/MomentsPhone/Design` | The iPhone's own look on top of `Paper.swift`: its corners and distances, glass buttons, chips, panels and notices, the tab bar, cards, sheets, avatars, the writer dot, the sent paper plane, the two haptic taps (`docs/design/ui.md`, iPhone) |
 | `macos/Sources/MomentsPhone/Recent` | The Recent tab (U5; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Settings` | Settings, opened from the avatar (U7; a placeholder until then) |

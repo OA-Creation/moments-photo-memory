@@ -240,7 +240,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 
 页面只用这些。
 除了注明在 `Paper.swift` 的（两端共用），都在 `macos/Sources/MomentsPhone/Design/`。
-调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`）把它们都摆出来：启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节。`App/`（App 线程管）还没接上：接上时在启动处查 `PhoneShowcase.isRequested`，是就显示它而不是底栏几页。
+调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`）把它们都摆出来：启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节；启动时（`macos/Sources/MomentsPhone/App/MomentsPhoneApp.swift`）查 `PhoneShowcase.isRequested`，是就显示它而不是底栏几页。
 改了共用件，在那一页浅色、深色、最大字号下各看一眼。
 
 | 要做的 | 用 | 说明 |

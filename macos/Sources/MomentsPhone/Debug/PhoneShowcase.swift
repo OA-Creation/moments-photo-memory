@@ -8,7 +8,7 @@ import UIKit
 /// eye and to take its screenshots. It is asked for with
 /// `-MomentsPhoneShowcase`, optionally followed by a section's name
 /// (`colours`, `type`, `glass`, `controls`, `cards`, `plane`, `sheet`) to show
-/// only that section; start-up (`App/`, not wired yet) shows it in place of
+/// only that section; start-up (`MomentsPhoneApp`) shows it in place of
 /// the tabs when `isRequested` says so. Nothing here is real data: the
 /// photos and faces are drawn from the palette.
 struct PhoneShowcase: View {
