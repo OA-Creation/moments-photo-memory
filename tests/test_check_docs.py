@@ -1299,8 +1299,129 @@ class UIGuideTests(unittest.TestCase):
         self.assertGreaterEqual(len(blocks["colours"]), 14)
         self.assertGreaterEqual(len(blocks["type"]), 6)
         self.assertEqual(len(blocks["corners"]), 6)
+        self.assertEqual(len(blocks["phone-corners"]), 6)
         self.assertTrue(set(self.rules) <= set(blocks["rules"]))
         self.assertEqual(MODULE.check_ui(repo), [])
+
+
+PHONE_METRICS = """import SwiftUI
+
+enum PhoneRadius {
+    static let card: CGFloat = 26
+    static let panel: CGFloat = 34
+}
+
+enum PhoneMetrics {
+    static let screenInset: CGFloat = 16
+}
+"""
+
+
+class PhoneUIGuideTests(unittest.TestCase):
+    """The same spec once colours come in day and night pairs, type tiers
+    have an iPhone text style, and the iPhone has corners of its own."""
+
+    tearDown = UIGuideTests.tearDown
+    messages = UIGuideTests.messages
+    change = UIGuideTests.change
+    paper = UIGuideTests.paper
+    doc = UIGuideTests.doc
+
+    def test_a_spec_that_matches_the_code_passes(self):
+        self.assertEqual([p.show() for p in self.repo.problems()], [])
+
+    def setUp(self):
+        UIGuideTests.setUp(self)
+        self.paper("    static let canvas = Color(red: 0.984, green: 0.945, blue: 0.918)\n",
+                   "    static let canvas = pair(light: Color(red: 0.984, green: 0.945, blue: 0.918), "
+                   "dark: Color(red: 0.122, green: 0.102, blue: 0.090))\n")
+        self.paper("    static let title = Font.system(size: 21, weight: .medium, design: .serif)\n",
+                   "    static let title = platform(mac: Font.system(size: 21, weight: .medium, design: .serif), "
+                   "phone: Font.system(.title3, design: .serif, weight: .semibold))\n")
+        self.repo.write("macos/Sources/MomentsPhone/Design/PhoneMetrics.swift", PHONE_METRICS)
+        self.change("docs/architecture.md", "| `macos/Sources/MomentsPhone/C` | the C screen on iPhone |",
+                    "| `macos/Sources/MomentsPhone/C` | the C screen on iPhone |\n"
+                    "| `macos/Sources/MomentsPhone/Design` | the iPhone look |")
+        self.doc("| 名字 | 色值 | 用在哪 |\n|---|---|---|\n| `Paper.canvas` | #FBF1EA | 底色",
+                 "| 名字 | 色值 | 深色 | 用在哪 |\n|---|---|---|---|\n| `Paper.canvas` | #FBF1EA | #1F1A17 | 底色")
+        self.doc("| `Paper.ink` | #3A2A24 | 字 |", "| `Paper.ink` | #3A2A24 | — | 字 |")
+        self.doc("| 名字 | 字号 | 用在哪 |\n|---|---|---|\n| `PaperType.title` | 21 | 标题 |",
+                 "| 名字 | Mac 字号 | iPhone | 用在哪 |\n|---|---|---|---|\n| `PaperType.title` | 21 | `.title3`（默认 20） | 标题 |")
+        self.doc("| `PaperType.memory` | 正文 13 衬线 | 回忆 |", "| `PaperType.memory` | 正文 13 衬线 | — | 回忆 |")
+        self.doc("<!-- ui: rules -->", "<!-- ui: phone-corners -->\n| 名字 | 圆角 | 用在哪 |\n|---|---|---|\n"
+                 "| `PhoneRadius.card` | 26 | 卡片 |\n| `PhoneRadius.panel` | 34 | 面板 |\n<!-- end ui -->\n\n"
+                 "- iPhone 页面左右 `PhoneMetrics.screenInset`（16）。\n\n<!-- ui: rules -->")
+        self.repo.commit("iPhone look")
+
+    def test_the_night_value_is_checked_too(self):
+        self.paper("dark: Color(red: 0.122,", "dark: Color(red: 0.200,")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("深色值", messages[0])
+        self.assertIn("#331A17", messages[0])
+        self.assertIn("#1F1A17", messages[0])
+
+    def test_a_pair_needs_its_night_column(self):
+        self.doc("| `Paper.canvas` | #FBF1EA | #1F1A17 | 底色", "| `Paper.canvas` | #FBF1EA | 底色")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("#1F1A17", messages[0])
+        self.assertIn("第 3 格", messages[0])
+
+    def test_the_iphone_text_style_is_checked(self):
+        self.paper("phone: Font.system(.title3,", "phone: Font.system(.title2,")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`.title2`", messages[0])
+        self.paper("phone: Font.system(.title2, design: .serif, weight: .semibold)",
+                   "phone: Font.system(size: 20, design: .serif)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("文字档", messages[0])
+
+    def test_the_mac_size_of_a_tier_written_per_platform_is_still_checked(self):
+        self.paper("platform(mac: Font.system(size: 21,", "platform(mac: Font.system(size: 22,")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("22", messages[0])
+        self.assertIn("21", messages[0])
+        self.paper("phone: Font.system(.title3, design: .serif, weight: .semibold)", "phone: Font.custom(\"X\", size: 20)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2, messages)
+        self.assertTrue(any("iPhone" in m and "文字档" in m for m in messages))
+        self.assertTrue(any("22" in m and "21" in m for m in messages))
+
+    def test_a_pair_the_check_cannot_read_is_said_plainly(self):
+        self.paper("dark: Color(red: 0.122, green: 0.102, blue: 0.090))", "dark: Paper.night(0.122))")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("`Paper.canvas`", messages[0])
+        self.assertIn("读不懂", messages[0])
+
+    def test_iphone_corners_and_distances_are_checked(self):
+        self.change("macos/Sources/MomentsPhone/Design/PhoneMetrics.swift", "card: CGFloat = 26", "card: CGFloat = 24")
+        self.change("macos/Sources/MomentsPhone/Design/PhoneMetrics.swift", "screenInset: CGFloat = 16", "screenInset: CGFloat = 20")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("`PhoneRadius.card`" in m and "24" in m and "26" in m for m in messages))
+        self.assertTrue(any("`PhoneMetrics.screenInset`" in m and "20" in m and "16" in m for m in messages))
+
+    def test_the_iphone_corner_table_must_be_there_once_the_iphone_has_corners(self):
+        text = (self.repo.root / "docs/design/ui.md").read_text()
+        start, end = text.index("<!-- ui: phone-corners -->"), text.index("<!-- ui: rules -->")
+        (self.repo.root / "docs/design/ui.md").write_text(text[:start] + text[end:])
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("phone-corners", messages[0])
+
+    def test_changing_the_iphone_design_folder_needs_the_spec_on_a_pull_request(self):
+        self.repo.git("checkout", "-q", "-b", "phone")
+        self.change("macos/Sources/MomentsPhone/Design/PhoneMetrics.swift", "card: CGFloat = 26", "card: CGFloat = 26 // cards")
+        self.repo.commit("Touch the iPhone look")
+        messages = self.messages(base="main")
+        self.assertEqual(len(messages), 1)
+        self.assertIn("docs/design/ui.md", messages[0])
+        self.assertIn("MomentsPhone/Design", messages[0])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@
 
 ## 2. 气质：暖纸
 
-- 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，没有纯黑、没有纯白。Mac 只有浅色模式；iPhone 浅色深色都有（深色是「夜里的纸」，见第 11 节）。
+- 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，看得见的地方没有纯黑、没有纯白（只有 iPhone 夜里的阴影是黑的）。Mac 只有浅色模式；iPhone 浅色深色都有（深色是「夜里的纸」，见第 11 节）。
 - **层次靠深浅和柔和的暖色阴影，不靠线。** 每一层和它下面那层只差 1–3% 的亮度；卡片、提示条不描边。细线（`Paper.line`）只用作分隔线。
 - **衬线字只给标题和人写的话**（回忆、留言），其余都是系统字。
 - 强调色（赤陶）只有一个，用在主按钮、选中、链接和需要注意的地方；出错也用它，配警示三角（第 3 节）。
@@ -25,23 +25,27 @@
 
 都在 `enum Paper` 里。用名字，不写数值；不要在别的文件里给 `Paper` 加颜色或起别名。
 
+每个颜色两个值：白天的色值，和夜里的深色值。
+深色取自定稿手机样稿的「夜里的纸」（12-03）。
+Mac 锁定浅色，永远是色值那一列；iPhone 跟着系统的外观换。
+
 <!-- ui: colours -->
-| 名字 | 色值 | 用在哪 |
-|---|---|---|
-| `Paper.canvas` | #FBF1EA | 窗口底色（`Paper.content` 是同一个） |
-| `Paper.sidebar` | #F7E7DC | 侧栏，比底色深一档 |
-| `Paper.raised` | #FDF8F4 | 卡片、面板、提示条、聚焦的输入框，比底色亮一档 |
-| `Paper.well` | #F5EAE2 | 输入框、小标签、成组的行，比底色深一点 |
-| `Paper.wellHover` | #F1E5DC | 指针下或按下的 well |
-| `Paper.ink` | #3A2A24 | 正文、标题 |
-| `Paper.muted` | #7A5D50 | 说明、日期、次要文字、图标 |
-| `Paper.accent` | #B04A2F | 主按钮、选中、链接、需要注意（出错的警示三角） |
-| `Paper.line` | #EFDACB | 分隔线（只在深浅分不开时） |
-| `Paper.rule` | #E6CDBD | 照片下面写回忆的横线 |
-| `Paper.shadow` | #3A2A24 | 阴影色（暖墨色，从不用黑），总是加透明度用 |
-| `Paper.positive` | #5D7A4F | 成功、已加入、已同步：鼠尾草绿，唯一的成功色 |
-| `Paper.partner` | #8A5A8C | 对方：头像、对方写的字 |
-| `Paper.printPaper` | #FEFEFD | 冲印照片的白边，唯一接近白的面 |
+| 名字 | 色值 | 深色 | 用在哪 |
+|---|---|---|---|
+| `Paper.canvas` | #FBF1EA | #1F1A17 | 窗口底色（`Paper.content` 是同一个） |
+| `Paper.sidebar` | #F7E7DC | #1F1A17 | 侧栏，比底色深一档（只有 Mac 有侧栏，深色就是底色） |
+| `Paper.raised` | #FDF8F4 | #2A2320 | 卡片、面板、提示条、聚焦的输入框，比底色亮一档 |
+| `Paper.well` | #F5EAE2 | #342C28 | 输入框、小标签、成组的行，比底色深一点 |
+| `Paper.wellHover` | #F1E5DC | #38312E | 指针下或按下的 well（样稿里没有，深色按浅色那一对的差距推出来） |
+| `Paper.ink` | #3A2A24 | #F0E5DA | 正文、标题 |
+| `Paper.muted` | #7A5D50 | #B09A8C | 说明、日期、次要文字、图标 |
+| `Paper.accent` | #B04A2F | #E2805F | 主按钮、选中、链接、需要注意（出错的警示三角） |
+| `Paper.line` | #EFDACB | #3D332D | 分隔线（只在深浅分不开时） |
+| `Paper.rule` | #E6CDBD | #4B3F38 | 照片下面写回忆的横线 |
+| `Paper.shadow` | #3A2A24 | #000000 | 阴影色，总是加透明度用：白天是暖墨色，从不用黑；夜里样稿的阴影是黑的 |
+| `Paper.positive` | #5D7A4F | #A3BE92 | 成功、已加入、已同步：鼠尾草绿，唯一的成功色 |
+| `Paper.partner` | #8A5A8C | #C79BC9 | 对方：头像、对方写的字 |
+| `Paper.printPaper` | #FEFEFD | #E6DBCF | 冲印照片的白边，唯一接近白的面（夜里是样稿里暖灰的纸边） |
 <!-- end ui -->
 
 - **白色（`.white`）**只用在压在照片或强调色上的字和图标；不当底色。
@@ -55,30 +59,35 @@
 
 ## 4. 字
 
-衬线标题只有三档（加一个纪念日专用），都在 `enum PaperType` 里，粗细一律 medium：
+衬线标题只有三档（加一个纪念日专用），都在 `enum PaperType` 里。
+Mac 上是固定字号，粗细一律 medium。
+iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页面大标题和卡片标题照样稿用半粗（semibold）。
 
 <!-- ui: type -->
-| 名字 | 字号 | 用在哪 |
-|---|---|---|
-| `PaperType.hero` | 30 | 一页只出现一次的大标题：首次打开的欢迎语 |
-| `PaperType.title` | 21 | 卡片、弹窗、分段、篇章里每一天的标题；点人物或地点后「时刻」顶上的名字；空页面的标题 |
-| `PaperType.heading` | 17 | 页面或面板里的小标题（「旅行前后」、地图里的列表） |
-| `PaperType.numeral` | 44 | 只给纪念日卡上的大日期数字 |
-| `PaperType.memory` | 正文 13 衬线 | 照片下面写的回忆 |
-| `PaperType.comment` | 说明 12 衬线 | 留言；卡片上引用的一小句回忆 |
+| 名字 | Mac 字号 | iPhone | 用在哪 |
+|---|---|---|---|
+| `PaperType.hero` | 30 | `.largeTitle`（默认 34）半粗 | 一页只出现一次的大标题：首次打开的欢迎语；iPhone 上也是页面的大标题、封面上的篇章名 |
+| `PaperType.title` | 21 | `.title3`（默认 20）半粗 | 卡片、弹窗、分段、篇章里每一天的标题；点人物或地点后「时刻」顶上的名字；空页面的标题 |
+| `PaperType.heading` | 17 | `.headline`（默认 17） | 页面或面板里的小标题（「旅行前后」、地图里的列表） |
+| `PaperType.numeral` | 44 | `.largeTitle`（默认 34） | 只给纪念日卡上的大日期数字 |
+| `PaperType.memory` | 正文 13 衬线 | `.body`（默认 17） | 照片下面写的回忆 |
+| `PaperType.comment` | 说明 12 衬线 | `.subheadline`（默认 15） | 留言；卡片上引用的一小句回忆 |
 <!-- end ui -->
 
 其余的字用系统文字档，会跟着系统的字号设置走：
 
-| 文字档 | Mac 上的字号 | 用在哪 |
-|---|---|---|
-| `.body` | 13 | 控件、按钮、正文（不写 `.font` 时就是它） |
-| `.callout` | 12 | 说明文字、提示条和空页面的说明 |
-| `.caption` | 10 | 日期、张数、地点这类小字；数字加 `.monospacedDigit()`，宽度不跳 |
-| `.caption2` | 10 加粗一点 | 小徽章上的数字 |
-| `.headline` | 13 粗 | 面板、弹出框里的无衬线小标题 |
+| 文字档 | Mac 上的字号 | iPhone 默认字号 | 用在哪 |
+|---|---|---|---|
+| `.body` | 13 | 17 | 控件、按钮、正文（不写 `.font` 时就是它） |
+| `.callout` | 12 | 16 | 说明文字、提示条和空页面的说明；iPhone 上大按钮的字 |
+| `.subheadline` | 不用 | 15 | 只在 iPhone：玻璃按钮、提示卡的标题、次要的行 |
+| `.footnote` | 不用 | 13 | 只在 iPhone：分组标题、提示卡里的灰色说明、玻璃小标 |
+| `.caption` | 10 | 12 | 日期、张数、地点这类小字；数字加 `.monospacedDigit()`，宽度不跳 |
+| `.caption2` | 10 加粗一点 | 11 | 小徽章上的数字；iPhone 上卡片上的小标 |
+| `.headline` | 13 粗 | 17 粗 | 面板、弹出框里的无衬线小标题 |
 
-- 不用 `.footnote`（和 `.caption` 一样大，用 `.caption`）、`.subheadline`（用 `.callout`）、`.largeTitle`，也不用 `.title`、`.title3` 这类做衬线标题（用 `PaperType`）。
+- Mac 上不用 `.footnote`（和 `.caption` 一样大，用 `.caption`）、`.subheadline`（用 `.callout`）、`.largeTitle`，也不用 `.title`、`.title3` 这类做衬线标题（用 `PaperType`）。
+- iPhone 上这几档大小各不相同，所以 `.subheadline`、`.footnote` 可以用；大标题档（`.largeTitle`、`.title`…）和衬线字照样只从 `PaperType` 来。
 - SF Symbols 图标的大小也用文字档或 `.imageScale`。画进 PDF、明信片这类固定尺寸的图，字号可以写死，在那一行写明原因（第 9 节）。
 
 ## 5. 圆角
@@ -107,7 +116,8 @@
 
 ## 7. 阴影
 
-- 阴影色只用 `Paper.shadow` 加透明度，从不用黑或灰。
+- 阴影色只用 `Paper.shadow` 加透明度，从不自己写黑或灰。
+  白天它是暖墨色；iPhone 的夜里它是黑的（样稿夜里的阴影就是黑的），代码里照样只写 `Paper.shadow`。
 - 卡片和提示条：两层很淡的阴影（`paperCard`、`PaperBanner` 里写好了）。浮在地图上的面板阴影深一点（`paperFloatingPanel`）。
 - 照片上的白字需要压暗时，也用 `Paper.shadow`。
 
@@ -153,14 +163,14 @@
 | `palette` | 在别处给 `Paper` 加颜色、起别名 | 加进 `Paper.swift`（先问 maple） |
 | `white-surface` | 白色当底色 | `Paper.raised`、`Paper.printPaper` |
 | `font-size` | 写死的字号 | `PaperType` 或系统文字档 |
-| `text-style` | `.footnote`、`.subheadline`、`.largeTitle`，衬线配 `.title` 这类文字档 | 第 4 节的档位 |
-| `corner-radius` | 写死的圆角数 | `PaperRadius` |
+| `text-style` | Mac：`.footnote`、`.subheadline`、`.largeTitle`，衬线配 `.title` 这类文字档；iPhone：`.largeTitle`、`.title` 这类和自己写的衬线 | 第 4 节的档位 |
+| `corner-radius` | 写死的圆角数 | `PaperRadius`；iPhone 用 `PhoneRadius`（第 11 节） |
 | `corner-style` | 不是连续曲线的圆角、`.cornerRadius()` | `style: .continuous`、`.rect(cornerRadius:)` |
-| `spacing-scale` | 8 点以上不在档位上的间距 | `PaperMetrics.steps`、`screenInset`、`sheetInset` |
+| `spacing-scale` | 8 点以上不在档位上的间距 | `PaperMetrics.steps`、`screenInset`、`sheetInset`；iPhone 的 `PhoneMetrics` |
 | `outline` | 用 `Paper.line` 给东西描边 | `paperCard`、`PaperBanner`、`paperWell` |
 | `shadow` | 不是 `Paper.shadow` 的阴影 | `paperCard` 等，或 `Paper.shadow` 加透明度 |
 | `empty-state` | 系统的 `ContentUnavailableView` | `PaperEmptyState` |
-| `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet` |
+| `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet`；iPhone 用 `PhoneSheet` |
 | `rounded-field` | 系统圆角输入框 | `.textFieldStyle(.paper)` |
 | `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
@@ -179,12 +189,78 @@
 
 ## 11. iPhone
 
-iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
+iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。
+这一节只写 iPhone 和 Mac 不一样的地方。
+数值都取自定稿的手机样稿（12-03 v2；深色是同一份样稿里的「夜里的纸」），代码在 `Paper.swift` 和 `macos/Sources/MomentsPhone/Design/`。
+规范没写到的样子照第 1 节先带图问 maple。
+（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）
 
-- **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值，深色取自定稿样稿的「夜里的纸」。Mac 锁定浅色，看到的永远是浅色那个值。颜色仍然只在 `Paper.swift` 里定义：iPhone 的 `Design/` 也不另加颜色。
-- **字号跟随系统设置。** iPhone 上用系统文字档和 `PaperType`，跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。iPhone 用哪几档：待设计底座线程按样稿定；定之前 `text-style` 规则按 Mac 的四档管 iPhone，定了由那个线程把规则和第 4 节一起改。
-- **iPhone 特有的共用件**（玻璃按钮、底栏、底部弹出的面板、手机的间距）都放 macos/Sources/MomentsPhone/Design/，页面只用它们。改这个文件夹要同时改这一节；建这个文件夹的线程同时在 `scripts/check_docs.py` 的 `COUPLINGS` 里把它和 `docs/design/ui.md` 绑上，之后改了文件夹没改这一节会报红。iPhone 的弹窗用 `PhoneSheet`（在 MomentsPhone/Design/）或 `PaperSheet`，`check_design.py` 的 `sheet-shell` 两个都认。
-- **页面只管排版和手势**：页面文件里不读写数据库、iCloud、相册，不写业务规则，不定颜色数值，给人看的字都在字串表里（`check_design.py` 的 `phone-data`、`phone-copy` 和上面第 9 节的规则拦）。放哪见 `docs/architecture.md` 的「Where iPhone code goes」。
-- **巡检**：iPhone 每个页面一个巡检文件，在 macos/Tests/MomentsPhoneUITests/，文件名以页面文件夹名开头、带 `Tour`（比如 `<页面>TourUITests.swift`），各文件的组号不重复。新页面、弹窗、菜单、空状态、新的跳转页（`navigationDestination`）要加一站（`scripts/check_tour.py` 查）。
+- **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值（第 3 节的表），iPhone 跟着系统的外观换。
+  Mac 锁定浅色：`Paper.swift` 在 Mac 上直接用浅色那个值，Mac 的样子一点不变。
+  颜色仍然只在 `Paper.swift` 里定义，iPhone 的 `Design/` 也不另加颜色。
+  深色值都来自样稿：底、字、强调色这些在「夜里的纸」的色板里，`shadow` 是样稿夜里的黑阴影，`printPaper` 是样稿夜里照片的纸边。
+  两个是推出来的，iPhone 上看不到：`sidebar`（只有 Mac 有侧栏，等于底色）、`wellHover`（指针悬停用，iPhone 没有指针；按浅色那一对的差距推）。
+  强调色的玻璃（`PhoneGlass.prominent`、`PhoneActionButton` 的主回答）夜里照样稿仍是白天的赤陶，白字才看得清（`PhoneGlass.accentFill`）。
+- **字号跟随系统设置。** iPhone 上 `PaperType` 和无衬线的字都是系统文字档（第 4 节两张表的 iPhone 一列），跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。
+  共用件在最大的非辅助字号下不破版：按钮和弹出面板标题的字最多换成两行，按钮跟着长高；小标只有一行，太长时字稍微缩小。
+- **两种外观都要看。** 新页面和改了的共用件，浅色、深色各截一张图；改了共用件再看一眼最大字号。
+- **减弱动态效果**照 `docs/design/motion.md` 第 9 节：位移换成淡入淡出，纸飞机不飞只淡入淡出。
+- **iPhone 特有的共用件**都放 `macos/Sources/MomentsPhone/Design/`，页面只用它们，不自己画玻璃、按钮或卡片（见下面的表）。
+  改这个文件夹要同时改这一节，`scripts/check_docs.py` 查（改了文件夹没改这份规范会报红）。
+- **页面只管排版和手势**：页面文件里不读写数据库、iCloud、相册，不写业务规则，不定颜色数值，给人看的字都在字串表里（`check_design.py` 的 `phone-data`、`phone-copy` 和上面第 9 节的规则拦）。
+  放哪见 `docs/architecture.md` 的「Where iPhone code goes」。
+- **巡检**：iPhone 每个页面一个巡检文件，在 macos/Tests/MomentsPhoneUITests/，文件名以页面文件夹名开头、带 `Tour`（比如 `<页面>TourUITests.swift`），各文件的组号不重复。
+  新页面、弹窗、菜单、空状态、新的跳转页（`navigationDestination`）要加一站（`scripts/check_tour.py` 查）。
 - **定稿清单**：maple 定过的手机样稿记在 `docs/design/approved/iphone-<页面>.md`，巡检站写 iPhone 巡检里的站号，iPhone 巡检还没有这一站就写「— 原因」（`scripts/check_mockups.py` 查）。
 - **旧问题名单不收 iPhone 代码**：iPhone 代码从第一行起就干净，`--update` 遇到 iPhone 文件里的违规会拒绝记名单。
+
+### 圆角
+
+比 Mac 大：拿在手里的手机，系统的玻璃和弹出面板都更圆，样稿里的纸放在它们里面。
+六档都在 `PhoneRadius`（`macos/Sources/MomentsPhone/Design/PhoneMetrics.swift`），转角一样用连续曲线；圆的东西用 `Capsule` 或 `Circle`。
+
+<!-- ui: phone-corners -->
+| 名字 | 圆角 | 用在哪 |
+|---|---|---|
+| `PhoneRadius.thumbnail` | 12 | 一行字旁边的小照片（列表里 52 点的缩略图） |
+| `PhoneRadius.field` | 18 | 嵌在玻璃里的输入框；面板里引用的一小段 |
+| `PhoneRadius.photo` | 22 | 单独展示的照片：一天的大图、轮播、地图 |
+| `PhoneRadius.group` | 24 | 弹出面板里成组的行（`phoneGroup`） |
+| `PhoneRadius.card` | 26 | 页面上的卡片和列表（`phoneCard`）、提示卡（`PhoneNotice`） |
+| `PhoneRadius.panel` | 34 | 全屏照片上的玻璃面板（`phoneGlassPanel`） |
+<!-- end ui -->
+
+### 距离
+
+- 卡片、列表、照片离屏幕左右 `PhoneMetrics.screenInset`（16），标题和正文离屏幕左右 `PhoneMetrics.textInset`（20）。
+- 玻璃按钮高 `PhoneMetrics.control`（44，也是圆按钮的直径），玻璃小标高 `PhoneMetrics.chip`（32），卡片上的小标高 `PhoneMetrics.smallChip`（26）。
+- 其余间距照第 6 节的档。
+
+### 共用件
+
+页面只用这些。
+除了注明在 `Paper.swift` 的（两端共用），都在 `macos/Sources/MomentsPhone/Design/`。
+调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`）把它们都摆出来：启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节。`App/`（App 线程管）还没接上：接上时在启动处查 `PhoneShowcase.isRequested`，是就显示它而不是底栏几页。
+改了共用件，在那一页浅色、深色、最大字号下各看一眼。
+
+| 要做的 | 用 | 说明 |
+|---|---|---|
+| 浮在页面或照片上的按钮 | `PhoneGlassButton` | 系统的液态玻璃，44 高，按下会轻弹。只有图标时是圆的（`iconOnly`，标题照样给，读屏念它），有字时是胶囊。`.regular` 在纸上；`.prominent` 是一页唯一的主操作（强调色玻璃、白字）；`.onPhoto` 压在照片上（更透、暗一点、白字）。挨着的几个放进 `GlassEffectContainer` |
+| 回答页面的按钮 | `PhoneActionButton` | 主回答是强调色玻璃、白字；第二个回答是不带玻璃的强调色字（`.plain`）。`.large` 占满宽、52 高，放页面或弹出面板底部；`.small` 40 高，放提示卡和卡片里 |
+| 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像 |
+| 照片上的面板 | `phoneGlassPanel()` | 写回忆、读回忆时压在全屏照片上的玻璃，圆角 34；`solid: true` 更实，长字好读 |
+| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来 |
+| 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |
+| 提示卡 | `PhoneNotice` | 强调色图标和一句话、灰色说明、回答按钮（`PhoneActionButton` 的 `.small`），磨砂玻璃、圆角 26 |
+| 弹出面板 | `PhoneSheet` | 52 高的标题栏：衬线标题在中间，两头是圆的玻璃按钮（左边取消或返回，右边确定）；内容能滚。面板自己的玻璃、把手和高度档用系统的 `.sheet`，玻璃上再铺 0.75 的 `Paper.raised`，和样稿一样是暖的磨砂（不用 `presentationBackground`，那样系统的玻璃就没了）。里面成组的行用 `phoneGroup()`：浮在页面上的面板里是更亮、半透明、带细边的一组。只会占满屏的面板（样稿的设置）加 `.phoneSheetFillsScreen()`：底是实的 `Paper.raised`，组是 well 色。`sheet-shell` 也认 `PaperSheet`，但 iPhone 上用 `PhoneSheet` |
+| 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 和样稿一样打开时是绿色，不跟强调色。用调色板里的绿（`Paper.positive`），是最接近样稿那个绿（#4F9A5E）的，不为开关另加颜色。`PhoneSheet` 里自动用它 |
+| 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」顶上 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
+| 谁写过 | `writerDot(_:)`（`PhoneWriterDot`） | 照片左下角往里 8 点的 10 点小圆点，带白边：赤陶色是我，紫色是对方，一半一半是两个人都写了 |
+| 等待 | `WaitingIndicator`（`Paper.swift`） | 和 Mac 一样的三档；iPhone 上小圆底是系统的玻璃 |
+| 空页面、出错或成功的一行 | `PaperEmptyState`、`PaperStatus`（`Paper.swift`） | 和 Mac 一样；空页面的图标在 iPhone 上跟着字号变 |
+| 首次打开的纸飞机 | `PaperPlaneMark`（`macos/Sources/Moments/Design/PaperPlaneMark.swift`） | 和 Mac 一样；深色外观下用深色图标的配色（`PaperPlaneArtwork`） |
+| 写完回忆的纸飞机 | `PhonePaperPlaneSent` | `trigger` 变一次播一次，页面再出现不重播。直接画在这张照片上，不装框（maple 12-04）：左右居中，中心在屏幕高 40%，宽是屏幕的 61%；照片亮用浅色图标的配色，暗用深色图标的，带一圈很淡的光晕；淡入、飞完停一会儿、淡出。数在 `docs/design/motion.md` 第 4 节 |
+| 两处轻震 | `phoneFeedback(_:trigger:)`、`phoneFeedback(_:crossed:)` | 只有这两处：回忆写完发出去（`.memorySent`）；往下拉照片，过了松手就关的那一点（`.closeThreshold`） |
+
+Mac 的 `PaperSheet`、`paperCard`、`paperWell`、`paperChip`、`paperFloatingPanel`、`PaperBanner` 是 Mac 的样子。
+iPhone 上分别用 `PhoneSheet`、`phoneCard`、`phoneGroup`、`PhoneGlassChip`、`phoneGlassPanel`、`PhoneNotice`。

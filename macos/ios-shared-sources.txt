@@ -40,6 +40,8 @@ Decisions/LibraryDecisions.swift
 # Design
 Design/DateOrder.swift
 Design/Paper.swift
+Design/PaperPlaneArtwork.swift
+Design/PaperPlaneMark.swift
 
 # Diagnostics
 Diagnostics/MomentsLog.swift

@@ -40,6 +40,8 @@ EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.git
        # The same plane, alone, for the first-launch screen.
        'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/PaperPlane.svg',
+       'macos/Sources/Moments/Assets.xcassets/PaperPlaneNight.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/PaperPlaneNight.imageset/PaperPlaneNight.svg',
        # The chapter-film style picker's sample frames (pinned below).
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-paper.imageset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/FilmStyle-flat.imageset/Contents.json',
