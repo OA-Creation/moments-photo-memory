@@ -61,6 +61,9 @@ public struct AISettings: Equatable, Sendable {
     /// a lane count and a time under a fingerprint of the address and model,
     /// never the key.
     public static let lanesKey = "moments.ai.lanes"
+    /// The host of the address the custom model's key was typed for: the
+    /// key goes there only, whatever address is kept (12-05 review, item 25).
+    public static let keyHostKey = "moments.ai.keyHost"
 
     /// Where the choice is kept. UI tests keep theirs in a suite of their
     /// own, emptied at each launch, so no test changes the Mac's real setup.
@@ -113,6 +116,9 @@ public struct AISettings: Equatable, Sendable {
     public var provider: CloudProvider = .claude
     public var model: String = ""
     public var baseURL: String = ""
+    /// The host the custom model's key was typed for, "" when it was typed
+    /// before any address (`AIKeyGuard.fits`).
+    public var keyHost: String?
 
     public init() {}
 
@@ -139,7 +145,7 @@ public struct AISettings: Equatable, Sendable {
         case .notFound:
             break
         case .found(let key):
-            guard store(key, .openAICompatible) else { return }
+            guard keepKey(key, forAddress: anthropicAddress, defaults: defaults, store: store) else { return }
             defaults.set(anthropicAddress, forKey: baseURLKey)
             let model = defaults.string(forKey: modelKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if model.isEmpty { defaults.set(CloudProvider.claude.defaultModel, forKey: modelKey) }
@@ -149,6 +155,39 @@ public struct AISettings: Equatable, Sendable {
 
     static let anthropicAddress = "https://api.anthropic.com/v1"
 
+    /// The custom model's key, just kept, is for `address`'s host only.
+    public static func tieKey(toAddress address: String, defaults: UserDefaults = AISettings.store) {
+        defaults.set(AIKeyGuard.tie(for: address), forKey: keyHostKey)
+    }
+
+    /// Keeps `key` as the custom model's, for `address`'s host only. While
+    /// it goes into the keychain it is tied to no host, so the app stopping
+    /// in between sends neither key anywhere new; if the keychain says no,
+    /// the key kept before stays tied as it was.
+    @discardableResult
+    public static func keepKey(
+        _ key: String,
+        forAddress address: String,
+        defaults: UserDefaults = AISettings.store,
+        store: (String, CloudProvider) -> Bool = AIKeychain.setKey(_:for:)
+    ) -> Bool {
+        let before = defaults.string(forKey: keyHostKey)
+        defaults.set(AIKeyGuard.keyBeingKept, forKey: keyHostKey)
+        guard store(key, .openAICompatible) else {
+            if let before { defaults.set(before, forKey: keyHostKey) } else { defaults.removeObject(forKey: keyHostKey) }
+            return false
+        }
+        tieKey(toAddress: address, defaults: defaults)
+        return true
+    }
+
+    /// A key kept before keys were tied stays with the address it was used
+    /// with. At launch, without reading the keychain.
+    public static func tieKeptKey(defaults: UserDefaults = AISettings.store) {
+        guard defaults.object(forKey: keyHostKey) == nil else { return }
+        tieKey(toAddress: defaults.string(forKey: baseURLKey) ?? "", defaults: defaults)
+    }
+
     public static func load(from defaults: UserDefaults = AISettings.store) -> AISettings {
         var settings = AISettings()
         settings.enabled = defaults.object(forKey: enabledKey) as? Bool ?? true
@@ -156,6 +195,7 @@ public struct AISettings: Equatable, Sendable {
         settings.provider = defaults.string(forKey: providerKey).flatMap(CloudProvider.init(rawValue:)) ?? .claude
         settings.model = defaults.string(forKey: modelKey) ?? ""
         settings.baseURL = defaults.string(forKey: baseURLKey) ?? ""
+        settings.keyHost = defaults.string(forKey: keyHostKey)
         return settings
     }
 }
@@ -266,7 +306,8 @@ public enum NoteOrganizerFactory {
     /// person typed, spoken to as an OpenAI-compatible chat API, or as
     /// Anthropic's own API when the address is Anthropic's. A key saved for
     /// Anthropic before the custom model keeps working until Settings moves
-    /// it over. `.notSetUp` while something is missing.
+    /// it over. `.notSetUp` while something is missing, and while the key
+    /// kept was typed for another host than the address's.
     static func cloudEndpoint(
         settings: AISettings,
         apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)
@@ -278,7 +319,9 @@ public enum NoteOrganizerFactory {
             guard !key.isEmpty else { return .failure(AIFailure(.notSetUp, detail: "no key")) }
             return .success(.anthropic(apiKey: key, model: settings.model))
         }
-        return AIEndpoint.custom(address: settings.baseURL, model: settings.model, apiKey: apiKey(.openAICompatible))
+        // The key goes only where it was typed for (12-05 review, item 25).
+        let fits: Bool = AIKeyGuard.fits(keyHost: settings.keyHost, address: settings.baseURL)
+        return AIEndpoint.custom(address: settings.baseURL, model: settings.model, apiKey: fits ? apiKey(.openAICompatible) : nil)
     }
 }
 
