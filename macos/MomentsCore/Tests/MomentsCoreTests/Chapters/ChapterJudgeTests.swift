@@ -388,6 +388,91 @@ final class ChapterJudgeTests: XCTestCase {
         XCTAssertEqual(schema["type"] as? String, "object")
     }
 
+    /// What judging a chapter's kind sends to the AI the person set up,
+    /// pinned to the facts AGENTS.md's privacy rule names (12-05 review,
+    /// item 21). A new kind of fact turns this red: the owner decides it
+    /// first, then the rule, Settings' note and this list change with it.
+    func testThePromptSendsOnlyTheListedFacts() throws {
+        let stretch = SyntheticPoint.offset(work, kmNorth: 300)
+        let bases = [
+            EvidenceBase(role: .work, name: "Secret site", centre: work),
+            EvidenceBase(role: .homeTown, name: "Old street", centre: SyntheticPoint.offset(work, kmNorth: 900)),
+        ]
+        let evidence = try XCTUnwrap(SegmentEvidence.make(
+            photos: photos(at: stretch, days: 3, perDay: 4),
+            bases: bases,
+            scenes: [["beach", "harbor"], ["office"]],
+            calendar: utc,
+            isAbroad: true,
+            placeName: "Bay",
+            title: "Hill walk"
+        ))
+        var book = ChapterJudgeBook()
+        book.decide(.custom("Project visit"), for: "t0", title: "Earlier hill", evidence: evidence, now: friday)
+        let prompt = JudgePrompt.make(evidence: evidence, book: book, language: "Chinese", calendar: utc, privateNames: ["Secret site", "Old street"])
+
+        // The facts, one kind per pattern: dates and weekend days; how many
+        // photos and when; the place's name; how far from home or work and
+        // from the home town; abroad or not; what the photos looked at show;
+        // the name the person gave it.
+        let facts: [String] = [
+            #"^Dates?: \d{4}-\d{2}-\d{2} \([A-Za-z]+\)( to \d{4}-\d{2}-\d{2} \([A-Za-z]+\), \d+ days?)?, (no weekend day|\d+ weekend days)$"#,
+            #"^Photos: \d+ on \d+ days?, about \d+ a day, \d+% taken on workdays between 8:00 and 18:00$"#,
+            #"^Place: [^\n]+$"#,
+            #"^Distance from (where they live|where they work|their home town): \d+ km$"#,
+            #"^In (another country than daily life|the country of daily life)$"#,
+            #"^Of \d+ photos looked at, \d+ show work and \d+ leisure(; seen most: [^;\n]+)?$"#,
+            #"^Title they gave it: [^\n]+$"#,
+        ]
+        func kind(of fact: String) -> Int? {
+            facts.firstIndex { (pattern: String) -> Bool in fact.range(of: pattern, options: .regularExpression) != nil }
+        }
+        // Around them only the request's frame, the earlier decisions (each
+        // summed up by the same facts) and the kinds to choose from.
+        let decision = #"^\d+\. (\"[^\"]*\": )?(.+)\. (they confirmed|they changed the judge's answer to) [A-Za-z]+(:[^\n]+)?$"#
+        var seen: Set<Int> = []
+        for line in prompt.user.components(separatedBy: "\n") {
+            if line.isEmpty || line == "Stretch to judge:" || line == "Their earlier decisions, most alike first:" { continue }
+            if line.hasPrefix("Keys to choose from: ") {
+                XCTAssertEqual(line, "Keys to choose from: " + prompt.allowedKeys.joined(separator: ", "))
+                continue
+            }
+            if line.hasPrefix("- ") {
+                let fact = String(line.dropFirst(2))
+                guard let found = kind(of: fact) else {
+                    XCTFail("A fact the privacy rule doesn't name: \(fact)")
+                    continue
+                }
+                seen.insert(found)
+                continue
+            }
+            guard let range = line.range(of: decision, options: .regularExpression), range == line.startIndex..<line.endIndex else {
+                XCTFail("A line the privacy rule doesn't name: \(line)")
+                continue
+            }
+            let summary: String = line
+                .replacingOccurrences(of: #"^\d+\. (\"[^\"]*\": )?"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\. (they confirmed|they changed the judge's answer to) .+$"#, with: "", options: .regularExpression)
+            for fact in summary.components(separatedBy: "; ") {
+                XCTAssertNotNil(kind(of: fact), "An earlier decision carries a fact the privacy rule doesn't name: \(fact)")
+            }
+        }
+        XCTAssertEqual(seen, Set(facts.indices), "Every listed fact is in this test's chapter, so each pattern is checked")
+        XCTAssertTrue(prompt.user.contains("Their earlier decisions"))
+
+        // Never coordinates or the names of the person's own places, and the
+        // instructions are the same whatever the chapter.
+        for name in ["Secret site", "Old street"] {
+            XCTAssertFalse(prompt.user.contains(name), name)
+        }
+        for point in [stretch, work] {
+            XCTAssertFalse(prompt.user.contains(String(format: "%.2f", point.latitude)))
+            XCTAssertFalse(prompt.user.contains(String(format: "%.2f", point.longitude)))
+        }
+        let other = try XCTUnwrap(SegmentEvidence.make(photos: photos(at: work, days: 1, perDay: 2), bases: [], calendar: utc))
+        XCTAssertEqual(JudgePrompt.make(evidence: other, book: ChapterJudgeBook(), language: "Chinese", calendar: utc).system, prompt.system)
+    }
+
     func testParsingTheModelsAnswer() {
         let prompt = JudgePrompt(system: "", user: "", allowedKeys: ["trip", "businessTrip", "custom:Project visit", "daily"])
         let plain = prompt.parse(#"{"kind":"businessTrip","confidence":"high","reason":"Three workdays, mostly site photos."}"#)

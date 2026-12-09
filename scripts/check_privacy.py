@@ -10,7 +10,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 IGNORED={'.git','dist','private-data','local-data','exports','backups','research','qa',
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
-EXACT={'.gitignore','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
+EXACT={'.gitignore','.agents/rules/coordinator.md','README.md','AGENTS.md','.github/dependabot.yml','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
        'scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/release_ios.sh','scripts/iphone_selfcheck.sh','scripts/iphone_selfcheck_mac.swift','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
        'docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
        # The prototype-era UI principles, superseded by docs/design/ui.md.
@@ -67,6 +67,9 @@ PINNED={
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-pixel.imageset/FilmStyle-pixel.jpg':'7323f40ad9c94f1e758ab6e4a527342e7bba17799cb9906d4aca292c8b75c23f',
  'macos/Sources/Moments/Assets.xcassets/FilmStyle-chalk.imageset/FilmStyle-chalk.jpg':'a3abae38555f7b27af726dd11e57011574389a1207015ac55c0de4fc300827b4',
  'macos/Sources/Moments/Resources/WorldOutline.bin':'fced4d2ac26d2c30e25ff10421ff7f196bc8f240c4b56e20516592100f9b8881',
+ # Light app icon rendered from AppIcon.icon (256x256 PNG, no metadata) so tools
+ # like Orca's sidebar show the project icon without bundling it into the app.
+ 'icon.png':'150fbb3ec0d8c4ef8b86fd6de0b0449553e5b700323ffa2e2f1dfbd3ce8348a7',
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.

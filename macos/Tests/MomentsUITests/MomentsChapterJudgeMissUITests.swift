@@ -70,10 +70,14 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         showAISection()
         keepShot(settingsWindow, "settings")
 
-        // A key the service takes: Settings finds the setup working, and the
-        // chapters are asked again.
+        // A key the service takes, then Test connection (a new key alone
+        // asks nothing, 12-05 review item 25): Settings finds the setup
+        // working, and the chapters are asked again.
         let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
         replace(key, with: "test-key-1111")
+        let test = try XCTUnwrap(find("settings.ai-test"), "Settings has no Test connection")
+        reveal(test)
+        test.click()
         XCTAssertTrue(goToSettings.waitForNonExistence(timeout: 90), "The banner stayed after the setup worked")
         XCTAssertGreaterThan(service.chapterAnswerCount(), 0, "The chapters were not asked again")
         XCTAssertFalse(waitForText("AI 没判成", in: mainWindow, timeout: 2), "The banner still shows")
