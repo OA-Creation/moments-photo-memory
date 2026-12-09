@@ -1080,7 +1080,7 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             longitude: 139.0,
             width: 48,
             height: 36,
-            kind: .image,
+            kind: .photo,
             duration: nil,
             exactCaptureDate: moment,
             timeConfidence: .exact,
@@ -1103,7 +1103,7 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             longitude: 139.0,
             width: 40 + index,
             height: 30,
-            kind: .image,
+            kind: .photo,
             duration: nil
         )
     }
