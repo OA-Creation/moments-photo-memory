@@ -41,6 +41,11 @@ The app's lab commands:
 - `pretendBusy`: `busy` true or false.
   While on, nothing is saved to or deleted from CloudKit: each change is refused the way CloudKit refuses it when iCloud is busy (`serviceUnavailable`), and the sync engine forgets it, as for a full iCloud.
   What the page says and when the change goes are the app's own: while the page says to wait, the app tries a pass by itself after 30 seconds, then longer each time, up to every 5 minutes.
+- `pretendNewerFormat`: `format` (default 2, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
+  It writes its device entry and records in that format to the development zone, so the other Mac, on format 1, stops syncing and shows "Update Moments to keep syncing".
+  Debug builds only; starting the app again ends it.
+- `stampUnknownField`: writes a string field outside `SyncSchema` (`field`, default `labUnknownField`, and `value`) straight onto a synced trip's CloudKit record (`trip`) in the development environment, and answers its new server `changeTag`.
+- `readUnknownField`: reads that unknown string field (`field`, default `labUnknownField`) straight from the synced trip's CloudKit record (`trip`), along with its `overrideName` and server `changeTag`.
 - `backup`: a backup of the library like the daily one; answers its folder name.
 - `restoreBackup`: `backup` is that folder's name.
   It asks for its restore as Restore… in Settings does, short of starting the app again: the restore runs when the helper's `reopen` starts it.
@@ -49,6 +54,7 @@ The app's lab commands:
 Every answer carries the app's status, with:
 
 - `sync.catchingUp`: after a restore, until the whole shared zone has been fetched again and what the other person took out since the backup has left this Mac.
+- `sync.needsUpdate`: the zone holds a sync format this build cannot read; syncing has stopped, with the queue kept, until an updated app opens the library.
 - `restore`: the backup's date, or why the restore failed, once a launch carried one out.
 - `exitProblem`: why the last try to leave or stop sharing left that Mac in the share: `offline`, `refused` or `unsent:<count>`.
 - `offline`: the `pretendOffline` switch.
@@ -60,7 +66,7 @@ The scenario:
 1. Both signed in on the development environment; leftovers removed; synthetic trips on both sides.
 2. Invite, accept in code, and the owner sees the partner joined.
 3. The shared trip arrives with its previews; her memory reaches him and his reaches her.
-4. Rename; a second trip shared, then unshared; unshared trips and her own trips never cross.
+4. Rename; stamp an unknown field onto the shared trip in CloudKit, fetch it, rename the trip again through the normal sync engine without writing that field, wait for her to see the new name, and confirm CloudKit kept the unknown field unchanged; a second trip shared, then unshared; unshared trips and her own trips never cross.
 5. His iCloud is "full": the memory he writes waits on his Mac and his page says so.
    Space comes back, but until the app's next try its own passes send nothing and she does not get it.
    Then the wait is over, and it reaches her with nobody pressing Sync now.

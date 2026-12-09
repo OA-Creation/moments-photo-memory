@@ -10,5 +10,5 @@ maple 2026-12-05 对整体审查第 11 条说「按推荐」，定的是审查�
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
-| sync-trouble.waiting | 设置 · 共享 · 同步：没联网 | 「同步」一节一行：钟，「没联网。改动先存在这台 Mac 上，联网后自动同步。」，没有按钮 | 2026-12-05 | /mnt/project-files/design/approved-mockups/sync-trouble/01-offline-waiting.png | 11-05 | `MomentsUITests/MomentsSharingUITests/testSyncProblemsSayWhatHappenedAndWhatComesNext` |
-| sync-trouble.problem | 设置 · 共享 · 同步：这台 Mac 退出了 iCloud | 强调色三角，「这台 Mac 退出了 iCloud，同步停了。登录后回到这里会自动接上。」，右边只有「发送诊断…」 | 2026-12-05 | /mnt/project-files/design/approved-mockups/sync-trouble/02-signed-out-problem.png | 11-06 | `MomentsUITests/MomentsSharingUITests/testSyncProblemsSayWhatHappenedAndWhatComesNext` |
+| sync-trouble.waiting | 设置 · 共享 · 同步：没联网 | 「同步」一节一行：钟，「没联网。改动先存在这台 Mac 上，联网后自动同步。」，没有按钮 | 2026-12-05 | /mnt/project-files/design/approved-mockups/sync-trouble/01-offline-waiting.png | 11-06 | `MomentsUITests/MomentsSharingUITests/testSyncProblemsSayWhatHappenedAndWhatComesNext` |
+| sync-trouble.problem | 设置 · 共享 · 同步：这台 Mac 退出了 iCloud | 强调色三角，「这台 Mac 退出了 iCloud，同步停了。登录后回到这里会自动接上。」，右边只有「发送诊断…」 | 2026-12-05 | /mnt/project-files/design/approved-mockups/sync-trouble/02-signed-out-problem.png | 11-07 | `MomentsUITests/MomentsSharingUITests/testSyncProblemsSayWhatHappenedAndWhatComesNext` |

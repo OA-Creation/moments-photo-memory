@@ -208,6 +208,11 @@ final class SharingController {
             pretendsOffline = true
             return
         }
+        if Self.uiTestNeedsUpdate {
+            phase = .shared(isOwner: true)
+            sync = CloudSyncEngine.Status(pendingCount: 2, needsUpdate: true)
+            return
+        }
         #endif
         guard let identifier = Self.configuredContainerIdentifier else {
             phase = .unavailable
@@ -235,6 +240,9 @@ final class SharingController {
     /// to iCloud.
     static let uiTestSyncTrouble: SyncTrouble? = UserDefaults.standard.string(forKey: "MomentsUITestSyncTrouble")
         .flatMap { (name: String) -> SyncTrouble? in SyncTrouble(rawValue: name) }
+    /// UI tests: the Sharing page as if the zone held a newer sync format than
+    /// this build reads. Nothing talks to iCloud.
+    static let uiTestNeedsUpdate = ProcessInfo.processInfo.arguments.contains("-MomentsUITestNeedsUpdate")
     #endif
 
     /// Reads the iCloud account and the share, and starts syncing if there is
@@ -366,6 +374,8 @@ final class SharingController {
             noteSharingSince(share)
         }
         if phase != .shared(isOwner: true) { phase = .invited }
+        try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner))
+            .setZonePendingDeletion(false)
         try startEngine(folder: store.folder)
         scheduleSync(after: 0)
         return share
@@ -434,21 +444,44 @@ final class SharingController {
         var refusal: (any Error)?
         let outcome: ShareExit.Outcome = await ShareExit.run(sendingFirst: false, ShareExit.Steps(
             // Stopped first: a running engine would make the deleted zone
-            // again when its next send meets "zone not found".
-            stopSyncing: { () async -> Void in await self.engine?.stop() },
+            // again when its next send meets "zone not found". Also record
+            // the pending deletion on disk before asking iCloud, so a lost
+            // response or relaunch never recreates the deleted zone.
+            stopSyncing: { () async -> Void in
+                await self.engine?.stop()
+                await self.setZonePendingDeletion(true)
+            },
             askServer: { () async -> ShareExit.Answer in
                 do {
                     _ = try await self.server().privateCloudDatabase.deleteRecordZone(withID: zoneID)
+                    await self.setZonePendingDeletion(false)
                     return .done
                 } catch {
                     refusal = error
-                    return Self.exitAnswer(for: error)
+                    let answer = Self.exitAnswer(for: error)
+                    if answer == .done {
+                        await self.setZonePendingDeletion(false)
+                    }
+                    return answer
                 }
             },
             resumeSyncing: { () async -> Void in await self.resumeSyncing() },
             forget: { () async -> Void in await self.forgetSyncing(removingReceived: false) }
         ))
         noteExit(outcome, refusal: refusal, offline: String(localized: "You need to be online to stop sharing"))
+    }
+
+    private func setZonePendingDeletion(_ pending: Bool) async {
+        do {
+            if let engine {
+                try await engine.setZonePendingDeletion(pending)
+            } else if let store = settingsStore, let role = settings.role {
+                try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: role))
+                    .setZonePendingDeletion(pending)
+            }
+        } catch {
+            MomentsLog.error(.sharing, "zone-pending-deletion-not-saved", error: error)
+        }
     }
 
     /// iCloud, for the steps of leaving or ending the share.
@@ -789,10 +822,36 @@ final class SharingController {
 
     // MARK: Syncing
 
+    /// Loads this device's sync ID from the sync root, generating one the first
+    /// time. A corrupt or unreadable file never fails sync: a new ID is
+    /// generated and the problem is logged.
+    nonisolated static func loadDeviceID(root: URL) -> String {
+        let file = SyncStateStore.deviceIdentityFile(root: root)
+        let existed = FileManager.default.fileExists(atPath: file.path)
+        let hadValidID: Bool
+        if existed, let data = try? Data(contentsOf: file) {
+            let saved = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            hadValidID = UUID(uuidString: saved) != nil
+        } else {
+            hadValidID = false
+        }
+        do {
+            let id = try SyncDeviceIdentity.load(file: file)
+            if existed, !hadValidID {
+                MomentsLog.notice(.sharing, "device-id-regenerated")
+            }
+            return id
+        } catch {
+            MomentsLog.error(.sharing, "device-id-unreadable", error: error)
+            return UUID().uuidString
+        }
+    }
+
     private func startEngine(folder: URL) throws {
         guard engine == nil, let cloud, let modelContainer, let accounts, let role = settings.role else { return }
         let database = role == .owner ? cloud.privateCloudDatabase : cloud.sharedCloudDatabase
         let zoneOwner = role == .owner ? CKCurrentUserDefaultName : (settings.zoneOwnerName ?? CKCurrentUserDefaultName)
+        let deviceID = Self.loadDeviceID(root: folder.deletingLastPathComponent())
         let engine = try CloudSyncEngine(
             container: modelContainer,
             database: database,
@@ -800,7 +859,8 @@ final class SharingController {
             zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
             accounts: accounts,
             stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role),
-            previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
+            previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews")),
+            deviceID: deviceID
         )
         self.engine = engine
         engineContextID = engine.contextID
@@ -1128,6 +1188,29 @@ extension SharingController {
     func labRetryStorage() async throws {
         guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
         guard await engine.labRetryStorageNow() else { throw SharingLabError.refused("nothing is waiting for space") }
+    }
+
+    /// The lab's "newer sync format" switch on this Mac's sync engine
+    /// (`CloudSyncEngine.labPretendNewerFormat`).
+    func labPretendNewerFormat(format: Int = 2) async throws {
+        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        guard await engine.labPretendNewerFormat(format: format) else {
+            throw SharingLabError.refused("no device list on this engine")
+        }
+    }
+
+    /// Writes an unknown string field onto a synced trip's CloudKit record in
+    /// the development environment (`CloudSyncEngine.labStampUnknownField`).
+    func labStampUnknownField(tripID: String, field: String, value: String) async throws -> String? {
+        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        return try await engine.labStampUnknownField(tripID: tripID, field: field, value: value)
+    }
+
+    /// Reads an unknown string field straight from a synced trip's CloudKit
+    /// record (`CloudSyncEngine.labReadUnknownField`).
+    func labReadUnknownField(tripID: String, field: String) async throws -> (value: String?, overrideName: String?, changeTag: String?) {
+        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        return try await engine.labReadUnknownField(tripID: tripID, field: field)
     }
 
     /// Ends whatever an earlier lab run left in iCloud: this account's

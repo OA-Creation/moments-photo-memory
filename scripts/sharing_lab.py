@@ -503,6 +503,8 @@ class Scenario:
             ("partner-memory", "Partner's memory reaches the owner / 她写的回忆到你这边", self.step_partner_memory),
             ("owner-memory", "Owner's memory reaches the partner / 你写的回忆到她那边", self.step_owner_memory),
             ("rename", "Owner renames the trip / 改旅程名", self.step_rename),
+            ("unknown-field", "CloudKit keeps an unknown field across a save / 保存记录时 CloudKit 保留本端没写的字段",
+             self.step_unknown_field),
             ("share-more", "A second trip is shared / 再共享一个旅程", self.step_share_more),
             ("unshare", "The second trip is unshared / 取消共享这个旅程", self.step_unshare),
             ("private", "Unshared and own trips never cross / 没共享的不会过去", self.step_private),
@@ -654,6 +656,36 @@ class Scenario:
         self.wait_for(self.partner, "showing the new trip name",
                       lambda s: (trip(s, "lab-trip-1") or {}).get("name") == name, reopen=True)
         return ""
+
+    def step_unknown_field(self) -> str:
+        """CloudKit keeps a field this Mac does not write: an unknown field is
+        stamped onto the shared trip in the development zone (as a newer app
+        would write), the owner fetches that copy (dropping the unknown field
+        on this side) and renames the trip through the normal sync engine, and
+        once the partner sees the new name the server copy still holds the
+        unknown field unchanged."""
+        field = "labUnknownField"
+        marker = f"kept-{self.run_id}"
+        stamped = self.send_retrying(self.owner, "stampUnknownField",
+                                     trip="lab-trip-1", field=field, value=marker)
+        before_tag = stamped.get("changeTag")
+        # Fetch the stamped version first so the owner's sync engine holds its
+        # system fields (without the unknown field) before saving the rename.
+        self.owner.send("sync")
+        renamed = f"Lab Trip 1 kept field {self.run_id}"
+        self.owner.send("renameTrip", trip="lab-trip-1", name=renamed)
+        self.wait_for(self.partner, "showing the renamed trip after saving without the unknown field",
+                      lambda s: (trip(s, "lab-trip-1") or {}).get("name") == renamed, reopen=True)
+        after = self.send_retrying(self.owner, "readUnknownField", trip="lab-trip-1", field=field)
+        if after.get("overrideName") != renamed:
+            raise LabError(f"owner: server copy of Lab Trip 1 has overrideName {after.get('overrideName')!r}, "
+                           f"not {renamed!r}")
+        if before_tag is not None and after.get("changeTag") == before_tag:
+            raise LabError("owner: Lab Trip 1 kept the same change tag after renaming; the save did not reach CloudKit")
+        if after.get("value") != marker:
+            raise LabError(f"owner: CloudKit did not keep {field} when saving without it "
+                           f"(got {after.get('value')!r}, expected {marker!r})")
+        return f"{field} kept across save"
 
     def step_share_more(self) -> str:
         result = self.owner.send("shareTrip", trip="lab-trip-2")

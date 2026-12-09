@@ -1177,38 +1177,50 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         app.terminate()
 
+        // The Sharing section when the zone holds a newer sync format.
+        launch(["-MomentsUITestNeedsUpdate"])
+        app.openSettings()
+        if find("settings.page", timeout: 20) != nil, find("sharing.needs-update", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.6)
+            shot("05", "设置：要更新才能同步", base: settings)
+        } else {
+            missing("05", "设置：要更新才能同步", "设置里没有提示要更新才能同步")
+        }
+        app.terminate()
+
         // A sync problem in the app's own words: one that passes by itself
         // has a clock and nothing to press, one the person sees to has Send
         // Diagnostics beside it.
         if let settings = settingsWithSyncTrouble("offline") {
-            shot("05", "同步：没联网", base: settings)
+            shot("06", "同步：没联网", base: settings)
         } else {
-            missing("05", "同步：没联网", "设置里没有同步出错的那一行")
+            missing("06", "同步：没联网", "设置里没有同步出错的那一行")
         }
         app.terminate()
         if let settings = settingsWithSyncTrouble("signedOut") {
-            shot("06", "同步：这台 Mac 退出了 iCloud", base: settings)
+            shot("07", "同步：这台 Mac 退出了 iCloud", base: settings)
         } else {
-            missing("06", "同步：这台 Mac 退出了 iCloud", "设置里没有同步出错的那一行")
+            missing("07", "同步：这台 Mac 退出了 iCloud", "设置里没有同步出错的那一行")
         }
         app.terminate()
         // The lines the mock-up did not draw.
         if let settings = settingsWithSyncTrouble("busy") {
-            shot("07", "同步：iCloud 太忙", base: settings)
+            shot("08", "同步：iCloud 太忙", base: settings)
         } else {
-            missing("07", "同步：iCloud 太忙", "设置里没有同步出错的那一行")
+            missing("08", "同步：iCloud 太忙", "设置里没有同步出错的那一行")
         }
         app.terminate()
         if let settings = settingsWithSyncTrouble("notSavedHere") {
-            shot("08", "同步：有些改动没能存进这台 Mac", base: settings)
+            shot("09", "同步：有些改动没能存进这台 Mac", base: settings)
         } else {
-            missing("08", "同步：有些改动没能存进这台 Mac", "设置里没有同步出错的那一行")
+            missing("09", "同步：有些改动没能存进这台 Mac", "设置里没有同步出错的那一行")
         }
         app.terminate()
         if let settings = settingsWithSyncTrouble("other") {
-            shot("09", "同步：出了别的问题", base: settings)
+            shot("10", "同步：出了别的问题", base: settings)
         } else {
-            missing("09", "同步：出了别的问题", "设置里没有同步出错的那一行")
+            missing("10", "同步：出了别的问题", "设置里没有同步出错的那一行")
         }
         finish()
     }
