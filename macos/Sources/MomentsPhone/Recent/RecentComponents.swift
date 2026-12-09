@@ -208,6 +208,7 @@ struct RecentUnwrittenCardView: View {
             .overlay(alignment: .bottomLeading) {
                 PhoneGlassChip(chipText)
                     .padding(12)
+                    .accessibilityHidden(true)
             }
             .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
         }

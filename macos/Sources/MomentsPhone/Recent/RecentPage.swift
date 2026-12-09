@@ -137,6 +137,7 @@ struct RecentPage: View {
                             .fill(Paper.line)
                             .frame(height: 0.5)
                             .padding(.horizontal, 14)
+                            .accessibilityHidden(true)
                     }
                     RecentUpdateRowView(row: row, partnerName: partnerName) {
                         openUpdate(row)
@@ -145,6 +146,7 @@ struct RecentPage: View {
             }
             .phoneCard(padding: 0)
             .padding(.horizontal, PhoneMetrics.screenInset)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("recent.whatsNew.card")
         }
     }
@@ -168,7 +170,6 @@ struct RecentPage: View {
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
             }
-            .accessibilityIdentifier("recent.unwritten.strip")
         }
     }
 
