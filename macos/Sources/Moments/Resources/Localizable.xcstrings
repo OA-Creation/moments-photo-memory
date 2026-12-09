@@ -10498,24 +10498,24 @@
         }
       }
     },
-    "Each memory in the book shows who wrote it. These are the same names as in Settings." : {
+    "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Es sind dieselben Namen wie in den Einstellungen."
+            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Änderst du die Namen einmal, nutzt auch „Erinnerungen als Text sichern“ sie."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Each memory in the book shows who wrote it. These are the same names as in Settings."
+            "value" : "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "册子里每条回忆都会写明是谁写的。这里的名字和设置里的是同一组。"
+            "value" : "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"
           }
         }
       }
