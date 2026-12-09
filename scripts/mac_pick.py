@@ -22,12 +22,12 @@ this repository's own jobs counts as reachable either way.
       (env: FORK=true|false, MANUAL=<runner input>, SWITCH=<MAC_RUNNER or
       MAC_UI_RUNNER>, ALLOW_IMAGE=true|false)
   mac_pick.py rescue                     cancels runs waiting on a lane that
-      started none of ours while one waited 20 minutes, or that one of our
-      jobs has waited 30 minutes for (never a run with a job running on the Mac),
+      started none of ours while one waited 20 minutes (never a run with a job
+      running on the Mac, and never a busy lane that is still making progress),
       and runs them again, so their pick job sends them to GitHub's Macs;
-      also runs again a UI run that a
-      silent screen stopped in the last hour, and a run whose job could not
-      set up (download its actions) on the Mac in the last hour
+      also runs again a UI run that a silent screen stopped in the last hour,
+      and a run whose job could not set up (download its actions) on the Mac in
+      the last hour
 
 Needs GH_TOKEN (actions: write, to ask for a heartbeat) and GITHUB_REPOSITORY.
 """
@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 RUNNER_PREFIX = 'OAMacBook-Pro-moments-photo-memory'
 LANE_LABEL = 'moments-photo-memory-mac-'
 HEARTBEAT = 'mac-heartbeat.yml'
-FRESH_MINUTES = 15
+FRESH_MINUTES = 40
 WAIT_MINUTES = 20
 HOSTED = '"macos-latest"'
 UI_WORKFLOW = 'ui-tests.yml'
@@ -74,8 +74,11 @@ SUITE_STEP = 'Run UI smoke suite and import check'
 NATIVE_WORKFLOW = 'macos.yml'
 NATIVE_STEP = 'Build and test native app'
 RUNNER_STEP = "Check that the Mac's test runner connected"
+VERDICT_STEP = 'Note that the tests gave a verdict'
 SCREEN_RUNS_READ = 20
-# After a queue run's job fails on the Mac, the queue uses GitHub's Macs this long.
+# After a queue run's job fails on the Mac without giving a test verdict
+# (runner lost contact, setup failure, hung runner, silent screen), that lane's
+# queue runs use GitHub's Macs this long.
 QUEUE_PAUSE_MINUTES = 60
 # A job on the Mac that failed in "Set up job" could not download its
 # actions (12-06 evening: codeload.github.com timed out after 100 s three
@@ -326,12 +329,30 @@ def setup_failed(hub, now=None):
     return f'a job on the Mac could not download its actions {age:.0f} minutes ago'
 
 
+def gave_verdict(job):
+    """True when a Mac job's own tests ran and gave a verdict rather than
+    ending in an infrastructure failure (Set up job failure, hung test runner,
+    silent screen, or a runner that dropped before tests finished)."""
+    steps = {step['name']: step.get('conclusion') for step in job.get('steps', [])}
+    if (steps.get(SETUP_STEP) == 'failure'
+            or steps.get(RUNNER_STEP) == 'failure'
+            or steps.get(SCREEN_STEP) == 'failure'):
+        return False
+    if steps.get(VERDICT_STEP) == 'success':
+        return True
+    if steps.get(SCREEN_STEP) == 'success' and steps.get(SUITE_STEP) in ('success', 'failure'):
+        return True
+    return False
+
+
 def queue_trouble(hub, lane, now=None):
-    """A reason to keep a merge-queue run off the Mac: a queue run's job
-    failed on the Mac in the last QUEUE_PAUSE_MINUTES, or (window lane) the
-    newest UI job there did not pass. Finished runs that passed count too:
-    their job on the Mac may have failed and passed again on GitHub's Macs
-    (native-again, iphone-again)."""
+    """A reason to keep a merge-queue run off the Mac: a queue run's job on
+    this lane failed on the Mac without giving a test verdict in the last
+    QUEUE_PAUSE_MINUTES. Real test failures do not pause the queue, and the
+    window lane tries the Mac again once any screen-silent pause expires.
+    Finished runs that passed count too: their job on the Mac may have failed
+    without a verdict and passed again on GitHub's Macs (native-again,
+    iphone-again)."""
     now = now or datetime.now(timezone.utc)
     read = 0
     for run in hub.get('actions/runs?event=merge_group&status=completed&per_page=30').get('workflow_runs', []):
@@ -341,13 +362,10 @@ def queue_trouble(hub, lane, now=None):
             break
         read += 1
         for job in hub.get(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100").get('jobs', []):
-            if (lane_of_runner(job.get('runner_name')) and job.get('conclusion') == 'failure'
+            if (lane_of_runner(job.get('runner_name')) == lane and job.get('conclusion') == 'failure'
+                    and not gave_verdict(job)
                     and minutes_since(job.get('completed_at') or run['updated_at'], now) <= QUEUE_PAUSE_MINUTES):
-                return f"a queue run's {job.get('name')} failed on the Mac lately"
-    if lane == 'window':
-        newest = newest_ui_verdict(hub, now)
-        if not newest or newest[1] != 'success':
-            return "no UI job has passed on the Mac in the last two hours"
+                return f"a queue run's {job.get('name')} failed on the Mac without a verdict lately"
     return None
 
 
@@ -579,8 +597,10 @@ def rescued_lately(hub, own_id, now=None):
 
 
 def rescue(hub, sleep=time.sleep, out=None):
-    """Moves runs off a stuck or far-behind lane, and runs again UI runs a
-    silent screen stopped. Needs no heartbeat: it only looks at our own waiting jobs."""
+    """Moves runs off a stuck lane, and runs again UI runs a silent screen
+    stopped (plus hung native runners and Mac Set up job failures). Never
+    cancels runs waiting on a busy (crowded) lane that is still making
+    progress. Needs no heartbeat: it only looks at our own waiting jobs."""
     for run in silent_screen_runs(hub):
         print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
         hub.post(f"actions/runs/{run['id']}/rerun")
@@ -595,11 +615,9 @@ def rescue(hub, sleep=time.sleep, out=None):
         except ApiError as e:  # already running again (someone re-ran it)
             print(f'::warning::Could not run it again: {e}')
     pairs = open_jobs(hub)
-    stuck, crowded = stuck_lanes(pairs), crowded_lanes(pairs)
-    if not stuck and not crowded:
-        behind = hosted_behind(pairs)
-        print("No Mac lane is stuck or behind." if not behind else
-              f"No Mac lane is stuck; GitHub's Macs are behind too ({behind:.0f} minutes), so waiting runs stay.")
+    stuck = stuck_lanes(pairs)
+    if not stuck:
+        print("No Mac lane is stuck.")
     moving = []
     for lane, (waited, runs) in stuck.items():
         print(f"The owner's Mac has started none of our jobs on its {lane} lane while one waited {waited:.0f} minutes")
@@ -609,10 +627,6 @@ def rescue(hub, sleep=time.sleep, out=None):
         if out:
             out.write(f'stuck_{lane}=true\n')
         moving += runs
-    for lane, (waited, runs) in crowded.items():
-        if lane not in stuck:
-            print(f"One of our jobs has waited {waited:.0f} minutes for the {lane} lane of the owner's Mac")
-            moving += runs
     cancelled, seen = [], set()
     for run in moving:
         # A merge-queue run is never cancelled: the queue would drop its pull
