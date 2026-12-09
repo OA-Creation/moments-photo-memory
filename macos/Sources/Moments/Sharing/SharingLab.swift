@@ -242,8 +242,34 @@ final class SharingLabRemote {
             await sharing.stopSharing()
             return status()
         case "leave":
+            // sendFirst true is "Sync first, then leave"; without it, Leave
+            // as when nothing is waiting, or "Leave anyway".
             try requireDevelopment()
-            await sharing.leave()
+            let sendFirst = (try? command.argument("sendFirst")) ?? "false"
+            guard sendFirst == "true" || sendFirst == "false" else {
+                throw SharingLabError.refused("sendFirst is true or false, not \(sendFirst)")
+            }
+            await sharing.leave(sendingFirst: sendFirst == "true")
+            return status()
+        case "leavePrompt":
+            // What pressing Leave asks about: the changes not sent yet.
+            try requireDevelopment()
+            var result = status()
+            result["unsent"] = .int(await sharing.unsentChanges())
+            return result
+        case "pretendOffline":
+            try requireDevelopment()
+            let offline = try command.argument("offline")
+            guard offline == "true" || offline == "false" else {
+                throw SharingLabError.refused("offline is true or false, not \(offline)")
+            }
+            try await sharing.labPretendOffline(offline == "true")
+            return status()
+        case "refuseExit":
+            // iCloud refuses the next try to leave or end the share, as
+            // when it is busy, while syncing goes on as usual.
+            try requireDevelopment()
+            try sharing.labRefuseNextExit()
             return status()
         case "wipeCloud":
             try requireDevelopment()
@@ -261,6 +287,36 @@ final class SharingLabRemote {
             try requireDevelopment()
             try await sharing.labRetryStorage()
             return status()
+        case "pretendNewerFormat":
+            try requireDevelopment()
+            let formatText = (try? command.argument("format")) ?? "2"
+            guard let format = Int(formatText), format >= SyncFormat.current else {
+                throw SharingLabError.refused("format must be an integer >= \(SyncFormat.current), not \(formatText)")
+            }
+            try await sharing.labPretendNewerFormat(format: format)
+            return status()
+        case "stampUnknownField":
+            try requireDevelopment()
+            let tripID = try command.argument("trip")
+            let field = try Self.validateUnknownField(command.args["field"] ?? Self.defaultUnknownField)
+            let value = try command.argument("value")
+            let tag = try await sharing.labStampUnknownField(tripID: tripID, field: field, value: value)
+            var result = status()
+            result["field"] = .string(field)
+            result["value"] = .string(value)
+            result["changeTag"] = .optional(tag)
+            return result
+        case "readUnknownField":
+            try requireDevelopment()
+            let tripID = try command.argument("trip")
+            let field = try Self.validateUnknownField(command.args["field"] ?? Self.defaultUnknownField)
+            let read = try await sharing.labReadUnknownField(tripID: tripID, field: field)
+            var result = status()
+            result["field"] = .string(field)
+            result["value"] = .optional(read.value)
+            result["overrideName"] = .optional(read.overrideName)
+            result["changeTag"] = .optional(read.changeTag)
+            return result
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
             return try saveLog(minutes: minutes)
@@ -336,6 +392,24 @@ final class SharingLabRemote {
         }
     }
 
+    static let defaultUnknownField = "labUnknownField"
+
+    /// Ensures a lab unknown-field name is a valid CloudKit field identifier
+    /// and is not a system field or any field Moments already writes on Trip.
+    static func validateUnknownField(_ name: String) throws -> String {
+        guard !name.isEmpty,
+              let first = name.first, first.isASCII && first.isLetter,
+              name.allSatisfy({ (character: Character) -> Bool in character.isASCII && (character.isLetter || character.isNumber || character == "_") }) else {
+            throw SharingLabError.refused("field name must be a CloudKit identifier, not \(name)")
+        }
+        let known: Set<String> = SyncRecordType.trip.spec.fieldNames
+            .union([SyncSchema.idField, SyncSchema.formatField])
+        guard !known.contains(name) else {
+            throw SharingLabError.refused("field '\(name)' is already part of Trip's sync schema")
+        }
+        return name
+    }
+
     // MARK: Reading
 
     func status() -> [String: SharingLabValue] {
@@ -351,6 +425,8 @@ final class SharingLabRemote {
             // The script reads this Mac's own lines from the system log by
             // it (one build in two test users shows under one path there).
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier)),
+            "exitProblem": .optional(sharing.exitProblem.map { (reason: ShareExit.Reason) -> String in Self.exitProblemName(reason) }),
+            "offline": .bool(sharing.pretendsOffline),
             "sync": .object([
                 "pending": .int(sync.pendingCount),
                 "syncing": .bool(sync.isSyncing),
@@ -358,6 +434,7 @@ final class SharingLabRemote {
                 "lastError": .optional(sync.lastError),
                 "storageFull": .bool(sync.storageFull),
                 "catchingUp": .bool(sync.catchingUp),
+                "needsUpdate": .bool(sync.needsUpdate),
             ]),
             "restore": Self.restoreValue(BackupRestoreNotice.read(.standard)),
         ]
@@ -421,6 +498,15 @@ final class SharingLabRemote {
         case .notShared: "notShared"
         case .invited: "invited"
         case .shared(let isOwner): isOwner ? "sharedOwner" : "sharedPartner"
+        }
+    }
+
+    /// Why leaving or ending the share left this Mac in it.
+    static func exitProblemName(_ reason: ShareExit.Reason) -> String {
+        switch reason {
+        case .offline: "offline"
+        case .refused: "refused"
+        case .unsent(let count): "unsent:\(count)"
         }
     }
 
