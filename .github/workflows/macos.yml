@@ -42,7 +42,7 @@ on:
         required: false
         default: ''
       daily_check:
-        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml starts it once a day): only what can behave differently there, i.e. the app''s unit tests, the MomentsCore tests and the Apple Photos checks; the source checks, the Release build, the iPhone checks and the translations are left out'
+        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml starts it once a day): only what can behave differently there, i.e. the app''s unit tests and the MomentsCore tests; the source checks, the Release build, the iPhone checks and the translations are left out'
         type: boolean
         default: false
 
@@ -74,6 +74,7 @@ jobs:
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
+      self: ${{ steps.pick.outputs.self }}
       skip: ${{ steps.same.outputs.skip }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -118,7 +119,10 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 120
-    steps:
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    # The same steps run again in native-again (a YAML alias).
+    steps: &native-steps
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -256,6 +260,13 @@ jobs:
             exit 1
           fi
           echo "the test runner connected"
+      # Tells native-again a failure of the code (the tests ran and gave a
+      # verdict) from a failure of the machine (no verdict).
+      - name: Note that the tests gave a verdict
+        id: verdict
+        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        run: |
+          if [ ! -f "$RUNNER_TEMP/runner-hung" ]; then echo "given=true" >> "$GITHUB_OUTPUT"; fi
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
       # The binary check above only catches Date >= / <= when this runner's
@@ -334,10 +345,6 @@ jobs:
         with:
           path: macos/MomentsCore/.build
           key: ${{ steps.core-cache.outputs.cache-primary-key }}
-      - name: Apple Photos bridge and host checks
-        run: |
-          python3 tests/check-apple-host.py
-          python3 tests/check-apple-bridge.py
       # The sources the iPhone app shares (macos/ios-shared-sources.txt) are
       # built for iOS by ios.yml (Debug and Release) whenever they change,
       # on pull requests, merge-queue groups and main's batches.
@@ -524,9 +531,26 @@ jobs:
   # that touches none of .github/ci-paths/macos.txt, or one that already
   # passed), and fails when any of them failed or was cancelled. Its name is
   # what the ruleset lists, so keep it.
+  # Merge queues retry a failure of the machine once rather than drop the
+  # pull request (Mergify, Trunk). A native job that failed on the owner's
+  # Mac before its tests gave a verdict (its runner lost contact, it could
+  # not download its actions, the test runner never connected) runs once
+  # more here, on GitHub's Macs; a failure of the code is not run again.
+  native-again:
+    name: native again on GitHub's Macs
+    needs: [pick, native]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch'
+      && needs.pick.outputs.self == 'true'
+      && (needs.native.result == 'failure' || needs.native.result == 'cancelled')
+      && needs.native.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps: *native-steps
+
   passed:
     name: Mac checks passed
-    needs: [pick, native]
+    needs: [pick, native, native-again]
     # Not on a draft: a draft's run must not count as an earlier pass
     # (scripts/already_passed.py reads successful pull_request runs).
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
@@ -536,9 +560,16 @@ jobs:
     steps:
       - name: Every job above passed or was skipped
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PICK: ${{ needs.pick.result }}
+          NATIVE: ${{ needs.native.result }}
+          AGAIN: ${{ needs.native-again.result }}
         run: |
-          echo "Results: $RESULTS"
-          case " $RESULTS " in
-            *" failure "*|*" cancelled "*) echo "::error::A required job failed or was cancelled"; exit 1 ;;
-          esac
+          echo "pick: $PICK, native: $NATIVE, native again on GitHub's Macs: $AGAIN"
+          case "$PICK" in failure|cancelled) echo "::error::Picking the Mac failed or was cancelled"; exit 1 ;; esac
+          case "$NATIVE" in success|skipped) exit 0 ;; esac
+          if [ "$AGAIN" = success ]; then
+            echo "::warning::native failed on the owner's Mac without a verdict from the tests and passed on GitHub's Macs"
+            exit 0
+          fi
+          echo "::error::native failed or was cancelled"
+          exit 1

@@ -41,9 +41,9 @@ class FakeHub:
             return {'workflow_runs': getattr(self, 'native_runs', [])}
         if path.startswith('actions/workflows/mac-rescue.yml/runs'):
             return {'workflow_runs': getattr(self, 'rescues', [])}
-        if path.startswith('actions/runs?event=merge_group&status=failure'):
+        if path.startswith('actions/runs?event=merge_group&status=completed'):
             return {'workflow_runs': [r for r in self.runs if r.get('event') == 'merge_group'
-                                      and r.get('conclusion') == 'failure']}
+                                      and r.get('status') == 'completed']}
         if path.startswith('actions/runs?per_page='):
             return {'workflow_runs': self.runs}
         if path.startswith('actions/runs?status='):
@@ -466,6 +466,15 @@ class MergeQueue(unittest.TestCase):
         self.assertIn('macos-latest', self.pick(hub, 'build'))
         job['completed_at'] = failed['updated_at'] = ago(70)
         self.assertIn('mac-build', self.pick(hub, 'build'))
+
+    def test_a_mac_failure_that_passed_again_on_github_still_counts(self):
+        passed = dict(run(5, status='completed'), conclusion='success', event='merge_group', updated_at=ago(20))
+        mac = dict(status='completed', conclusion='failure', name='native', completed_at=ago(25),
+                   runner_name='OAMacBook-Pro-moments-photo-memory-build-2', steps=[])
+        again = dict(status='completed', conclusion='success', name="native again on GitHub's Macs",
+                     completed_at=ago(20), runner_name='GitHub Actions 1000', steps=[])
+        hub = FakeHub([beat(1)], runs=[passed], jobs={5: [mac, again]})
+        self.assertIn('macos-latest', self.pick(hub, 'build'))
 
     def test_a_queue_failure_on_a_github_mac_does_not_count(self):
         failed = dict(run(5, status='completed'), conclusion='failure', event='merge_group', updated_at=ago(20))

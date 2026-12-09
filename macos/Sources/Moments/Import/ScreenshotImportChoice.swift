@@ -16,14 +16,22 @@ enum ScreenshotImportChoice {
     /// The first import's picker says once what the box is for.
     static let hintSeenKey = "moments.import.screenshotHintSeen"
 
-    /// The app's own settings; under UI tests a suite of their own, emptied
-    /// at launch, so every run starts unticked and with the first-time line,
-    /// and no tick stays behind on the Mac that ran it.
+    /// The app's own settings; under UI tests and unit tests a suite of
+    /// their own, emptied at launch, so every run starts unticked and with
+    /// the first-time line, and no tick stays behind on the Mac that ran it
+    /// (a tick from one test run made another run, at the same time on the
+    /// same Mac, import screenshots).
     nonisolated static let store: UserDefaults = {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("-MomentsUITestStoreDirectory") || arguments.contains("-MomentsUITesting"),
-              let suite = UserDefaults(suiteName: uiTestSuite) else { return .standard }
-        suite.removePersistentDomain(forName: uiTestSuite)
+        let process = ProcessInfo.processInfo
+        let underTests: Bool = process.arguments.contains("-MomentsUITestStoreDirectory")
+            || process.arguments.contains("-MomentsUITesting")
+            || process.environment["XCTestConfigurationFilePath"] != nil
+        // One per test process: two test runs at once on one Mac (the
+        // parallel lane) share the app's settings, and one run's tick must
+        // not reach the other.
+        let name: String = "\(uiTestSuite).\(process.processIdentifier)"
+        guard underTests, let suite = UserDefaults(suiteName: name) else { return .standard }
+        suite.removePersistentDomain(forName: name)
         return suite
     }()
 
