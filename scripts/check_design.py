@@ -94,6 +94,7 @@ class Rule:
     def __init__(self, rule_id, scope, pattern, message, exclude=(), flags=0):
         self.id = rule_id
         # 'app-ui'     how things look, in Mac and iPhone code outside Design/
+        # 'mac-ui'     how things look, in Mac code outside Design/
         # 'ui-colour'  colours: everywhere but the Mac's Design/ (Paper.swift)
         # 'phone-ui'   how things look, in iPhone code outside its Design/
         # 'phone-page' iPhone code that is not App/ or Debug/
@@ -110,6 +111,8 @@ class Rule:
         phone_ui = path.startswith(PHONE) and not path.startswith(PHONE_DESIGN)
         if self.scope == 'app-ui':
             return mac_ui or phone_ui
+        if self.scope == 'mac-ui':
+            return mac_ui
         if self.scope == 'ui-colour':
             return mac_ui or path.startswith(PHONE)
         if self.scope == 'phone-ui':
@@ -240,18 +243,31 @@ LINE_RULES = [
          re.compile(r'\.shadow\((?![^)]*\b(?:Paper|LibraryPalette)\.shadow\b)'),
          '阴影没用 Paper 的暖色（Paper.shadow），会是冷灰或黑色。卡片用 paperCard，浮在地图上的面板用 '
          'paperFloatingPanel；确实要自己画阴影，颜色用 Paper.shadow 加透明度。'),
-    Rule('text-style', 'app-ui',
+    Rule('text-style', 'mac-ui',
          r'\.font\(\s*(?:Font)?\.(?:footnote|subheadline|largeTitle)\b|'
          r'\.system\(\s*\.(?:footnote|subheadline|caption2|largeTitle|title|title2|title3|headline)\s*,\s*design\s*:\s*\.serif\b',
          '字的档位不在规范里。无衬线只用四档：.body（控件、正文）、.callout（说明）、.caption（日期、张数这类'
          '小字，数字加 .monospacedDigit()）、.headline（面板里的小标题）。Mac 上 footnote、caption2 和 caption '
          '一样大，用 .caption；subheadline 用 .callout。衬线标题用 PaperType.hero / title / heading，人写的回忆'
          '和评论用 PaperType.memory / comment。iPhone 的档位见 docs/design/ui.md 的 iPhone 一节。'),
+    # The iPhone's text styles differ in size where the Mac's do not, so it
+    # uses more of them (docs/design/ui.md, iPhone); titles and serif text
+    # still come only from PaperType.
+    Rule('text-style', 'phone-ui',
+         r'\.font\(\s*(?:Font)?\.(?:largeTitle|title|title2|title3)\b|'
+         r'\.system\(\s*\.(?:largeTitle|title|title2|title3)\b|'
+         r'\.system\(\s*\.\w+\s*,\s*design\s*:\s*\.serif\b|\bdesign\s*:\s*\.serif\b|\.fontDesign\(\s*\.serif\b',
+         '字的档位不在规范里。iPhone 的无衬线用系统文字档：.body（正文、行）、.callout（说明）、.subheadline'
+         '（按钮、次要的行）、.footnote（分组标题、灰色说明）、.caption（日期、张数，数字加 .monospacedDigit()）、'
+         '.caption2（小徽章）、.headline（无衬线小标题），都会跟着系统的字号设置走。标题和衬线字只用 PaperType：'
+         'hero（页面大标题、封面上的篇章名）、title（卡片、弹出面板、每天的标题）、heading（面板里的小标题）、'
+         'memory（回忆）、comment（留言）。见 docs/design/ui.md 的 iPhone 一节。'),
     Rule('corner-radius', 'app-ui',
          r'\bcornerRadius\s*:\s*\d|\.cornerRadius\(\s*\d',
          '圆角写死了。用 PaperRadius 的六档：mark 4（小标记）、photo 6（照片、缩略图）、control 8（输入框、'
          '按钮、小块）、group 10（成组的行、抬头条）、card 12（卡片、提示条）、panel 14（地图上的浮动面板）；'
-         '圆的用 Capsule 或 Circle。六档都不合适，先带图问 maple，再在 Paper 里加一档。'),
+         '圆的用 Capsule 或 Circle。iPhone 用 PhoneRadius 的六档：thumbnail 12、field 18、photo 22、group 24、'
+         'card 26、panel 34（MomentsPhone/Design/PhoneMetrics.swift）。都不合适，先带图问 maple，再加一档。'),
     Rule('corner-style', 'app-ui',
          r'\bRoundedRectangle\(\s*cornerRadius\s*:(?:(?!\bstyle\s*:)[^()])*\)|\.cornerRadius\(',
          '转角没用连续曲线。写成 RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)，或用 '
@@ -260,7 +276,8 @@ LINE_RULES = [
     Rule('spacing-scale', 'app-ui',
          OffScaleSpacing(),
          '间距不在档位上。8 点以下可以随意微调；8 点以上只用 PaperMetrics.steps 里的 10、12、14、16、20、24、'
-         '32、40、48。页面左右边距用 PaperMetrics.screenInset（34），弹窗边距用 PaperMetrics.sheetInset（24）。'
+         '32、40、48。页面左右边距用 PaperMetrics.screenInset（34），弹窗边距用 PaperMetrics.sheetInset（24）；'
+         'iPhone 页面左右边距用 PhoneMetrics.screenInset（16），文字离屏幕边用 PhoneMetrics.textInset（20）。'
          '取最近的一档；差 1–2 点肉眼看不出。'),
     Rule('white-surface', 'app-ui',
          re.compile(r'\.(?:fill|background)\((?:[^()]|\([^()]*\))*?(?:\bColor\.white\b|(?<![\w.])\.white\b)'),
@@ -785,7 +802,10 @@ def sheet_shell(path, code_lines, lines, allowed, shells=('PaperSheet',)) -> lis
 # and looked up in the String Catalog.
 SHOWN_TEXT = re.compile(
     r'(?:\b(?:Text|Button|Label|Toggle|Section|NavigationLink|Link|Menu|TextField|SecureField|Picker|'
-    r'LabeledContent|Tab|LocalizedStringKey|LocalizedStringResource)\s*\(|'
+    r'LabeledContent|Tab|LocalizedStringKey|LocalizedStringResource|'
+    # The iPhone's own components (MomentsPhone/Design/) take a title the
+    # same way, translated from the catalog.
+    r'PhoneGlassButton|PhoneGlassChip|PhoneActionButton|PhoneNotice|PhoneSheet)\s*\(|'
     r'\bString\s*\(\s*localized\s*:|'
     r'\.(?:navigationTitle|help|accessibilityLabel|accessibilityHint|accessibilityValue|alert|'
     r'confirmationDialog|badge)\s*\()\s*"')
@@ -1043,7 +1063,7 @@ def known_rules() -> list[str]:
 
 def ui_rules() -> list[str]:
     """The rules about how the app looks; docs/design/ui.md lists each one."""
-    return sorted({r.id for r in LINE_RULES if r.scope in ('app-ui', 'ui-colour', 'phone-ui')} | {'sheet-shell'})
+    return sorted({r.id for r in LINE_RULES if r.scope in ('app-ui', 'mac-ui', 'ui-colour', 'phone-ui')} | {'sheet-shell'})
 
 
 def write_baseline(root: Path, table) -> None:

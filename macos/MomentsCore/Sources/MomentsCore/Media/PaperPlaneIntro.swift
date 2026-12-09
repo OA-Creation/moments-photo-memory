@@ -82,6 +82,59 @@ public enum PaperPlaneIntro {
     /// How long the plane takes to fade in.
     static let planeFadeIn: Double = 0.18
 
+    /// The drawing's outer box in the canvas (trail and plane), for placing
+    /// it by its box rather than by the plane: the iPhone's sent memory.
+    public static let artworkBox = (x: 134.0, y: 236.0, width: 765.0, height: 588.0)
+
+    // MARK: A sent memory (iPhone)
+    //
+    // After a memory is written the plane is drawn straight on that photo:
+    // no frame, no card, no words (maple 12-04). It fades in while the
+    // intro plays, stays a moment once the plane has landed, then fades out.
+
+    /// How long the drawing takes to fade in, while the intro plays.
+    public static let sentFadeIn: Double = 0.22
+    /// How long it stays still once the intro has ended.
+    public static let sentHold: Double = 0.6
+    /// How long it takes to fade out.
+    public static let sentFadeOut: Double = 0.28
+    /// The drawing's width as a share of the screen's (240 of 393 points).
+    public static let sentWidth: Double = 0.61
+    /// Where the middle of the drawing's box sits, as a share of the screen
+    /// height from the top: a little above the middle, the visual centre.
+    public static let sentCentre: Double = 0.40
+    /// The photo under the drawing at least this bright (mean luminance,
+    /// 0 to 1) gets the light icon's colours, dark lines; a darker photo the
+    /// dark icon's, light lines. Tried on sample photos; tune on a device.
+    public static let brightPhoto: Double = 0.45
+
+    /// Seconds from the start until the drawing has gone.
+    public static var sentLength: Double { duration + sentHold + sentFadeOut }
+
+    /// How opaque the drawing on a sent memory's photo is `time` seconds
+    /// after it started: in over `sentFadeIn` as the intro starts, still for
+    /// `sentHold` after it ends, out over `sentFadeOut`; eased out both ways.
+    public static func sentOpacity(at time: Double) -> Double {
+        guard time > 0 else { return 0 }
+        if time < sentFadeIn { return easeOutCubic(time / sentFadeIn) }
+        let fading = time - (duration + sentHold)
+        guard fading > 0 else { return 1 }
+        return 1 - easeOutCubic(min(1, fading / sentFadeOut))
+    }
+
+    /// The drawing on a sent memory's photo `time` seconds after it started.
+    /// With Reduce Motion nothing moves: the plane is already landed and the
+    /// drawing only fades in and out (`sentOpacity`).
+    public static func sentFrame(at time: Double, reduceMotion: Bool) -> Frame {
+        frame(at: reduceMotion ? duration : time)
+    }
+
+    /// Whether a photo this bright under the drawing takes the light icon's
+    /// colours (dark lines). Unknown brightness counts as bright.
+    public static func drawsLight(onPhotoOfBrightness brightness: Double?) -> Bool {
+        (brightness ?? 1) >= brightPhoto
+    }
+
     /// The artwork `time` seconds after the screen appeared.
     public static func frame(at time: Double) -> Frame {
         let t = max(0, time)

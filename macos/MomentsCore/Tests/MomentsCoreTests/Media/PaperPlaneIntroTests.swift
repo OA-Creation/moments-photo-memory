@@ -55,6 +55,64 @@ final class PaperPlaneIntroTests: XCTestCase {
         }
     }
 
+    /// On a sent memory's photo: in while the intro plays, still a moment
+    /// after it lands, then gone; never brighter than full, never back.
+    func testTheSentDrawingFadesInHoldsAndFadesOut() {
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: 0), 0)
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: -1), 0)
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: PaperPlaneIntro.sentFadeIn), 1)
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: PaperPlaneIntro.duration), 1, "the plane lands at full strength")
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: PaperPlaneIntro.duration + PaperPlaneIntro.sentHold), 1)
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: PaperPlaneIntro.sentLength), 0, accuracy: 1e-9)
+        XCTAssertEqual(PaperPlaneIntro.sentOpacity(at: PaperPlaneIntro.sentLength + 5), 0, accuracy: 1e-9)
+        XCTAssertEqual(PaperPlaneIntro.sentLength, 1.88, accuracy: 1e-9)
+        var previous = 0.0
+        var falling = false
+        for step in 1...240 {
+            let value = PaperPlaneIntro.sentOpacity(at: Double(step) / 120)
+            XCTAssertGreaterThanOrEqual(value, 0)
+            XCTAssertLessThanOrEqual(value, 1)
+            if value < previous - 1e-12 { falling = true }
+            if falling { XCTAssertLessThanOrEqual(value, previous + 1e-12, "once it starts to go it does not come back") }
+            previous = value
+        }
+    }
+
+    /// Reduce Motion: the plane stands landed from the first frame; only
+    /// the fade is left.
+    func testWithReduceMotionTheSentDrawingOnlyFades() {
+        let landed = PaperPlaneIntro.frame(at: PaperPlaneIntro.duration)
+        for time in [0.0, 0.05, 0.3, 0.7, 1.4] {
+            XCTAssertEqual(PaperPlaneIntro.sentFrame(at: time, reduceMotion: true), landed)
+        }
+        XCTAssertNotEqual(PaperPlaneIntro.sentFrame(at: 0.3, reduceMotion: false), landed)
+        XCTAssertEqual(PaperPlaneIntro.sentFrame(at: 0.3, reduceMotion: false), PaperPlaneIntro.frame(at: 0.3))
+        XCTAssertLessThan(PaperPlaneIntro.sentOpacity(at: 0.05), 1, "it still fades in")
+    }
+
+    func testBrightPhotosTakeTheLightIconsColours() {
+        XCTAssertTrue(PaperPlaneIntro.drawsLight(onPhotoOfBrightness: PaperPlaneIntro.brightPhoto))
+        XCTAssertTrue(PaperPlaneIntro.drawsLight(onPhotoOfBrightness: 0.9))
+        XCTAssertFalse(PaperPlaneIntro.drawsLight(onPhotoOfBrightness: 0.2))
+        XCTAssertTrue(PaperPlaneIntro.drawsLight(onPhotoOfBrightness: nil))
+    }
+
+    /// The box holds every dot and the plane at rest, so the drawing can be
+    /// centred by it.
+    func testTheArtworkBoxHoldsTheTrailAndThePlane() {
+        let box = PaperPlaneIntro.artworkBox
+        for dot in PaperPlaneIntro.dots {
+            XCTAssertGreaterThanOrEqual(dot.x - dot.radius, box.x)
+            XCTAssertLessThanOrEqual(dot.x + dot.radius, box.x + box.width)
+            XCTAssertGreaterThanOrEqual(dot.y - dot.radius, box.y)
+            XCTAssertLessThanOrEqual(dot.y + dot.radius, box.y + box.height)
+        }
+        XCTAssertTrue(PaperPlaneIntro.restX > box.x && PaperPlaneIntro.restX < box.x + box.width)
+        XCTAssertTrue(PaperPlaneIntro.restY > box.y && PaperPlaneIntro.restY < box.y + box.height)
+        XCTAssertLessThanOrEqual(box.x + box.width, PaperPlaneIntro.canvas)
+        XCTAssertLessThanOrEqual(box.y + box.height, PaperPlaneIntro.canvas)
+    }
+
     /// The still frame is the app icon: same dots, same plane placement.
     func testMatchesTheAppIconArtwork() throws {
         let svgURL = URL(fileURLWithPath: #filePath)

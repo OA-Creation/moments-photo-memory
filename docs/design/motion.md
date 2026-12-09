@@ -77,6 +77,12 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 | `PaperPlaneIntro.glide` | 56 点 | 飞机沿自己的朝向滑进来的距离（图标 1024 点画布里） |
 | `PaperPlaneIntro.planeFadeIn` | 0.18 秒 | 飞机淡入 |
 | `PaperPlaneIntro.dotGrowth` | 0.16 秒 | 虚线上每个点长出来的时间 |
+| `PaperPlaneIntro.sentFadeIn` | 0.22 秒 | iPhone 写完回忆那次，纸飞机淡入（同时开始播） |
+| `PaperPlaneIntro.sentHold` | 0.6 秒 | 播完停多久再淡出 |
+| `PaperPlaneIntro.sentFadeOut` | 0.28 秒 | 淡出 |
+| `PaperPlaneIntro.sentWidth` | 0.61 | 图案外框的宽占屏幕宽的比例（393 点宽的屏上约 240 点） |
+| `PaperPlaneIntro.sentCentre` | 0.40 | 图案外框的中心在屏幕高度的哪儿，从上往下量 |
+| `PaperPlaneIntro.brightPhoto` | 0.45 | 图案下那块照片的平均亮度到这个值，用浅色图标的配色，低于它用深色图标的 |
 | `View.entrance()` | 0.08 秒 | 跟随者从转场开始后多久开始依次入场 |
 <!-- end motion -->
 
@@ -90,7 +96,11 @@ Mac 代码里：
 - 转场（`.transition`）不自带 `.animation`，只靠点击时的 `withAnimation` 触发。自带的话，别的路径（比如侧栏切页）把这个视图换上来时也会播，切页就慢了。
 - 例外：地图镜头的飞行（`MapFlight`，0.6 到 1.6 秒）是单独调过的，不并入八档。看图时双指滑动翻页，手指在动的时候一比一跟手，不套档位；方向键翻页用 `move`，滑一半松手弹回用 `toss`。
 
-iPhone 代码还没开始写。数字直接用 `MotionStep.tempo(on:)` 和 `MotionTiming`，不在 iPhone 那边另抄一份。
+iPhone 代码里：
+
+- 数字直接用 `MotionStep.tempo(on:)` 和 `MotionTiming`，不在 iPhone 那边另抄一份。
+- `Motion`、`WaitingIndicator`、`InkRevealText`、`TransientCheckmark` 和 Mac 共用（`Paper.swift` 两端都编）。
+- 写完回忆的纸飞机用 `PhonePaperPlaneSent`，两处轻震用 `phoneFeedback`，都在 `macos/Sources/MomentsPhone/Design/`（`docs/design/ui.md` 的 iPhone 一节）。
 
 ## 6. 各场景
 
@@ -181,7 +191,9 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 - 位置：左右居中，上下在照片露着的那块的正中，也就是整屏中间略偏上（图案中心约在屏幕高度 40%）。按图案外框居中。
 - 颜色只用图标定稿的两套：图案下那块照片平均亮度在 0.45 以上用浅色图标的配色（深色线条），低于 0.45 用深色图标的配色（浅色线条、杏黄点）。图案带一圈很淡的光晕，照片不整体压暗。0.45 是在示例照片上试出来的，真机上可以调。
 - 写完回忆那次：0.22 秒淡入的同时开始播，播完停约 0.6 秒，0.28 秒淡出。
+  数在第 4 节的表里（`PaperPlaneIntro.sent…`），算法在 `PaperPlaneIntro.sentOpacity` 和 `sentFrame`，画的是 `PhonePaperPlaneSent`。
 - 「减弱动态效果」打开时不播，直接显示静止的图标。
+  写完回忆那次，静止的图标照样淡入、停一会儿、淡出，只是不飞（淡入淡出不算位移）。
 
 ## 8. Mac 和 iPhone
 
@@ -205,7 +217,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 | 照片放大、打开篇章、小地图放大 | 0.2 秒淡入淡出，不放大、不位移 |
 | 回弹（小勾、玻璃、松手） | 去掉回弹，直接到位 |
 | 墨水落纸 | 普通淡入，不做模糊 |
-| 纸飞机 | 不播，显示静止图标 |
+| 纸飞机 | 不播，显示静止图标（写完回忆那次静止的图标照样淡入淡出） |
 | 面板、提示条的升降，错开的出场 | 原地淡入淡出，一起出现 |
 | 删除一两张照片 | 直接消失，不淡出（Mac） |
 | 手拖着照片的跟手移动 | 保留；松手后直接淡出，不飞回 |

@@ -439,7 +439,8 @@ public struct PhotosImporter {
                 // screen images that Photos never marked as screenshots.
                 if mapped.isScreenshot { existing.isScreenshot = true }
                 existing.duration = organized.metadata.duration
-                // A `.zoneUnknown` zone is only the device-zone placeholder for
+                // A `.zoneUnknown` zone is only a placeholder (the device zone,
+                // or the built-in map's with `ImportZoneFromBuiltInMap` on) for
                 // a city still waiting for its name. It must never replace a
                 // zone and day key the item already has; `PlaceNameBackfill`
                 // repairs the placeholder later.

@@ -22,6 +22,8 @@ targets:
       - path: Sources/Moments/Decisions/LibraryDecisions.swift
       - path: Sources/Moments/Design/DateOrder.swift
       - path: Sources/Moments/Design/Paper.swift
+      - path: Sources/Moments/Design/PaperPlaneArtwork.swift
+      - path: Sources/Moments/Design/PaperPlaneMark.swift
       - path: Sources/Moments/Diagnostics/MomentsLog.swift
       - path: Sources/Moments/Diagnostics/SaveProblems.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift

@@ -1175,6 +1175,18 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("03", "退出共享：还有改动没发出去", "设置里没有她那边的「退出」")
             missing("04", "退出共享：要联网", "设置里没有她那边的「退出」")
         }
+        app.terminate()
+
+        // The Sharing section when the zone holds a newer sync format.
+        launch(["-MomentsUITestNeedsUpdate"])
+        app.openSettings()
+        if find("settings.page", timeout: 20) != nil, find("sharing.needs-update", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.6)
+            shot("05", "设置：要更新才能同步", base: settings)
+        } else {
+            missing("05", "设置：要更新才能同步", "设置里没有提示要更新才能同步")
+        }
         finish()
     }
 
