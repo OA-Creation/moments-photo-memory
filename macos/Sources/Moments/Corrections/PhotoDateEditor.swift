@@ -204,14 +204,26 @@ struct PhotoDateEditor: View {
 /// The sheet the window opens for Adjust Date and Time on several photos.
 struct DateAdjustmentSheet: View {
     @Environment(SelectionModel.self) private var selection
-    @Query private var items: [MediaItem]
-
-    init(itemIDs: [String]) {
-        _items = Query(filter: #Predicate<MediaItem> { itemIDs.contains($0.id) })
-    }
+    @Environment(\.modelContext) private var modelContext
+    @Environment(LibraryStore.self) private var store
+    let itemIDs: [String]
+    @State private var items: [MediaItem]?
 
     var body: some View {
-        PhotoDateEditor(items: items, inSheet: true) { selection.dateAdjustmentItemIDs = nil }
+        PhotoDateEditor(items: items ?? loadItems(), inSheet: true) { selection.dateAdjustmentItemIDs = nil }
+            .onAppear {
+                if items == nil {
+                    items = loadItems()
+                }
+            }
+    }
+
+    private func loadItems() -> [MediaItem] {
+        var seen = Set<String>()
+        let uniqueIDs = itemIDs.filter { seen.insert($0).inserted }
+        let fromStore = uniqueIDs.compactMap { store.itemsByID[$0] }
+        if fromStore.count == uniqueIDs.count { return fromStore }
+        return ChunkedFetch.items(withIDs: uniqueIDs, context: modelContext)
     }
 }
 
