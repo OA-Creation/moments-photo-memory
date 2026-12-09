@@ -203,6 +203,55 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(AIFailure.http(status: 503, headers: ["Retry-After": "5"], body: Data()).retryAfter, 5)
     }
 
+    /// The throttling plan: the longest wait the service names, and for a
+    /// limit used up, the time until it is whole again (OpenAI's and
+    /// Anthropic's rate-limit headers, as their rate-limit pages give them).
+    func testTheWaitIsTheLongestTheServiceNames() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func wait(_ headers: [String: String], _ message: String = "Too fast") -> Double? {
+            AIFailure.http(status: 429, headers: headers, body: openAI(message, code: "rate_limit_exceeded"), now: now).retryAfter
+        }
+        XCTAssertEqual(wait(["Retry-After": "5"], "Please try again in 20s."), 20)
+        XCTAssertEqual(wait(["retry-after-ms": "1500", "Retry-After": "2"]), 2)
+        // OpenAI: a limit used up is whole again after its reset; one with some left is not waited for.
+        let openAIHeaders = [
+            "x-ratelimit-remaining-requests": "0", "x-ratelimit-reset-requests": "1s",
+            "x-ratelimit-remaining-tokens": "149984", "x-ratelimit-reset-tokens": "6m0s",
+        ]
+        XCTAssertEqual(wait(openAIHeaders), 1)
+        XCTAssertEqual(wait(["x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "6m0s", "Retry-After": "20"]), 360)
+        XCTAssertEqual(wait(["x-ratelimit-remaining-project-tokens": "0", "x-ratelimit-reset-project-tokens": "3s"]), 3)
+        XCTAssertNil(wait(["x-ratelimit-reset-requests": "1s"]), "no word of what is left: not waited for")
+        // Anthropic: the time a limit used up is whole again.
+        let plain = ISO8601DateFormatter()
+        let fractions = ISO8601DateFormatter()
+        fractions.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let requestsUsedUp = [
+            "retry-after": "4", "anthropic-ratelimit-requests-remaining": "0",
+            "anthropic-ratelimit-requests-reset": plain.string(from: now.addingTimeInterval(45)),
+        ]
+        XCTAssertEqual(wait(requestsUsedUp), 45)
+        let tokensLeft = [
+            "retry-after": "4", "anthropic-ratelimit-tokens-remaining": "3000",
+            "anthropic-ratelimit-tokens-reset": plain.string(from: now.addingTimeInterval(45)),
+        ]
+        XCTAssertEqual(wait(tokensLeft), 4)
+        let inputUsedUp = [
+            "anthropic-ratelimit-input-tokens-remaining": "0",
+            "anthropic-ratelimit-input-tokens-reset": fractions.string(from: now.addingTimeInterval(12.5)),
+        ]
+        XCTAssertEqual(wait(inputUsedUp) ?? 0, 12.5, accuracy: 0.001)
+        let past = ["anthropic-ratelimit-requests-remaining": "0", "anthropic-ratelimit-requests-reset": plain.string(from: now.addingTimeInterval(-30))]
+        XCTAssertEqual(wait(past), 0, "a time gone by: no wait")
+        // OpenAI's spans.
+        XCTAssertEqual(AIFailure.duration("1h2m3.5s") ?? 0, 3723.5, accuracy: 0.000_1)
+        XCTAssertEqual(AIFailure.duration("20ms") ?? 0, 0.02, accuracy: 0.000_1)
+        XCTAssertEqual(AIFailure.duration("6m"), 360)
+        XCTAssertNil(AIFailure.duration("soon"))
+        XCTAssertNil(AIFailure.duration("5"))
+        XCTAssertNil(AIFailure.duration(""))
+    }
+
     func testNetworkErrorsByWhatToDo() {
         XCTAssertEqual(AIFailure.network(code: -1009).kind, .offline)
         XCTAssertEqual(AIFailure.network(code: -1005).kind, .offline)
