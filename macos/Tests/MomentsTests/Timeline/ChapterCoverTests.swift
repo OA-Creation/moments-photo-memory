@@ -80,6 +80,27 @@ final class ChapterCoverTests: XCTestCase {
         XCTContext.runActivity(named: "aesthetics \(unwrapped.overall), utility \(unwrapped.isUtility), macOS \(version)") { _ in }
     }
 
+    /// Vision runs on its lane (`VisionLane`): twice as many looks and scene
+    /// readings at once as the Mac has cores all come back. Each run on a
+    /// task's own thread instead, they could all wait on Vision for good, as
+    /// on a three-core cloud Mac on 12-07 (the chapter judge's scenes and two
+    /// cover passes held every task thread, and the Chapters page's work never
+    /// finished).
+    func testMoreVisionRequestsAtOnceThanCoresAllComeBack() async {
+        let image: CGImage = landscape()
+        let callers: Int = ProcessInfo.processInfo.activeProcessorCount * 2
+        let done = expectation(description: "every look and scene reading came back")
+        done.expectedFulfillmentCount = callers
+        for _ in 0..<callers {
+            Task.detached(priority: .utility) {
+                _ = await VisionLane.run { () -> CoverLook in ChapterCoverLooks.look(at: image) }
+                _ = await VisionLane.run { () -> [String] in ChapterEvidenceBuilder.sceneWords(in: image) }
+                done.fulfill()
+            }
+        }
+        await fulfillment(of: [done], timeout: 180)
+    }
+
     func testSharpnessTellsBlurredFromSharp() {
         let sharp: Double = ImageSharpness.laplacianVariance(of: checks(blurred: false))
         let soft: Double = ImageSharpness.laplacianVariance(of: checks(blurred: true))

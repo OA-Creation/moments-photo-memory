@@ -68,9 +68,9 @@ struct ImportDropTarget: ViewModifier {
             }
             .overlay {
                 if isTargeted {
-                    RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12)
                         .strokeBorder(Paper.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                        .background(Paper.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
+                        .background(Paper.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
                         .overlay {
                             Label(String(localized: "Drop to import"), systemImage: "square.and.arrow.down")
                                 .font(.headline)

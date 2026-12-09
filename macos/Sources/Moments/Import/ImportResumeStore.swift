@@ -1,3 +1,4 @@
+// high-risk: what an interrupted folder import already read, kept next to the store to pick up where it stopped
 import CryptoKit
 import Foundation
 
@@ -61,7 +62,8 @@ actor ImportResumeStore {
 
     /// The checkpoint format and what the metadata reader reads. Bump it when
     /// `MediaMetadataReader` changes what it reads, so older reads are not reused.
-    static let version = 1
+    /// 2: files with no size or nothing to decode are no longer read as photos.
+    static let version = 2
     /// A checkpoint nobody resumed for this long is removed.
     static let maximumAge: TimeInterval = 30 * 24 * 60 * 60
 

@@ -19,13 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  heartbeat:
+  # Job id "mac-health" matches the Mac runner guard's queue exemption so a
+  # heartbeat does not wait behind build jobs.
+  mac-health:
     # Not while maple sends every Mac job to GitHub.
     if: github.event_name == 'workflow_dispatch' || vars.MAC_RUNNER != 'hosted' || vars.MAC_UI_RUNNER != 'hosted'
     runs-on: [self-hosted, macOS, ARM64, moments-photo-memory-mac-build]
-    # Waiting in the Mac's guard for other repositories' jobs counts here;
-    # waiting for the runner itself does not (scripts/mac_pick.py gives up
-    # on a heartbeat that waited 20 minutes).
+    # Waiting for the runner itself does not count here (scripts/mac_pick.py
+    # gives up on a heartbeat that waited 20 minutes).
     timeout-minutes: 60
     steps:
       # No "uses:" here, so this job itself needs no download to start.
@@ -46,8 +47,9 @@ jobs:
           seconds=$(perl -e "printf '%.2f', $end - $start")
           echo "HEARTBEAT ${got} of ${want} bytes in ${seconds} s"
           # "Set up job" gives each action, a few MB, 100 seconds. 256 KB in
-          # 5 seconds (about 50 KB/s, connecting included) leaves a margin.
-          if [ "$got" -ge "$want" ] && perl -e "exit !($seconds <= 5)"; then
+          # 12 seconds (about 21 KB/s, connecting included; matching Lantern
+          # and XL_Translator) tolerates brief jitter without hiding a bad link.
+          if [ "$got" -ge "$want" ] && perl -e "exit !($seconds <= 12)"; then
             echo "fast=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Too slow for jobs: GitHub's Macs take the jobs until a heartbeat is fast enough again."

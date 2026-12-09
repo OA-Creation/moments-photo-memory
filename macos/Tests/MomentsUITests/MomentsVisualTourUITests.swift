@@ -806,6 +806,297 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Chapter films in Settings, on the owner's Mac joined to the in-memory
+    /// relay: connected, an invite for the partner, and the two confirmations.
+    func test09bFilmSettings() {
+        begin("09b", "做动画设置", arguments: ["-MomentsUITestFilm", "owner"])
+        guard let settings = openSettings() else { return finish() }
+        let page = find("settings.page", timeout: 2)
+        let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
+        for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
+        guard status.waitForExistence(timeout: timeout) else {
+            missing("01", "做动画：已连上", "设置里没有「做动画」")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "做动画：已连上", base: settings)
+
+        if let invite = find("settings.film.invite", timeout: 4) {
+            invite.click()
+            if let make = find("settings.film.invite.make") {
+                settle(0.6)
+                shot("02", "做动画：邀请对方（可勾自动同意）", base: settings)
+                make.click()
+                if find("settings.film.send-invite") != nil {
+                    settle(0.6)
+                    shot("03", "做动画：邀请做好了，发送邀请…", base: settings)
+                } else {
+                    missing("03", "做动画：邀请做好了，发送邀请…", "点「发送邀请…」后行里没有「发送邀请…」")
+                }
+            } else {
+                missing("02", "做动画：邀请对方（可勾自动同意）", "点「邀请对方…」后没有弹出选项")
+            }
+        } else {
+            missing("02", "做动画：邀请对方（可勾自动同意）", "没有「邀请对方…」")
+        }
+
+        if let remove = find("settings.film.remove", timeout: 4) {
+            remove.click()
+            if find("settings.film.remove.confirm") != nil {
+                settle(0.6)
+                shot("04", "做动画：移除对方的 Mac 前确认", base: settings)
+            } else {
+                missing("04", "做动画：移除对方的 Mac 前确认", "没有确认")
+            }
+            escape()
+        } else {
+            missing("04", "做动画：移除对方的 Mac 前确认", "没有对方的 Mac")
+        }
+
+        if let disconnect = find("settings.film.disconnect", timeout: 4) {
+            disconnect.click()
+            if find("settings.film.disconnect.confirm") != nil {
+                settle(0.6)
+                shot("05", "做动画：断开这台 Mac 前确认", base: settings)
+            } else {
+                missing("05", "做动画：断开这台 Mac 前确认", "没有确认")
+            }
+            escape()
+        } else {
+            missing("05", "做动画：断开这台 Mac 前确认", "没有「断开…」")
+        }
+        finish()
+    }
+
+    /// The owner's side of the partner's films: her request on the chapter
+    /// (Cancel / Confirm), and Settings when the relay paused itself.
+    func test09dFilmPartnerAsks() {
+        begin("09d", "做动画：对方发起", arguments: ["-MomentsUITestFilm", "owner", "-MomentsUITestFilmCharacters",
+                                                  "-MomentsUITestFilmAsk", "journeyA", "-MomentsUITestFilmPaused"])
+        if let trips = find("sidebar.trips") {
+            trips.click()
+            if let card = find("trips.card.journeyA", timeout: 20) {
+                card.click()
+                if find("film.banner.confirm", timeout: 20) != nil {
+                    settle(0.8)
+                    shot("01", "做动画：对方发起，你确认或取消")
+                } else {
+                    missing("01", "做动画：对方发起，你确认或取消", "篇章顶上没有对方的请求")
+                }
+            } else {
+                missing("01", "做动画：对方发起，你确认或取消", "篇章页没有卡片")
+            }
+        }
+        guard let settings = openSettings() else { return finish() }
+        let page = find("settings.page", timeout: 2)
+        let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
+        for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
+        if find("settings.film.resume", timeout: 10) != nil {
+            settle(0.6)
+            shot("02", "做动画：中转站停住了（只有你看得到）", base: settings)
+        } else {
+            missing("02", "做动画：中转站停住了（只有你看得到）", "设置里没有「继续」")
+        }
+        finish()
+    }
+
+    /// A style in the people's own words: the words, then the sample with
+    /// how Claude understood them, against the in-memory relay.
+    func test09eFilmOwnStyle() {
+        begin("09e", "做动画：自己描述的画风", arguments: ["-MomentsUITestFilm", "owner", "-MomentsUITestFilmCharacters"])
+        guard let trips = find("sidebar.trips") else { return finish() }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "做动画：自己描述", "篇章页没有卡片")
+            missing("02", "做动画：小样好了", "篇章页没有卡片")
+            return finish()
+        }
+        card.click()
+        guard let film = find("film.button", timeout: 10) else {
+            missing("01", "做动画：自己描述", "篇章没有「动画」按钮")
+            missing("02", "做动画：小样好了", "篇章没有「动画」按钮")
+            return finish()
+        }
+        film.click()
+        guard let own = find("film.style.custom") else {
+            missing("01", "做动画：自己描述", "挑画风里没有「自己描述」")
+            missing("02", "做动画：小样好了", "挑画风里没有「自己描述」")
+            escapeAll()
+            return finish()
+        }
+        own.click()
+        if let words = find("film.start.words") {
+            words.click()
+            words.typeText("Coloured pencils in a squared exercise book, colour over the lines")
+        }
+        settle(0.6)
+        shot("01", "做动画：自己描述")
+        find("film.start.go")?.click()
+        if let look = find("film.banner.sample", timeout: 60) {
+            look.click()
+            if find("film.sample.take") != nil {
+                settle(0.8)
+                shot("02", "做动画：小样好了")
+            } else {
+                missing("02", "做动画：小样好了", "点「看看」没有小样")
+            }
+        } else {
+            missing("02", "做动画：小样好了", "小样一直没画好")
+        }
+        escapeAll()
+        finish()
+    }
+
+    /// Making a chapter into a film, against the in-memory relay: the
+    /// characters first, their card, the styles, the script to read, the
+    /// progress line and the poster. Nothing reaches a network or Claude.
+    func test09cChapterFilm() {
+        begin("09c", "做动画", arguments: ["-MomentsUITestFilm", "owner"])
+        guard let trips = find("sidebar.trips") else { return finish() }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "做动画：先画主角", "篇章页没有卡片")
+            return finish()
+        }
+        card.click()
+        guard let film = find("film.button", timeout: 10) else {
+            missing("01", "做动画：先画主角", "篇章没有「动画」按钮")
+            return finish()
+        }
+        film.click()
+        guard let castStart = find("film.cast.start") else {
+            missing("01", "做动画：先画主角", "第一次点「动画」没有「先画主角」")
+            return finish()
+        }
+        settle(0.6)
+        shot("01", "做动画：先画主角")
+        castStart.click()
+
+        if let look = find("film.banner.characters", timeout: 60) {
+            settle(0.4)
+            shot("02", "做动画：角色画好了（篇章页顶上）")
+            look.click()
+            if let approve = find("film.characters.approve") {
+                settle(0.6)
+                shot("03", "做动画：角色卡")
+                approve.click()
+            } else {
+                missing("03", "做动画：角色卡", "点「看看」没有角色卡")
+                escapeAll()
+            }
+        } else {
+            missing("02", "做动画：角色画好了（篇章页顶上）", "角色一直没画好")
+            missing("03", "做动画：角色卡", "角色一直没画好")
+        }
+
+        film.click()
+        if let go = find("film.start.go") {
+            settle(0.6)
+            shot("04", "做动画：挑画风")
+            go.click()
+        } else {
+            missing("04", "做动画：挑画风", "点「动画」没有挑画风")
+            escapeAll()
+        }
+        if find("film.steps", timeout: 10) != nil {
+            shot("05", "做动画：进度（写剧本）")
+        } else {
+            missing("05", "做动画：进度（写剧本）", "篇章页顶上没有进度")
+        }
+
+        if let read = find("film.banner.script", timeout: 60) {
+            settle(0.4)
+            shot("06", "做动画：剧本写好了")
+            read.click()
+            if let draw = find("film.script.draw") {
+                settle(0.8)
+                shot("07", "做动画：看剧本")
+                draw.click()
+            } else {
+                missing("07", "做动画：看剧本", "点「看剧本」没有剧本")
+                escapeAll()
+            }
+        } else {
+            missing("06", "做动画：剧本写好了", "剧本一直没写好")
+            missing("07", "做动画：看剧本", "剧本一直没写好")
+        }
+
+        if let poster = find("film.poster", timeout: 90) {
+            settle(0.6)
+            shot("08", "做动画：做好了的海报")
+            poster.click()
+            if find("film.player.save") != nil {
+                settle(0.8)
+                shot("09", "做动画：播放（存成视频…）")
+            } else {
+                missing("09", "做动画：播放（存成视频…）", "点海报没有打开动画")
+            }
+            tourChangesTheFilm()
+        } else {
+            missing("08", "做动画：做好了的海报", "动画一直没做好")
+            missing("09", "做动画：播放（存成视频…）", "动画一直没做好")
+            missing("10", "做动画：换画风", "动画一直没做好")
+            missing("11", "做动画：改一改", "动画一直没做好")
+            missing("12", "做动画：换回之前的版本", "动画一直没做好")
+        }
+        finish()
+    }
+
+    /// 09c-10 to 12: from the player, "Change Style" (closed again), "Change
+    /// It" (started), and once the changed film is in, the versions menu.
+    private func tourChangesTheFilm() {
+        if let restyle = find("film.player.restyle"), restyle.isEnabled {
+            restyle.click()
+            if find("film.restyle.go") != nil {
+                settle(0.6)
+                shot("10", "做动画：换画风")
+                app.typeKey(.escape, modifierFlags: [])
+            } else {
+                missing("10", "做动画：换画风", "点「换画风」没有挑画风")
+            }
+        } else {
+            missing("10", "做动画：换画风", "播放页没有能点的「换画风」")
+        }
+        guard let revise = find("film.player.revise"), revise.isEnabled else {
+            missing("11", "做动画：改一改", "播放页没有能点的「改一改」")
+            missing("12", "做动画：换回之前的版本", "没能改一改")
+            return escapeAll()
+        }
+        revise.click()
+        guard let wish = find("film.revise.wish") else {
+            missing("11", "做动画：改一改", "点「改一改」没有改一改")
+            missing("12", "做动画：换回之前的版本", "没能改一改")
+            return escapeAll()
+        }
+        wish.click()
+        wish.typeText("Make the cat a little rounder")
+        find("film.revise.shot.s02")?.click()
+        settle(0.6)
+        shot("11", "做动画：改一改")
+        find("film.revise.go")?.click()
+        guard waitForSecondVersion(), let poster = find("film.poster", timeout: 10) else {
+            missing("12", "做动画：换回之前的版本", "改过的动画一直没做好")
+            return
+        }
+        poster.click()
+        guard let versions = find("film.player.versions") else {
+            missing("12", "做动画：换回之前的版本", "播放页没有版本菜单")
+            return escapeAll()
+        }
+        versions.click()
+        settle(0.6)
+        shot("12", "做动画：换回之前的版本")
+        app.typeKey(.escape, modifierFlags: [])
+        escapeAll()
+    }
+
+    /// The progress row goes away once the changed film is collected.
+    private func waitForSecondVersion() -> Bool {
+        guard let steps = find("film.steps", timeout: 10) else { return false }
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: steps)
+        return XCTWaiter().wait(for: [gone], timeout: 90) == .completed
+    }
+
     /// "Send Diagnostics…": the report first, before anything is sent. The
     /// address never resolves, and nothing is sent.
     func test10SendDiagnostics() {
@@ -824,7 +1115,8 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
-    /// Notices: iCloud full on the Sharing rows, and a save that failed.
+    /// Notices: iCloud full on the Sharing rows, a save that failed, and
+    /// leaving the share with changes not sent yet and no connection.
     func test11Notices() {
         begin("11", "提示", arguments: ["-MomentsUITestStorageFull"])
         if let settings = openSettings() {
@@ -854,21 +1146,53 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("02", "没保存上的提示", "「时刻」里没有篇章名")
         }
+        app.terminate()
+
+        // The partner's page with 3 changes not sent yet, and no connection.
+        launch(["-MomentsUITestLeaveOffline"])
+        app.typeKey(",", modifierFlags: .command)
+        if find("settings.page", timeout: 20) != nil, let leave = find("sharing.leave", timeout: 6) {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            press(leave)
+            let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
+            let question: XCUIElement = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", alertTypes)).firstMatch
+            if question.waitForExistence(timeout: timeout) {
+                settle(0.6)
+                shot("03", "退出共享：还有改动没发出去", base: settings)
+                // The first button: "Sync first, then leave".
+                app.typeKey(.return, modifierFlags: [])
+                if find("sharing.exit-problem", timeout: timeout) != nil {
+                    settle(0.6)
+                    shot("04", "退出共享：要联网", base: settings)
+                } else {
+                    missing("04", "退出共享：要联网", "先同步再退出后没有说要联网")
+                }
+            } else {
+                missing("03", "退出共享：还有改动没发出去", "按「退出」没有问")
+                missing("04", "退出共享：要联网", "按「退出」没有问")
+            }
+        } else {
+            missing("03", "退出共享：还有改动没发出去", "设置里没有她那边的「退出」")
+            missing("04", "退出共享：要联网", "设置里没有她那边的「退出」")
+        }
         finish()
     }
 
-    /// The first launch: an empty Library, Chapters and map.
+    /// The first launch: an empty Library, Chapters and map. The test Mac
+    /// keeps "first launch completed" from earlier runs, so the launch says
+    /// it is not, as on a new person's Mac: the Library then shows its
+    /// first-launch page, not the plain empty state.
     func test12Empty() {
         let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("moments-tour-empty-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: store) }
-        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path])
-        if find("library.firstLaunch", timeout: 20) != nil || find("library.importFolder", timeout: 2) != nil {
+        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path, "-moments.library.firstLaunchCompleted", "NO"])
+        if find("library.firstLaunch", timeout: 20) != nil {
             settle(0.8)
-            shot("01", "时刻：还没有照片")
+            shot("01", "时刻：第一次打开")
         } else {
-            missing("01", "时刻：还没有照片", "空的「时刻」没有引导")
+            missing("01", "时刻：第一次打开", "第一次打开没有出现「把照片带进 Moments」")
         }
         if let trips = find("sidebar.trips") {
             trips.click()
@@ -915,10 +1239,62 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A library Moments can't open (a newer version made it): the window
+    /// says so and offers a backup, and Settings still has Backup while
+    /// Sharing says the library isn't open. No library opens; the throwaway
+    /// folder stands in for its folder.
+    func test13LibraryUnopened() {
+        let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-tour-unopened-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: store) }
+        begin("13", "资料库打不开", arguments: ["-MomentsUITestStoreDirectory", store.path, "-MomentsUITestOpenProblem", "newer"])
+        if find("store-unavailable", timeout: 20) != nil {
+            settle(0.6)
+            shot("01", "打不开：新版本建的")
+        } else {
+            missing("01", "打不开：新版本建的", "没有打不开时的页面")
+        }
+        if let restore = find("store-unavailable.restore", timeout: 6), restore.isEnabled {
+            restore.click()
+            if find("backup.restore-sheet") != nil {
+                settle(0.6)
+                shot("02", "打不开：从备份恢复")
+            } else {
+                missing("02", "打不开：从备份恢复", "没有打开恢复")
+            }
+            if let done = find("backup.done", timeout: 3) { done.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("02", "打不开：从备份恢复", "「从备份恢复」按不了")
+        }
+        app.typeKey(",", modifierFlags: .command)
+        if find("settings.page", timeout: 20) != nil, find("settings.sharing-no-library", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.8)
+            shot("03", "设置：资料库没打开", base: settings)
+        } else {
+            missing("03", "设置：资料库没打开", "设置里没有「资料库没打开」")
+        }
+        // A library that could not be read was set aside for a new, empty
+        // one: the notice says where it went and leads to a backup.
+        app.terminate()
+        launch(["-MomentsUITestStoreDirectory", store.path, "-MomentsUITestLibrarySetAside"])
+        let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
+        let notice: XCUIElement = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", alertTypes)).firstMatch
+        if notice.waitForExistence(timeout: 20) {
+            settle(0.6)
+            shot("04", "资料库另存后：提示")
+        } else {
+            missing("04", "资料库另存后：提示", "没有另存后的提示")
+        }
+        finish()
+    }
+
     /// Importing from Apple Photos, last: it asks for Photos access, and the
     /// system's prompt covers everything after it.
-    func test13PhotosImport() {
-        begin("13", "从「照片」App 导入", arguments: [])
+    func test14PhotosImport() {
+        begin("14", "从「照片」App 导入", arguments: [])
         guard find("sidebar.library") != nil else { return finish() }
         app.typeKey("p", modifierFlags: [.command, .shift])
         if app.sheets.firstMatch.waitForExistence(timeout: timeout) {

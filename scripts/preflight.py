@@ -11,23 +11,29 @@ every page and sheet for the owner to look over.
 Three parts, each reported in Chinese:
 
 1. This machine: what guard.yml and linux.yml run (documents, design rules,
-   the tour file, privacy, the core UI-test list, the script and prototype
-   tests, the Node checks) and the MomentsCore package tests when Swift is installed.
+   the tour file, privacy, the core UI-test list, the scripts' tests) and
+   the MomentsCore package tests when Swift is installed.
 2. GitHub, on this exact commit: linux.yml and guard.yml as they ran on it,
    and the Mac checks: main's batch status (`batch-checks`) when this commit
    was a batch; otherwise macos.yml and the whole UI suite are started on
    this branch and waited for (`--no-mac-checks` leaves them out).
-3. The release tour (ui-tests.yml, suite "tour", always on a GitHub Mac):
-   every page, sheet, menu, popover, alert and empty state on synthetic
-   data, in Chinese and English. Its overview images and single shots are
-   read back from the job log (a cloud thread cannot download artifacts)
-   into DIR: overview-zh-Hans.jpg, overview-en.jpg, shots/<language>/.
+3. The release tours, always on a GitHub Mac: the Mac app's (ui-tests.yml,
+   suite "tour") and the iPhone app's (ios.yml, suite "tour"): every page,
+   sheet, menu, popover, alert and empty state on synthetic data, in
+   Chinese and English, the iPhone's also light and dark. Their overview
+   images and single shots are read back from the job logs (a cloud thread
+   cannot download artifacts) into DIR: overview-zh-Hans.jpg,
+   overview-en.jpg, overview-iphone-<language>-<light|dark>.jpg (four),
+   shots/<language>/.
 
 Each mock-up the owner approved (docs/design/approved/) is laid beside the
-tour's shot of it in DIR/mockups/, listed in DIR/mockups.md, for the thread
-running the check to compare one by one.
+tour's shot of it (an iPhone list's beside the iPhone tour's, light and
+dark) in DIR/mockups/, listed in DIR/mockups.md, for the thread running the
+check to compare one by one.
 
-DIR/report.md lists every result with its link. The exit code is 0 when
+DIR/report.md lists every result with its link; DIR/result.json says which
+commit was checked, whether every part ran and whether all passed, which is
+what scripts/release_mac.sh goes by. The exit code is 0 when
 everything passed, 1 when something failed, 3 when GitHub is still running
 (after --no-wait or --timeout). Needs git and, for parts 2 and 3, the gh
 command line signed in to this repository. Waiting polls GitHub once a
@@ -52,6 +58,8 @@ import check_mockups  # noqa: E402  (beside this script)
 import contact_sheet  # noqa: E402
 
 TOUR_JOB = "Release tour (every page and sheet)"
+PHONE_TOUR_JOB = "iPhone release tour (every page)"
+TOUR_JOBS = {"tour": TOUR_JOB, "phone-tour": PHONE_TOUR_JOB}
 UI_PARTS = ("UI suite, part 1 of 2", "UI suite, part 2 of 2")
 PASS, FAIL, RUNNING, SKIPPED = "pass", "fail", "running", "skipped"
 MARK = {PASS: "✓", FAIL: "✗", RUNNING: "…", SKIPPED: "–"}
@@ -100,6 +108,11 @@ class Report:
             return RUNNING
         return PASS
 
+    def result(self, complete: bool) -> dict:
+        """result.json: the commit checked, whether every part ran (no
+        --local-only, --no-mac-checks or --no-tour) and the verdict."""
+        return {"commit": self.sha, "ref": self.ref, "complete": complete, "state": self.state}
+
     def markdown(self) -> str:
         verdict = {PASS: "全部通过", FAIL: "有没通过的项", RUNNING: "GitHub 上还在跑，过会儿用同样的命令再运行一次取结果"}[self.state]
         lines = [f"# 发版前巡检：{verdict}", "",
@@ -114,7 +127,7 @@ class Report:
                 lines.append(f"- {row.line()}" + (f"（[看运行]({row.link})）" if row.link else ""))
             lines.append("")
         for language, info in sorted(self.tour.items()):
-            name = contact_sheet.LANGUAGE_NAMES.get(language, language)
+            name = contact_sheet.variant_name(language)
             lines.append(f"### 巡检 · {name}：截到 {info.get('captured', 0)} 张，共 {info.get('shots', 0)} 张")
             for shot in info.get("missing", []):
                 lines.append(f"- 没截到 {shot['id']} {shot['group']} · {shot['title']}：{shot['note']}")
@@ -132,7 +145,6 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
     """(name, commands, why it is skipped). The commands of one check run in
     order and stop at the first failure."""
     python = sys.executable or "python3"
-    node_checks = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "tests").glob("check-*.mjs"))
     checks: list[tuple[str, list[list[str]] | None, str]] = [
         ("文档没有过时（check_docs）", [[python, "scripts/check_docs.py"]], ""),
         ("设计规范（check_design）", [[python, "scripts/check_design.py"]], ""),
@@ -143,12 +155,8 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
         # A build that writes a record type or field Production lacks cannot
         # sync for real users: the deploy (with the owner's go-ahead) comes first.
         ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[python, "scripts/cloudkit_schema.py", "--release"]], ""),
-        ("脚本和网页原型的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
+        ("脚本的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
     ]
-    if have("node"):
-        checks.append(("Node 检查", [["node", path] for path in node_checks], ""))
-    else:
-        checks.append(("Node 检查", None, "这台机器没有 node，看 GitHub 上 linux.yml 的结果"))
     if have("swift"):
         checks.append(("MomentsCore 包测试", [["swift", "test", "--package-path", "macos/MomentsCore"]], ""))
     else:
@@ -353,6 +361,11 @@ def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Wa
             found = find_run_with_jobs(github, runs, "ui-tests.yml", (TOUR_JOB,))
             tour = found[0]["id"] if found and found[1] != FAIL else None
         watched.append(Watched("tour", "全部页面和弹窗巡检（ui-tests.yml 的 tour）", "ui-tests.yml", tour, (TOUR_JOB,)))
+        phone = None if args.fresh_tour else state.get("phone-tour")
+        if phone is None and not args.fresh_tour:
+            found = find_run_with_jobs(github, runs, "ios.yml", (PHONE_TOUR_JOB,))
+            phone = found[0]["id"] if found and found[1] != FAIL else None
+        watched.append(Watched("phone-tour", "iPhone 全部页面巡检（ios.yml 的 tour）", "ios.yml", phone, (PHONE_TOUR_JOB,)))
     return watched
 
 
@@ -378,6 +391,7 @@ INPUTS = {
     "macos": {"runner": ""},
     "ui": {"suite": "smoke"},
     "tour": {"suite": "tour", "runner": "hosted"},
+    "phone-tour": {"suite": "tour"},
 }
 
 
@@ -440,8 +454,8 @@ def wait_for(github: GitHub, watched: list[Watched], timeout_minutes: float, int
         time.sleep(interval)
 
 
-def tour_job(github: GitHub, run_id: int) -> dict | None:
-    return next((job for job in github.jobs(run_id) if job["name"] == TOUR_JOB), None)
+def tour_job(github: GitHub, run_id: int, name: str = TOUR_JOB) -> dict | None:
+    return next((job for job in github.jobs(run_id) if job["name"] == name), None)
 
 
 def save_tour(github: GitHub, job: dict, out: Path) -> tuple[dict, list[str]]:
@@ -463,7 +477,11 @@ def save_tour(github: GitHub, job: dict, out: Path) -> tuple[dict, list[str]]:
             images.append(str(target))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    (out / "tour-summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    # The Mac's and the iPhone's tours share one file, by language.
+    saved = out / "tour-summary.json"
+    every = json.loads(saved.read_text(encoding="utf-8")) if saved.exists() else {}
+    every.update(summary)
+    saved.write_text(json.dumps(every, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary, images
 
 
@@ -477,13 +495,17 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
     that is not an image on this machine (an HTML sample, a link) is listed
     by path beside the shot instead. Returns the report's lines."""
     rows = check_mockups.pairs(ROOT) if rows is None else rows
-    # The tour run here is the Mac's; iPhone lists' stops are the iPhone
-    # tour's, so their shots are compared where that tour runs.
-    rows = [row for row in rows if not row.get("phone")]
+    # A Mac list's stops are the Mac tour's; an iPhone list's are the
+    # iPhone tour's, shown light and dark.
     if not rows:
         return []
-    folder = out / "shots" / language
-    shots = {path.name.split(" ", 1)[0].removesuffix(".jpg"): path for path in folder.glob("*.jpg")} if folder.exists() else {}
+
+    def shots_in(variant: str) -> dict[str, Path]:
+        folder = out / "shots" / variant
+        return {path.name.split(" ", 1)[0].removesuffix(".jpg"): path for path in folder.glob("*.jpg")} if folder.exists() else {}
+
+    mac_shots = shots_in(language)
+    phone_shots = [shots_in(f"iphone-{language}-{appearance}") for appearance in ("light", "dark")]
     page = ["# 定过的样稿和这次巡检的截图", "",
             "每张对照图左边是 maple 定的样稿，右边是这次巡检截到的样子。逐张对，样稿上有、截图里没有或不一样的，列给 maple。", ""]
     try:
@@ -494,7 +516,8 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
         page += ["没装 Pillow（`pip install -r scripts/tour-requirements.txt`），这次只列出样稿和截图在哪，没拼对照图。", ""]
     side_by_side_made = 0
     for row in rows:
-        found = [shots[stop] for stop in row["stops"] if stop in shots]
+        sources = phone_shots if row.get("phone") else [mac_shots]
+        found = [shots[stop] for stop in row["stops"] for shots in sources if stop in shots]
         mockup = Path(row["mockup"])
         if not mockup.is_absolute():
             mockup = ROOT / mockup
@@ -551,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ref", help="the branch GitHub runs on (default: the branch you are on; it must point at this commit)")
     parser.add_argument("--local-only", action="store_true", help="only the checks this machine runs")
     parser.add_argument("--no-mac-checks", action="store_true", help="leave out macos.yml and the whole UI suite")
-    parser.add_argument("--no-tour", action="store_true", help="leave out the tour and its overview image")
+    parser.add_argument("--no-tour", action="store_true", help="leave out both tours (Mac and iPhone) and their overview images")
     parser.add_argument("--fresh-tour", action="store_true", help="start a new tour even if one already ran on this commit")
     parser.add_argument("--no-wait", action="store_true", help="start what runs on GitHub and stop")
     parser.add_argument("--timeout", type=float, default=150, help="minutes to wait for GitHub (default 150)")
@@ -576,9 +599,15 @@ def main(argv: list[str] | None = None) -> int:
             report.add(Result("GitHub 上这个提交的检查", "连上 GitHub", FAIL, str(error)))
         finally:
             state_file.write_text(json.dumps(state, indent=2))
-    (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+    write_report(out, report, complete=not (args.local_only or args.no_mac_checks or args.no_tour))
     print(f"\n报告：{out / 'report.md'}")
     return {PASS: 0, FAIL: 1, RUNNING: 3}[report.state]
+
+
+def write_report(out: Path, report: Report, complete: bool) -> None:
+    """report.md for the owner, result.json for scripts/release_mac.sh."""
+    (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+    (out / "result.json").write_text(json.dumps(report.result(complete), indent=2) + "\n", encoding="utf-8")
 
 
 def remote(report: Report, args, out: Path, state: dict) -> None:
@@ -599,19 +628,16 @@ def remote(report: Report, args, out: Path, state: dict) -> None:
     for item in watched:
         state, run = states[item.key]
         detail = "等太久了，还没跑完" if state == RUNNING else ""
-        if item.key == "tour" and state != RUNNING:
-            job = tour_job(github, item.run_id)
+        if item.key in TOUR_JOBS and state != RUNNING:
+            job = tour_job(github, item.run_id, TOUR_JOBS[item.key])
             if job:
                 try:
                     summary, images = save_tour(github, job, out)
                 except (OSError, ValueError, RuntimeError) as error:
                     summary, images = {}, []
                     print(f"… 没能从日志取出巡检结果：{error}", flush=True)
-                report.tour, report.images = summary, images
-                try:
-                    report.mockups = compare_mockups(out)
-                except Exception as error:  # the comparison must never cost the release report
-                    report.mockups = [f"- 没能把样稿和截图放在一起（{type(error).__name__}：{error}），要人对照"]
+                report.tour.update(summary)
+                report.images += images
                 gone = sum(len(info.get("missing", [])) for info in summary.values())
                 if not summary:
                     detail = "日志里没找到总览图"
@@ -619,10 +645,15 @@ def remote(report: Report, args, out: Path, state: dict) -> None:
                 elif gone:
                     detail = f"有 {gone} 个页面或弹窗没截到"
         report.add(Result(part_of(item), item.name, state, detail, run.get("html_url", "")))
+    if report.tour:
+        try:
+            report.mockups = compare_mockups(out)
+        except Exception as error:  # the comparison must never cost the release report
+            report.mockups = [f"- 没能把样稿和截图放在一起（{type(error).__name__}：{error}），要人对照"]
 
 
 def part_of(item: Watched) -> str:
-    return "全部页面和弹窗巡检" if item.key == "tour" else "GitHub 上这个提交的检查"
+    return "全部页面和弹窗巡检" if item.key in TOUR_JOBS else "GitHub 上这个提交的检查"
 
 
 if __name__ == "__main__":

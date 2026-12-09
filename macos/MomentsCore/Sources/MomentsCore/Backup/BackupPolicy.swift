@@ -1,3 +1,4 @@
+// high-risk: backups: when one is made and which are kept
 import Foundation
 
 /// Why a backup was made. Only the automatic kinds are ever pruned.
@@ -161,11 +162,22 @@ public enum BackupPolicy {
         }
     }
 
-    /// An upgrade backup is due when a store exists and was last opened by a
-    /// different schema (or the app never recorded one: the first launch of a
-    /// build with backups).
+    /// An upgrade backup is due when a store exists and was last opened by an
+    /// older schema (or the app never recorded one: the first launch of a
+    /// build with backups). Never when a newer version last opened it: this
+    /// version can't open it, and a backup at each launch would push the one
+    /// from before the real upgrade out of the few that are kept.
     public static func needsUpgradeBackup(lastOpenedSchema: String?, currentSchema: String, storeExists: Bool) -> Bool {
-        storeExists && lastOpenedSchema != currentSchema
+        guard storeExists, let lastOpenedSchema else { return storeExists }
+        return lastOpenedSchema != currentSchema && !isSchema(currentSchema, olderThan: lastOpenedSchema)
+    }
+
+    /// Why a library that is there could not be opened, as far as the record
+    /// of the schema that last opened it tells: a newer version of Moments
+    /// last opened it, or something else went wrong.
+    public static func openProblem(lastOpenedSchema: String?, currentSchema: String) -> LibraryOpenProblem {
+        guard let lastOpenedSchema, isSchema(currentSchema, olderThan: lastOpenedSchema) else { return .other }
+        return .madeByNewerVersion
     }
 
     /// True when `version` is an older schema than `other`, compared as
@@ -192,6 +204,15 @@ public enum BackupPolicy {
         let stamp = formatter.string(from: date).replacingOccurrences(of: ":", with: "-")
         return "\(stamp) \(kind.rawValue)"
     }
+}
+
+/// Why the library could not be opened (``BackupPolicy/openProblem(lastOpenedSchema:currentSchema:)``).
+public enum LibraryOpenProblem: Equatable, Sendable {
+    /// A newer version of Moments made it, or upgraded it: this version
+    /// can't read it. It is left as it is, for the newer version.
+    case madeByNewerVersion
+    /// Anything else, such as a store that is busy or can't be read.
+    case other
 }
 
 /// "8.0.0" compared part by part.

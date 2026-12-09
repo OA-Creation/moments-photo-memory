@@ -1,3 +1,4 @@
+// high-risk: sharing: local changes waiting to be sent
 import Foundation
 
 /// A local change waiting to be sent.
@@ -51,9 +52,11 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
     }
 
     /// The next changes to send: all saves first, parents before children,
-    /// then deletes, children before parents.
-    public func nextBatch(limit: Int = 200) -> [SyncPendingChange] {
-        let saves = entries.values.filter { $0.operation == .save }.sorted { $0.key < $1.key }
+    /// then deletes, children before parents. Saves of records that
+    /// `holding` names stay queued and take no room in the batch, so they
+    /// never keep other changes back.
+    public func nextBatch(limit: Int = 200, holding: (SyncRecordKey) -> Bool = { _ in false }) -> [SyncPendingChange] {
+        let saves = entries.values.filter { $0.operation == .save && !holding($0.key) }.sorted { $0.key < $1.key }
         let deletes = entries.values.filter { $0.operation == .delete }.sorted { lhs, rhs in
             if lhs.key.type.uploadRank != rhs.key.type.uploadRank {
                 return lhs.key.type.uploadRank > rhs.key.type.uploadRank

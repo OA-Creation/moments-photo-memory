@@ -41,12 +41,18 @@ enum FolderImportError: LocalizedError {
     case notDirectory(URL)
     case noSupportedMedia
     case noSupportedFiles
+    /// The folder went away while it was read: its disk was ejected, or it
+    /// was moved or deleted.
+    case folderGone(name: String, diskNotConnected: Bool)
 
     var errorDescription: String? {
         switch self {
         case .noSupportedFiles: return String(localized: "None of these files are photos or videos Moments can import.")
         case .notDirectory(let url): return String(localized: "The selected item is not a folder.") + " " + url.lastPathComponent
         case .noSupportedMedia: return String(localized: "No supported photos or videos were found in the folder.")
+        case .folderGone(_, let diskNotConnected):
+            // After "“Camera 2024” wasn't imported:", so without the name.
+            return diskNotConnected ? String(localized: "Disk not connected") : String(localized: "The folder is no longer where it was")
         }
     }
 }
@@ -67,6 +73,11 @@ struct FolderImporter {
     let resumeStore: ImportResumeStore
     /// Files read between two checkpoint writes.
     let resumeBatchSize: Int
+    /// Review item 16: chapters of the same trip already in Moments take
+    /// this import's photos (`SameTripImport`). Nil, as before, leaves every
+    /// chapter of the import its own; the import controller sets it while
+    /// the switch is on.
+    var sameTrip: SameTripImport.Setting?
 
     init(
         configuration: ImportConfiguration = ImportConfiguration(),
@@ -101,25 +112,47 @@ struct FolderImporter {
     func importFolder(
         _ folderURL: URL,
         relocatingSourceID: String? = nil,
+        includingScreenshots: Bool = ScreenshotImportChoice.includesScreenshots(),
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async throws -> ImportSummary {
-        let directoryValues = try folderURL.resourceValues(forKeys: [.isDirectoryKey])
-        guard directoryValues.isDirectory == true else {
-            throw FolderImportError.notDirectory(folderURL)
-        }
+        // Access first: a folder found again from its bookmark is only
+        // readable inside it.
         let hasScopedAccess = folderURL.startAccessingSecurityScopedResource()
         defer {
             if hasScopedAccess { folderURL.stopAccessingSecurityScopedResource() }
         }
-        return try await importMedia(scan(folderURL), from: folderURL, relocatingSourceID: relocatingSourceID, container: container, progress: progress)
+        // Its disk taken out while it waited its turn, or it moved away and
+        // is still away when tried again: say so, not that a file could not
+        // be opened or that it holds no photos. Asked of the disk first: a
+        // URL may answer from resource values it cached on an earlier try,
+        // and a scan of a folder that is not there finds nothing.
+        if let gone = Self.folderGone(folderURL) { throw gone }
+        var fresh: URL = folderURL
+        fresh.removeAllCachedResourceValues()
+        let directoryValues: URLResourceValues
+        do {
+            directoryValues = try fresh.resourceValues(forKeys: [.isDirectoryKey])
+        } catch {
+            if let gone = Self.folderGone(folderURL) { throw gone }
+            throw error
+        }
+        guard directoryValues.isDirectory == true else {
+            throw FolderImportError.notDirectory(folderURL)
+        }
+        let found: [URL] = scan(folderURL)
+        // Gone between that look and the scan: nothing found is not "no photos".
+        if found.isEmpty, let gone = Self.folderGone(folderURL) { throw gone }
+        return try await importMedia(found, from: folderURL, wholeFolder: true, relocatingSourceID: relocatingSourceID, includingScreenshots: includingScreenshots, container: container, progress: progress)
     }
 
     /// Imports some files of one folder, as when they are dropped on the
-    /// window. The folder is recorded as their source.
+    /// window, or the screenshots an import left out when the person asks
+    /// for them after all. The folder is recorded as their source.
     func importFiles(
         _ files: [URL],
         in folderURL: URL,
+        includingScreenshots: Bool = ScreenshotImportChoice.includesScreenshots(),
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async throws -> ImportSummary {
@@ -127,28 +160,47 @@ struct FolderImporter {
             SupportedMediaFile.isSupported(pathExtension: url.pathExtension)
                 && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
         })
-        return try await importMedia(urls, from: folderURL, relocatingSourceID: nil, container: container, progress: progress)
+        return try await importMedia(urls, from: folderURL, wholeFolder: false, relocatingSourceID: nil, includingScreenshots: includingScreenshots, container: container, progress: progress)
     }
 
+    /// `wholeFolder`: the folder was picked, and is open to the import;
+    /// dropped files are open only themselves.
     private func importMedia(
-        _ urls: [URL],
+        _ found: [URL],
         from folderURL: URL,
+        wholeFolder: Bool,
         relocatingSourceID: String?,
+        includingScreenshots: Bool,
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> ImportSummary {
-        // Screenshots (known screenshot file names) are never imported and
-        // never read. Ones imported before stay as they are.
-        let urls = urls.filter { !ScreenshotFileName.looksLikeScreenshot($0.lastPathComponent) }
-        guard !urls.isEmpty else { throw FolderImportError.noSupportedMedia }
+        // Screenshots (known screenshot file names) are left out, never
+        // read, only counted, unless the person asked for them
+        // (`ScreenshotImportChoice`). Ones imported before stay as they are.
+        let screenshotFiles: [URL] = includingScreenshots
+            ? []
+            : found.filter { (url: URL) -> Bool in ScreenshotFileName.looksLikeScreenshot(url.lastPathComponent) }
+        let leftOut: Set<URL> = Set(screenshotFiles)
+        let urls = screenshotFiles.isEmpty ? found : found.filter { !leftOut.contains($0) }
+        let screenshotCount = screenshotFiles.count
+        guard !urls.isEmpty else {
+            guard screenshotCount > 0 else { throw FolderImportError.noSupportedMedia }
+            // Only screenshots: nothing to bring in, and nothing went wrong.
+            return Self.nothingIn(screenshots: screenshotFiles, unreadable: [])
+        }
         // Each line of the status bar names the folder: another may wait
         // behind this one. Its files are found: reading them starts.
         let name = folderURL.lastPathComponent
         progress(ImportProgress(phase: .readingMetadata, completed: 0, total: urls.count, message: String(localized: "Reading dates and places in “\(name)”")))
 
         let folderKey = Self.folderKey(folderURL)
-        let metadata = try await readAll(urls, folderKey: folderKey, name: name, progress: progress)
-        guard !metadata.isEmpty else { throw FolderImportError.noSupportedMedia }
+        let (metadata, unreadable) = try await readAll(urls, in: folderURL, wholeFolder: wholeFolder, folderKey: folderKey, name: name, progress: progress)
+        guard !metadata.isEmpty else {
+            // No file could be read (not photos, or damaged): nothing goes
+            // in, and the files are named so the person can look at them.
+            await resumeStore.remove(forFolder: folderKey)
+            return Self.nothingIn(screenshots: screenshotFiles, unreadable: unreadable)
+        }
         let organizer = ImportOrganizer(
             configuration: configuration,
             geocoder: geocoder,
@@ -212,7 +264,10 @@ struct FolderImporter {
             await geocodeCache.persist()
             if didUpdateSourceMappings { try context.save() }
             await resumeStore.remove(forFolder: folderKey)
-            return ImportSummary(importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [], importedItemIDs: recovered.map(\.id))
+            return ImportSummary(
+                importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [],
+                importedItemIDs: recovered.map(\.id), screenshotCount: screenshotCount, screenshotFiles: screenshotFiles, unreadableFiles: unreadable
+            )
         }
 
         progress(ImportProgress(phase: .organizing, completed: 0, total: fresh.count, message: String(localized: "Sorting “\(name)” into chapters")))
@@ -312,24 +367,49 @@ struct FolderImporter {
             progress(ImportProgress(phase: .saving, completed: index + 1, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
         }
         try context.save()
+        if includingScreenshots {
+            // Brought in on purpose: the screen-image sweep never hides them.
+            let screenshots: [String] = plan.media
+                .filter { (organized: OrganizedMedia) -> Bool in ScreenshotFileName.looksLikeScreenshot(organized.metadata.fileName) }
+                .map(\.metadata.id)
+            ScreenshotImportChoice.keep(screenshots)
+        }
         // Saved: the next import of this folder starts afresh.
         await resumeStore.remove(forFolder: folderKey)
+        // Review item 16: now that the photos are saved in chapters of their
+        // own, the chapters of the same trip already in Moments take them,
+        // judged as the chapters are now (`SameTripImport`).
+        var joined: [SameTripJoin.Joined] = []
+        if let sameTrip {
+            let made: [SameTripJoin.NewChapter] = SameTripImport.newChapters(plan, made: { (_: String) -> Bool in true })
+            joined = await SameTripImport.joinNewChapters(made, container: container, setting: sameTrip, configuration: configuration)
+        }
         progress(ImportProgress(phase: .finished, completed: fresh.count, total: fresh.count, message: String(localized: "Import complete")))
 
-        let summaries = plan.trips.map { trip in
-            ImportTripSummary(id: trip.id, name: trip.name, itemCount: trip.itemIDs.count, startDate: trip.startDate, endDate: trip.endDate, isSuggestion: true)
-        }
+        let summaries: [ImportTripSummary] = SameTripImport.summaries(of: plan.trips, plan: plan, joined: joined)
         return ImportSummary(
             importedCount: fresh.count + recovered.count,
             skippedCount: skippedCount,
-            tripCount: plan.trips.count,
+            tripCount: summaries.count,
             placeCount: plan.places.count,
             collectionCount: plan.collectionCount,
             routeCount: plan.routeCount,
             trips: summaries,
             flags: CrossSourceDuplicates.mergeFlags(plan.flags, duplicateFlags),
             conflicts: plan.conflicts,
-            importedItemIDs: plan.media.map(\.metadata.id) + recovered.map(\.id)
+            importedItemIDs: plan.media.map(\.metadata.id) + recovered.map(\.id),
+            screenshotCount: screenshotCount,
+            screenshotFiles: screenshotFiles,
+            unreadableFiles: unreadable,
+            joined: joined
+        )
+    }
+
+    /// An import that found nothing to bring in.
+    private static func nothingIn(screenshots: [URL], unreadable: [URL]) -> ImportSummary {
+        ImportSummary(
+            importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [],
+            screenshotCount: screenshots.count, screenshotFiles: screenshots, unreadableFiles: unreadable
         )
     }
 
@@ -338,16 +418,20 @@ struct FolderImporter {
     /// not changed, so those are not hashed again. New reads are checkpointed
     /// every `resumeBatchSize` files, on cancellation, and once all files are
     /// read, so cancelling later (while organizing or saving) keeps them too.
+    /// Files that can't be read are returned apart, in folder order.
     private func readAll(
         _ urls: [URL],
+        in folderURL: URL,
+        wholeFolder: Bool,
         folderKey: String,
         name: String,
         progress: @escaping @Sendable (ImportProgress) -> Void
-    ) async throws -> [ImportedMediaMetadata] {
+    ) async throws -> (metadata: [ImportedMediaMetadata], unreadable: [URL]) {
         let saved = await resumeStore.entries(forFolder: folderKey)
         // Reads since the last checkpoint write.
         var pending: [String: ImportResumeEntry] = [:]
         var metadata: [ImportedMediaMetadata] = []
+        var unreadable: [URL] = []
         metadata.reserveCapacity(urls.count)
         do {
             for (index, url) in urls.enumerated() {
@@ -365,7 +449,24 @@ struct FolderImporter {
                             pending[key] = ImportResumeEntry(fingerprint: fingerprint, metadata: read)
                         }
                     } catch {
-                        // A single malformed file should not discard an otherwise valid folder.
+                        // Stopped while reading it: not a file that can't be read.
+                        if Task.isCancelled { throw CancellationError() }
+                        // The folder went away (its disk ejected, or it was
+                        // moved): not a folder of damaged files. The import
+                        // stops here, keeping what it read, so Try Again goes
+                        // on from there once it is back. The disk first, from
+                        // the list of mounted disks: a disk just pulled out
+                        // can still seem to hold its files for a moment.
+                        if let out = Self.folderGone(folderURL, lookingAtTheFolder: false) { throw out }
+                        if FileManager.default.fileExists(atPath: url.path) {
+                            // One file that can't be read is left out and
+                            // named; the rest of the folder goes on.
+                            unreadable.append(url)
+                        } else if wholeFolder, let gone = Self.folderGone(folderURL) {
+                            throw gone
+                        }
+                        // Otherwise the file alone was taken away meanwhile:
+                        // left out, as before.
                     }
                 }
                 if pending.count >= resumeBatchSize {
@@ -375,16 +476,33 @@ struct FolderImporter {
                 progress(ImportProgress(phase: .readingMetadata, completed: index + 1, total: urls.count, message: String(localized: "Reading dates and places in “\(name)”")))
             }
         } catch {
-            // Cancelled: keep this run's reads, so a resume skips them too.
+            // Cancelled, or the folder went away: keep this run's reads, so
+            // Resume or Try Again skips them too.
             await resumeStore.append(pending, forFolder: folderKey)
             throw error
         }
         await resumeStore.append(pending, forFolder: folderKey)
-        return metadata
+        return (metadata, unreadable)
     }
 
     static func folderKey(_ folderURL: URL) -> String {
         folderURL.standardizedFileURL.path
+    }
+
+    /// Why the folder can't be read any more (its disk isn't connected, or
+    /// it isn't where it was), or nil while it is there. The disk is asked
+    /// of the list of mounted disks, which never waits on the disk itself;
+    /// `lookingAtTheFolder: false` asks only that.
+    static func folderGone(_ folderURL: URL, lookingAtTheFolder: Bool = true) -> FolderImportError? {
+        let path: String = folderURL.standardizedFileURL.path
+        let name: String = folderURL.lastPathComponent
+        if DiskVolumes.isDisconnected(path: path, mountedVolumes: OriginalMediaBookmark.mountedVolumes()) {
+            return .folderGone(name: name, diskNotConnected: true)
+        }
+        if lookingAtTheFolder, !FileManager.default.fileExists(atPath: path) {
+            return .folderGone(name: name, diskNotConnected: false)
+        }
+        return nil
     }
 
     private func scan(_ folderURL: URL) -> [URL] {

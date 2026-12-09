@@ -1,13 +1,19 @@
 name: Guard
 
-# Seconds-long checks that keep the documents true to the code and new code
-# within the shared design and architecture. Separate from linux.yml so that
+# Seconds-long checks that keep the documents true to the code, new code
+# within the shared design and architecture, and the files that keep
+# people's data marked high-risk. Separate from linux.yml so that
 # editing a pull request's description, for example to add
 # "Docs-not-needed: <reason>", runs only these checks again and not the
 # package tests.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
+  # In a merge-queue group the job is skipped, which counts as passed: it
+  # reads the pull request's description, and the group has none. It
+  # already passed on the pull request.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
 
@@ -21,14 +27,16 @@ permissions:
 jobs:
   guard:
     name: Docs and design guard
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # The whole history, so the checks can compare the pull request with
       # the branch it merges into. Nothing is downloaded besides the
       # checkout; the runner's own Python runs the checks.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Documents are current
         env:
@@ -76,4 +84,18 @@ jobs:
             python3 scripts/check_mockups.py --base "origin/$BASE_REF"
           else
             python3 scripts/check_mockups.py
+          fi
+      # A file that keeps people's data says so (`// high-risk: …`), so a
+      # pull request changing it runs the whole UI suite (ui-tests.yml); a
+      # file that writes encoded data or opens a store says which it is, and
+      # so does a new file among high-risk ones.
+      - name: High-risk files say so
+        if: success() || failure()
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_high_risk.py check --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_high_risk.py check
           fi

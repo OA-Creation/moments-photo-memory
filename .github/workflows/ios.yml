@@ -1,25 +1,32 @@
 name: iPhone
 
 # The iPhone app's build and tests on a simulator. Runs once a pull request
-# is ready for review (drafts get only the Linux checks), and only when it
-# touches something the iPhone app is built from (scripts/ios_ci.py
-# changed): a pull request that changes only Mac screens never takes a Mac.
+# is ready for review (drafts get only the Linux checks), in each merge-queue
+# group, and on main in batches of a few merges (main-batch.yml), but takes
+# a Mac only when the change touches something the iPhone app is built from
+# (scripts/ios_ci.py changed): on a pull request or queue group a change to
+# Mac screens alone never does. Main's batch uses the coarser
+# .github/ci-paths/ios.txt, which also lists the Mac sources the iPhone
+# shares, so a batch of Mac-only merges may still start it.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      # Everything the iPhone app can be built from lives under macos/;
-      # the changes job below narrows it down to the files that matter.
-      - 'macos/**'
-      - 'demo/sample-data.json'
-      - 'scripts/ios_ci.py'
-      - 'scripts/ios_shared_sources.py'
-      - 'scripts/mac_pick.py'
-      - 'scripts/iphone_selfcheck_mac.swift'
-      - '.github/workflows/ios.yml'
-      - '.github/actions/**'
+    # No paths filter: the required "iPhone result" must report on every
+    # pull request and merge-queue group; the changes job below decides
+    # whether a Mac is needed. Main's batch reads .github/ci-paths/ios.txt.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
+      suite:
+        description: 'check: the build, unit and UI tests, launches and Release build; tour: the iPhone release tour and its four overview images (always a GitHub Mac)'
+        type: choice
+        options: [check, tour]
+        default: check
+      only_testing:
+        description: 'Optional, tour only: run only these tour classes, e.g. MomentsPhoneUITests/ChaptersTourUITests (space-separated)'
+        required: false
+        default: ''
       runner:
         description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image (default: the owner''s Mac while it is reachable, else a GitHub Mac; always a GitHub Mac when maple set MAC_RUNNER to "hosted")'
         required: false
@@ -31,29 +38,35 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# The token only reads the repository; a job that needs more asks for it
+# itself.
+permissions:
+  contents: read
+
 jobs:
   # A few seconds on ubuntu: does this change touch the iPhone app at all,
   # and is the generated list of shared sources up to date?
   changes:
     name: Does it touch the iPhone app
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && inputs.suite != 'tour'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       iphone: ${{ steps.changed.outputs.iphone }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: The generated shared-source list matches ios-shared-sources.txt
         run: python3 scripts/ios_shared_sources.py --check
       - id: changed
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
+          if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
             iphone="$(python3 scripts/ios_ci.py changed "$BASE" "$HEAD")"
           else
             iphone=true
@@ -69,15 +82,18 @@ jobs:
     needs: changes
     if: needs.changes.outputs.iphone == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Up to 4 minutes waiting for a fresh heartbeat (scripts/mac_pick.py).
+    timeout-minutes: 10
     permissions:
-      actions: read
+      actions: write  # to ask for a heartbeat
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
+      self: ${{ steps.pick.outputs.self }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           sparse-checkout: scripts/mac_pick.py
           sparse-checkout-cone-mode: false
       - id: pick
@@ -95,13 +111,17 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 120
-    env:
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    # The same environment and steps run again in iphone-again (YAML aliases).
+    env: &iphone-env
       DERIVED: macos/.derivedData-ios
-    steps:
+    steps: &iphone-steps
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           # Full history so each file can get the time of its last commit.
           fetch-depth: 0
       # Xcode decides what to recompile from file times; giving each file
@@ -124,11 +144,13 @@ jobs:
           print(f"set the commit time on {len(seen)} of {len(tracked)} tracked files")
           PY
       # On the owner's Mac the build folder outlives the job, outside the
-      # checkout, and the Actions cache below is not used.
+      # checkout, and the Actions cache below is not used. One per runner,
+      # as in macos.yml: two iPhone jobs on the parallel lane at once shared
+      # one build database and one failed with "database is locked" (12-06).
       - name: Keep the build folder on the owner's Mac
         if: runner.environment == 'self-hosted'
         run: |
-          keep="$HOME/ci/moments-photo-memory/DerivedData-ios"
+          keep="$HOME/ci/moments-photo-memory/$RUNNER_NAME/DerivedData-ios"
           mkdir -p "$keep"
           ln -sfn "$keep" "$DERIVED"
           echo "build folder kept in $keep"
@@ -144,10 +166,12 @@ jobs:
       # project's shape, restored by prefix. Saved by manual runs, and by a
       # pull request's run when nothing at all was restored, so a pull
       # request's second run reuses its first.
+      # Never by a merge-queue group: its temporary branch's cache could
+      # serve nothing else.
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.DERIVED }}/*
@@ -168,8 +192,10 @@ jobs:
         id: simulator
         run: echo "udid=$(python3 scripts/ios_ci.py simulator create "Moments iPhone CI $RUNNER_NAME")" >> "$GITHUB_OUTPUT"
       # The test app, built for the simulator and signed to run locally
-      # (no team, no entitlements), then its unit tests on this job's
-      # simulator. Only summary lines, failures and errors go to the log.
+      # (no team, no entitlements), then its unit tests and UI tests on this
+      # job's simulator (the release tour skips itself unless asked for: see
+      # the tour job below). Only summary lines, failures and errors go to
+      # the log.
       - name: Build and test the iPhone app (Debug, simulator)
         id: build
         shell: bash
@@ -182,6 +208,12 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build test 2>&1 | tee "$RUNNER_TEMP/iphone-build.log" \
             | grep -E "^Test (Suite|Case) '.*' (passed|failed)|Executed [0-9]+ test|error:|failed \(|\*\* (BUILD|TEST)"
+      # Tells iphone-again a failure of the code (the build and tests ran
+      # and gave a verdict) from a failure of the machine (no verdict).
+      - name: Note that the tests gave a verdict
+        id: verdict
+        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        run: echo "given=true" >> "$GITHUB_OUTPUT"
       - name: Launch the app in three languages, light and dark
         if: steps.build.outcome == 'success'
         env:
@@ -194,7 +226,7 @@ jobs:
           python3 scripts/ios_ci.py smoke "$UDID" "$app" "$id" $SHOTS
       - name: Upload the launch screenshots
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iphone-launch-shots
           path: ${{ runner.temp }}/iphone-shots
@@ -228,8 +260,8 @@ jobs:
         if: always()
         run: python3 scripts/ios_ci.py simulator delete "Moments iPhone CI $RUNNER_NAME"
       - name: Save the build cache
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
-        uses: actions/cache/save@v4.2.4
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name != 'merge_group' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.DERIVED }}/*
@@ -249,10 +281,26 @@ jobs:
 
   # The one result to wait for: green when the iPhone app built and passed,
   # or when this change does not touch it at all (the Mac stays free then).
+  # As native-again in macos.yml: an iPhone job that failed on the owner's
+  # Mac before its build and tests gave a verdict runs once more on
+  # GitHub's Macs; a failure of the code is not run again.
+  iphone-again:
+    name: iPhone app again on GitHub's Macs
+    needs: [pick, iphone]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch'
+      && needs.pick.outputs.self == 'true'
+      && (needs.iphone.result == 'failure' || needs.iphone.result == 'cancelled')
+      && needs.iphone.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env: *iphone-env
+    steps: *iphone-steps
+
   result:
     name: iPhone result
-    needs: [changes, pick, iphone]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [changes, pick, iphone, iphone-again]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && inputs.suite != 'tour' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -260,8 +308,214 @@ jobs:
           TOUCHED: ${{ needs.changes.outputs.iphone }}
           CHANGES: ${{ needs.changes.result }}
           IPHONE: ${{ needs.iphone.result }}
+          AGAIN: ${{ needs.iphone-again.result }}
         run: |
-          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE"
+          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE, again on GitHub's Macs: $AGAIN"
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$TOUCHED" != true ]; then echo "not touched: nothing to check"; exit 0; fi
+          if [ "$IPHONE" != success ] && [ "$AGAIN" = success ]; then
+            echo "::warning::the iPhone job failed on the owner's Mac without a verdict and passed on GitHub's Macs"
+            exit 0
+          fi
           [ "$IPHONE" = success ]
+
+  # The iPhone release tour: every page, notice and empty state once, on
+  # synthetic data, in Chinese and English, light and dark, laid out on four
+  # overview images for the owner to look over before a release (one file
+  # per page in macos/Tests/MomentsPhoneUITests/, see PhoneTourCase.swift).
+  # Only by hand (suite "tour"), usually from scripts/preflight.py, and
+  # always on a GitHub Mac: its shots go into the public log and artifacts,
+  # and nothing captured on the owner's Mac may.
+  tour:
+    name: iPhone release tour (every page)
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'tour'
+    runs-on: macos-latest
+    # It only reads the code and writes its own log and artifact.
+    permissions:
+      contents: read
+    # Build about 10 minutes (less from the build cache), each of the four
+    # runs a few minutes.
+    timeout-minutes: 75
+    env:
+      DERIVED: macos/.derivedData-ios
+    steps:
+      - name: Mark the start of the job
+        run: touch "$RUNNER_TEMP/job-start"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The same file times and build cache as the iphone job above (read
+      # only here: the tour never saves it).
+      - name: Restore file times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          def git(*args):
+              return subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=True).stdout
+          tracked = set(git("ls-files").splitlines())
+          seen, when = set(), None
+          for line in git("log", "--first-parent", "--diff-merges=first-parent", "--format=T%ct", "--name-only", "--no-renames", "HEAD").splitlines():
+              if line.startswith("T"):
+                  when = int(line[1:])
+              elif line in tracked and line not in seen:
+                  seen.add(line)
+                  os.utime(line, (when, when))
+          print(f"set the commit time on {len(seen)} of {len(tracked)} tracked files")
+          PY
+      - name: Let Xcode reuse restored build results
+        run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+      - name: Read the Xcode version
+        id: xcode
+        run: |
+          echo "version=$(xcodebuild -version | tr -s ' \n' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+      - name: Restore the build cache
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.DERIVED }}/*
+            !${{ env.DERIVED }}/Logs
+            !${{ env.DERIVED }}/Index.noindex
+          key: ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml', 'macos/MomentsPhone-shared.yml') }}-${{ github.sha }}
+          restore-keys: |
+            ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml', 'macos/MomentsPhone-shared.yml') }}-
+            ios-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Set up XcodeGen
+        id: xcodegen
+        uses: ./.github/actions/setup-xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec macos/project.yml
+      # A simulator of its own, booted, with a fixed status bar (9:41) so
+      # the shots do not change from run to run.
+      - name: Make this job's simulator
+        id: simulator
+        run: |
+          udid="$(python3 scripts/ios_ci.py simulator create "Moments iPhone tour $RUNNER_NAME")"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          python3 scripts/ios_ci.py status-bar "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Build the app and its UI tests
+        shell: bash
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild -project macos/Moments.xcodeproj -scheme MomentsPhone \
+            -destination "id=$UDID" -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            build-for-testing 2>&1 | tee "$RUNNER_TEMP/iphone-tour-build.log" \
+            | grep -E "error:|\*\* (BUILD|TEST BUILD)"
+      - name: Run the tour in Chinese and English, light and dark
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+          ONLY_TESTING: ${{ inputs.only_testing }}
+        run: |
+          set -f  # test IDs are words, never file globs
+          only=()
+          tests="$ONLY_TESTING"
+          [ -n "$tests" ] || tests="$(python3 scripts/ios_ci.py tour-tests)"
+          for t in $tests; do only+=("-only-testing:$t"); done
+          printf 'tour selection:'; printf ' %s' "${only[@]}"; printf '\n'
+          status=0
+          for language in zh-Hans en; do
+            for appearance in light dark; do
+              variant="iphone-$language-$appearance"
+              echo "TOUR-VARIANT $variant"
+              xcrun simctl ui "$UDID" appearance "$appearance"
+              # The variables reach the tests without their TEST_RUNNER_ prefix.
+              TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" TEST_RUNNER_MOMENTS_TOUR_APPEARANCE="$appearance" xcodebuild \
+                -project macos/Moments.xcodeproj -scheme MomentsPhone \
+                -destination "id=$UDID" -derivedDataPath "$DERIVED" \
+                -resultBundlePath "$RUNNER_TEMP/tour-$variant.xcresult" \
+                CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+                "${only[@]}" \
+                test-without-building > "$RUNNER_TEMP/tour-$variant.log" 2>&1 || status=1
+              grep -E "^Test (Suite|Case) '.*' (passed|failed)|Executed [0-9]+ test|TOUR-|error:|\*\* TEST" "$RUNNER_TEMP/tour-$variant.log" || true
+            done
+          done
+          exit $status
+      - name: Export the shots
+        if: always()
+        run: |
+          for result in "$RUNNER_TEMP"/tour-iphone-*.xcresult; do
+            [ -d "$result" ] || { echo "no result bundles"; break; }
+            variant="$(basename "$result" .xcresult)"; variant="${variant#tour-}"
+            mkdir -p "$RUNNER_TEMP/tour-shots/$variant"
+            # One variant that cannot be exported still leaves the others.
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/tour-shots/$variant" \
+              || { echo "::warning::could not export the $variant shots"; rm -rf "$RUNNER_TEMP/tour-shots/$variant"; }
+          done
+      # Pillow draws the overviews; the wheel stays in the Actions cache,
+      # keyed on the requirements file (the same as the Mac tour's).
+      - name: Set up Python
+        id: python
+        if: always()
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/tour-requirements.txt
+      - name: Lay out the overviews
+        if: always()
+        run: |
+          python -m pip install --disable-pip-version-check -q -r scripts/tour-requirements.txt
+          folders=("$RUNNER_TEMP"/tour-shots/*)
+          [ -d "${folders[0]}" ] || { echo "the tour left no shots"; exit 1; }
+          python scripts/contact_sheet.py --out "$RUNNER_TEMP/tour-overview" \
+            --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
+          # Two languages, light and dark: a variant that left nothing fails the tour.
+          made=$(ls "$RUNNER_TEMP"/tour-overview/overview-iphone-*.jpg 2>/dev/null | wc -l | tr -d ' ')
+          echo "overview images: $made of 4"
+          [ "$made" = 4 ]
+      - name: Upload the overviews and shots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iphone-release-tour
+          path: |
+            ${{ runner.temp }}/tour-overview
+            ${{ runner.temp }}/tour-shots
+            ${{ runner.temp }}/tour-iphone-*.log
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Remove this job's simulator
+        if: always()
+        run: python3 scripts/ios_ci.py simulator delete "Moments iPhone tour $RUNNER_NAME"
+      - name: Cache report
+        if: always()
+        env:
+          BUILD_KEY: ${{ steps.build-cache.outputs.cache-matched-key }}
+          BUILD_HIT: ${{ steps.build-cache.outputs.cache-hit }}
+          XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
+          PIP_HIT: ${{ steps.python.outputs.cache-hit }}
+        run: |
+          echo "RUNNER $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
+          echo "CACHE iphone-build: $([ "$BUILD_HIT" = true ] && echo "hit ($BUILD_KEY)" || { [ -n "$BUILD_KEY" ] && echo "partial ($BUILD_KEY)" || echo miss; })"
+          echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
+          echo "CACHE pip: $([ "$PIP_HIT" = true ] && echo hit || echo miss)"
+          echo "job took $(( $(date +%s) - $(stat -f %m "$RUNNER_TEMP/job-start") )) s"
+      - name: Print test failures
+        if: always()
+        run: |
+          for result in "$RUNNER_TEMP"/tour-iphone-*.xcresult; do
+            [ -d "$result" ] || continue
+            variant="$(basename "$result" .xcresult)"; variant="${variant#tour-}"
+            xcrun xcresulttool get test-results summary --path "$result" --compact > "$RUNNER_TEMP/summary-$variant.json" || continue
+            python3 - "$RUNNER_TEMP/summary-$variant.json" "$variant" <<'PY'
+          import json, sys
+          summary = json.load(open(sys.argv[1]))
+          failures = summary.get("testFailures", [])
+          print(f"FAILURES-BEGIN {sys.argv[2]} {len(failures)}")
+          for failure in failures:
+              print(f"{failure.get('testIdentifierString') or failure.get('testName')}: {failure.get('failureText')}")
+          print("FAILURES-END")
+          PY
+          done
+      - name: Print the overviews
+        # Last, so scripts/preflight.py and a reader without artifact access
+        # find the images at the end of the job log.
+        if: always()
+        run: python3 scripts/contact_sheet.py --print "$RUNNER_TEMP/tour-overview"

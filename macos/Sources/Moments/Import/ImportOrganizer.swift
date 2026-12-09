@@ -1,3 +1,4 @@
+// not-high-risk: a cache of place names looked up online; lost, they are looked up again
 import Foundation
 import MomentsCore
 
@@ -160,15 +161,16 @@ extension ImportGeocodeGate {
     }
 }
 
-/// Spaces reverse-geocoding lookups under CLGeocoder's rate limit.
-/// CLGeocoder allows about 50 calls a minute and then throws throttling errors,
-/// which would trip the gate's three-failure stop and leave most places
-/// unnamed. Keeping every lookup under the limit is what lets the import and
-/// the background backfill name every place (the owner's rule). `wait()` is for
-/// work that can wait for room; `startIfRoom()` is for the import, which must
-/// finish without waiting: it takes the lookups that fit now and leaves the rest
-/// to `PlaceNameBackfill`. Shared, so import and backfill draw on the same
-/// budget instead of adding up past the limit.
+/// Spaces reverse-geocoding lookups under CLGeocoder's rate limit, for the
+/// whole app: the import, the background backfill and the map's visited
+/// lists all draw on it, so together they never add up past the limit.
+/// CLGeocoder allows about 50 calls a minute (no published figure; measured
+/// by developers) and then throws throttling errors, which would trip the
+/// gate's three-failure stop and leave most places unnamed. Keeping every
+/// lookup under the limit is what lets every place get its name (the owner's
+/// rule). `wait()` is for work that can wait for room; `startIfRoom()` is for
+/// the import, which must finish without waiting: it takes the lookups that
+/// fit now and leaves the rest to `PlaceNameBackfill`.
 actor ImportGeocodePacer {
     static let shared = ImportGeocodePacer()
 
@@ -179,7 +181,9 @@ actor ImportGeocodePacer {
     /// Start times of the lookups inside the current window, oldest first.
     private var calls: [ContinuousClock.Instant] = []
 
-    init(limit: Int = 45, window: Duration = .seconds(60), spacing: Duration = .milliseconds(100)) {
+    /// 40 a minute: about 50 is where Apple starts refusing, and the map's
+    /// lists share the budget with any import.
+    init(limit: Int = 40, window: Duration = .seconds(60), spacing: Duration = .milliseconds(100)) {
         self.limit = limit
         self.window = window
         self.spacing = spacing

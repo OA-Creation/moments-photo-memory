@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import Combine
 import MomentsCore
 import Photos
 import SwiftData
@@ -35,14 +36,18 @@ struct PhotoViewer: View {
     @State private var openedAt = Date()
     /// This viewer, for the flight's bookkeeping.
     @State private var viewerID = UUID()
-    /// The open photo's original is on a disk that isn't connected: the
-    /// thumbnail stays, with a note, until the disk is plugged in.
-    @State private var diskNotConnected = false
-    /// The original was deleted or moved away: only the thumbnail is left.
-    @State private var originalMissing = false
-    /// Bumped when a disk comes back, to load the original again.
-    @State private var diskReloads = 0
+    /// Why the open photo shows only small, or its video doesn't play: the
+    /// thumbnail stays, with one line on it saying why.
+    @State private var originalProblem: OriginalProblem?
+    /// Bumped to load the original again: "Try Again", a disk that comes
+    /// back, or the Mac coming online.
+    @State private var reloads = 0
+    /// The video request whose answer still counts; an older one's is dropped.
+    @State private var videoRequest = UUID()
     @State private var player: AVPlayer?
+    /// Follows the open video's player item, so a video that came but won't
+    /// play says why.
+    @State private var playbackWatch: Task<Void, Never>?
     @State private var scopedURL: URL?
     @State private var isHovering = false
     @State private var zoom = ViewerZoom()
@@ -215,7 +220,7 @@ struct PhotoViewer: View {
             guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil, item?.deletedAt == nil else { return }
             deleteOpenPhoto(confirm: false)
         }
-        .task(id: "\(request.itemID)#\(diskReloads)") {
+        .task(id: "\(request.itemID)#\(reloads)") {
             #if DEBUG
             let token = PageProbe.phaseToken
             defer {
@@ -227,7 +232,10 @@ struct PhotoViewer: View {
             #endif
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
-            if diskNotConnected { diskReloads += 1 }
+            if originalProblem == .diskNotConnected { reloads += 1 }
+        }
+        .onChange(of: NetworkStatus.shared.isOnline) { _, online in
+            if online, originalProblem == .needsNetwork { reloads += 1 }
         }
         // Taken apart, a shot taken out, or Undo: the strip and the photos
         // ready to slide in follow.
@@ -369,10 +377,8 @@ struct PhotoViewer: View {
             }
             VStack(spacing: 10) {
                 StackChangeUndoBar()
-                if diskNotConnected, pageOffset == 0 {
-                    diskNote
-                } else if originalMissing, pageOffset == 0 {
-                    missingNote
+                if let originalProblem, pageOffset == 0 {
+                    originalNote(originalProblem)
                 }
                 if player == nil, image != nil {
                     zoomBar
@@ -752,34 +758,31 @@ struct PhotoViewer: View {
             .accessibilityLabel(title)
             .accessibilityIdentifier("viewer.image")
             .accessibilityValue(String(format: "%.0f%%", zoom.scale * 100))
-        } else if !diskNotConnected && !originalMissing {
+        } else if originalProblem == nil {
             WaitingIndicator()
                 .id(live.itemID)
         }
     }
 
-    /// Says why the photo shows only small: its disk isn't connected.
-    private var diskNote: some View {
-        Label(String(localized: "Disk not connected"), systemImage: "externaldrive.badge.xmark")
-            .font(.callout)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Paper.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("viewer.diskNotConnected")
-    }
-
-    /// Says why the photo shows only small: its original is gone.
-    private var missingNote: some View {
-        Label(String(localized: "Original not found"), systemImage: "exclamationmark.triangle")
-            .font(.callout)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Paper.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("viewer.originalMissing")
+    /// Says why the photo shows only small, or the video doesn't play, in
+    /// one line on the photo; "Try Again" where trying again can help.
+    private func originalNote(_ problem: OriginalProblem) -> some View {
+        let note: ViewerOriginalNote = ViewerOriginalNote(problem)
+        return HStack(spacing: 8) {
+            Label(note.text, systemImage: note.symbol)
+            if problem.offersRetry {
+                Button(String(localized: "Try Again")) { reloads += 1 }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("viewer.original.tryAgain")
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Paper.raised, in: Capsule())
+        .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
+        .accessibilityElement(children: problem.offersRetry ? .contain : .combine)
+        .accessibilityIdentifier(note.identifier)
     }
 
     private static func fittedSize(_ size: CGSize, in bounds: CGSize) -> CGSize {
@@ -859,8 +862,7 @@ struct PhotoViewer: View {
 
     private func load(_ id: String, probeToken: UInt64?) async {
         stopVideo()
-        diskNotConnected = false
-        originalMissing = false
+        originalProblem = nil
         isLoadingSharp = false
         guard let found = model(id) else {
             item = nil
@@ -902,8 +904,7 @@ struct PhotoViewer: View {
             if let full, !Task.isCancelled {
                 revealSharp(full)
             } else if !Task.isCancelled, found.kind != .video {
-                diskNotConnected = OriginalMediaBookmark.isOnDisconnectedDisk(found.originalBookmarkData)
-                originalMissing = !diskNotConnected && OriginalAvailability.isGone(found)
+                originalProblem = problem(for: found)
             }
         }
         if !Task.isCancelled, found.kind == .video { startVideo(found) }
@@ -988,37 +989,134 @@ struct PhotoViewer: View {
            let resolved = try? OriginalMediaBookmark.resolve(bookmark),
            FileManager.default.fileExists(atPath: resolved.url.path) {
             if resolved.url.startAccessingSecurityScopedResource() { scopedURL = resolved.url }
-            player = AVPlayer(url: resolved.url)
+            let opened = AVPlayer(url: resolved.url)
+            player = opened
+            watchPlayback(of: opened, for: item)
             return
         }
-        if OriginalMediaBookmark.isOnDisconnectedDisk(item.originalBookmarkData) {
-            diskNotConnected = true
+        #if DEBUG
+        // The test library's made-up Photos videos: PhotoKit is never asked.
+        if let identifier = item.photosLocalIdentifier, StressLibrary.isSynthetic(identifier) {
+            originalProblem = problem(for: item)
             return
         }
-        if OriginalAvailability.isGone(item) {
-            originalMissing = true
+        #endif
+        // Videos from the Photos library play through PhotoKit. A video in a
+        // folder whose file isn't there says why: its disk isn't connected or
+        // the file is gone.
+        guard item.originalBookmarkData == nil,
+              let localIdentifier = item.photosLocalIdentifier,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+            originalProblem = problem(for: item)
             return
         }
-        // Videos from the Photos library play through PhotoKit.
-        guard let localIdentifier = item.photosLocalIdentifier,
-              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else { return }
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
         let requestedID = item.id
+        let request = UUID()
+        videoRequest = request
         PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, _ in
-            guard let playerItem else { return }
             DispatchQueue.main.async {
-                guard selection.viewerRequest?.itemID == requestedID else { return }
-                player = AVPlayer(playerItem: playerItem)
+                guard videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+                if let playerItem {
+                    let opened = AVPlayer(playerItem: playerItem)
+                    player = opened
+                    watchPlayback(of: opened, for: item)
+                } else {
+                    originalProblem = problem(for: item)
+                }
+            }
+        }
+    }
+
+    /// A video that came but won't play (a damaged file, or an item Photos
+    /// sent that fails to load, at once or partway) says why, as a photo
+    /// whose original didn't come does: the player goes, the thumbnail stays
+    /// with the line on it; a file that is there couldn't open (owner,
+    /// 2026-12-07).
+    private func watchPlayback(of opened: AVPlayer, for item: MediaItem) {
+        playbackWatch?.cancel()
+        guard let playerItem = opened.currentItem else { return }
+        playbackWatch = Task { @MainActor in
+            // `first(where:)` takes every status as it comes, so a failure
+            // that arrives while the loop is busy is never dropped; the
+            // current status comes first, so one that has already failed
+            // counts too.
+            let failures = playerItem.publisher(for: \.status).first(where: { $0 == .failed }).values
+            for await _ in failures {
+                guard !Task.isCancelled, player === opened, selection.viewerRequest?.itemID == item.id else { return }
+                let reason: OriginalProblem? = problem(for: item)
+                stopVideo()
+                originalProblem = reason
             }
         }
     }
 
     private func stopVideo() {
+        videoRequest = UUID()
+        playbackWatch?.cancel()
+        playbackWatch = nil
         player?.pause()
         player = nil
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
+    }
+
+    /// Why the original of `item` didn't come, once a load came back
+    /// without it; nil only when this Mac has no original of it at all.
+    private func problem(for item: MediaItem) -> OriginalProblem? {
+        #if DEBUG
+        if let forced = Self.uiTestProblem {
+            Self.uiTestProblem = nil
+            return forced
+        }
+        #endif
+        return OriginalProblem.diagnose(OriginalAvailability.whereabouts(of: item), isOnline: NetworkStatus.shared.isOnline)
+    }
+
+    #if DEBUG
+    /// UI tests, `-MomentsUITestOriginalProblem <problem>` (an
+    /// `OriginalProblem` raw value): the first load that comes back without
+    /// its original says this; trying again asks for real. Nothing is
+    /// downloaded and Photos is not asked.
+    private static var uiTestProblem: OriginalProblem? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsUITestOriginalProblem"), index + 1 < arguments.count else { return nil }
+        return OriginalProblem(rawValue: arguments[index + 1])
+    }()
+    #endif
+}
+
+/// The line on the photo for each reason its original didn't come; a video
+/// says the same as a photo.
+struct ViewerOriginalNote: Equatable {
+    let text: String
+    let symbol: String
+    let identifier: String
+
+    init(_ problem: OriginalProblem) {
+        switch problem {
+        case .diskNotConnected:
+            text = String(localized: "Disk not connected")
+            symbol = "externaldrive.badge.xmark"
+            identifier = "viewer.diskNotConnected"
+        case .gone:
+            text = String(localized: "Original not found")
+            symbol = "exclamationmark.triangle"
+            identifier = "viewer.originalMissing"
+        case .needsNetwork:
+            text = String(localized: "Connect to the internet to get the original from iCloud")
+            symbol = "icloud.slash"
+            identifier = "viewer.originalNeedsNetwork"
+        case .noPhotosAccess:
+            text = String(localized: "No access to Apple Photos")
+            symbol = "lock"
+            identifier = "viewer.noPhotosAccess"
+        case .couldNotOpen:
+            text = String(localized: "Couldn't open the original")
+            symbol = "exclamationmark.circle"
+            identifier = "viewer.originalCouldNotOpen"
+        }
     }
 }
 
@@ -1080,34 +1178,52 @@ final class PhotoViewerImageCache {
     }
 }
 
-/// Whether a photo's original is gone for good: the file was deleted or
-/// moved, or Photos no longer has the photo. A disk that isn't connected, a
-/// photo still in iCloud or no Photos access is not "gone". Photos that came
-/// from the other person's Mac only ever have a preview, so they never are.
+/// Where a photo's original is, as far as this Mac can tell: a file (there,
+/// gone, or on a disk that isn't connected) or an item in Photos. A photo
+/// still in iCloud is not gone, and without Photos access nobody can tell.
+/// Photos that came from the other person's Mac only ever have a preview, so
+/// their original is nowhere here.
 enum OriginalAvailability {
     @MainActor
-    static func isGone(_ item: MediaItem) -> Bool {
-        isGone(
+    static func whereabouts(of item: MediaItem) -> OriginalWhereabouts {
+        #if DEBUG
+        // The test library's made-up Photos items: PhotoKit is never asked.
+        if let identifier = item.photosLocalIdentifier, StressLibrary.isSynthetic(identifier) { return .nowhere }
+        #endif
+        return whereabouts(
             bookmark: item.originalBookmarkData,
             photosLocalIdentifier: item.photosLocalIdentifier,
-            photosAssetExists: { identifier in
-                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return nil }
-                return PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
+            photosAccess: photosAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite)),
+            photosAssetExists: { (identifier: String) -> Bool in
+                PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
             }
         )
     }
 
-    /// `photosAssetExists` answers nil when it can't tell.
-    static func isGone(bookmark: Data?, photosLocalIdentifier: String?, photosAssetExists: (String) -> Bool?) -> Bool {
+    /// Photos is asked whether it has the item only with access to ask.
+    static func whereabouts(
+        bookmark: Data?,
+        photosLocalIdentifier: String?,
+        photosAccess: OriginalWhereabouts.PhotosAccess,
+        photosAssetExists: (String) -> Bool
+    ) -> OriginalWhereabouts {
         if let bookmark {
-            if OriginalMediaBookmark.isOnDisconnectedDisk(bookmark) { return false }
-            guard let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return true }
-            return !FileManager.default.fileExists(atPath: resolved.url.path)
+            if OriginalMediaBookmark.isOnDisconnectedDisk(bookmark) { return .file(.diskNotConnected) }
+            guard let resolved = try? OriginalMediaBookmark.resolve(bookmark),
+                  FileManager.default.fileExists(atPath: resolved.url.path) else { return .file(.missing) }
+            return .file(.present)
         }
-        if let photosLocalIdentifier, let exists = photosAssetExists(photosLocalIdentifier) {
-            return !exists
+        guard let photosLocalIdentifier else { return .nowhere }
+        guard photosAccess != .notAllowed else { return .photos(access: .notAllowed, exists: nil) }
+        return .photos(access: photosAccess, exists: photosAssetExists(photosLocalIdentifier))
+    }
+
+    static func photosAccess(_ status: PHAuthorizationStatus) -> OriginalWhereabouts.PhotosAccess {
+        switch status {
+        case .authorized: return .full
+        case .limited: return .limited
+        default: return .notAllowed
         }
-        return false
     }
 }
 

@@ -113,17 +113,27 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: launchTimeout))
         Thread.sleep(forTimeInterval: 1)
         let window = app.windows.firstMatch.frame
-        let (frames, fields) = try photoAndMemoryFrames(in: app)
+        let (frames, fields, texts) = try photoAndMemoryFrames(in: app)
         let lineHeight = try XCTUnwrap(fields.values.map(\.height).filter { $0 > 4 }.min(), "No memory lines on screen")
         // A photo with another one right below it in the same column and a
         // second one beside it, in a row whose memories are one line each.
+        // Both photos written to have no memory yet: changing one that has
+        // adds its "Edit history" line over it, which rightly makes the row
+        // taller. The nearest such photo in the row, so the choice doesn't
+        // follow the dictionary's order, which changes from run to run.
+        func hasNoMemory(_ id: String) -> Bool { (texts[id] ?? "").isEmpty }
         func row(of frame: CGRect) -> [String] { frames.filter { abs($0.value.minY - frame.minY) < 2 }.map(\.key) }
         let visible = frames.filter { $0.value.minY > window.minY + 60 && $0.value.maxY < window.maxY - 260 }
         let pair = visible.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.lazy.compactMap { top -> (String, String, String)? in
             let mates = row(of: top.value)
-            guard mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
+            let blank: [String] = mates.filter { (id: String) -> Bool in id != top.key && hasNoMemory(id) }
+            let nearest: String? = blank.min { (a: String, b: String) -> Bool in
+                abs((frames[a]?.minX ?? 0) - top.value.minX) < abs((frames[b]?.minX ?? 0) - top.value.minX)
+            }
+            guard hasNoMemory(top.key),
+                  mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
                   let below = frames.filter({ abs($0.value.minX - top.value.minX) < 2 && $0.value.minY > top.value.maxY }).min(by: { $0.value.minY < $1.value.minY }),
-                  let mate = mates.first(where: { $0 != top.key }) else { return nil }
+                  let mate = nearest else { return nil }
             return (top.key, below.key, mate)
         }.first
         let (writtenID, belowID, mateID) = try XCTUnwrap(pair, "No one-line row with a photo below it on screen")
@@ -253,21 +263,24 @@ final class MomentsUITests: XCTestCase {
 
     /// Photo id to the frames of its photo and of your memory field, from one
     /// snapshot of the window.
-    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect]) {
+    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect], texts: [String: String]) {
         var photos: [String: CGRect] = [:]
         var memories: [String: CGRect] = [:]
+        var texts: [String: String] = [:]
         func walk(_ node: XCUIElementSnapshot) {
             let identifier = node.identifier
             if identifier.hasPrefix("library.photo."), node.frame.width > 20 {
                 photos[String(identifier.dropFirst("library.photo.".count))] = node.frame
             } else if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."),
                       !identifier.hasPrefix("library.memory.history"), node.frame.width > 20 {
-                memories[String(identifier.dropFirst("library.memory.".count))] = node.frame
+                let id: String = String(identifier.dropFirst("library.memory.".count))
+                memories[id] = node.frame
+                texts[id] = node.value as? String ?? ""
             }
             node.children.forEach(walk)
         }
         walk(try app.windows.firstMatch.snapshot())
-        return (photos, memories)
+        return (photos, memories, texts)
     }
 
     /// The photo grows out of the cell it was opened from and shrinks back
@@ -565,6 +578,106 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "⌘+ did not bring the print size back")
     }
 
+    /// When the original doesn't come, the viewer says why in one line where
+    /// "Disk not connected" sits, with "Try Again" where trying again can
+    /// help, for a video too (review item 13); with no reason it can name, it
+    /// says it couldn't open the original (owner, 12-07). Each launch tells
+    /// the first load it came back for one reason; trying again asks for
+    /// real, and the demo photos have no original anywhere, so then nothing
+    /// is said.
+    func testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain() {
+        let reasons: [(problem: String, identifier: String, words: String, tryAgain: Bool)] = [
+            ("needsNetwork", "viewer.originalNeedsNetwork", "要联网才能从 iCloud 取原图", true),
+            ("noPhotosAccess", "viewer.noPhotosAccess", "没有「照片」App 的权限", true),
+            ("gone", "viewer.originalMissing", "找不到原图", false),
+            ("couldNotOpen", "viewer.originalCouldNotOpen", "原图没能打开", true),
+        ]
+        for (index, reason) in reasons.enumerated() {
+            let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestOriginalProblem", reason.problem])
+            let first = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo.")).element(boundBy: 0)
+            XCTAssertTrue(first.waitForExistence(timeout: launchTimeout))
+            first.doubleClick()
+            let line = element(in: app, identifier: reason.identifier)
+            XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "No line saying why for \(reason.problem)")
+            XCTAssertTrue(says(line, reason.words), "The line for \(reason.problem) does not say \(reason.words)")
+            capture(app, named: "viewer-original-0\(index + 1)-\(reason.problem)-evidence")
+            let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+            if reason.tryAgain {
+                XCTAssertTrue(tryAgain.exists, "No Try Again for \(reason.problem)")
+                tryAgain.click()
+                expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+                waitForExpectations(timeout: launchTimeout)
+            } else {
+                XCTAssertFalse(tryAgain.exists, "A file that is gone stays gone: no Try Again")
+            }
+            app.terminate()
+        }
+
+        // A video, in German (the longest line) at the smallest window.
+        let app = launch(language: "de", smallWindow: true,
+                         extraArguments: ["-MomentsUITestOriginalProblem", "needsNetwork", "-MomentsUITestVideo"])
+        let video = element(in: app, identifier: "library.photo.demo-video-1")
+        XCTAssertTrue(video.waitForExistence(timeout: launchTimeout), "The synthetic video is not in the grid")
+        video.doubleClick()
+        let line = element(in: app, identifier: "viewer.originalNeedsNetwork")
+        XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "No line saying why the video doesn't play")
+        XCTAssertTrue(says(line, "Internet"))
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(window.contains(line.frame), "The line spills outside the small window")
+        // The viewer is a card over the whole window, and the accessibility
+        // hit test does not find its controls there (XCTest clicks Close and
+        // Make Postcard at their centre point too), so `isHittable` is false
+        // however they are drawn. Try Again sits whole inside the line, and
+        // a click on it takes.
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for the video")
+        XCTAssertTrue(tryAgain.frame.width > 0 && line.frame.insetBy(dx: -1, dy: -1).contains(tryAgain.frame),
+                      "Try Again is squeezed out of the line (\(tryAgain.frame) in \(line.frame))")
+        capture(app, named: "viewer-original-05-video-small-window-evidence")
+        tryAgain.click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
+        waitForExpectations(timeout: launchTimeout)
+    }
+
+    /// A video whose file is on this Mac but won't play says it couldn't
+    /// open the original, with Try Again, where the other lines sit, and the
+    /// player that failed leaves the screen (owner, 12-07). Nothing is
+    /// forced: the player's own failure on a file that isn't a movie brings
+    /// the line. After Try Again the file still isn't a movie, so the viewer
+    /// settles the same way again.
+    func testAVideoThatWontPlaySaysItCouldNotOpen() {
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBrokenVideo"])
+        let video = element(in: app, identifier: "library.photo.demo-video-broken")
+        XCTAssertTrue(video.waitForExistence(timeout: launchTimeout), "The synthetic video that won't play is not in the grid")
+        video.doubleClick()
+        let line = element(in: app, identifier: "viewer.originalCouldNotOpen")
+        let player = element(in: app, identifier: "viewer.video")
+        XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "A video that won't play says nothing")
+        XCTAssertTrue(says(line, "原图没能打开"), "The line does not say 原图没能打开")
+        XCTAssertFalse(player.exists, "The player that failed stays on screen under the line")
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for a video that won't play")
+        capture(app, named: "viewer-original-06-broken-video-evidence")
+        tryAgain.click()
+        let settled = NSPredicate { (_: Any?, _: [String: Any]?) -> Bool in line.exists && !player.exists }
+        expectation(for: settled, evaluatedWith: nil)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertEqual(app.state, .runningForeground, "Moments quit after trying the video again")
+    }
+
+    /// Whether an element or one of its texts shows these words: a SwiftUI
+    /// text keeps them in its value as often as in its label.
+    /// A line made one element (`.combine`) can carry its words as its label,
+    /// title or value, depending on the system; one with Try Again keeps them
+    /// in a text inside it.
+    private func says(_ element: XCUIElement, _ words: String) -> Bool {
+        let value: String = element.value as? String ?? ""
+        if element.label.contains(words) || element.title.contains(words) || value.contains(words) { return true }
+        let shows = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", words, words, words)
+        return element.descendants(matching: .any).matching(shows).firstMatch.exists
+    }
+
     /// The viewer at the smallest window size: photo, column and header must not overlap.
     func testViewerFitsTheSmallWindow() {
         let app = launch(language: "en", smallWindow: true)
@@ -757,7 +870,7 @@ final class MomentsUITests: XCTestCase {
         let close = element(in: app, identifier: "window.back")
         close.click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "All photos did not leave the place")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// A place's photos go back to all photos with the window's back button
@@ -802,7 +915,7 @@ final class MomentsUITests: XCTestCase {
 
         back.click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "Back did not leave the place")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
         let returned = element(in: app, identifier: "library.section." + leftSectionID)
         XCTAssertTrue(returned.waitForExistence(timeout: launchTimeout), "The section that was at the top is gone")
         Thread.sleep(forTimeInterval: 0.5)
@@ -819,7 +932,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout))
         app.typeKey("[", modifierFlags: .command)
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout), "Command-[ did not go back to all photos")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// People are a row of faces over the photos, not a page. A face shows
@@ -882,7 +995,7 @@ final class MomentsUITests: XCTestCase {
         // only that person's photos, and the way back.
         let heading = element(in: app, identifier: "library.scope")
         XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout), "A face did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2, "Alex is in two synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertTrue(strip.waitForNonExistence(timeout: launchTimeout), "The row of faces should give way to the heading")
         capture(app, named: "\(prefix)-02-person-evidence")
 
@@ -904,7 +1017,7 @@ final class MomentsUITests: XCTestCase {
 
         element(in: app, identifier: "window.back").click()
         XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout))
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
 
         // A group nobody has named: the name is typed in the heading.
         let unnamed = element(in: app, identifier: "library.person.unnamed")
@@ -912,7 +1025,7 @@ final class MomentsUITests: XCTestCase {
         unnamed.click()
         let name = app.textFields["library.scope.name"]
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "The unnamed group has no name field")
-        XCTAssertEqual(libraryPhotoCount(app), 5, "The unnamed group is in five synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 5), 5, "The unnamed group is in five synthetic photos")
         // Its face is picked before it has a name, and keeps it after.
         let groupFace = element(in: app, identifier: "library.scope.face")
         XCTAssertTrue(groupFace.waitForExistence(timeout: launchTimeout), "An unnamed group's face is not a control")
@@ -944,7 +1057,7 @@ final class MomentsUITests: XCTestCase {
         // then shows both people's photos as one person's.
         alex.click()
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "Alex's heading has no name field")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
         name.click()
         name.typeKey("a", modifierFlags: .command)
         name.typeText("Robin\r")
@@ -1112,11 +1225,77 @@ final class MomentsUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
     }
 
+    /// Review item 20 (`docs/design/approved/text-fixes.md`), in Chinese at
+    /// the small window size: the search field says 搜索, as search fields
+    /// do on the Mac, and once clicked says what it finds on a line under
+    /// it; the memory book's names line says where else the names are used.
+    func testSearchSaysSearchAndTheBookSaysWhereItsNamesGo() {
+        let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
+            "-moments.people.myName", "Synthetic Robin",
+            "-moments.people.partnerName", "Synthetic Kai",
+        ])
+        let search = app.searchFields.firstMatch
+        let hasSearch: Bool = search.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-01-search-evidence")
+        XCTAssertTrue(hasSearch, "Moments has no search field in the small window")
+        XCTAssertEqual(search.placeholderValue, "搜索", "The search field does not just say 搜索")
+        search.click()
+        let hint = element(in: app, identifier: "search.hint")
+        let hinted: Bool = hint.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-02-search-clicked-evidence")
+        XCTAssertTrue(hinted, "Clicking the search field does not say what it finds")
+        XCTAssertTrue(says(hint, "搜索人物、地点、篇章、年份、回忆和留言"), "The line under the search field says something else")
+        app.typeKey(.escape, modifierFlags: [])
+
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "journeyA has no card")
+        card.click()
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout), "The chapter has no More menu")
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "做成回忆册…")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no memory book")
+        item.click()
+        let note = element(in: app, identifier: "memoryBook.namesNote")
+        let noted: Bool = note.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "text-fixes-03-book-names-evidence")
+        XCTAssertTrue(noted, "The memory book has no line under the names")
+        XCTAssertTrue(says(note, "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"), "The line under the names says something else")
+        element(in: app, identifier: "memoryBook.cancel").click()
+    }
+
+    /// Review item 20: a backup that failed says why in full, on more lines
+    /// when it must, never cut in the middle (`docs/design/approved/text-fixes.md`).
+    func testAFailedBackupSaysWhyInFull() {
+        let reason = "备份文件夹所在的磁盘在复制资料库时断开了，今天的备份只做了一半，已经删掉"
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBackupFailure", reason])
+        app.typeKey(",", modifierFlags: .command)
+        let status = element(in: app, identifier: "settings.backup-status")
+        XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
+        // The backup row is near the bottom of the page.
+        let page = element(in: app, identifier: "settings.page")
+        for _ in 0..<6 where !status.isHittable {
+            page.scroll(byDeltaX: 0, deltaY: -420)
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        let window = app.windows.containing(.any, identifier: "settings.backup-status").firstMatch
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "text-fixes-04-backup-failed-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(says(status, "没能备份：\(reason)"), "The backup row does not say the whole reason")
+        // More than one line high: the reason wraps instead of being cut.
+        XCTAssertGreaterThan(status.frame.height, 24, "The reason stays on one line (\(status.frame))")
+        XCTAssertTrue(element(in: app, identifier: "settings.backup-restore").isHittable, "The reason pushed Restore from Backup out of reach")
+        app.terminate()
+    }
+
     /// Settings: AI starts on, and a custom model is an address, a model
     /// name and a key, tied to no one provider.
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {
         let app = launch(language: "en", extraArguments: ["-moments.ai.engine", "cloud"])
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let toggle = element(in: app, identifier: "settings.ai-enabled")
         XCTAssertTrue(toggle.waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
         let value: String = String(describing: toggle.value ?? "nil")
@@ -1160,7 +1339,7 @@ final class MomentsUITests: XCTestCase {
     /// store has no backups, so the row says so.
     func testSettingsShowAutomaticBackup() {
         let app = launch(language: "en", smallWindow: true)
-        app.typeKey(",", modifierFlags: .command)
+        app.openSettings()
         let status = element(in: app, identifier: "settings.backup-status")
         XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
         let restore = element(in: app, identifier: "settings.backup-restore")
@@ -1176,6 +1355,26 @@ final class MomentsUITests: XCTestCase {
         attachment.name = "settings-03-backup-evidence"
         attachment.lifetime = .keepAlways
         add(attachment)
+        app.terminate()
+    }
+
+    /// Settings › 我的地点: the line under "a stay this long is no trip" says
+    /// the shortest it goes, as the review's after-image for item 26 writes
+    /// it (`docs/design/approved/stay-length.md`).
+    func testStayLengthSaysItsShortestInChinese() {
+        let app = launch(language: "zh-Hans")
+        app.typeKey(",", modifierFlags: .command)
+        let days = element(in: app, identifier: "settings.places.days")
+        XCTAssertTrue(days.waitForExistence(timeout: launchTimeout), "Settings has no stay length")
+        let note = element(in: app, identifier: "settings.places.days.note")
+        XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "The stay length has no line under it")
+        let window = app.windows.containing(.any, identifier: "settings.places.days").firstMatch
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "stay-length-01-settings-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let words = "住满这么多天（最少 21 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
+        XCTAssertEqual(shownText(note), words, "The line under the stay length says something else")
         app.terminate()
     }
 
@@ -1237,6 +1436,111 @@ final class MomentsUITests: XCTestCase {
     func testFootprintsGlobeFitsSmallWindow() {
         let app = launch(language: "en", smallWindow: true)
         assertGlobeFullyVisible(app, screenshot: "map-05-globe-small-window-evidence")
+    }
+
+    /// Offline, the visited cities name what they can from the map built
+    /// into the app. The demo photos are at sea off Africa, where it knows
+    /// nothing either: the place is written by where it is, never as open
+    /// sea, and the list says the Mac is offline (review item 14).
+    func testOfflineAPlaceAtSeaIsWrittenByWhereItIs() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestPlacesOffline"])
+        openLargeMap(app)
+        let cities = element(in: app, identifier: "map.stats.cities")
+        XCTAssertTrue(cities.waitForExistence(timeout: 30), "The map has no count of cities")
+        cities.click()
+        // Words are looked for inside the list only: a query over the whole
+        // window also reads every element of the map and runs out of time.
+        let list = app.popovers.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: launchTimeout), "The count of cities did not open the list")
+        let place = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "map.city.unknown-"))
+            .firstMatch
+        let hasPlace: Bool = place.waitForExistence(timeout: launchTimeout)
+        // On macOS a line of text may carry its words as its value.
+        let offline = "named from the built-in map"
+        let note = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", offline, offline))
+            .firstMatch
+        let hasNote: Bool = note.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "map-08-offline-place-at-sea-evidence")
+        XCTAssertTrue(hasPlace, "The visited cities have no place written by where it is")
+        XCTAssertTrue(place.label.contains("Unknown place"), "The place at sea reads \(place.label)")
+        XCTAssertTrue(hasNote, "The list does not say the Mac is offline")
+        let ocean = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "ocean", "ocean"))
+            .firstMatch
+        XCTAssertFalse(ocean.exists, "A place is called open ocean")
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// Offline, in Chinese, the visited lists write what Apple could not
+    /// name as the review's recommendation does (item 14): the country and
+    /// the town nearby from the map built into the app ("日本 · 京都附近"),
+    /// the photo over the sea as on the way between Shanghai and Tokyo, the
+    /// demo's photos at sea by where they are, never 「海上」. China and
+    /// Japan count as visited countries. Country names are the system's own
+    /// (the recommendation's rule), so China is whatever macOS calls it in
+    /// Chinese: 「中国大陆」 on GitHub's Macs. Synthetic photos at public city
+    /// centres (`DemoSeeder.addSyntheticPlaceSamples`).
+    func testOfflineVisitedPlacesReadAsTheRecommendationInChinese() {
+        let app = launch(language: "zh-Hans", timeZone: "UTC", extraArguments: ["-MomentsUITestPlacesOffline", "-MomentsUITestPlaceSamples"])
+        openLargeMap(app)
+        // A row's words: its label, or the texts inside it.
+        let words = { (element: XCUIElement) -> String in
+            let texts: [String] = element.staticTexts.allElementsBoundByIndex.map { (text: XCUIElement) -> String in self.shownText(text) }
+            return ([element.label] + texts).joined(separator: " | ")
+        }
+        let row = { (prefix: String) -> XCUIElement in
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+                .firstMatch
+        }
+
+        let cities = element(in: app, identifier: "map.stats.cities")
+        XCTAssertTrue(cities.waitForExistence(timeout: 30), "The map has no count of cities")
+        cities.click()
+        // Words are looked for inside the list only: a query over the whole
+        // window also reads every element of the map and runs out of time.
+        let list = app.popovers.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: launchTimeout), "The count of cities did not open the list")
+        let shanghai = row("map.city.near-CN|Shanghai|")
+        let tokyo = row("map.city.near-JP|Tokyo|")
+        let kyoto = row("map.city.near-JP|Kyoto|")
+        let flight = row("map.city.transit-demo-place-sea")
+        let sea = row("map.city.unknown-")
+        let found: [Bool] = [shanghai, tokyo, kyoto, flight, sea].map { (place: XCUIElement) -> Bool in place.waitForExistence(timeout: launchTimeout) }
+        let offline = "没联网，新地方先用 App 自带的地图起名"
+        let note = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", offline, offline))
+            .firstMatch
+        let hasNote: Bool = note.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "visited-places-01-cities-evidence")
+        XCTAssertEqual(found, [true, true, true, true, true], "Shanghai, Tokyo, Kyoto, the flight, the demo at sea")
+        let china: String = Locale(identifier: "zh-Hans").localizedString(forRegionCode: "CN") ?? "中国"
+        XCTAssertTrue(words(shanghai).contains("\(china) · 上海附近"), "Shanghai reads \(words(shanghai))")
+        XCTAssertTrue(words(tokyo).contains("日本 · 东京附近"), "Tokyo reads \(words(tokyo))")
+        XCTAssertTrue(words(kyoto).contains("日本 · 京都附近"), "Kyoto reads \(words(kyoto))")
+        XCTAssertTrue(words(flight).contains("在路上 · 可能在飞机上（上海 → 东京）"), "The flight reads \(words(flight))")
+        let seaWords: String = words(sea)
+        XCTAssertTrue(seaWords.contains("未知地点 · 北纬 ") && seaWords.contains("°，东经 "), "The demo at sea reads \(seaWords)")
+        XCTAssertTrue(hasNote, "The list does not say the Mac is offline in those words")
+        let ocean = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "海上", "海上"))
+            .firstMatch
+        XCTAssertFalse(ocean.exists, "A place is called 海上")
+        app.typeKey(.escape, modifierFlags: [])
+
+        let countries = element(in: app, identifier: "map.stats.countries")
+        XCTAssertTrue(countries.waitForExistence(timeout: launchTimeout), "The map has no count of countries")
+        countries.click()
+        let chinaRow = element(in: app, identifier: "map.country.CN")
+        let japanRow = element(in: app, identifier: "map.country.JP")
+        let listed: [Bool] = [chinaRow, japanRow].map { (country: XCUIElement) -> Bool in country.waitForExistence(timeout: launchTimeout) }
+        capture(app, named: "visited-places-02-countries-evidence")
+        XCTAssertEqual(listed, [true, true], "China and Japan are visited countries")
+        XCTAssertTrue(words(chinaRow).contains(china), "China reads \(words(chinaRow))")
+        XCTAssertTrue(words(japanRow).contains("日本"), "Japan reads \(words(japanRow))")
+        app.typeKey(.escape, modifierFlags: [])
     }
 
     /// The globe sits on black space: scan the middle row and column of the
@@ -1359,14 +1663,14 @@ final class MomentsUITests: XCTestCase {
         let alex = app.menuItems["Alex"].firstMatch
         XCTAssertTrue(alex.waitForExistence(timeout: launchTimeout), "Person did not open its list")
         alex.click()
-        XCTAssertEqual(libraryPhotoCount(app), 2, "Alex is in two synthetic photos")
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2, "Alex is in two synthetic photos")
         XCTAssertEqual(libraryFilter.value as? String, "1", "Filter does not count the picked person")
         capture(app, named: "filters-02-person-evidence")
         popover = openFilters(app, libraryFilter)
         let clear = popover.descendants(matching: .any).matching(identifier: "filter.clear").firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: launchTimeout), "A picked filter shows no Clear")
         clear.click()
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
 
         // Trip: the Library, Chapters and the large map all narrow to it.
         popover = openFilters(app, libraryFilter)
@@ -1410,7 +1714,7 @@ final class MomentsUITests: XCTestCase {
         // A face on a card opens that person's photos.
         element(in: app, identifier: "trips.card.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the card did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
     /// A chapter shows who is in it and where it went. A face opens that
@@ -1448,7 +1752,7 @@ final class MomentsUITests: XCTestCase {
         // A face opens that person's photos in the Library.
         element(in: app, identifier: "trips.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the chapter did not show that person's photos")
-        XCTAssertEqual(libraryPhotoCount(app), 2)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: 2), 2)
     }
 
     /// "What were these days?": a photo in the question opens large among all
@@ -1955,6 +2259,121 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(afterIDs.isSubset(of: cardIDs), "Undo left the split-off trip behind: \(afterIDs.subtracting(cardIDs))")
     }
 
+    /// A chapter's card and its page count the same days and photos, on
+    /// the calendar: with a day taken out of the middle, the demo chapter
+    /// still covers January 1 to 7, and the 4th is still day 4.
+    func testChapterCardAndPageCountTheSameDaysAndPhotos() {
+        // The demo's dates are in UTC; on a Mac at UTC+7, say, two of
+        // January 3's photos would fall on other days.
+        let app = launch(language: "en", timeZone: "UTC")
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let summary = element(in: app, identifier: "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: launchTimeout), "The chapter page has no summary line")
+
+        // Take January 3 out: its two photos leave, its day stays a day of
+        // the chapter.
+        let third = element(in: app, identifier: "trips.day.menu.2000-01-03")
+        XCTAssertTrue(third.waitForExistence(timeout: launchTimeout), "January 3 has no day menu")
+        third.click()
+        let takeOut = app.menuItems["Take this day out of the trip"]
+        XCTAssertTrue(takeOut.waitForExistence(timeout: launchTimeout), "The day menu cannot take the day out")
+        takeOut.click()
+        let twelve = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "12 photos", "12 photos")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: twelve, evaluatedWith: summary)], timeout: launchTimeout), .completed, "The summary did not drop the day's photos: \(summaryText(summary))")
+        let page: String = summaryText(summary)
+        XCTAssertTrue(page.hasPrefix("7 days"), "The page counts days with photos, not calendar days: \(page)")
+        let fourth = element(in: app, identifier: "trips.day.number.2000-01-04")
+        XCTAssertTrue(fourth.waitForExistence(timeout: launchTimeout), "January 4 has no day number")
+        XCTAssertEqual(shownText(fourth), "Day 4", "Day numbers skip the day without photos")
+        capture(app, named: "trips-counts-01-page-evidence")
+
+        // The card says the same.
+        element(in: app, identifier: "window.back").click()
+        let dates = element(in: app, identifier: "trips.card.dates.journeyA")
+        XCTAssertTrue(dates.waitForExistence(timeout: launchTimeout), "Back did not return to the chapters")
+        let counts = element(in: app, identifier: "trips.card.counts.journeyA")
+        XCTAssertTrue(counts.waitForExistence(timeout: launchTimeout), "The card has no count line")
+        // The dates are a button that opens the date editor: its words are
+        // its label, or a text inside it.
+        let cardDates: String = shownText(dates).isEmpty ? shownText(dates.staticTexts.firstMatch) : shownText(dates)
+        XCTAssertTrue(cardDates.hasSuffix("· 7 days"), "The card's days differ from the page's: \(cardDates) / \(page)")
+        XCTAssertTrue(cardDates.contains("January"), "The card writes its dates another way: \(cardDates)")
+        XCTAssertEqual(shownText(counts), "12 photos", "The card's photos differ from the page's: \(shownText(counts)) / \(page)")
+        capture(app, named: "trips-counts-02-card-evidence")
+    }
+
+    /// The review's after-image for item 19 (`docs/design/approved/chapter-counts.md`),
+    /// in Chinese: the Moments heading, the card and the chapter's page write
+    /// journeyB's days the same way, count calendar days, and count its 13
+    /// photos and the synthetic video apart.
+    func testChapterDatesAndCountsReadAsTheAfterImageInChinese() {
+        // In UTC, as the test above: the demo's dates are UTC.
+        let app = launch(language: "zh-Hans", timeZone: "UTC", extraArguments: ["-MomentsUITestVideo"])
+        let days = "2000 年 2 月 1 日至 7 日"
+        let media = "13 张照片 · 1 段视频"
+        let reads = { (element: XCUIElement, words: String) -> Bool in
+            let shows = NSPredicate(format: "label == %@ OR value == %@", words, words)
+            let waited: XCTWaiter.Result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: shows, object: element)], timeout: self.launchTimeout)
+            return waited == .completed
+        }
+        // A button's words are its label, or a text inside it.
+        let words = { (element: XCUIElement) -> String in
+            let own: String = self.shownText(element)
+            return own.isEmpty ? self.shownText(element.staticTexts.firstMatch) : own
+        }
+
+        // Moments: the chapter's heading.
+        let headingDays = element(in: app, identifier: "library.heading.dates.trip:journeyB")
+        XCTAssertTrue(headingDays.waitForExistence(timeout: launchTimeout), "journeyB has no heading on Moments")
+        let headingMedia = element(in: app, identifier: "library.heading.counts.trip:journeyB")
+        let headingReads: Bool = reads(headingDays, days) && reads(headingMedia, media)
+        capture(app, named: "chapter-counts-01-moments-heading-evidence")
+        XCTAssertTrue(headingReads, "The Moments heading reads \(shownText(headingDays)) / \(shownText(headingMedia))")
+
+        // Chapters: the card.
+        element(in: app, identifier: "sidebar.trips").click()
+        let cardDates = element(in: app, identifier: "trips.card.dates.journeyB")
+        XCTAssertTrue(cardDates.waitForExistence(timeout: launchTimeout), "journeyB has no card")
+        let cardMedia = element(in: app, identifier: "trips.card.counts.journeyB")
+        let cardCounts: Bool = reads(cardMedia, media)
+        capture(app, named: "chapter-counts-02-card-evidence")
+        let cardLine: String = words(cardDates)
+        XCTAssertTrue(cardLine.contains("\(days) · 7 天"), "The card writes its days another way: \(cardLine)")
+        XCTAssertTrue(cardCounts, "The card counts \(shownText(cardMedia))")
+
+        // The chapter's page: its dates, its line, and the day numbers.
+        element(in: app, identifier: "trips.card.journeyB").click()
+        let summary = element(in: app, identifier: "trips.summary")
+        XCTAssertTrue(summary.waitForExistence(timeout: launchTimeout), "The chapter page has no summary line")
+        let third = element(in: app, identifier: "trips.day.number.2000-02-03")
+        let hasThird: Bool = third.waitForExistence(timeout: launchTimeout)
+        capture(app, named: "chapter-counts-03-page-evidence")
+        let pageLine: String = summaryText(summary)
+        XCTAssertTrue(pageLine.hasPrefix("7 天 · "), "The page counts other days than the card: \(pageLine)")
+        XCTAssertTrue(pageLine.hasSuffix(media), "The page counts its photos and videos another way: \(pageLine)")
+        let pageDates = element(in: app, identifier: "trips.dates")
+        XCTAssertTrue(pageDates.waitForExistence(timeout: launchTimeout), "The chapter page has no dates")
+        XCTAssertTrue(words(pageDates).contains(days), "The page writes its days another way: \(words(pageDates))")
+        XCTAssertTrue(hasThird, "February 3 has no day number")
+        XCTAssertEqual(shownText(third), "第 3 天", "Day numbers do not count the calendar")
+    }
+
+    /// What a text shows: macOS gives a SwiftUI text's words as its value,
+    /// and sometimes as its label.
+    private func shownText(_ element: XCUIElement) -> String {
+        (element.value as? String).flatMap { (text: String) -> String? in text.isEmpty ? nil : text } ?? element.label
+    }
+
+    /// A chapter page's summary line ("7 days · 1 place · …"): on the cover
+    /// it follows the dates after a "· ".
+    private func summaryText(_ element: XCUIElement) -> String {
+        let text: String = shownText(element)
+        return text.hasPrefix("· ") ? String(text.dropFirst(2)) : text
+    }
+
     func testTripPlaceShowsItsPhotosInLibrary() {
         let app = launch(language: "en")
         tripPlaceShowsItsPhotosInLibrary(app)
@@ -2025,7 +2444,7 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "sidebar.library").click()
         XCTAssertTrue(element(in: app, identifier: "library.photoCount").waitForExistence(timeout: launchTimeout))
         XCTAssertFalse(chip.exists, "The place's photos stayed in the Library")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
     }
 
     /// A chapter opened from the Library: Back returns to the Library, not
@@ -2053,7 +2472,7 @@ final class MomentsUITests: XCTestCase {
 
         back.click()
         XCTAssertTrue(count.waitForExistence(timeout: launchTimeout), "Back did not return to the Library the chapter was opened from")
-        XCTAssertEqual(libraryPhotoCount(app), allCount)
+        XCTAssertEqual(libraryPhotoCount(app, becomes: allCount), allCount)
         XCTAssertTrue(back.waitForNonExistence(timeout: launchTimeout), "All photos have nothing to go back to, yet show Back")
         capture(app, named: "back-02-library-again-evidence")
     }
@@ -2212,6 +2631,17 @@ final class MomentsUITests: XCTestCase {
         return Int(count.value as? String ?? "") ?? -1
     }
 
+    /// The Library's photo count once it shows `expected`, or what it shows
+    /// when the wait runs out: a regroup on a busy Mac can take longer
+    /// than any fixed pause.
+    private func libraryPhotoCount(_ app: XCUIApplication, becomes expected: Int) -> Int {
+        let count = element(in: app, identifier: "library.photoCount")
+        XCTAssertTrue(count.waitForExistence(timeout: launchTimeout))
+        let shows = NSPredicate(format: "value == %@", String(expected))
+        _ = XCTWaiter.wait(for: [expectation(for: shows, evaluatedWith: count)], timeout: launchTimeout)
+        return Int(count.value as? String ?? "") ?? -1
+    }
+
     private func navigateAndCapture(_ app: XCUIApplication, prefix: String, settleMap: Bool) {
         let library = element(in: app, identifier: "sidebar.library")
         XCTAssertTrue(library.waitForExistence(timeout: launchTimeout))
@@ -2250,9 +2680,13 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "window.back").click()
     }
 
-    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, extraArguments: [String] = []) -> XCUIApplication {
+    /// `timeZone` (an identifier such as "UTC") sets the app's clock, for a
+    /// test whose expected days depend on it: the demo photos carry no day
+    /// of their own, so the Mac's time zone decides the day each is on.
+    private func launch(language: String, darkMode: Bool = false, smallWindow: Bool = false, mapProbe: Bool = false, timeZone: String? = nil, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", language] + extraArguments
+        if let timeZone { app.launchEnvironment["TZ"] = timeZone }
         if mapProbe { app.launchArguments += ["-MomentsUITestMapProbe"] }
         if darkMode { app.launchArguments += ["-MomentsUITestDarkMode"] }
         if smallWindow { app.launchArguments += ["-MomentsUITestSmallWindow"] }

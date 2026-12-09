@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 
 extension MediaItem {
@@ -193,7 +194,9 @@ enum DateTimeAdjustment {
     /// so fixing a stray photo also shortens the trip. One someone set wider
     /// than the photos (a chapter's own days) stays: it moves with the trip
     /// when all its photos move by the same amount (`delta`), and otherwise
-    /// only widens, to the whole day, to take a photo in.
+    /// only widens, to the whole of the photo's own day, to take a photo in.
+    /// Either way a date set by hand stays on a day boundary, which is how
+    /// the Chapters page tells it from a photo's moment (see `ChapterDays`).
     private static func refreshTripDates(
         for items: [MediaItem],
         before: [String: ClosedRange<Date>],
@@ -203,24 +206,42 @@ enum DateTimeAdjustment {
         let movedIDs = Set(items.map(\.id))
         let calendar = Calendar.current
         for trip in trips(of: items) {
-            let dates = trip.items.compactMap(\.effectiveCaptureDate)
-            guard let first = dates.min(), let last = dates.max() else { continue }
+            let dated: [(date: Date, item: MediaItem)] = trip.items.compactMap { (item: MediaItem) -> (date: Date, item: MediaItem)? in
+                item.effectiveCaptureDate.map { (date: Date) -> (date: Date, item: MediaItem) in (date: date, item: item) }
+            }
+            guard let firstPhoto = dated.min(by: { $0.date < $1.date }), let lastPhoto = dated.max(by: { $0.date < $1.date }) else { continue }
+            let first: Date = firstPhoto.date
+            let last: Date = lastPhoto.date
             let old = before[trip.id]
             let shift = trip.items.allSatisfy({ movedIDs.contains($0.id) }) ? delta(trip) : nil
             var start = first
             if let set = trip.startDate, let old, set < old.lowerBound {
-                let kept = set.addingTimeInterval(shift ?? 0)
-                start = kept.isOnOrBefore(first) ? kept : calendar.startOfDay(for: first)
+                let kept = shifted(set, by: shift ?? 0, calendar: calendar)
+                start = kept.isOnOrBefore(first) ? kept : dayStart(of: firstPhoto.item, date: first, calendar: calendar)
             }
             var end = last
             if let set = trip.endDate, let old, set > old.upperBound {
-                let kept = set.addingTimeInterval(shift ?? 0)
-                end = kept.isOnOrAfter(last) ? kept : TripEdits.endOfDay(last, calendar: calendar)
+                let kept = shifted(set, by: shift ?? 0, calendar: calendar)
+                end = kept.isOnOrAfter(last) ? kept : TripEdits.endOfDay(dayStart(of: lastPhoto.item, date: last, calendar: calendar), calendar: calendar)
             }
             guard trip.startDate != start || trip.endDate != end else { continue }
             trip.startDate = start
             trip.endDate = end
             trip.updatedAt = now
         }
+    }
+
+    /// A date set by hand (on a day boundary) moves by whole days, so it
+    /// stays on one; any other date by exactly `shift`.
+    private static func shifted(_ date: Date, by shift: TimeInterval, calendar: Calendar) -> Date {
+        guard shift != 0, ChapterDays.isDayBoundary(date, calendar: calendar) else { return date.addingTimeInterval(shift) }
+        let days: Int = Int((shift / 86_400).rounded())
+        return calendar.date(byAdding: .day, value: days, to: date) ?? date.addingTimeInterval(shift)
+    }
+
+    /// The start of the day a photo is on, its own day as the Chapters page
+    /// counts it (`PhotoNoteDay`), not the Mac's day for the same moment.
+    private static func dayStart(of item: MediaItem, date: Date, calendar: Calendar) -> Date {
+        PhotoNoteDay.key(for: item).flatMap { (key: String) -> Date? in TripEdits.dayStart(key, calendar: calendar) } ?? calendar.startOfDay(for: date)
     }
 }

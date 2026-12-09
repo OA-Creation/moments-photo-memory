@@ -6,6 +6,10 @@ name: Linux
 # request is ready for review.
 on:
   pull_request:
+  # Also each merge-queue group: the package and repository checks on top of
+  # main as it will be (OA-Creation's merge queue requires them).
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
 
@@ -14,6 +18,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# The token only reads the repository; a job that needs more asks for it
+# itself.
+permissions:
+  contents: read
+
 jobs:
   core:
     name: MomentsCore tests
@@ -21,12 +30,14 @@ jobs:
     timeout-minutes: 15
     container: swift:6.1-noble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # Build products of the last run, so unchanged files are not compiled
       # again. Keyed on the package manifest and sources, with the manifest
       # alone as the fallback.
       - name: Restore the MomentsCore build
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/MomentsCore/.build
           key: swiftpm-${{ runner.os }}-swift6.1-noble-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -39,7 +50,7 @@ jobs:
       # packages are downloaded once per image and kept in the Actions cache.
       - name: Restore the Python packages
         id: apt
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/moments-apt
           key: apt-python3-${{ runner.os }}-swift6.1-noble-v1
@@ -64,7 +75,7 @@ jobs:
           python3 --version
       - name: Save the Python packages
         if: steps.python.outputs.save == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/cache/moments-apt
           key: apt-python3-${{ runner.os }}-swift6.1-noble-v1
@@ -76,13 +87,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - name: Prototype build and Node checks
-        run: |
-          python3 -m unittest discover -s tests
-          for f in tests/check-*.mjs; do node "$f" || exit 1; done
+      - name: Script tests
+        run: python3 -m unittest discover -s tests
       - name: Privacy check
         run: python3 scripts/check_privacy.py
       # The CloudKit schema matches SyncSchema.swift and keeps everything
@@ -93,6 +103,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
             python3 scripts/cloudkit_schema.py --base "origin/${{ github.base_ref }}"
+          elif [ "${{ github.event_name }}" = merge_group ]; then
+            python3 scripts/cloudkit_schema.py --base "${{ github.event.merge_group.base_sha }}"
           elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != 0000000000000000000000000000000000000000 ]; then
             python3 scripts/cloudkit_schema.py --base "${{ github.event.before }}"
           else

@@ -38,6 +38,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_commits  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
 APP = 'macos/Sources/Moments/'
@@ -140,8 +143,7 @@ def holds_stop(path: str, phone_tours: list[str]) -> bool:
 
 
 def override_reason(base: str, body: str, root: Path = ROOT, pattern=OVERRIDE) -> str | None:
-    messages = git('log', '--format=%B', f'{base}..HEAD', root=root)
-    for text in (body, messages):
+    for text in (body, pr_commits.own_messages(root, base)):
         for match in pattern.finditer(text or ''):
             reason = match.group(1).strip()
             if not reason.strip('"\'“”「」`').startswith('<'):

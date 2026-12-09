@@ -31,10 +31,10 @@ final class MemoryBookExportModel {
         return false
     }
 
-    func load(_ trip: TimelineTrip, title: String, startDate: Date?, endDate: Date?, container: ModelContainer) async {
+    func load(_ trip: TimelineTrip, title: String, startDate: Date?, endDate: Date?, visits: [ChapterDays] = [], container: ModelContainer) async {
         guard book == nil else { return }
         let result = await Task.detached(priority: .userInitiated) {
-            try? MemoryBookCollector.book(trip, title: title, startDate: startDate, endDate: endDate, container: container)
+            try? MemoryBookCollector.book(trip, title: title, startDate: startDate, endDate: endDate, visits: visits, container: container)
         }.value
         book = result
         if result == nil {
@@ -114,6 +114,9 @@ struct MemoryBookSheet: View {
     let title: String
     let startDate: Date?
     let endDate: Date?
+    /// For a place visited again and again, each visit's days (see
+    /// `MemoryBookDocument.visits`).
+    var visits: [ChapterDays] = []
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -150,7 +153,7 @@ struct MemoryBookSheet: View {
         .accessibilityIdentifier("memoryBook.sheet")
         .task {
             if !namesFilled { editingNames = true }
-            await model.load(trip, title: title, startDate: startDate, endDate: endDate, container: modelContext.container)
+            await model.load(trip, title: title, startDate: startDate, endDate: endDate, visits: visits, container: modelContext.container)
             model.estimatePages(options, strings: strings)
         }
         .onChange(of: options) { _, _ in model.estimatePages(options, strings: strings) }
@@ -281,10 +284,11 @@ struct MemoryBookSheet: View {
                         .accessibilityIdentifier("memoryBook.changeNames")
                 }
             }
-            Text(String(localized: "Each memory in the book shows who wrote it. These are the same names as in Settings."))
+            Text(String(localized: "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("memoryBook.namesNote")
         }
     }
 

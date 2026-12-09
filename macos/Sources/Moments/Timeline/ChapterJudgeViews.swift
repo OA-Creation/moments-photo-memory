@@ -66,17 +66,16 @@ enum ChapterJudgeText {
         }
     }
 
-    /// "11.06 – 11.09 · Fri to Mon · 460 km from work"
-    static func facts(start: Date?, end: Date?, verdict: ChapterVerdict) -> String {
+    /// "November 6 – 9, 2026 · Fri to Mon · 460 km from work": the chapter's
+    /// days as its card counts and writes them (see `ChapterDays` and
+    /// `ChapterDateRange`).
+    static func facts(days: ChapterDays?, verdict: ChapterVerdict) -> String {
         var parts: [String] = []
-        if let start {
-            let end = max(end ?? start, start)
-            let formatter = DateIntervalFormatter()
-            formatter.dateTemplate = "MMMd"
-            parts.append(formatter.string(from: start, to: end))
-            let first = start.formatted(.dateTime.weekday(.abbreviated))
-            let last = end.formatted(.dateTime.weekday(.abbreviated))
-            if !Calendar.autoupdatingCurrent.isDate(start, inSameDayAs: end) {
+        if let days {
+            parts.append(ChapterDateRange.text(days, locale: .autoupdatingCurrent))
+            if days.count > 1 {
+                let first = days.first.formatted(.dateTime.weekday(.abbreviated))
+                let last = days.last.formatted(.dateTime.weekday(.abbreviated))
                 parts.append(String(localized: "\(first) to \(last)"))
             }
         }
@@ -95,18 +94,46 @@ enum ChapterJudgeText {
 
 // MARK: - Banners above the chapters
 
-/// While the judge looks at the chapters.
+/// While the judge looks at the chapters. While the service makes every
+/// question wait 10 seconds or more (`AIThrottleWatch`), a small line under
+/// it says for how long (the 12-06 throttling plan).
 struct ChapterJudgeProgressBanner: View {
     let done: Int
     let total: Int
+    /// Every question waits until then: the service asked to slow down.
+    var waitingUntil: Date?
+    /// Down to one question at a time and still refused.
+    var refusedAtOneLane = false
 
     var body: some View {
-        PaperBanner(symbol: "text.magnifyingglass", title: String(localized: "Looking at what each chapter was… \(done) of \(total)")) {
+        if let waitingUntil {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                banner(detail: Self.waitWords(until: waitingUntil, refusedAtOneLane: refusedAtOneLane, now: timeline.date))
+            }
+        } else {
+            banner(detail: nil)
+        }
+    }
+
+    private func banner(detail: String?) -> some View {
+        PaperBanner(symbol: "text.magnifyingglass", title: String(localized: "Looking at what each chapter was… \(done) of \(total)"), detail: detail) {
             ProgressView(value: Double(min(done, total)), total: Double(max(total, 1)))
                 .frame(width: 120)
                 .accessibilityHidden(true)
         }
         .accessibilityIdentifier("chapters.judge.progress")
+    }
+
+    /// The small line while the service makes every question wait: nil once
+    /// the wait is over. Refused even one at a time, the words a failed
+    /// request has for that (`AIFailure.Kind.rateLimited`).
+    static func waitWords(until: Date, refusedAtOneLane: Bool, now: Date) -> String? {
+        let seconds = Int(until.timeIntervalSince(now).rounded(.up))
+        guard seconds > 0 else { return nil }
+        if refusedAtOneLane {
+            return String(localized: "Too many requests too quickly. Trying again in \(seconds) seconds.")
+        }
+        return String(localized: "The service asked to slow down. Continuing in \(seconds) seconds.")
     }
 }
 
@@ -125,6 +152,34 @@ struct ChapterQuestionBanner: View {
                 .accessibilityIdentifier("chapters.judge.banner.later")
         }
         .accessibilityIdentifier("chapters.judge.banner")
+    }
+}
+
+/// Chapters whose kind the AI couldn't judge (12-05 review, item 7): they
+/// show the rules' kind meanwhile, and are judged again once the trouble
+/// passes. A clock when Moments carries on by itself, a triangle when the
+/// person has to change something, as everywhere AI says why.
+struct ChapterJudgeMissBanner: View {
+    @Environment(\.openSettings) private var openSettings
+    let count: Int
+    let failure: AIFailure
+
+    var body: some View {
+        PaperBanner(symbol: failure.fixesItself ? "clock" : "exclamationmark.triangle", title: title) {
+            Button(String(localized: "Go to Settings")) {
+                SettingsJump.request(SettingsJump.ai)
+                openSettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("chapters.judge.missed.settings")
+        }
+        .accessibilityIdentifier("chapters.judge.missed")
+    }
+
+    private var title: String {
+        count == 1
+            ? String(localized: "AI couldn't judge the kind of 1 chapter (\(failure.shortReason)), so it follows the rules for now. It will be judged again once that's fixed.")
+            : String(localized: "AI couldn't judge the kind of \(count) chapters (\(failure.shortReason)), so they follow the rules for now. They will be judged again once that's fixed.")
     }
 }
 
@@ -613,7 +668,7 @@ struct ChapterJudgeSettingsSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: "\(example.title) → \(example.kind.label)")
                             Text(verbatim: [
-                                DateIntervalFormatter.chapterDays.string(from: example.evidence.start, to: max(example.evidence.end, example.evidence.start)),
+                                ChapterDateRange.text(from: example.evidence.start, to: example.evidence.end, locale: .autoupdatingCurrent, calendar: .current),
                                 example.corrected ? String(localized: "You changed it") : String(localized: "You confirmed it"),
                             ].joined(separator: " · "))
                             .font(.callout)
@@ -641,19 +696,17 @@ struct ChapterJudgeSettingsSection: View {
             try? await Task.sleep(for: .milliseconds(300))
             engine = ChapterJudgeEngine.current()
         }
+        // The key lives in the keychain, outside the settings above: read
+        // again once it is saved, and when the setup is found working.
+        .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { _ in
+            engine = ChapterJudgeEngine.current()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
+            engine = ChapterJudgeEngine.current()
+        }
     }
 
     private func change(_ edit: (inout ChapterJudgeBook) -> Void) {
         book = ChapterJudgeStore.change(edit)
     }
-}
-
-extension DateIntervalFormatter {
-    /// "Jun 3 – 4, 2026"
-    static let chapterDays: DateIntervalFormatter = {
-        let formatter = DateIntervalFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter
-    }()
 }

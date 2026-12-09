@@ -18,4 +18,20 @@ extension XCUIApplication {
         XCTAssertTrue(back, "\(message) (state \(state.rawValue))", file: file, line: line)
         return back
     }
+
+    /// Opens Settings with the gear at the foot of the sidebar, and with
+    /// Command-comma only where the sidebar is hidden.
+    ///
+    /// On the owner's Mac the runner account's session lives in the
+    /// background, and a Command-comma typed right after launch waited
+    /// 30 seconds and failed there, on Xcode's retry too (12-06), while
+    /// clicks went through.
+    func openSettings() {
+        let gear: XCUIElement = descendants(matching: .any).matching(identifier: "sidebar.settings").firstMatch
+        if gear.waitForExistence(timeout: 5), gear.isHittable {
+            gear.click()
+        } else {
+            typeKey(",", modifierFlags: .command)
+        }
+    }
 }

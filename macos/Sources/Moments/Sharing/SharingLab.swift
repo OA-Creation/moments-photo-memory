@@ -1,3 +1,4 @@
+// high-risk: sharing: the sharing lab's hooks, which drive the whole sharing flow in a debug build
 #if DEBUG
 import CloudKit
 import CoreGraphics
@@ -128,6 +129,9 @@ final class SharingLabRemote {
     private let previews: SharedPreviewFiles?
     /// The CloudKit environment of this build; tests set it.
     private let environment: () -> String
+    /// The library the `backup` and `restoreBackup` steps work on: the
+    /// app's own on the lab Mac, a temporary folder in tests.
+    private let library: LibraryLocation?
     private var loop: Task<Void, Never>?
     /// Keeps the Mac awake and the app out of App Nap while the lab runs:
     /// its user is in the background, where macOS would otherwise slow it.
@@ -146,7 +150,8 @@ final class SharingLabRemote {
         let originals = URL.applicationSupportDirectory.appending(path: "Moments Sharing Lab/originals", directoryHint: .isDirectory)
         let remote = SharingLabRemote(
             mailbox: mailbox, sharing: sharing, container: container, originals: originals,
-            previews: SharedPreviewFiles.standard, environment: { SharingLab.cloudEnvironment }
+            previews: SharedPreviewFiles.standard, environment: { SharingLab.cloudEnvironment },
+            library: try? LibraryLocation.live()
         )
         current = remote
         remote.start()
@@ -158,7 +163,8 @@ final class SharingLabRemote {
         container: ModelContainer,
         originals: URL,
         previews: SharedPreviewFiles?,
-        environment: @escaping () -> String
+        environment: @escaping () -> String,
+        library: LibraryLocation? = nil
     ) {
         self.mailbox = mailbox
         self.sharing = sharing
@@ -166,6 +172,7 @@ final class SharingLabRemote {
         self.originals = originals
         self.previews = previews
         self.environment = environment
+        self.library = library
     }
 
     private func start() {
@@ -235,8 +242,34 @@ final class SharingLabRemote {
             await sharing.stopSharing()
             return status()
         case "leave":
+            // sendFirst true is "Sync first, then leave"; without it, Leave
+            // as when nothing is waiting, or "Leave anyway".
             try requireDevelopment()
-            await sharing.leave()
+            let sendFirst = (try? command.argument("sendFirst")) ?? "false"
+            guard sendFirst == "true" || sendFirst == "false" else {
+                throw SharingLabError.refused("sendFirst is true or false, not \(sendFirst)")
+            }
+            await sharing.leave(sendingFirst: sendFirst == "true")
+            return status()
+        case "leavePrompt":
+            // What pressing Leave asks about: the changes not sent yet.
+            try requireDevelopment()
+            var result = status()
+            result["unsent"] = .int(await sharing.unsentChanges())
+            return result
+        case "pretendOffline":
+            try requireDevelopment()
+            let offline = try command.argument("offline")
+            guard offline == "true" || offline == "false" else {
+                throw SharingLabError.refused("offline is true or false, not \(offline)")
+            }
+            try await sharing.labPretendOffline(offline == "true")
+            return status()
+        case "refuseExit":
+            // iCloud refuses the next try to leave or end the share, as
+            // when it is busy, while syncing goes on as usual.
+            try requireDevelopment()
+            try sharing.labRefuseNextExit()
             return status()
         case "wipeCloud":
             try requireDevelopment()
@@ -257,6 +290,26 @@ final class SharingLabRemote {
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
             return try saveLog(minutes: minutes)
+        case "backup":
+            // A backup like the daily one, of the library as it is now.
+            let library = try requireLibrary()
+            let folder = try LibraryBackup.makeBackup(.daily, location: library, defaults: .standard)
+            var result = status()
+            result["backup"] = .string(folder.lastPathComponent)
+            return result
+        case "restoreBackup":
+            // As "Restore…" in Settings, short of the relaunch: the script
+            // has the helper start the app again with the lab's arguments,
+            // and the restore runs then, before the store opens.
+            let library = try requireLibrary()
+            let name = try command.argument("backup")
+            guard LibraryBackup.list(location: library).contains(where: { $0.folderName == name }) else {
+                throw SharingLabError.notFound("backup \(name)")
+            }
+            try LibraryBackup.scheduleRestore(from: library.backupsFolder.appending(path: name, directoryHint: .isDirectory), location: library)
+            var result = status()
+            result["restorePending"] = .bool(LibraryBackup.hasPendingRestore(location: library))
+            return result
         default:
             throw SharingLabError.unknownOperation(command.op)
         }
@@ -297,6 +350,11 @@ final class SharingLabRemote {
         return ["lines": .int(lines.count), "systemLog": .string(systemLog)]
     }
 
+    private func requireLibrary() throws -> LibraryLocation {
+        guard let library else { throw SharingLabError.refused("this Mac has no library folder") }
+        return library
+    }
+
     private func requireDevelopment() throws {
         let current = self.environment()
         guard current == "development" else {
@@ -316,14 +374,31 @@ final class SharingLabRemote {
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
             "lastError": .optional(sharing.lastError),
+            // The script reads this Mac's own lines from the system log by
+            // it (one build in two test users shows under one path there).
+            "pid": .int(Int(ProcessInfo.processInfo.processIdentifier)),
+            "exitProblem": .optional(sharing.exitProblem.map { (reason: ShareExit.Reason) -> String in Self.exitProblemName(reason) }),
+            "offline": .bool(sharing.pretendsOffline),
             "sync": .object([
                 "pending": .int(sync.pendingCount),
                 "syncing": .bool(sync.isSyncing),
                 "lastSync": .optional(sync.lastSync.map { ISO8601DateFormatter().string(from: $0) }),
                 "lastError": .optional(sync.lastError),
                 "storageFull": .bool(sync.storageFull),
+                "catchingUp": .bool(sync.catchingUp),
             ]),
+            "restore": Self.restoreValue(BackupRestoreNotice.read(.standard)),
         ]
+    }
+
+    /// The restore the last launch carried out, as the Settings page
+    /// reports it: which backup's date, or why it failed.
+    static func restoreValue(_ notice: BackupRestoreNotice?) -> SharingLabValue {
+        guard let notice else { return .null }
+        return .object([
+            "backupDate": .optional(notice.restoredBackupDate.map { (date: Date) -> String in ISO8601DateFormatter().string(from: date) }),
+            "failure": .optional(notice.failure),
+        ])
     }
 
     /// What this Mac shows: trips with their photos (whose they are, which
@@ -374,6 +449,15 @@ final class SharingLabRemote {
         case .notShared: "notShared"
         case .invited: "invited"
         case .shared(let isOwner): isOwner ? "sharedOwner" : "sharedPartner"
+        }
+    }
+
+    /// Why leaving or ending the share left this Mac in it.
+    static func exitProblemName(_ reason: ShareExit.Reason) -> String {
+        switch reason {
+        case .offline: "offline"
+        case .refused: "refused"
+        case .unsent(let count): "unsent:\(count)"
         }
     }
 

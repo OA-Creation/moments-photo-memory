@@ -1,0 +1,23 @@
+# Files macos.yml uses: a pull request or merge-queue group that changes none
+# of them skips its Mac jobs (scripts/already_passed.py), and main's batch
+# starts it only when a waiting merge matches (scripts/main_batch_gate.py).
+# One glob per line; "dir/**" is everything under dir.
+# Only what this workflow builds or checks: everything under macos/
+# (even a .md there can land in a bundle), the demo seed bundled into
+# the app, and the scripts and checks it runs. A change elsewhere
+# (probe tools, Linux or UI-test workflow, docs) cannot change its
+# result.
+.github/ci-paths/macos.txt
+macos/**
+demo/sample-data.json
+scripts/check_date_symbols.sh
+scripts/check_date_operators.sh
+scripts/check_date_operators.py
+scripts/check_app_archs.sh
+scripts/mac_pick.py
+scripts/trim_app_defaults.py
+scripts/stop_stale_app.py
+scripts/already_passed.py
+scripts/check_localization.py
+.github/workflows/macos.yml
+.github/actions/**

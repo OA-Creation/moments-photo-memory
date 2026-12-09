@@ -1,8 +1,11 @@
 """Lay out the release tour's screenshots on one overview image per language.
 
-The tour (macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift) leaves,
-per group, a JSON list of its shots with their Chinese names, and one PNG per
-shot. `xcrun xcresulttool export attachments` writes them into a folder with
+The Mac tour (macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift)
+and the iPhone tour (macos/Tests/MomentsPhoneUITests/, one file per page,
+see PhoneTourCase.swift) leave, per group, a JSON list of their shots with
+their Chinese names, and one PNG per shot. The Mac files its shots by
+language (`zh-Hans`, `en`), the iPhone by language and appearance
+(`iphone-zh-Hans-light`, `iphone-en-dark`, ...): one overview each. `xcrun xcresulttool export attachments` writes them into a folder with
 a manifest.json. This script reads one or more such folders and writes:
 
   overview-<language>.jpg  every shot of that language, grouped by page, each
@@ -46,6 +49,34 @@ TITLE = 128
 MISSING_HEIGHT = 300
 SHOT_WIDTH = 1100
 LANGUAGE_NAMES = {"zh-Hans": "中文界面", "en": "English 界面", "de": "Deutsch 界面"}
+APPEARANCE_NAMES = {"light": "浅色", "dark": "深色"}
+# iPhone shots are tall and narrow: more of them to a row.
+PHONE_COLUMNS = 6
+PHONE_TILE_WIDTH = 300
+
+
+def is_phone(language: str) -> bool:
+    return language.startswith("iphone-")
+
+
+def variant_name(language: str) -> str:
+    """How an overview names what it shows: `中文界面`, or for the iPhone
+    `iPhone · 中文界面 · 深色`."""
+    if not is_phone(language):
+        return LANGUAGE_NAMES.get(language, language)
+    rest = language[len("iphone-"):]
+    code, _, appearance = rest.rpartition("-")
+    if appearance not in APPEARANCE_NAMES:
+        code, appearance = rest, ""
+    parts = ["iPhone", LANGUAGE_NAMES.get(code, code)]
+    if appearance:
+        parts.append(APPEARANCE_NAMES[appearance])
+    return " · ".join(parts)
+
+
+def geometry(language: str) -> tuple[int, int]:
+    """(columns, tile width) of an overview."""
+    return (PHONE_COLUMNS, PHONE_TILE_WIDTH) if is_phone(language) else (COLUMNS, TILE_WIDTH)
 
 # Fonts that can write Chinese, first match wins: macOS, then Linux.
 FONT_CANDIDATES = [
@@ -189,7 +220,7 @@ TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 
 
 # The only names print_folder writes: an overview, or one shot of a language.
-PRINTED_NAME = re.compile(r"overview-[A-Za-z-]+\.jpg|shots/[A-Za-z-]+/[0-9]{2}-[0-9]{2}\.jpg")
+PRINTED_NAME = re.compile(r"overview-[A-Za-z-]+\.jpg|shots/[A-Za-z-]+/[0-9]{2}[a-z]?-[0-9]{2}\.jpg")
 
 
 def read_printed(log: str) -> tuple[dict, dict[str, bytes]]:
@@ -227,25 +258,26 @@ def layout(tour: Tour, sizes: dict[str, tuple[int, int]]) -> tuple[int, int, lis
     ("header", group title, x, y, w, h) or ("shot", Shot, x, y, w, h), with
     w and h the picture's box (the caption goes under it). `sizes` holds each
     captured shot's pixel size, keyed by shot id."""
-    width = MARGIN * 2 + COLUMNS * TILE_WIDTH + (COLUMNS - 1) * GAP
+    columns, tile_width = geometry(tour.language)
+    width = MARGIN * 2 + columns * tile_width + (columns - 1) * GAP
     y = MARGIN + TITLE
     items: list[tuple[str, object, int, int, int, int]] = []
     for group, shots in tour.groups():
         items.append(("header", group, MARGIN, y, width - 2 * MARGIN, HEADER))
         y += HEADER
-        for start in range(0, len(shots), COLUMNS):
-            row = shots[start:start + COLUMNS]
+        for start in range(0, len(shots), columns):
+            row = shots[start:start + columns]
             heights = []
             for shot in row:
                 if shot.ok and shot.id in sizes:
                     w, h = sizes[shot.id]
-                    heights.append(h if w <= TILE_WIDTH else round(h * TILE_WIDTH / w))
+                    heights.append(h if w <= tile_width else round(h * tile_width / w))
                 else:
                     heights.append(MISSING_HEIGHT)
             row_height = max(heights)
             for column, (shot, height) in enumerate(zip(row, heights)):
-                x = MARGIN + column * (TILE_WIDTH + GAP)
-                items.append(("shot", shot, x, y, TILE_WIDTH, height))
+                x = MARGIN + column * (tile_width + GAP)
+                items.append(("shot", shot, x, y, tile_width, height))
             y += row_height + CAPTION + GAP
         y += GAP // 2
     return width, y + MARGIN, items
@@ -300,7 +332,7 @@ def draw(tour: Tour, out: Path, heading: str) -> Path:
             pen.rectangle((x, y, x + w, y + MISSING_HEIGHT), fill=(232, 228, 220), outline=(178, 60, 40), width=3)
             pen.text((x + 24, y + 24), "没截到", font=font(30), fill=(178, 60, 40))
             note = shot.note or "原因不明"
-            for index, part in enumerate(wrap(note, 26)[:6]):
+            for index, part in enumerate(wrap(note, max(8, (w - 48) // 22))[:6]):
                 pen.text((x + 24, y + 74 + index * 32), part, font=font(22), fill=ink)
             caption_y = y + MISSING_HEIGHT + 6
             colour = (178, 60, 40)
@@ -351,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
         print("contact_sheet: the tour left no shots", file=sys.stderr)
         return 1
     for language, tour in sorted(tours.items()):
-        heading = f"Moments 发版前巡检 · {LANGUAGE_NAMES.get(language, language)}"
+        heading = f"Moments 发版前巡检 · {variant_name(language)}"
         if args.label:
             heading += f" · {args.label}"
         path = draw(tour, args.out / f"overview-{language}.jpg", heading)

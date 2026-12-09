@@ -114,12 +114,28 @@ enum ChapterCoverAI {
     }
 
     /// The model's text, read the way every question's answer is
-    /// (`AIService`). An answer without a choice in it comes back empty,
-    /// so the chapter keeps the device's pick.
-    static func send(_ prompt: CoverPrompt, jpegs: [Data], to endpoint: AIEndpoint) async throws -> String {
+    /// (`AIService`), asked as background work through the app's throttle
+    /// (`AIThrottle`): a slow-down is waited out and the request sent again.
+    /// An answer without a choice in it comes back empty, at once, so the
+    /// chapter keeps the device's pick: asked again, the model would say the
+    /// same, and each question carries the thumbnails.
+    static func send(
+        _ prompt: CoverPrompt,
+        jpegs: [Data],
+        to endpoint: AIEndpoint,
+        throttle: AIThrottle = .shared,
+        transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = { (request: URLRequest) async throws -> (Data, URLResponse) in
+            try await AIConnection.judging.data(for: request)
+        }
+    ) async throws -> String {
         do {
-            return try await AIService.answer(to: try request(prompt, jpegs: jpegs, endpoint: endpoint), of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
-                try await URLSession.shared.data(for: request)
+            let written: URLRequest = try Self.request(prompt, jpegs: jpegs, endpoint: endpoint)
+            return try await throttle.ask(endpoint, .background) {
+                do {
+                    return try await AIService.answer(to: written, of: endpoint, send: transport)
+                } catch let error as AIFailure where failure(error) == nil {
+                    return ""
+                }
             }
         } catch let error as AIFailure {
             guard let meaning = failure(error) else { return "" }
@@ -293,12 +309,12 @@ final class ChapterCoverRunner {
                 }
                 guard !stopped() else { break }
                 let look = tools.look
-                let pairs: [(String, CGImage)] = images.map { ($0.key, $0.value) }
-                let looks: [String: CoverLook] = await Task.detached(priority: .utility) { () -> [String: CoverLook] in
-                    var looks: [String: CoverLook] = [:]
-                    for (id, image) in pairs where !Task.isCancelled { looks[id] = look(image) }
-                    return looks
-                }.value
+                // On Vision's lane, one photo at a time, so a waiting look
+                // holds no task's thread (`VisionLane`).
+                var looks: [String: CoverLook] = [:]
+                for (id, image) in images where !stopped() {
+                    looks[id] = await VisionLane.run { look(image) }
+                }
                 guard !stopped(), var latest = self.book else { break }
                 let list: [String] = CoverRanking.shortlist(looked, looks: looks)
                 if latest.record(shortlist: list, for: trip.id, photoIDs: ids) == nil {
@@ -334,7 +350,7 @@ final class ChapterCoverRunner {
                     if image == nil { image = await tools.thumbnail(item) }
                     if let image {
                         let focus = tools.focus
-                        let found: CoverFocus? = await Task.detached(priority: .utility, operation: { focus(image) }).value
+                        let found: CoverFocus? = await VisionLane.run { focus(image) }
                         // Nothing stands out: the middle, not looked for again.
                         self.book?.focus[cover] = found ?? CoverFocus(x: 0.5, y: 0.5)
                     }

@@ -751,7 +751,7 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
+        .modifier(LibrarySearchField(query: $query))
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
@@ -774,7 +774,8 @@ struct LibraryView: View {
                             state: state,
                             stackCounts: cachedStackCounts,
                             memories: cachedSectionMemories[section.id] ?? [],
-                            placeNotes: placeNotes
+                            placeNotes: placeNotes,
+                            dayKeys: cachedSectionDayKeys[section.id] ?? []
                         )
                     }
                 }
@@ -1718,11 +1719,21 @@ struct LibraryView: View {
     }
 }
 
+/// The page an empty library opens on: what Moments is for and the two ways
+/// to bring photos in. While photos come in, the page's line says what is
+/// happening, the import's own progress (the same as over the photos) takes
+/// the buttons' place, and both buttons rest below it until the import ends
+/// (review item 1). A folder stopped or not imported keeps its line here, with
+/// Resume or Try Again.
 private struct FirstLaunchImportView: View {
     let importAction: () -> Void
     @Environment(SharingController.self) private var sharing: SharingController?
+    @Environment(ImportController.self) private var folders
+    @Environment(PhotosImportController.self) private var photos
 
     var body: some View {
+        let running: ImportController.Line.Entry? = folders.line.running
+        let photosImporting: Bool = photos.state == .importing
         VStack(spacing: 20) {
             if let sharing {
                 JoiningShareRow(sharing: sharing)
@@ -1731,28 +1742,98 @@ private struct FirstLaunchImportView: View {
             Text(String(localized: "Bring your photos into Moments"))
                 .font(PaperType.hero)
                 .foregroundStyle(LibraryPalette.ink)
-            Text(String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter."))
+            Text(subtitle(running: running, photosImporting: photosImporting))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(LibraryPalette.muted)
                 .frame(maxWidth: 400)
-            Button(action: importAction) {
-                Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                .accessibilityIdentifier("library.firstLaunch.line")
+            if let running {
+                FolderImportProgressRow(running: running, showsMessage: false, barWidth: 240, font: .body)
+            } else if photosImporting {
+                photosProgressRow
             }
-            .buttonStyle(.borderedProminent)
-            .tint(LibraryPalette.accent)
-            .accessibilityIdentifier("library.importFolder")
-            Button {
-                NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
-            } label: {
-                Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+            if running != nil || photosImporting {
+                HStack(spacing: 10) {
+                    importFolderButton
+                    importPhotosButton
+                }
+                .disabled(true)
+            } else {
+                // A folder stopped or not imported, or how an Apple Photos
+                // import ended, with Resume or Try Again.
+                let showsFolders: Bool = FolderImportStatusRows.hasContent(folders)
+                let showsPhotos: Bool = PhotosImportStatusRows.hasContent(photos)
+                if showsFolders || showsPhotos {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if showsFolders { FolderImportStatusRows() }
+                        if showsPhotos { PhotosImportStatusRows() }
+                    }
+                }
+                importFolderButton
+                importPhotosButton
             }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("library.importPhotos")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(40)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.firstLaunch")
+    }
+
+    /// What the page is for; while photos come in, what is happening to them.
+    private func subtitle(running: ImportController.Line.Entry?, photosImporting: Bool) -> String {
+        if running != nil {
+            let progress: ImportProgress = folders.progress
+            if progress.phase == .readingMetadata {
+                return String(localized: "Reading the dates and places of your photos; they'll show up here once they're read.")
+            }
+            if !progress.message.isEmpty { return progress.message }
+        } else if photosImporting, !photos.progress.message.isEmpty {
+            return photos.progress.message
+        } else if !folders.line.leftOut.isEmpty || !folders.line.failed.isEmpty {
+            // A folder brought nothing in: the line above the buttons says
+            // why (review item 3).
+            return String(localized: "Moments is still empty. You can choose another folder.")
+        }
+        return String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter.")
+    }
+
+    private var importFolderButton: some View {
+        Button(action: importAction) {
+            Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(LibraryPalette.accent)
+        .accessibilityIdentifier("library.importFolder")
+    }
+
+    private var importPhotosButton: some View {
+        Button {
+            NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+        } label: {
+            Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("library.importPhotos")
+    }
+
+    /// An Apple Photos import, laid out as a folder's: the bar, how far it
+    /// is, and Cancel; its words are the page's line above.
+    private var photosProgressRow: some View {
+        let progress: ImportProgress = photos.progress
+        return HStack(spacing: 10) {
+            ProgressView(value: progress.fraction ?? 0)
+                .frame(width: 240)
+            if progress.total > 0 {
+                Text("\(progress.completed)/\(progress.total)")
+                    .monospacedDigit()
+                    .foregroundStyle(LibraryPalette.muted)
+            }
+            Button("Cancel") { photos.cancel() }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("photosImport.cancel")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("photosImport.progress")
     }
 }
 
@@ -1809,6 +1890,8 @@ private struct LibrarySectionView: View {
     /// queried once by the page instead of by every section.
     var memories: [CollectionMemory] = []
     var placeNotes: [PlaceNote] = []
+    /// The days its photos are on, each the photo's own day (`PhotoNoteDay`).
+    var dayKeys: Set<String> = []
 
     /// Set by the scroll content (reportsLibraryGridColumns) from the chosen
     /// photos per row; the window's size changes it only when it is too
@@ -1868,6 +1951,7 @@ private struct LibrarySectionView: View {
                 Text(dateSpan)
                     .font(.caption)
                     .foregroundStyle(LibraryPalette.muted)
+                    .accessibilityIdentifier("library.heading.dates.\(section.id)")
                 // A chapter's photos lead to the chapter: its days, places,
                 // people and map.
                 if let tripID = sectionTripID, section.id != "trip:unassigned" {
@@ -1888,9 +1972,10 @@ private struct LibrarySectionView: View {
                     LibrarySectionFaces(sectionID: section.id, itemIDs: section.itemIDs, state: state)
                 }
                 Spacer()
-                Text(String(localized: "\(section.count) photos"))
+                Text(TripText.counts(section.media))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(LibraryPalette.muted)
+                    .accessibilityIdentifier("library.heading.counts.\(section.id)")
             }
 
             CollectionMemoryLines(memories: memories)
@@ -1921,14 +2006,19 @@ private struct LibrarySectionView: View {
     /// Space between one section's grid and the next heading.
     static let sectionSpacing: CGFloat = 34
 
+    /// The days the section's photos are on, from the first to the last, each
+    /// the photo's own day as a chapter's card counts it (see `ChapterDays`),
+    /// written as every page writes a run of days (`ChapterDateRange`).
     private var dateSpan: String {
-        guard let start = section.startDate else { return String(localized: "Undated") }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        guard let end = section.endDate, !Calendar.current.isDate(start, inSameDayAs: end) else {
-            return formatter.string(from: start)
+        let calendar: Calendar = .current
+        let photoDays: [Date] = [dayKeys.min(), dayKeys.max()].compactMap { (key: String?) -> Date? in
+            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: calendar) }
         }
-        return "\(formatter.string(from: start)) – \(formatter.string(from: end))"
+        if let days = ChapterDays(start: nil, end: nil, photoDays: photoDays, calendar: calendar) {
+            return ChapterDateRange.text(days, locale: .autoupdatingCurrent)
+        }
+        guard let start = section.startDate else { return String(localized: "Undated") }
+        return ChapterDateRange.text(from: start, to: section.endDate ?? start, locale: .autoupdatingCurrent, calendar: calendar)
     }
 }
 
@@ -2267,6 +2357,9 @@ struct PhotoMemories: View {
                         .lineLimit(1)
                 }
                 MemoryEditor(item: item, state: state, isLarge: isLarge)
+                // Why the AI couldn't organize what was written here, once
+                // for each reason (12-05 review, item 5).
+                AINotOrganizedLine(item: item)
                 if let own = item.ownMemory {
                     MemoryComments(memory: own, isLarge: isLarge)
                         .padding(.leading, isLarge ? 12 : 0)

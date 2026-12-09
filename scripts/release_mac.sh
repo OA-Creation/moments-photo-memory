@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# high-risk: signs, packages and notarizes the release build
 set -euo pipefail
 
 # Builds Moments for installing on another Mac: a Release archive for Apple
@@ -6,7 +7,7 @@ set -euo pipefail
 # zipped. Run it on the owner's Mac; CI never signs.
 #
 # Usage:
-#   scripts/release_mac.sh [--notarize] [--out DIR.noindex] [--dry-run]
+#   scripts/release_mac.sh [--notarize] [--out DIR.noindex] [--preflight DIR] [--force] [--dry-run]
 #
 #   --notarize      send the app to Apple's notary service, wait, and staple
 #                   the ticket, so Gatekeeper opens it on a Mac that has never
@@ -14,7 +15,13 @@ set -euo pipefail
 #   --out           output folder; must sit inside a *.noindex folder so
 #                   Spotlight never indexes build products (default
 #                   ~/Moments-Builds.noindex/<version>-<build>).
-#   --dry-run       print the commands instead of running them.
+#   --preflight     the folder of the preflight run to go by (default: the
+#                   newest under qa/preflight/). The release stops unless that
+#                   run checked this very commit, ran every part and passed.
+#   --force         release even so, with a warning. Uncommitted changes stop
+#                   it whatever the options.
+#   --dry-run       print the commands instead of running them; what would
+#                   stop the release is only reported.
 #
 # A Developer ID app always talks to the Production CloudKit environment and
 # production push: Apple's Developer ID profiles allow nothing else, and
@@ -46,11 +53,14 @@ set -euo pipefail
 # This script never tags, pushes or publishes anything.
 
 usage() {
-  sed -n '8,17p' "$0" | sed 's/^# \{0,1\}//'
+  # The header from "Usage:" to the next paragraph.
+  awk '/^# Usage:/ { on = 1 } on && /^# [^ ]/ && !/^# Usage:/ { exit } on { sub(/^# ?/, ""); print }' "$0"
 }
 
 notarize=0
 out=""
+preflight=""
+force=0
 dry_run=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -58,6 +68,10 @@ while [[ $# -gt 0 ]]; do
     --out)
       [[ $# -ge 2 ]] || { usage >&2; exit 2; }
       out="$2"; shift ;;
+    --preflight)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      preflight="$2"; shift ;;
+    --force) force=1 ;;
     --dry-run) dry_run=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "release: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -119,7 +133,42 @@ case "/$out/" in
 esac
 
 if [[ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]]; then
-  echo "release: warning: the working tree has uncommitted changes; build $build will not match commit $commit." >&2
+  echo "release: the working tree has uncommitted changes, so build $build would not be commit $commit: commit or stash them first." >&2
+  [[ $dry_run -eq 1 ]] || exit 1
+fi
+
+# A release is a commit that the preflight (python3 scripts/preflight.py;
+# AGENTS.md, Releases) checked whole and passed: its result.json names the
+# commit, whether every part ran, and the verdict.
+if [[ -z "$preflight" ]]; then
+  newest="$(ls -t "$root"/qa/preflight/*/result.json 2>/dev/null | head -n 1 || true)"
+  preflight="${newest%/result.json}"
+fi
+preflight_problem=""
+if [[ -z "$preflight" || ! -f "$preflight/result.json" ]]; then
+  preflight_problem="no preflight result${preflight:+ in $preflight}"
+else
+  preflight_fields="$(python3 -c 'import json, sys
+result = json.load(open(sys.argv[1]))
+print(result.get("commit", "")); print(result.get("complete") is True); print(result.get("state", ""))' "$preflight/result.json" 2>/dev/null || true)"
+  { read -r preflight_commit; read -r preflight_complete; read -r preflight_state; } <<<"$preflight_fields" || true
+  if [[ "${preflight_commit:-}" != "$(git -C "$root" rev-parse HEAD)" ]]; then
+    preflight_problem="the preflight in $preflight checked ${preflight_commit:0:7}, not $commit"
+  elif [[ "${preflight_complete:-}" != True ]]; then
+    preflight_problem="the preflight in $preflight left parts out (--local-only, --no-mac-checks or --no-tour)"
+  elif [[ "${preflight_state:-}" != pass ]]; then
+    preflight_problem="the preflight in $preflight did not pass (${preflight_state:-no verdict}; see its report.md)"
+  fi
+fi
+if [[ -z "$preflight_problem" ]]; then
+  preflight_note="passed ($preflight)"
+  echo "release: the preflight passed on $commit ($preflight)"
+elif [[ $force -eq 1 ]]; then
+  preflight_note="not passed, released with --force: $preflight_problem"
+  echo "release: warning: $preflight_problem; releasing anyway (--force)." >&2
+else
+  echo "release: $preflight_problem. Release a commit once python3 scripts/preflight.py has passed on it, or pass --force." >&2
+  [[ $dry_run -eq 1 ]] || exit 1
 fi
 
 run() {
@@ -269,6 +318,7 @@ if [[ $dry_run -eq 0 ]]; then
     echo "built with: $xcode_version"
     echo "signed: Developer ID"
     echo "notarized: $notarized"
+    echo "preflight: $preflight_note"
     echo "architectures: arm64"
     echo "sha256: $(shasum -a 256 "$package" | cut -d' ' -f1)"
   } > "$out/BUILD-INFO.txt"

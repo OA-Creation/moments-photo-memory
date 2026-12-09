@@ -17,33 +17,31 @@ main was checked on main, and main's batch runs the whole suite after
 merges. "The same change" is the pull request's diff against where it left
 main, without context lines, as `git patch-id` sees it.
 
+A change that touches none of the workflow's files (.github/ci-paths/)
+skips too: that list replaced the workflows' `paths` filters, so that the
+checks the merge queue requires report on every pull request. In a
+merge-queue group (GITHUB_EVENT_NAME=merge_group) only that rule applies.
+
   already_passed.py <workflow file>
       env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_OUTPUT, HEAD_SHA, BASE_SHA,
-      HEAD_REF; writes skip=true|false and prints why
+      HEAD_REF, GITHUB_EVENT_NAME; writes skip=true|false and prints why
 """
-import json, os, re, subprocess, sys, urllib.request
+import json, os, subprocess, sys, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def git(*args):
     return subprocess.run(['git', *args], capture_output=True, text=True, check=True).stdout
 
 
-def workflow_paths(path):
-    """The pull_request paths filter of a workflow file (its quoted items)."""
-    out, inside = [], False
-    with open(path) as f:
-        lines = f.readlines()
-    for line in lines:
-        if re.match(r'\s+paths:', line):
-            inside = True
-            continue
-        if inside:
-            m = re.match(r"\s+- '([^']+)'", line)
-            if m:
-                out.append(m.group(1))
-            elif line.strip() and not line.strip().startswith('#'):
-                break
-    return out
+def workflow_paths(workflow):
+    """The files a workflow uses (.github/ci-paths/<name>.txt: one glob per
+    line, # comments). Kept out of the workflow's own `paths` filter, because
+    a check the merge queue requires has to report on every pull request."""
+    name = os.path.basename(workflow).rsplit('.', 1)[0]
+    with open(os.path.join(ROOT, '.github', 'ci-paths', name + '.txt')) as f:
+        return [l.strip() for l in f if l.strip() and not l.strip().startswith('#')]
 
 
 def own_change(head, base, paths):
@@ -73,6 +71,8 @@ def passed_runs(workflow, head_ref, head_sha):
 def decide(workflow, head, base, paths, earlier):
     """(skip, reason)."""
     now = own_change(head, base, paths)
+    if now == 'empty':
+        return True, f'this change touches none of the files {workflow} checks'
     for run_id, sha in earlier:
         try:
             before = own_change(sha, base, paths)
@@ -87,8 +87,14 @@ def decide(workflow, head, base, paths, earlier):
 def main(argv):
     workflow = argv[1]
     try:
-        paths = workflow_paths(f'.github/workflows/{workflow}')
-        earlier = passed_runs(workflow, os.environ['HEAD_REF'], os.environ['HEAD_SHA'])
+        paths = workflow_paths(workflow)
+        # A merge-queue group is checked as a whole, never skipped for an
+        # earlier pass: only when it touches none of the workflow's files.
+        # (No API call for a change outside the workflow's files: the token's
+        # hourly calls are shared with every Mac pick.)
+        untouched = own_change(os.environ['HEAD_SHA'], os.environ['BASE_SHA'], paths) == 'empty'
+        earlier = ([] if untouched or os.environ.get('GITHUB_EVENT_NAME') == 'merge_group'
+                   else passed_runs(workflow, os.environ['HEAD_REF'], os.environ['HEAD_SHA']))
         skip, reason = decide(workflow, os.environ['HEAD_SHA'], os.environ['BASE_SHA'], paths, earlier)
     except Exception as e:  # never skip on doubt
         skip, reason = False, f'could not compare with earlier runs ({e})'

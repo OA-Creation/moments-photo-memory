@@ -1,12 +1,18 @@
 name: Set up XcodeGen
 description: >-
   Puts a pinned XcodeGen on PATH. The release zip is downloaded once per
-  version and kept in the Actions cache, so later runs skip Homebrew and the
-  download. To move to a newer XcodeGen, change the version below.
+  version and kept in a folder named after the version and its SHA-256 (in
+  the Actions cache on GitHub's Macs, in the home folder on the owner's
+  Mac), so later runs skip Homebrew and the download; each job checks its
+  own copy of the zip against the SHA-256 before unzipping it. To move to a
+  newer XcodeGen, change the version and its SHA-256 below together.
 inputs:
   version:
     description: XcodeGen release to use
     default: '2.49.0'
+  sha256:
+    description: SHA-256 of that release's xcodegen.zip
+    default: 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53'
 outputs:
   cache-hit:
     description: "'true' when XcodeGen came from the Actions cache"
@@ -20,43 +26,60 @@ runs:
     - name: Restore XcodeGen from the cache
       id: cache
       if: runner.environment == 'github-hosted'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.xcodegen-${{ inputs.version }}
-        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+        path: ~/.xcodegen-${{ inputs.version }}-${{ inputs.sha256 }}
+        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ inputs.sha256 }}
         restore-keys: |
           xcodegen-${{ runner.os }}-${{ runner.arch }}-
-    - name: Download XcodeGen
-      if: steps.cache.outputs.cache-hit != 'true'
+    # The shared folder, named after the version and the SHA-256, holds only
+    # the release zip, and is never changed once it exists, as other jobs on
+    # the owner's Mac may be reading it. Every job copies the zip into its
+    # own temporary folder, checks the copy's SHA-256 there and unzips it
+    # there, so a zip changed in the shared folder or the cache is never run.
+    - name: Get XcodeGen
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
       run: |
         set -euo pipefail
-        dest="$HOME/.xcodegen-$VERSION"
-        if [ -x "$dest/xcodegen/bin/xcodegen" ]; then
-          echo "XcodeGen $VERSION already in $dest"
-          exit 0
+        shared="$HOME/.xcodegen-$VERSION-$SHA256"
+        own="$(mktemp -d "${RUNNER_TEMP:?}/xcodegen-$VERSION.XXXXXX")"
+        sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+        if [ -f "$shared/xcodegen.zip" ] && cp "$shared/xcodegen.zip" "$own/xcodegen.zip" \
+            && [ "$(sha "$own/xcodegen.zip")" = "$SHA256" ]; then
+          echo "XcodeGen $VERSION from $shared"
+        else
+          if [ -e "$shared" ]; then
+            echo "::warning::$shared does not hold XcodeGen $VERSION's zip with SHA-256 $SHA256. This job downloads its own copy and leaves the folder as it is; delete it by hand."
+          fi
+          curl -fsSL --retry 3 -o "$own/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$VERSION/xcodegen.zip"
+          got="$(sha "$own/xcodegen.zip")"
+          if [ "$got" != "$SHA256" ]; then
+            echo "::error::XcodeGen $VERSION's xcodegen.zip has SHA-256 $got, not $SHA256, so it is not used. A new version needs its own SHA-256 in .github/actions/setup-xcodegen/action.yml."
+            exit 1
+          fi
+          if [ ! -e "$shared" ]; then
+            # Staged beside the shared folder and moved in whole by rename(),
+            # which fails when another job's copy got there first: that one
+            # stays.
+            stage="$(mktemp -d "$shared.partial.XXXXXX")"
+            trap 'rm -rf "$stage"' EXIT
+            mkdir "$stage/copy"
+            cp "$own/xcodegen.zip" "$stage/copy/xcodegen.zip"
+            perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$stage/copy" "$shared" \
+              || echo "Another job put XcodeGen $VERSION in $shared first"
+          fi
         fi
-        rm -rf "$dest" && mkdir -p "$dest"
-        zip="$RUNNER_TEMP/xcodegen.zip"
-        curl -fsSL --retry 3 -o "$zip" \
-          "https://github.com/yonaskolb/XcodeGen/releases/download/$VERSION/xcodegen.zip"
-        unzip -q "$zip" -d "$dest"
+        unzip -q "$own/xcodegen.zip" -d "$own"
+        "$own/xcodegen/bin/xcodegen" --version
+        echo "$own/xcodegen/bin" >> "$GITHUB_PATH"
     # Saved straight away, so a run that fails later still fills the cache.
     - name: Save XcodeGen to the cache
       if: runner.environment == 'github-hosted' && steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.xcodegen-${{ inputs.version }}
-        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
-    - name: Put XcodeGen on PATH
-      shell: bash
-      env:
-        VERSION: ${{ inputs.version }}
-      run: |
-        set -euo pipefail
-        bin="$HOME/.xcodegen-$VERSION/xcodegen/bin"
-        [ -x "$bin/xcodegen" ] || { echo "no xcodegen in $bin" >&2; exit 1; }
-        echo "$bin" >> "$GITHUB_PATH"
-        "$bin/xcodegen" --version
+        path: ~/.xcodegen-${{ inputs.version }}-${{ inputs.sha256 }}
+        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ inputs.sha256 }}

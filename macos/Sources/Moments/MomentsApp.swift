@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 import SwiftData
 
@@ -9,7 +10,8 @@ struct MomentsApp: App {
     @NSApplicationDelegateAdaptor(MomentsAppDelegate.self) private var appDelegate
     #endif
     private let modelContainer: ModelContainer?
-    private let storeError: MomentsStoreError?
+    /// Why the library could not be opened; nil once it is open.
+    private let openProblem: StoreOpenProblem?
     @State private var selection = SelectionModel()
     @State private var libraryState = LibraryViewState()
     #if DEBUG
@@ -71,12 +73,43 @@ struct MomentsApp: App {
         return Int(ProcessInfo.processInfo.arguments[index + 1])
     }
 
+    /// `-MomentsUITestBackupFailure <reason>`: Settings shows the backup row
+    /// as after a backup that failed for that reason.
+    private static var uiTestBackupFailure: String? {
+        guard let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-MomentsUITestBackupFailure"),
+              index + 1 < ProcessInfo.processInfo.arguments.count else { return nil }
+        return ProcessInfo.processInfo.arguments[index + 1]
+    }
+
     /// `-MomentsUITestStressSpacing <seconds>` spaces them out in time (two
     /// minutes apart otherwise), so grouping by month gives many small sections.
     private static var uiTestStressSpacing: TimeInterval {
         guard let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-MomentsUITestStressSpacing"),
               index + 1 < ProcessInfo.processInfo.arguments.count else { return 120 }
         return TimeInterval(ProcessInfo.processInfo.arguments[index + 1]) ?? 120
+    }
+
+    /// The launch argument after `flag`, if any.
+    private static func launchValue(after flag: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }
+
+    /// `-MomentsUITestOpenProblem newer|other`: the test's library is not
+    /// opened, for that reason, so a UI test sees the page that says why.
+    private static var uiTestOpenProblem: StoreOpenProblem? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsUITestOpenProblem"), index + 1 < arguments.count else { return nil }
+        switch arguments[index + 1] {
+        case "newer": return .madeByNewerVersion
+        case "other": return .other
+        default: return nil
+        }
+    }
+
+    private struct UITestOpenFailure: Error {
+        let problem: StoreOpenProblem
     }
     #endif
 
@@ -85,14 +118,41 @@ struct MomentsApp: App {
         // builds that used a placeholder bundle identifier.
         AppIdentityMigration.runAtLaunch()
         _ = AppLanguage.atLaunch
+        // macOS answers whether the Mac is online a moment after it is asked.
+        _ = NetworkStatus.shared
         #if DEBUG
         // Each UI test starts at the default photos per row (or its launch
         // argument), whatever an earlier test chose with − and +.
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.storageKey)
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.legacyLevelKey)
-            AISettings.emptyTestStore()
+            // A test that relaunches the app reads what the first launch
+            // left in the test's own AI settings.
+            if !ProcessInfo.processInfo.arguments.contains("-MomentsUITestKeepAISettings") {
+                AISettings.emptyTestStore()
+            }
+            // A made-up key for the test's own service on this Mac, kept in
+            // memory like every key under UI testing.
+            if let key = Self.launchValue(after: "-MomentsUITestAIKey") {
+                AIKeychain.setKey(key, for: .openAICompatible)
+            }
+            // The notice after an unreadable library was set aside shows only
+            // when a test asks for it, never left over from another test.
+            UserDefaults.standard.removeObject(forKey: StoreRecoveryNotice.defaultsKey)
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLibrarySetAside") {
+                let folder: URL = (Self.uiTestStoreDirectory ?? FileManager.default.temporaryDirectory)
+                    .appending(path: "Backups/synthetic-set-aside", directoryHint: .isDirectory)
+                StoreRecoveryNotice.record(StoreRecovery(backupFolder: folder))
+            }
         }
+        #endif
+        // The AI key kept before keys were tied to a host stays with the
+        // address it was used with (12-05 review, item 25). Not in the unit
+        // tests' host, whose settings are the Mac's own.
+        #if DEBUG
+        if !UnitTestHostDelegate.isUnitTestHost { AISettings.tieKeptKey() }
+        #else
+        AISettings.tieKeptKey()
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
@@ -116,8 +176,10 @@ struct MomentsApp: App {
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
-        // UI tests write synthetic memories; none of them goes to a model.
-        let noteService = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
+        // UI tests write synthetic memories; none of them goes to a model,
+        // except to the test's own service on this Mac when it asks.
+        let arguments = ProcessInfo.processInfo.arguments
+        let noteService = arguments.contains("-MomentsUITesting") && !arguments.contains("-MomentsUITestOrganizeWithAI")
             ? PhotoNoteService(makeOrganizers: { [] })
             : PhotoNoteService()
         #else
@@ -140,15 +202,17 @@ struct MomentsApp: App {
             if isUITesting { LibraryFilterKeys.clearAll() }
             let container: ModelContainer
             if isUITesting || testStoreURL != nil {
-                // With both flags (the page probe), the test behaviours of
-                // -MomentsUITesting on the on-disk store, so a second launch
-                // opens the library the first one imported.
-                container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
                 // A throwaway on-disk test store lists its own backups; an
                 // in-memory one has none. Neither runs the daily schedule.
                 if let testStoreURL, let testStoreDirectory {
                     backups.configure(location: LibraryLocation(storeURL: testStoreURL, correctionLogURL: testStoreDirectory.appending(path: "trip-corrections.jsonl")))
                 }
+                if let problem = Self.uiTestOpenProblem { throw UITestOpenFailure(problem: problem) }
+                // With both flags (the page probe), the test behaviours of
+                // -MomentsUITesting on the on-disk store, so a second launch
+                // opens the library the first one imported.
+                container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
+                if let reason = Self.uiTestBackupFailure { backups.showFailureForTesting(reason) }
             } else {
                 container = try Self.openUserStore(backups: backups)
             }
@@ -184,8 +248,20 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestBrokenVideo") {
+                    try? DemoSeeder.addSyntheticBrokenVideo(context: container.mainContext)
+                }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestVideo") {
+                    try? DemoSeeder.addSyntheticVideo(context: container.mainContext)
+                }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPlaceSamples") {
+                    try? DemoSeeder.addSyntheticPlaceSamples(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
                     try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)
+                }
+                if let count = Self.launchValue(after: "-MomentsUITestChapters").flatMap({ (value: String) -> Int? in Int(value) }) {
+                    try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
                 }
             }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
@@ -204,6 +280,13 @@ struct MomentsApp: App {
             PhotoNoteService.writeEarlierWords(context: container.mainContext)
             #endif
             noteService.loadPlaceFixes(context: container.mainContext)
+            // Words the AI couldn't organize before are tried again; the
+            // unit-test host's tests start services of their own.
+            #if DEBUG
+            if !UnitTestHostDelegate.isUnitTestHost { noteService.start(context: container.mainContext) }
+            #else
+            noteService.start(context: container.mainContext)
+            #endif
             modelContainer = container
             // The store is ready before the first page body runs, so no page
             // sees an empty library (which would flash the import screen and
@@ -235,13 +318,29 @@ struct MomentsApp: App {
                 }
             }
             #endif
-            storeError = nil
+            openProblem = nil
         } catch let error as MomentsStoreError {
             modelContainer = nil
-            storeError = error
+            switch error {
+            case .protectedLegacyStore: openProblem = .protectedLegacyStore
+            }
         } catch {
             modelContainer = nil
-            storeError = nil
+            openProblem = Self.openingProblem(for: error, location: backups.location)
+        }
+    }
+
+    /// Why the library could not be opened, as far as the schema that last
+    /// opened it tells (a newer version's library is left as it is for that
+    /// version), or in a UI test, the reason the test asked for.
+    private static func openingProblem(for error: Error, location: LibraryLocation?) -> StoreOpenProblem {
+        #if DEBUG
+        if let simulated = error as? UITestOpenFailure { return simulated.problem }
+        #endif
+        guard let location else { return .other }
+        switch BackupPolicy.openProblem(lastOpenedSchema: LibraryBackup.lastOpenedSchema(location), currentSchema: LibraryBackup.currentSchemaVersion) {
+        case .madeByNewerVersion: return .madeByNewerVersion
+        case .other: return .other
         }
     }
 
@@ -308,6 +407,9 @@ struct MomentsApp: App {
                         }
                         stackAnalyzer.configure(container: modelContainer)
                         stackAnalyzer.analyzeIfNeeded()
+                        // The owner's Mac hears about films the partner asks for.
+                        FilmNotifier.prepare()
+                        FilmDirector.shared.watchPartner()
                         // Order pages, forwarded screenshots and the like that
                         // Photos did not mark as screenshots.
                         ScreenImageSweeper.shared.start(container: modelContainer)
@@ -355,7 +457,7 @@ struct MomentsApp: App {
                     .sheet(isPresented: $showingPhotosImport) {
                         PhotosImportSheet(controller: photosImportController)
                     }
-                    .modifier(StoreRecoveryAlert())
+                    .modifier(StoreRecoveryAlert(backups: backups))
                     // Last, so the views beside the content (the people
                     // driver in the background, the import sheet) read the
                     // store too: an environment value reaches only what it
@@ -374,7 +476,7 @@ struct MomentsApp: App {
                     }
                     #endif
             } else {
-                StoreUnavailableView(isProtectedLegacyStore: storeError != nil)
+                StoreUnavailableView(problem: openProblem ?? .other, backups: backups)
             }
         }
         .modifier(BackupRestoreAlert())
@@ -419,51 +521,5 @@ struct MomentsApp: App {
             .preferredColorScheme(.light)
         }
         .windowResizability(.contentSize)
-    }
-}
-
-private struct StoreUnavailableView: View {
-    let isProtectedLegacyStore: Bool
-
-    var body: some View {
-        ContentUnavailableView(
-            "Moments store unavailable",
-            systemImage: "externaldrive.badge.exclamationmark",
-            description: Text(
-                isProtectedLegacyStore
-                    ? String(localized: "A legacy store contains non-demo data. It was left untouched; back it up before migrating.")
-                    : String(localized: "Moments could not open its local store. Your existing data was left untouched.")
-            )
-        )
-        .frame(minWidth: 520, minHeight: 280)
-        .padding(32)
-    }
-}
-
-/// One-time notice after an unreadable store was moved to a backup folder.
-private struct StoreRecoveryAlert: ViewModifier {
-    @AppStorage(StoreRecoveryNotice.defaultsKey) private var backupPath = ""
-
-    func body(content: Content) -> some View {
-        content.alert(
-            String(localized: "Your library couldn't be opened"),
-            isPresented: Binding(get: { !backupPath.isEmpty }, set: { if !$0 { backupPath = "" } })
-        ) {
-            Button(String(localized: "Show in Finder")) {
-                NSWorkspace.shared.activateFileViewerSelecting(backupPaths.map { URL(fileURLWithPath: $0) })
-                backupPath = ""
-            }
-            Button(String(localized: "OK"), role: .cancel) { backupPath = "" }
-        } message: {
-            Text(String(format: String(localized: "Moments couldn't open its data, so it saved a copy to %@ and started a new, empty library. Your original photos are not affected."), displayedPaths))
-        }
-    }
-
-    private var backupPaths: [String] {
-        backupPath.split(separator: "\n").map(String.init)
-    }
-
-    private var displayedPaths: String {
-        backupPaths.map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n")
     }
 }

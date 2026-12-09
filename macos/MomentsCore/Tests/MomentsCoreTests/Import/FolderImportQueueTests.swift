@@ -131,4 +131,119 @@ final class FolderImportQueueTests: XCTestCase {
         XCTAssertTrue(queue.stopped.isEmpty)
         XCTAssertTrue(queue.failed.isEmpty)
     }
+
+    // MARK: - Screenshots and files Moments can't read (review item 3)
+
+    func testAFolderOfOnlyScreenshotsOrUnreadableFilesGetsALineOfItsOwn() {
+        var queue = Queue()
+        let junk: [URL] = (1...5).map { URL(fileURLWithPath: "/synthetic/junk/IMG_800\($0).jpg") }
+        _ = queue.add([("shots", "shots"), ("junk", "junk"), ("good", "good")])
+
+        XCTAssertEqual(queue.finish(count: 0, alreadyThere: 0, itemIDs: [], screenshots: 7)?.job, "junk")
+        XCTAssertEqual(queue.finish(count: 0, alreadyThere: 0, itemIDs: [], unreadable: junk)?.job, "good", "nothing in them stops the ones waiting")
+        XCTAssertNil(queue.finish(count: 30, alreadyThere: 0, itemIDs: ["a"]))
+
+        XCTAssertEqual(queue.leftOut.map(\.entry.job), ["shots", "junk"])
+        XCTAssertEqual(queue.leftOut[0].screenshots, 7)
+        XCTAssertEqual(queue.leftOut[1].unreadable, junk)
+        XCTAssertEqual(queue.imported.map(\.entry.job), ["good"], "only the folder with photos is in the summary")
+        XCTAssertEqual(queue.importedCount, 30)
+        XCTAssertTrue(queue.unreadableFiles.isEmpty)
+        XCTAssertTrue(queue.failed.isEmpty, "nothing to try again")
+        XCTAssertTrue(queue.isIdle)
+
+        // Its line stays when the next line starts, until it is closed.
+        _ = queue.add([("other", "other")])
+        XCTAssertEqual(queue.leftOut.count, 2)
+        queue.dismissLeftOut(queue.leftOut[0].id)
+        XCTAssertEqual(queue.leftOut.map(\.entry.job), ["junk"])
+        XCTAssertNil(queue.resumeAll(), "nothing to run again")
+    }
+
+    /// "Also Import" needs the screenshots each import left out, by folder.
+    func testTheScreenshotsLeftOutAreKeptForAlsoImport() {
+        var queue = Queue()
+        let shots: [URL] = (1...2).map { URL(fileURLWithPath: "/synthetic/a/Screenshot \($0).png") }
+        let only: [URL] = [URL(fileURLWithPath: "/synthetic/shots/Screenshot 1.png")]
+        _ = queue.add([("a", "a"), ("b", "b"), ("shots", "shots")])
+        _ = queue.finish(count: 10, alreadyThere: 0, itemIDs: ["x"], screenshots: 2, screenshotFiles: shots)
+        _ = queue.finish(count: 5, alreadyThere: 0, itemIDs: ["y"])
+        XCTAssertNil(queue.finish(count: 0, alreadyThere: 0, itemIDs: [], screenshots: 1, screenshotFiles: only))
+
+        XCTAssertEqual(queue.leftOutScreenshots.map(\.entry.job), ["a"], "only imports that left screenshots out")
+        XCTAssertEqual(queue.leftOutScreenshots.first?.files, shots)
+        XCTAssertEqual(queue.leftOut.first?.screenshotFiles, only)
+        queue.dismissSummary()
+        XCTAssertTrue(queue.leftOutScreenshots.isEmpty, "they go with the summary")
+    }
+
+    func testUnreadableFilesBesidePhotosAreSaidUntilTheirLineIsClosed() {
+        var queue = Queue()
+        let bad: [URL] = (1...10).map { URL(fileURLWithPath: "/synthetic/mixed/IMG_900\($0).jpg") }
+        _ = queue.add([("mixed", "mixed")])
+        XCTAssertNil(queue.finish(count: 30, alreadyThere: 0, itemIDs: ["a"], screenshots: 2, unreadable: bad))
+
+        XCTAssertEqual(queue.importedCount, 30)
+        XCTAssertEqual(queue.screenshotCount, 2)
+        XCTAssertEqual(queue.unreadableFiles, bad)
+        XCTAssertTrue(queue.leftOut.isEmpty)
+
+        // The summary goes; the files that could not be read stay.
+        queue.dismissSummary()
+        XCTAssertEqual(queue.unreadableFiles, bad)
+        _ = queue.add([("other", "other")])
+        XCTAssertEqual(queue.unreadableFiles, bad, "a new line doesn't close it")
+        queue.dismissUnreadable()
+        XCTAssertTrue(queue.unreadableFiles.isEmpty)
+    }
+
+    func testImportingAFolderAgainReplacesWhatItLeftOut() {
+        var queue = Queue()
+        let bad: [URL] = [URL(fileURLWithPath: "/synthetic/mixed/IMG_9001.jpg")]
+        _ = queue.add([("mixed", "mixed")])
+        _ = queue.finish(count: 3, alreadyThere: 0, itemIDs: ["a"], unreadable: bad)
+        _ = queue.add([("junk", "junk")])
+        _ = queue.finish(count: 0, alreadyThere: 0, itemIDs: [], unreadable: bad)
+
+        // Chosen again: what each left out before is not said twice.
+        XCTAssertEqual(queue.add([("mixed", "mixed"), ("junk", "junk")])?.job, "mixed")
+        XCTAssertTrue(queue.unreadableFiles.isEmpty)
+        XCTAssertTrue(queue.leftOut.isEmpty)
+    }
+
+    func testPhotosAlreadyThereBesideUnreadableFilesStayInTheSummary() {
+        var queue = Queue()
+        let bad: [URL] = [URL(fileURLWithPath: "/synthetic/again/IMG_9001.jpg")]
+        _ = queue.add([("again", "again")])
+        _ = queue.finish(count: 0, alreadyThere: 3, itemIDs: [], unreadable: bad)
+        XCTAssertEqual(queue.imported.map(\.alreadyThere), [3])
+        XCTAssertEqual(queue.unreadableFiles, bad)
+        XCTAssertTrue(queue.leftOut.isEmpty)
+    }
+
+    func testPhotosThatJoinedAChapterAreSaidUntilUndone() {
+        var queue = Queue()
+        let joined = SameTripJoin.Joined(
+            chapterID: "kyoto",
+            chapterName: "Kyoto",
+            photoIDs: ["a", "b"],
+            ownChapterID: "own",
+            ownChapterName: "Camera",
+            startBefore: nil,
+            endBefore: nil,
+            startAfter: nil,
+            endAfter: nil
+        )
+        _ = queue.add([("camera", "camera"), ("phone", "phone")])
+        _ = queue.finish(count: 5, alreadyThere: 0, itemIDs: ["a", "b", "c", "d", "e"], joined: [joined])
+        _ = queue.finish(count: 2, alreadyThere: 0, itemIDs: ["f", "g"])
+        XCTAssertEqual(queue.joined, [joined])
+        XCTAssertEqual(queue.importedCount, 7)
+
+        queue.forgetJoins()
+        XCTAssertEqual(queue.joined, [])
+        XCTAssertEqual(queue.importedCount, 7, "the photos stay imported")
+        _ = queue.add([("next", "next")])
+        XCTAssertEqual(queue.joined, [], "a new line starts a new summary")
+    }
 }

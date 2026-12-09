@@ -64,6 +64,10 @@ struct TripsScreen: View {
     /// On the partner's Mac: her own photos that belong in each trip the
     /// other person shared, by that trip's id.
     @State private var joinOffers: [String: JoinSuggestion] = [:]
+    /// Review item 16: photos an import made a chapter of their own for,
+    /// offered on a chapter of the same trip the person touched, by that
+    /// chapter's id.
+    @State private var newPhotoOffers: [String: SameTripImport.Offer] = [:]
     /// Trips the other person shared with this Mac.
     @State private var receivedTripIDs: Set<String> = []
     /// Covers chosen by hand, by trip id; a library decision. This screen is
@@ -92,6 +96,15 @@ struct TripsScreen: View {
     /// The chapter judge: what each trip was, and the trips it asks about.
     @State private var judge = ChapterJudgeRunner()
     @State private var judgeBook = ChapterJudgeStore.book()
+    /// Moves when chapters the model missed are to be asked again while the
+    /// page is open: Settings found the setup working, or a pause ended.
+    @State private var judgeAgain = 0
+    /// The photos' revision the places were last looked for at.
+    @State private var placesRevision: Int?
+    /// Whether a pass of finding places and judging is under way, and
+    /// whether another was asked for meanwhile.
+    @State private var judgePacing = JudgePassPacing()
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @State private var asking: [ChapterQuestion] = []
     /// Which question is open and what was typed, kept while a photo is large.
     @State private var askProgress = ChapterAskProgressBox()
@@ -435,6 +448,7 @@ struct TripsScreen: View {
                     stay: longStay(trip.id),
                     kindLabel: kindLabel(of: trip.id),
                     cover: coverItem(of: trip),
+                    frequent: frequentPlace(trip.id),
                     onOpenOuting: openChapter
                 )
                 .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
@@ -447,6 +461,7 @@ struct TripsScreen: View {
                     covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters),
                     memories: memories,
                     joinOffers: joinOffers,
+                    newPhotoOffers: newPhotoOffers,
                     returnTripID: returnTripID,
                     actions: actions,
                     stays: Dictionary(longStays.map { (stay: LongStayChapter) -> (String, LongStayChapter) in (stay.id, stay) }, uniquingKeysWith: { (first: LongStayChapter, _: LongStayChapter) -> LongStayChapter in first }),
@@ -463,6 +478,7 @@ struct TripsScreen: View {
                     onNew: { isCreatingTrip = true }
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
+                    let misses = judgeMisses
                     VStack(spacing: 8) {
                         if let place = newPlace {
                             NewPlaceBanner(
@@ -472,20 +488,32 @@ struct TripsScreen: View {
                                 onLater: { answer(place, role: nil) }
                             )
                         } else if judge.isRunning {
-                            ChapterJudgeProgressBanner(done: judge.done, total: judge.total)
-                        } else if !questionTrips.isEmpty {
-                            ChapterQuestionBanner(
-                                count: questionTrips.count,
-                                onLook: {
-                                    askProgress.value = ChapterAskProgress()
-                                    asking = questionTrips.map(question(for:))
-                                },
-                                onLater: deferQuestions
+                            let wait = AIThrottleWatch.shared.wait
+                            ChapterJudgeProgressBanner(
+                                done: judge.done,
+                                total: judge.total,
+                                waitingUntil: wait?.until,
+                                refusedAtOneLane: wait?.refusedAtOneLane ?? false
                             )
+                        } else {
+                            // Why the kinds are the rules' for now, above any question.
+                            if let misses {
+                                ChapterJudgeMissBanner(count: misses.count, failure: misses.failure)
+                            }
+                            if !questionTrips.isEmpty {
+                                ChapterQuestionBanner(
+                                    count: questionTrips.count,
+                                    onLook: {
+                                        askProgress.value = ChapterAskProgress()
+                                        asking = questionTrips.map(question(for:))
+                                    },
+                                    onLater: deferQuestions
+                                )
+                            }
                         }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty ? 12 : 0)
+                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty || misses != nil ? 12 : 0)
                     .transition(.opacity)
                 }
                 .transition(motionReduced ? ChapterMotion.fade : ChapterMotion.shelf)
@@ -551,9 +579,45 @@ struct TripsScreen: View {
             )
             .interactiveDismissDisabled()
         }
-        .task(id: store.photoPlaceRevision) {
-            await findPlaces()
+        // One pass at a time: asking missed chapters again restarts it.
+        .task(id: JudgePass(revision: store.photoPlaceRevision, again: judgeAgain)) {
+            // Kept only while chapters the model missed are asked again.
+            let paced = ChapterJudgeMisses.isEnabled
+            let started = Date.now
+            if paced { judgePacing.started(at: started) }
+            defer {
+                // One more pass when one was asked for meanwhile, or a
+                // chapter came due while this one ran.
+                let finished = !Task.isCancelled
+                if paced, judgePacing.ended(startedAt: started, finished: finished, cameDue: finished && judgeCameDue(since: started)) {
+                    judgeAgain &+= 1
+                }
+            }
+            // Places change with the photos: when only chapters the model
+            // missed are asked again, the places found stay.
+            if placesRevision != store.photoPlaceRevision {
+                await findPlaces()
+                guard !Task.isCancelled else { return }
+                placesRevision = store.photoPlaceRevision
+            }
             await judgeChapters()
+        }
+        .task(id: judgeAgainTimes) {
+            // Each time a chapter the model missed is due while the page is
+            // open, a pass asks it again (one due already was asked as the
+            // page opened); a pass under way is left to finish, as starting
+            // over would throw its work away. A pass that marks the chapter
+            // again restarts this.
+            for next in judgeAgainTimes where next > .now {
+                do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 1)) } catch { return }
+                if judgePacing.ask() { judgeAgain &+= 1 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
+            // Chapters the model missed are asked again now, or right after
+            // the pass under way, which may miss some yet.
+            guard ChapterJudgeMisses.isEnabled, aiEnabled, judgeMisses != nil || judgePacing.passStart != nil else { return }
+            if judgePacing.ask() { judgeAgain &+= 1 }
         }
         .task(id: staysKey) {
             await findStays()
@@ -567,6 +631,7 @@ struct TripsScreen: View {
             case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
             case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.picked()
+            case SameTripImport.offersKey, SameTripImport.datesByHandKey: refreshNewPhotoOffers()
             default: break
             }
         }
@@ -611,6 +676,9 @@ struct TripsScreen: View {
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
         .task(id: coverPickKey) { await pickCovers() }
+        // After every change to the library, as the photos offered may have
+        // moved, gone or come back.
+        .task(id: wantedBuild) { refreshNewPhotoOffers() }
     }
 
     /// An import is bringing photos in: covers are picked as they arrive,
@@ -661,6 +729,18 @@ struct TripsScreen: View {
             askAI: !isImporting,
             shelfIsComplete: shelfIsComplete
         )
+    }
+
+    /// What each touched chapter offers now (`SameTripImport.offers`).
+    private func refreshNewPhotoOffers() {
+        // Indexed once, not once a chapter offering.
+        let trips: [String: Trip] = tripByID
+        let offers: [String: SameTripImport.Offer] = SameTripImport.offers(
+            trip: { (id: String) -> Trip? in trips[id] },
+            // Never a photo a batch removed while the lists still hold it.
+            item: { (id: String) -> MediaItem? in store.liveItem(id: id) }
+        )
+        if offers != newPhotoOffers { newPhotoOffers = offers }
     }
 
     /// Moves when what the join offers are worked out from changes:
@@ -945,7 +1025,7 @@ struct TripsScreen: View {
         let calendar: Calendar = inputs.calendar
         let built = await Task.detached(priority: priority) { () -> ChaptersBuildResult in
             let hinted = sourceItems.map { snapshot in
-                snapshot.withPlaceHint(Self.placeHint(for: snapshot, index: placeIndex))
+                snapshot.withPlaceHint(snapshot.chapterPlaceHint(in: placeIndex))
             }
             let byID = Dictionary(hinted.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let document = Self.buildDocument(hinted, sourceTrips: sourceTrips, calendar: calendar)
@@ -1051,17 +1131,6 @@ struct TripsScreen: View {
             grouped[photo.persistentModelID, default: []].append(memory)
         }
         return grouped
-    }
-
-    /// The place name a snapshot's photo would have been labelled with, from
-    /// its raw latitude and longitude: the same rule `nearestPlaceName(for:)`
-    /// applies, kept here so it can run off the main actor.
-    nonisolated private static func placeHint(
-        for snapshot: TimelineItemSnapshot,
-        index: NearestPlaceIndex
-    ) -> String? {
-        guard let latitude = snapshot.latitude, let longitude = snapshot.longitude else { return nil }
-        return index.nearestName(to: GeoPoint(latitude: latitude, longitude: longitude), within: 100_000)
     }
 
     /// Reduce Motion, unless a UI test plays the chapter motion anyway.
@@ -1231,6 +1300,11 @@ struct TripsScreen: View {
                 SharedTripJoining.decline(suggestion)
                 joinOffers[suggestion.tripID] = nil
             },
+            joinNewPhotos: joinNewPhotos,
+            declineNewPhotos: { (offer: SameTripImport.Offer) in
+                SameTripImport.decline(offer)
+                newPhotoOffers[offer.chapterID] = nil
+            },
             takeOutOwnPhotos: { trip in
                 edit(String(localized: "Your photos are back in a trip of your own")) { session in
                     _ = SharedTripJoining.takeOutOwnPhotos(from: trip, session: session)
@@ -1253,6 +1327,25 @@ struct TripsScreen: View {
             ? String(localized: "Added \(joined) photos")
             : String(localized: "Added \(joined) photos; the ones you both have show as one")
         post(TripNotice(message: message, undo: session.undo))
+    }
+
+    /// Review item 16: an import's photos of the same trip join a chapter
+    /// the person touched, which keeps its name, memories and cover; with
+    /// Undo. Off the main thread: a camera's card can be thousands of photos.
+    private func joinNewPhotos(_ offer: SameTripImport.Offer) {
+        newPhotoOffers[offer.chapterID] = nil
+        let chapterID: String = offer.chapterID
+        // As many as joined: some offered may have gone since, or fall
+        // outside dates the person changed.
+        let offered: Set<String> = Set(offer.photos.values.joined())
+        let message: @Sendable (TripEdits.Undo) -> String = { (undo: TripEdits.Undo) -> String in
+            let joined: Int = undo.items.keys.filter { (id: String) -> Bool in offered.contains(id) }.count
+            return String(localized: "Added \(joined) photos")
+        }
+        editInBackground(message) { (session: TripEdits.Session) -> Void in
+            guard let trip = session.trip(id: chapterID) else { return }
+            SameTripImport.join(offer, into: trip, session: session)
+        }
     }
 
     /// What new dates would do, from photos gathered once when the dates open.
@@ -1283,6 +1376,11 @@ struct TripsScreen: View {
     /// working when it takes longer than a moment; the usual note with Undo
     /// follows once it is saved.
     private func editInBackground(_ message: String, _ change: @escaping @Sendable (TripEdits.Session) -> Void) {
+        editInBackground({ (_: TripEdits.Undo) -> String in message }, change)
+    }
+
+    /// `editInBackground` with a note that says what the edit did.
+    private func editInBackground(_ message: @escaping @Sendable (TripEdits.Undo) -> String, _ change: @escaping @Sendable (TripEdits.Session) -> Void) {
         // The worker reads the store: whatever this context still holds
         // goes there first.
         if modelContext.hasChanges { modelContext.saveOrReport() }
@@ -1294,7 +1392,7 @@ struct TripsScreen: View {
         showWorking {
             let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
             guard !undo.isEmpty else { return }
-            post(TripNotice(message: message, undo: undo))
+            post(TripNotice(message: message(undo), undo: undo))
         }
     }
 
@@ -1444,6 +1542,35 @@ struct TripsScreen: View {
 
     // MARK: Chapter kinds
 
+    /// What starts a pass of finding places and judging chapters.
+    private struct JudgePass: Equatable {
+        let revision: Int
+        let again: Int
+    }
+
+    /// Chapters whose kind the model couldn't judge, and why (its newest
+    /// miss): they show the rules' kind until it is asked again and
+    /// answers (12-05 review, item 7). Nothing while AI is off.
+    private var judgeMisses: (count: Int, failure: AIFailure)? {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return nil }
+        let misses = judgeBook.misses(among: trips.map(\.id))
+        guard let newest = misses.values.max(by: { $0.at < $1.at }) else { return nil }
+        return (misses.count, newest.failure)
+    }
+
+    /// When chapters the model missed are asked again by themselves.
+    private var judgeAgainTimes: [Date] {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return [] }
+        return judgeBook.askAgainTimes(among: trips.map(\.id))
+    }
+
+    /// True when a chapter the model missed came due after `started`: read
+    /// from the book as saved, which the page's copy may not show yet.
+    private func judgeCameDue(since started: Date) -> Bool {
+        guard ChapterJudgeMisses.isEnabled, aiEnabled else { return false }
+        return ChapterJudgeStore.book().cameDue(among: trips.map(\.id), after: started, by: .now)
+    }
+
     /// Trips the judge is not sure about and has not put off, newest first.
     /// The other person's trips are theirs to answer for.
     private var questionTrips: [Trip] {
@@ -1468,10 +1595,20 @@ struct TripsScreen: View {
             place: ChapterEvidenceBuilder.placeName(of: items),
             photos: photos,
             photoIDs: items.map(\.id),
-            facts: ChapterJudgeText.facts(start: trip.startDate, end: trip.endDate, verdict: verdict),
+            facts: ChapterJudgeText.facts(days: shownDays(of: trip), verdict: verdict),
             verdict: verdict,
             options: options
         )
+    }
+
+    /// The chapter's days as its card counts them (see `ChapterDays`): from
+    /// the chapter as the page laid it out, else from its photos' own days
+    /// and its dates.
+    private func shownDays(of trip: Trip) -> ChapterDays? {
+        if let shown = document.trips.first(where: { (chapter: TimelineTrip) -> Bool in chapter.id == trip.id }) {
+            return TripText.days(shown)
+        }
+        return TripText.days(trip)
     }
 
     /// "Later" on the banner: the questions wait a week.
@@ -1512,10 +1649,19 @@ struct TripsScreen: View {
     /// ordinary days.
     private func judgeChapters() async {
         guard !items.isEmpty else { return }
-        guard !ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") else {
+        // UI tests judge for real only with the test's own AI service.
+        let arguments = ProcessInfo.processInfo.arguments
+        guard !arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestJudgeWithAI") else {
             askAboutNewestChapterForUITests()
             return
         }
+        #if DEBUG
+        // The synthetic chapters leave the rules unsure: asking less, the
+        // kinds they found show on the cards instead of as questions.
+        if arguments.contains("-MomentsUITestJudgeAskLess"), judgeBook.askLevel != .less {
+            judgeBook = ChapterJudgeStore.change { $0.askLevel = .less }
+        }
+        #endif
         await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces, store: store)
         guard !Task.isCancelled else { return }
         settleOrdinaryDays()
@@ -1842,16 +1988,14 @@ struct TripsScreen: View {
         createTrip(named: place.name, start: place.candidate.firstDate, end: place.candidate.lastDate)
     }
 
-    /// "Oct 10 – 12, 2026 · 86 photos"
+    /// "October 10 – 12, 2026 · 86 photos", written as the chapter's card
+    /// writes its dates and counts.
     private func notTripSummary(_ trip: Trip) -> String {
         var parts: [String] = []
-        if let start = trip.startDate {
-            let formatter = DateIntervalFormatter()
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            parts.append(formatter.string(from: start, to: max(trip.endDate ?? start, start)))
+        if let days = shownDays(of: trip) {
+            parts.append(ChapterDateRange.text(days, locale: .autoupdatingCurrent))
         }
-        parts.append(String(localized: "\(trip.shownItemCount) photos"))
+        parts.append(TripText.counts(trip.shownMedia))
         return parts.joined(separator: " · ")
     }
 
@@ -1984,6 +2128,11 @@ struct TripActions {
     var joinOwnPhotos: (JoinSuggestion) -> Void = { _ in }
     /// Not these photos: they are not offered for that trip again.
     var declineOwnPhotos: (JoinSuggestion) -> Void = { _ in }
+    /// Review item 16: an import's photos of the same trip join a chapter
+    /// the person touched.
+    var joinNewPhotos: (SameTripImport.Offer) -> Void = { _ in }
+    /// Not these photos: they are not offered for that chapter again.
+    var declineNewPhotos: (SameTripImport.Offer) -> Void = { _ in }
     /// This person's photos leave a trip the other person shared.
     var takeOutOwnPhotos: (Trip) -> Void = { _ in }
     /// A trip the other person shared with this Mac.
@@ -2195,6 +2344,7 @@ private struct TripShelfView: View {
     let covers: [String: String]
     let memories: [CollectionMemory]
     let joinOffers: [String: JoinSuggestion]
+    let newPhotoOffers: [String: SameTripImport.Offer]
     let returnTripID: String?
     let actions: TripActions
     /// The long stays among `trips`, by id.
@@ -2305,6 +2455,7 @@ private struct TripShelfView: View {
                                 memory: memories.first { $0.scope == .trip && $0.scopeKey == trip.id }?.text,
                                 companions: companions[trip.id] ?? [],
                                 joinOffer: joinOffers[trip.id],
+                                newPhotoOffer: newPhotoOffers[trip.id],
                                 actions: actions,
                                 onOpen: { onOpen(trip) }
                             )
@@ -2490,6 +2641,8 @@ private struct TripCoverCard: View {
     let companions: [PeopleStripEntry]
     /// On a trip the other person shared: this person's own photos of it.
     let joinOffer: JoinSuggestion?
+    /// On a chapter the person touched: an import's photos of the same trip.
+    let newPhotoOffer: SameTripImport.Offer?
     let actions: TripActions
     let onOpen: () -> Void
     @Environment(\.locale) private var locale
@@ -2573,6 +2726,7 @@ private struct TripCoverCard: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
+                    .accessibilityIdentifier("trips.card.counts.\(trip.id)")
                 CompanionFaces(entries: companions)
                     .padding(.top, 1)
                 if let memory {
@@ -2588,6 +2742,16 @@ private struct TripCoverCard: View {
                         count: joinOffer.photoIDs.count,
                         onJoin: { actions.joinOwnPhotos(joinOffer) },
                         onDecline: { actions.declineOwnPhotos(joinOffer) }
+                    )
+                    .padding(.top, 4)
+                }
+                if let newPhotoOffer {
+                    SharedTripJoinOffer(
+                        tripID: trip.id,
+                        text: String(localized: "\(newPhotoOffer.count) new photos from these days"),
+                        identifier: "trips.newPhotos",
+                        onJoin: { actions.joinNewPhotos(newPhotoOffer) },
+                        onDecline: { actions.declineNewPhotos(newPhotoOffer) }
                     )
                     .padding(.top, 4)
                 }
@@ -2918,6 +3082,9 @@ private struct TripDetailView: View {
     var kindLabel: (title: String, symbol: String)? = nil
     /// The photo at the top of the page, with the name and dates on it.
     var cover: MediaItem? = nil
+    /// Set when the chapter is a place visited again and again: its days are
+    /// its visits' days.
+    var frequent: FrequentPlaceChapter? = nil
     var onOpenOuting: (String) -> Void = { (_: String) in }
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
@@ -2925,6 +3092,7 @@ private struct TripDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @State private var exportingBook = false
+    @State private var filmPanel: FilmPanel?
 
     /// A day of the chapter, or a trip made from the long stay, in date order.
     private enum Row: Identifiable {
@@ -2960,29 +3128,23 @@ private struct TripDetailView: View {
         return rows
     }
 
-    /// For a long stay, each month's days with photos and photos.
-    private var monthCounts: [String: (days: Int, photos: Int)] {
+    /// For a long stay, each month's days with photos, and its photos and
+    /// videos.
+    private var monthCounts: [String: (days: Int, media: MediaCounts)] {
         guard stay != nil else { return [:] }
-        var counts: [String: (days: Int, photos: Int)] = [:]
+        var counts: [String: (days: Int, media: MediaCounts)] = [:]
         for day in trip.days {
             guard let key = day.memoryKey else { continue }
             let month = String(key.prefix(7))
-            let photos: Int = day.places.reduce(0) { (sum: Int, place: TimelinePlace) -> Int in sum + place.photoCount }
-            let current = counts[month] ?? (days: 0, photos: 0)
-            counts[month] = (days: current.days + 1, photos: current.photos + photos)
+            let current = counts[month] ?? (days: 0, media: MediaCounts.zero)
+            counts[month] = (days: current.days + 1, media: current.media + day.media)
         }
         return counts
     }
 
-    /// Day numbers count dated days only, from the trip's first day.
+    /// "Day 3", counted as the chapter's days are (see `TripText.dayNumbers`).
     private var dayNumbers: [String: Int] {
-        var numbers: [String: Int] = [:]
-        var next = 1
-        for day in trip.days where day.date != nil {
-            numbers[day.id] = next
-            next += 1
-        }
-        return numbers
+        TripText.dayNumbers(trip, visits: frequent?.visitDays)
     }
 
     private var firstDatedDayID: String? { trip.days.first { $0.date != nil }?.id }
@@ -3031,6 +3193,12 @@ private struct TripDetailView: View {
         return starts
     }
 
+    /// A chapter of one's own or a shared one can become a film once this
+    /// Mac is linked to a film relay (Settings › Chapter Films).
+    private var makesFilms: Bool {
+        target != nil && !trip.isUnsorted && FilmStudio.shared.link != nil
+    }
+
     /// The dates, which change when clicked: on the cover, or leading the
     /// page when there is no cover.
     @ViewBuilder
@@ -3072,7 +3240,7 @@ private struct TripDetailView: View {
                     tripID: trip.id,
                     item: cover,
                     name: TripText.name(trip),
-                    detail: TripText.summary(trip, spanDays: stay != nil),
+                    detail: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     shared: isTogether,
                     entering: flight?.isEntering(trip.id) ?? false
                 ) {
@@ -3082,6 +3250,14 @@ private struct TripDetailView: View {
                 .id(trip.id)
             }
             VStack(alignment: .leading, spacing: 0) {
+                if makesFilms {
+                    FilmProgressBanner(chapterID: trip.id, title: TripText.name(trip), panel: $filmPanel) {
+                        let container = modelContext.container
+                        let trip = self.trip
+                        Task { await FilmDirector.shared.retry(trip, container: container) }
+                    }
+                    .padding(.bottom, 16)
+                }
                 HStack(alignment: .top, spacing: 24) {
                 VStack(alignment: .leading, spacing: 10) {
                     if let kindLabel {
@@ -3097,9 +3273,10 @@ private struct TripDetailView: View {
                     HStack(spacing: 8) {
                         // On the cover when there is one.
                         if cover == nil {
-                            Text(TripText.summary(trip, spanDays: stay != nil))
+                            Text(TripText.summaryLine(trip, visits: frequent?.visitDays))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(Paper.muted)
+                                .accessibilityIdentifier("trips.summary")
                         }
                         if let model, let judged = actions.judged(model.id) {
                             ChapterKindTag(kind: judged.kind, verdict: judged.verdict, action: judged.action, choices: judged.choices) {
@@ -3155,6 +3332,11 @@ private struct TripDetailView: View {
                 }
                 .padding(.bottom, 32)
 
+                if makesFilms {
+                    FilmPosterRow(chapterID: trip.id, title: TripText.name(trip), panel: $filmPanel)
+                        .padding(.bottom, 32)
+                }
+
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
                     let sharedDays = model.map { SharedTripJoining.days(of: $0) }
@@ -3187,7 +3369,7 @@ private struct TripDetailView: View {
                         case let .day(whole):
                             if let day: TimelineDay = Self.shown(whole, passing: passing) {
                             if starts.contains(day.id), let date = day.date {
-                                monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, photos: Int)? in counts[String(key.prefix(7))] })
+                                monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, media: MediaCounts)? in counts[String(key.prefix(7))] })
                             }
                             TripDaySection(
                                 day: day,
@@ -3227,7 +3409,7 @@ private struct TripDetailView: View {
         // While the cover is under it, the name is on the cover instead.
         .modifier(TripWindowTitle(
             name: TripText.name(trip),
-            compactLine: TripWindowTitle.compactLine(trip, locale: locale),
+            compactLine: TripWindowTitle.compactLine(trip, visits: frequent?.visitDays, locale: locale),
             onCover: cover != nil && flight?.coverUnderTitleBar == trip.id,
             target: target,
             rename: actions.rename
@@ -3238,6 +3420,11 @@ private struct TripDetailView: View {
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
+            if makesFilms {
+                ToolbarItem {
+                    FilmToolbarButton(chapterID: trip.id, panel: $filmPanel)
+                }
+            }
             ToolbarItem {
                 LibraryFilterToolbarButton()
             }
@@ -3293,8 +3480,18 @@ private struct TripDetailView: View {
             }
         }
         .sheet(isPresented: $exportingBook) {
-            MemoryBookSheet(trip: trip, title: TripText.name(trip), startDate: target?.startDate, endDate: target?.endDate)
+            MemoryBookSheet(
+                trip: trip,
+                title: TripText.name(trip),
+                startDate: target?.startDate,
+                endDate: target?.endDate,
+                visits: frequent?.visitDays.visits ?? []
+            )
                 .modelContext(modelContext)
+        }
+        .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel))
+        .task(id: trip.id) {
+            if makesFilms { FilmDirector.shared.follow() }
         }
         #if DEBUG
         .onAppear {
@@ -3304,12 +3501,12 @@ private struct TripDetailView: View {
     }
 
     /// "October 2026", and for a long stay how much of it has photos.
-    private func monthHeading(date: Date, counts: (days: Int, photos: Int)?) -> some View {
+    private func monthHeading(date: Date, counts: (days: Int, media: MediaCounts)?) -> some View {
         HStack(spacing: 6) {
             Text(date, format: .dateTime.month(.wide).year().locale(locale))
                 .textCase(.uppercase)
             if let counts {
-                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, photos: counts.photos))")
+                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, media: counts.media))")
             }
         }
         .font(.caption.weight(.semibold))
@@ -3433,7 +3630,6 @@ struct TripDaySection: View {
     var dayActions: TripDayActions? = nil
     @Environment(\.locale) private var locale
 
-    private var photoCount: Int { day.places.reduce(0) { $0 + $1.photoCount } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -3442,6 +3638,7 @@ struct TripDaySection: View {
                     Text(String(localized: "Day \(number)"))
                         .font(PaperType.title)
                         .foregroundStyle(Paper.ink)
+                        .accessibilityIdentifier("trips.day.number.\(day.memoryKey ?? day.id)")
                     if let date = day.date {
                         Text(date, format: .dateTime.weekday(.wide).month(.wide).day().year().locale(locale))
                             .font(.caption)
@@ -3460,7 +3657,7 @@ struct TripDaySection: View {
                         .foregroundStyle(Paper.muted)
                 }
                 Spacer()
-                Text(String(localized: "\(photoCount) photos"))
+                Text(TripText.counts(day.media))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                 if let dayActions {
@@ -3805,7 +4002,7 @@ private struct TripDatesEditor: View {
 
 /// The window title is the trip's name, editable in place like a document
 /// title; photos in no trip get a plain title.
-private struct TripWindowTitle: ViewModifier {
+struct TripWindowTitle: ViewModifier {
     let name: String
     /// Under the name once the cover has scrolled away: "Nov 27 – Dec 1 · 5 days".
     let compactLine: String?
@@ -3837,10 +4034,12 @@ private struct TripWindowTitle: ViewModifier {
         return compactLine ?? Self.subtitle(for: target)
     }
 
-    static func compactLine(_ trip: TimelineTrip, locale: Locale) -> String? {
+    /// The dates and the days, counted as the page counts them: a place
+    /// visited again and again counts its visits' days.
+    static func compactLine(_ trip: TimelineTrip, visits: VisitDays? = nil, locale: Locale) -> String? {
         guard let span = TripText.dateSpan(trip, locale: locale) else { return nil }
-        let days: Int = trip.datedDayCount
-        return days > 0 ? span + " · " + String(localized: "\(days) days") : span
+        guard let visits else { return TripText.dateLine(span: span, trip: trip) }
+        return visits.count > 0 ? "\(span) · \(TripText.words(.days(visits.count)))" : span
     }
 
     /// A chapter the other person made is theirs to rename (issue #28).
@@ -3874,72 +4073,88 @@ enum TripText {
         return trip.name
     }
 
-    static func dateSpan(_ trip: TimelineTrip, locale: Locale) -> String? {
-        guard let start = trip.startDate ?? trip.orderedItems.compactMap(\.date).min() else { return nil }
-        let formatter: DateIntervalFormatter = SpanFormatters.shared.formatter(for: locale)
-        return formatter.string(from: start, to: max(trip.endDate ?? start, start))
+    /// The chapter's days on the calendar (see `TimelineTrip.chapterDays`).
+    static func days(_ trip: TimelineTrip, calendar: Calendar = .current) -> ChapterDays? {
+        trip.chapterDays(calendar: calendar)
     }
 
-    /// One medium-date interval formatter per locale, time zone and
-    /// calendar, shared by every card: a card lays its text out up to three
-    /// times to fit its width, and making a formatter each time cost more
-    /// than the formatting. Every caller is on the main thread; the lock
-    /// only keeps the table whole if one ever is not.
-    private final class SpanFormatters: @unchecked Sendable {
-        static let shared = SpanFormatters()
-        private let lock = NSLock()
-        private var byKey: [String: DateIntervalFormatter] = [:]
-
-        func formatter(for locale: Locale) -> DateIntervalFormatter {
-            let timeZone: TimeZone = TimeZone.current
-            let calendar: Calendar = Calendar.current
-            let key: String = "\(locale.identifier)|\(timeZone.identifier)|\(calendar.identifier)"
-            lock.lock()
-            defer { lock.unlock() }
-            if let formatter = byKey[key] { return formatter }
-            let formatter = DateIntervalFormatter()
-            formatter.locale = locale
-            formatter.timeZone = timeZone
-            formatter.calendar = calendar
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            byKey[key] = formatter
-            return formatter
+    /// A stored chapter's days, for a page without the chapter as the
+    /// Chapters page laid it out: the first and last of its shown photos'
+    /// own days, widened by its dates (see `ChapterDays`).
+    static func days(_ trip: Trip, calendar: Calendar = .current) -> ChapterDays? {
+        let keys: [String] = trip.items.compactMap { (item: MediaItem) -> String? in
+            Trip.isShown(item) ? PhotoNoteDay.key(for: item) : nil
         }
+        let photoDays: [Date] = [keys.min(), keys.max()].compactMap { (key: String?) -> Date? in
+            key.flatMap { (day: String) -> Date? in TripEdits.dayStart(day, calendar: calendar) }
+        }
+        return ChapterDays(start: trip.startDate, end: trip.endDate, photoDays: photoDays, calendar: calendar)
     }
 
-    /// "Apr 20 – 25, 2026 · 6 days"
+    /// "February 1 – 7, 2000", written as every page writes a run of days
+    /// (see `ChapterDateRange`).
+    static func dateSpan(_ trip: TimelineTrip, locale: Locale) -> String? {
+        guard let days = days(trip) else { return nil }
+        return ChapterDateRange.text(days, locale: locale)
+    }
+
+    /// "February 1 – 7, 2000 · 7 days"
     static func dateLine(span: String, trip: TimelineTrip) -> String {
-        let days = dayCount(trip)
-        guard days > 0 else { return span }
-        return "\(span) · \(String(localized: "\(days) days"))"
+        guard let days = days(trip) else { return span }
+        return "\(span) · \(words(.days(days.count)))"
     }
 
-    /// Calendar days from the trip's start to its end, both included.
-    static func dayCount(_ trip: TimelineTrip, calendar: Calendar = .current) -> Int {
-        guard let start = trip.startDate, let end = trip.endDate else { return trip.datedDayCount }
-        let from = calendar.startOfDay(for: start)
-        let to = calendar.startOfDay(for: max(start, end))
-        return (calendar.dateComponents([.day], from: from, to: to).day ?? 0) + 1
+    /// The chapter's days, places, photos and videos (see `ChapterSummary`).
+    /// A place visited again and again counts only its visits' days, as its
+    /// card does.
+    static func summary(_ trip: TimelineTrip, visits: VisitDays? = nil) -> ChapterSummary {
+        ChapterSummary(days: visits?.count ?? days(trip)?.count ?? 0, places: trip.placeCount, media: trip.media)
     }
 
-    /// "128 photos · 156 videos"; videos only when there are any.
+    /// "7 days · 1 place · 13 photos · 2 videos", for the chapter page.
+    static func summaryLine(_ trip: TimelineTrip, visits: VisitDays? = nil) -> String {
+        line(summary(trip, visits: visits).parts)
+    }
+
+    /// Each day's number on the chapter page, by the day's id: calendar days
+    /// from the chapter's first day, as its day count counts them (with
+    /// photos on the 1st and the 3rd, the 3rd is day 3); for a place visited
+    /// again and again, on through its visits' days only.
+    static func dayNumbers(_ trip: TimelineTrip, visits: VisitDays? = nil, calendar: Calendar = .current) -> [String: Int] {
+        let chapter: ChapterDays? = visits == nil ? days(trip, calendar: calendar) : nil
+        var numbers: [String: Int] = [:]
+        for day in trip.days {
+            guard let date = day.date else { continue }
+            if let visits {
+                numbers[day.id] = visits.number(of: date)
+            } else if let chapter {
+                numbers[day.id] = chapter.number(of: date)
+            }
+        }
+        return numbers
+    }
+
+    /// "13 photos · 2 videos"; videos only when there are any, photos only
+    /// when there are any or nothing else.
     static func counts(_ trip: TimelineTrip) -> String {
-        let videos = trip.videoCount
-        let photos = String(localized: "\(trip.itemCount - videos) photos")
-        guard videos > 0 else { return photos }
-        return "\(photos) · \(String(localized: "\(videos) videos"))"
+        counts(trip.media)
     }
 
-    /// "4 days · 6 places · 38 photos"; parts that are zero are left out.
-    /// `spanDays` counts every day from the start to the end, as a long
-    /// stay's card does, instead of only the days with photos.
-    static func summary(_ trip: TimelineTrip, spanDays: Bool = false) -> String {
-        var parts: [String] = []
-        let days: Int = spanDays ? dayCount(trip) : trip.datedDayCount
-        if days > 0 { parts.append(String(localized: "\(days) days")) }
-        if trip.placeCount > 0 { parts.append(String(localized: "\(trip.placeCount) places")) }
-        parts.append(String(localized: "\(trip.itemCount) photos"))
-        return parts.joined(separator: " · ")
+    static func counts(_ media: MediaCounts) -> String {
+        line(ChapterSummary.mediaParts(media))
+    }
+
+    /// The parts in words, joined with " · ".
+    static func line(_ parts: [ChapterSummary.Part]) -> String {
+        parts.map(words).joined(separator: " · ")
+    }
+
+    static func words(_ part: ChapterSummary.Part) -> String {
+        switch part {
+        case let .days(count): return String(localized: "\(count) days")
+        case let .places(count): return String(localized: "\(count) places")
+        case let .photos(count): return String(localized: "\(count) photos")
+        case let .videos(count): return String(localized: "\(count) videos")
+        }
     }
 }

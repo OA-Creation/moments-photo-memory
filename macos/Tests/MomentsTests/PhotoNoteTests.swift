@@ -24,6 +24,42 @@ private final class CapturingOrganizer: NoteOrganizing, @unchecked Sendable {
     }
 }
 
+/// A model whose answer a test changes between tries; it keeps the words it
+/// was asked about.
+private final class ScriptedOrganizer: NoteOrganizing, @unchecked Sendable {
+    var label: String { "Scripted" }
+    /// Stands in for Apple's on-device model.
+    var staysOnDevice = false
+    var outcome: Result<NoteOrganizerResult, AIFailure>
+    /// Runs while the model reads, as if something happened meanwhile.
+    var during: (@MainActor () throws -> Void)?
+    private(set) var asked: [String] = []
+
+    init(_ outcome: Result<NoteOrganizerResult, AIFailure>) {
+        self.outcome = outcome
+    }
+
+    func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
+        asked.append(context.noteText)
+        if let during { try await during() }
+        return try outcome.get()
+    }
+}
+
+/// What a test saw while a model read.
+private final class Seen<Value> {
+    var value: Value?
+}
+
+/// The models a test's settings name, changed between tries.
+private final class ChosenModels {
+    var list: [any NoteOrganizing]
+
+    init(_ list: [any NoteOrganizing]) {
+        self.list = list
+    }
+}
+
 /// A service's answer, without touching the network: its status and JSON body.
 private func answering(_ status: Int, _ body: [String: Any]) -> @Sendable (URLRequest) async throws -> (Data, URLResponse) {
     let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
@@ -57,6 +93,12 @@ final class PhotoNoteTests: XCTestCase {
     override func tearDown() {
         container = nil
         super.tearDown()
+    }
+
+    /// A service that keeps the last failure in a throwaway domain, never in
+    /// the app's own settings.
+    private func makeService(_ organizers: @escaping () -> [any NoteOrganizing], now: @escaping () -> Date = { Date() }) throws -> PhotoNoteService {
+        PhotoNoteService(makeOrganizers: organizers, defaults: try makeDefaults(), now: now)
     }
 
     @discardableResult
@@ -317,7 +359,7 @@ final class PhotoNoteTests: XCTestCase {
         context.insert(Memory(text: "It was Old Lane", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: item))
         try context.save()
         let capture = CapturingOrganizer()
-        let service = PhotoNoteService(makeOrganizers: { [capture] })
+        let service = try makeService({ [capture] })
 
         let note = try XCTUnwrap(service.organize("  It was Old Lane  ", for: item, context: context))
         XCTAssertEqual(note.text, "It was Old Lane")
@@ -342,7 +384,7 @@ final class PhotoNoteTests: XCTestCase {
         let item = insertItem("a", place: harbor, tripID: "trip-1", in: context)
         context.insert(Memory(text: "Old Lane, steep steps, best day", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: item))
         try context.save()
-        let service = PhotoNoteService(makeOrganizers: {
+        let service = try makeService({
             [StubOrganizer(outcome: .success(NoteOrganizerResult(placeName: "Old Lane", placeDescription: "Steep steps.", memory: "Best day", memoryScope: "day")))]
         })
         let note = try XCTUnwrap(service.organize("Old Lane, steep steps, best day", for: item, context: context))
@@ -366,7 +408,7 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(item.memories.map(\.text), ["Old Lane, steep steps, best day"], "The person's words are never rewritten")
 
         // After a relaunch the place line still knows the fix was AI's.
-        let reloaded = PhotoNoteService(makeOrganizers: { [] })
+        let reloaded = try makeService({ [] })
         reloaded.loadPlaceFixes(context: context)
         XCTAssertEqual(reloaded.placeFix(for: item)?.writtenName, "Old Lane", "Fixes are read back after a relaunch")
 
@@ -398,7 +440,7 @@ final class PhotoNoteTests: XCTestCase {
         try context.save()
         XCTAssertEqual(item.ownMemory?.text, "Lovely")
 
-        let service = PhotoNoteService(makeOrganizers: { [] })
+        let service = try makeService({ [] })
         service.loadPlaceFixes(context: context)
         XCTAssertEqual(service.placeFix(for: item)?.noteID, note.id)
         service.undo(noteID: note.id, context: context)
@@ -413,7 +455,7 @@ final class PhotoNoteTests: XCTestCase {
         let item = insertItem("a", place: lane, in: context)
         context.insert(PlaceNote(placeName: "Old Lane", text: "Written by hand."))
         try context.save()
-        let service = PhotoNoteService(makeOrganizers: {
+        let service = try makeService({
             [StubOrganizer(outcome: .success(NoteOrganizerResult(placeDescription: "Steep steps.")))]
         })
         let note = try XCTUnwrap(service.organize("Steep steps", for: item, context: context))
@@ -446,12 +488,14 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(found.string(forKey: AISettings.baseURLKey), "https://api.anthropic.com/v1", "A stale address from trying another service is replaced")
         XCTAssertEqual(found.string(forKey: AISettings.modelKey), CloudProvider.claude.defaultModel)
         XCTAssertEqual(found.string(forKey: AISettings.providerKey), CloudProvider.openAICompatible.rawValue)
+        XCTAssertEqual(found.string(forKey: AISettings.keyHostKey), "api.anthropic.com", "The key is Anthropic's, and goes nowhere else")
 
         // No key: just the custom model from now on.
         let none = try makeDefaults()
         AISettings.moveOldAnthropicSetup(defaults: none, lookup: { _ in .notFound }, store: { _, _ in XCTFail("Nothing to store"); return false })
         XCTAssertEqual(none.string(forKey: AISettings.providerKey), CloudProvider.openAICompatible.rawValue)
         XCTAssertNil(none.string(forKey: AISettings.baseURLKey))
+        XCTAssertNil(none.string(forKey: AISettings.keyHostKey))
 
         // Keychain locked or access denied: nothing changes, tried again later.
         let locked = try makeDefaults()
@@ -480,7 +524,7 @@ final class PhotoNoteTests: XCTestCase {
     func testAIStartsOnAndTurnsOffCompletely() throws {
         let context = try makeContext()
         let item = insertItem("a", in: context)
-        let service = PhotoNoteService(makeOrganizers: { [] })
+        let service = try makeService({ [] })
         XCTAssertNil(service.organize("Lovely evening", for: item, context: context))
         XCTAssertTrue(try context.fetch(FetchDescriptor<PhotoNote>()).isEmpty)
 
@@ -494,30 +538,46 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertTrue(NoteOrganizerFactory.organizers(settings: settings, apiKey: { _ in "k" }).isEmpty, "Off sends nothing")
     }
 
-    func testUnavailableOrKeylessModelsDropTheNoteAndFallbackIsTried() async throws {
+    func testWithNoModelTheNoteGoesWhileAModelThatGaveNoAnswerKeepsIt() async throws {
         let context = try makeContext()
         let item = insertItem("a", in: context)
+        context.insert(Memory(text: "Lovely", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: item))
+        try context.save()
 
-        let unavailable = PhotoNoteService(makeOrganizers: {
+        let unavailable = try makeService({
             [StubOrganizer(outcome: .failure(AIFailure(.unavailable, detail: "Apple Intelligence is off")))]
         })
-        let waiting = try XCTUnwrap(unavailable.organize("Lovely", for: item, context: context))
-        await waitUntilDone(waiting, unavailable)
+        let onDevice = try XCTUnwrap(unavailable.organize("Lovely", for: item, context: context))
+        await waitUntilDone(onDevice, unavailable)
         // No key is a model that isn't set up, not a failure.
-        let keyless = PhotoNoteService(makeOrganizers: {
+        let keyless = try makeService({
             [NoteOrganizerFactory.cloudOrganizer(settings: AISettings(), apiKey: { _ in nil })]
         })
         let noKey = try XCTUnwrap(keyless.organize("Lovely", for: item, context: context))
         await waitUntilDone(noKey, keyless)
-        // No way to reach the model is no model for now.
-        let offline = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(AIFailure.network(code: -1009)))] })
-        let unsent = try XCTUnwrap(offline.organize("Lovely", for: item, context: context))
-        await waitUntilDone(unsent, offline)
-        // Nothing would retry them and the words are the memory already:
-        // no dead copies are kept.
+        // No model to wait for, and the words are the memory already: no
+        // dead copies are kept.
         XCTAssertTrue(try context.fetch(FetchDescriptor<PhotoNote>()).isEmpty)
 
-        let fallback = PhotoNoteService(makeOrganizers: {
+        // A model that is set up but can't be reached keeps the words for
+        // later (12-05 review, item 5), without a word under the memory; also
+        // after this Mac's own model couldn't run.
+        let offline = try makeService({
+            [
+                StubOrganizer(outcome: .failure(AIFailure(.unavailable, detail: "off"))),
+                StubOrganizer(outcome: .failure(AIFailure.network(code: -1009)))
+            ]
+        })
+        let unsent = try XCTUnwrap(offline.organize("Lovely", for: item, context: context))
+        await waitUntilDone(unsent, offline)
+        XCTAssertEqual(unsent.status, .waiting)
+        XCTAssertEqual(unsent.failure?.kind, .offline)
+        XCTAssertNil(offline.reminder(for: item), "Words written offline wait without a word")
+        XCTAssertEqual(offline.gate, .closed(forNetwork: true))
+        context.delete(unsent)
+        try context.save()
+
+        let fallback = try makeService({
             [
                 StubOrganizer(outcome: .failure(AIFailure(.unavailable, detail: "off"))),
                 StubOrganizer(label: "Cloud", outcome: .success(NoteOrganizerResult()))
@@ -528,19 +588,714 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(found.status, .nothingFound)
         XCTAssertEqual(found.organizerLabel, "Cloud")
 
-        let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(AIFailure(.badAnswer)))] })
+        let failing = try makeService({ [StubOrganizer(outcome: .failure(AIFailure(.badAnswer)))] })
         let failed = try XCTUnwrap(failing.organize("Lovely", for: item, context: context))
         await waitUntilDone(failed, failing)
         XCTAssertEqual(failed.status, .failed)
         XCTAssertEqual(failed.text, "Lovely")
         XCTAssertEqual(failed.failure?.kind, .badAnswer)
+        XCTAssertEqual(failing.reminder(for: item)?.kind, .badAnswer, "Its memory says why")
 
         // A key the service refuses is kept as that, to say so.
-        let refusing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(AIFailure.http(status: 401)))] })
+        let refusing = try makeService({ [StubOrganizer(outcome: .failure(AIFailure.http(status: 401)))] })
         let refused = try XCTUnwrap(refusing.organize("Lovely", for: item, context: context))
         await waitUntilDone(refused, refusing)
         XCTAssertEqual(refused.status, .failed)
         XCTAssertEqual(refused.failure, AIFailure(.badKey, status: 401, detail: "HTTP 401"))
+    }
+
+    // MARK: Kept words (12-05 review, item 5)
+
+    /// A photo with the person's memory, as `MemoryEditor` leaves it before
+    /// the AI is asked.
+    @discardableResult
+    private func photo(_ id: String, memory: String, minutes: Double = 0, in context: ModelContext) throws -> MediaItem {
+        let item = insertItem(id, minutes: minutes, in: context)
+        context.insert(Memory(text: memory, author: .me, authorAccountID: MomentsAccount.localID, mediaItem: item))
+        try context.save()
+        return item
+    }
+
+    /// A service that tries kept words only when the test says so.
+    private func startedService(_ organizer: ScriptedOrganizer, context: ModelContext, defaults: UserDefaults? = nil) throws -> PhotoNoteService {
+        let service = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: try defaults ?? makeDefaults())
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        return service
+    }
+
+    private func lastFailure(in defaults: UserDefaults) -> LastOrganizeFailure? {
+        LastOrganizeFailure(stored: defaults.string(forKey: PhotoNoteService.lastFailureKey))
+    }
+
+    func testAKeyTheServiceRefusesIsToldOnceAndTheWordsGoOnceTheSetupWorks() async throws {
+        let context = try makeContext()
+        let first = try photo("a", memory: "Synthetic memory: the café by the river", in: context)
+        let second = try photo("b", memory: "Synthetic memory: the bridge", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let defaults = try makeDefaults()
+        let service = try startedService(organizer, context: context, defaults: defaults)
+
+        let a = try XCTUnwrap(service.organize("Synthetic memory: the café by the river", for: first, context: context))
+        await waitUntilDone(a, service)
+        XCTAssertEqual(a.status, .failed)
+        XCTAssertEqual(service.reminder(for: first)?.kind, .badKey, "The memory says why")
+        XCTAssertEqual(lastFailure(in: defaults)?.failure.kind, .badKey, "Settings shows it after a relaunch too")
+        XCTAssertEqual(service.gate, .closed(forNetwork: false))
+        XCTAssertEqual(service.reopensAfter, 600, "Tried again in ten minutes, in case the key was put right elsewhere")
+
+        let b = try XCTUnwrap(service.organize("Synthetic memory: the bridge", for: second, context: context))
+        await waitUntilDone(b, service)
+        XCTAssertEqual(b.status, .waiting, "The same reason is told once")
+        XCTAssertEqual(b.failure?.kind, .badKey)
+        XCTAssertNil(service.reminder(for: second))
+        XCTAssertEqual(service.reminder(for: first)?.kind, .badKey)
+
+        // Settings' test got an answer with the new key: both go now.
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(a.status, .nothingFound)
+        XCTAssertEqual(b.status, .nothingFound)
+        XCTAssertNil(a.failure)
+        XCTAssertNil(service.reminder(for: first), "The line goes once the words got through")
+        XCTAssertNil(lastFailure(in: defaults), "Settings no longer shows the old failure")
+        XCTAssertEqual(service.gate, .open)
+        XCTAssertNil(service.reopensAfter)
+        XCTAssertEqual(organizer.asked.count, 4)
+    }
+
+    func testSettingsFindingTheSetupWorkingReachesTheService() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 402)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .noBalance)
+
+        organizer.outcome = .success(NoteOrganizerResult())
+        NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
+        for _ in 0..<2000 where note.status != .nothingFound {
+            await Task.yield()
+            await service.roundFinished()
+        }
+        XCTAssertEqual(note.status, .nothingFound)
+        XCTAssertNil(service.reminder(for: item))
+    }
+
+    func testWordsWrittenOfflineWaitWithoutAWordAndGoWhenTheNetworkComesBack() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory on the train", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.network(code: -1009)))
+        let defaults = try makeDefaults()
+        let service = try startedService(organizer, context: context, defaults: defaults)
+        service.networkChanged(online: false)
+
+        let note = try XCTUnwrap(service.organize("Synthetic memory on the train", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(note.status, .waiting, "Not dropped")
+        XCTAssertNil(service.reminder(for: item), "Nothing to do for the person: no line")
+        XCTAssertEqual(service.gate, .closed(forNetwork: true))
+        XCTAssertNil(service.reopensAfter, "No tries while this Mac knows it is offline")
+        XCTAssertEqual(lastFailure(in: defaults)?.failure.kind, .offline)
+        XCTAssertEqual(lastFailure(in: defaults)?.failure.fixesItself, true, "Settings shows a clock")
+
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.networkChanged(online: true)
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound)
+        XCTAssertEqual(organizer.asked, ["Synthetic memory on the train", "Synthetic memory on the train"])
+        XCTAssertEqual(service.gate, .open)
+        XCTAssertNil(lastFailure(in: defaults))
+    }
+
+    func testTroubleThatPassesByItselfIsTriedAFewTimesThenToldOnce() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 500)))
+        let service = try startedService(organizer, context: context)
+
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertNil(service.reminder(for: item))
+        XCTAssertEqual(service.reopensAfter, 60)
+
+        // Each pause longer than the last; no word yet.
+        for expected: Double in [300, 1800, 7200, 7200] {
+            service.pauseEnded()
+            await service.roundFinished()
+            XCTAssertEqual(note.status, .waiting)
+            XCTAssertNil(service.reminder(for: item))
+            XCTAssertEqual(service.reopensAfter, expected)
+        }
+        // The fifth try again in a row: said under the memory, and no more
+        // tries by themselves.
+        service.pauseEnded()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .failed)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .serverError)
+        XCTAssertEqual(service.gate, .closed(forNetwork: false))
+        XCTAssertNil(service.reopensAfter)
+        XCTAssertEqual(organizer.asked.count, 1 + OrganizeRetry.triesBeforeTelling)
+    }
+
+    func testAWaitTheServiceAskedForIsKeptTo() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let body = Data(#"{"error":{"message":"Rate limit reached. Please try again in 20s.","type":"requests","code":"rate_limit_exceeded"}}"#.utf8)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 429, headers: ["Retry-After": "20"], body: body)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertEqual(service.reopensAfter, 20)
+    }
+
+    func testWhileOnlyThePersonCanPutItRightTheWordsAreTriedNowAndThenSlower() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 402)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .noBalance)
+        XCTAssertEqual(service.reopensAfter, 600)
+        // Topped up on the website, which Settings never hears of: a try now
+        // and then finds out, every six hours at the slowest.
+        for expected: Double in [1800, 3600, 21_600, 21_600] {
+            service.pauseEnded()
+            await service.roundFinished()
+            XCTAssertEqual(note.status, .failed, "Still says why")
+            XCTAssertEqual(service.reopensAfter, expected)
+        }
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.pauseEnded()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound)
+        XCTAssertNil(service.reminder(for: item))
+        XCTAssertEqual(service.gate, .open)
+
+        // No service at the address may also be the network's doing.
+        organizer.outcome = .failure(AIFailure.network(code: -1004))
+        let again = try XCTUnwrap(service.organize("Synthetic memory, more", for: item, context: context))
+        await waitUntilDone(again, service)
+        XCTAssertEqual(service.gate, .closed(forNetwork: true))
+        XCTAssertEqual(service.reminder(for: item)?.kind, .cannotConnect)
+    }
+
+    func testWordsRewrittenSinceAreDroppedNotSent() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic morning swim", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic morning swim", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertNotNil(service.reminder(for: item))
+
+        // Rewritten before the key was put right: only the new words go.
+        let memory = try XCTUnwrap(item.ownMemory)
+        memory.text = "Synthetic evening walk"
+        try context.save()
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertTrue(try context.fetch(FetchDescriptor<PhotoNote>()).isEmpty, "Words no longer written are not sent")
+        XCTAssertEqual(organizer.asked, ["Synthetic morning swim"])
+        XCTAssertNil(service.reminder(for: item))
+
+        // Writing again drops kept words that are gone from the memory at once.
+        organizer.outcome = .failure(AIFailure.http(status: 401))
+        let kept = try XCTUnwrap(service.organize("Synthetic evening walk", for: item, context: context))
+        await waitUntilDone(kept, service)
+        XCTAssertEqual(kept.status, .failed)
+        memory.text = "Synthetic night bus"
+        try context.save()
+        let rewritten = try XCTUnwrap(service.organize("Synthetic night bus", for: item, context: context))
+        await waitUntilDone(rewritten, service)
+        let notes = try context.fetch(FetchDescriptor<PhotoNote>())
+        XCTAssertEqual(notes.map(\.text), ["Synthetic night bus"])
+        XCTAssertEqual(service.reminder(for: item)?.kind, .badKey, "The new words say why instead")
+    }
+
+    func testADeclinedNoteIsAskedAgainOnlyOnceTheSetupWorks() async throws {
+        let context = try makeContext()
+        let declined = try photo("a", memory: "Synthetic memory A", in: context)
+        let waiting = try photo("b", memory: "Synthetic memory B", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure(.refused)))
+        let service = try startedService(organizer, context: context)
+        let a = try XCTUnwrap(service.organize("Synthetic memory A", for: declined, context: context))
+        await waitUntilDone(a, service)
+        XCTAssertEqual(service.reminder(for: declined)?.kind, .refused)
+        XCTAssertEqual(service.gate, .open, "One note declined says nothing about the others")
+
+        // Another kept note goes in the next round; the declined one doesn't.
+        organizer.outcome = .failure(AIFailure.network(code: -1009))
+        let b = try XCTUnwrap(service.organize("Synthetic memory B", for: waiting, context: context))
+        await waitUntilDone(b, service)
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.networkChanged(online: false)
+        service.networkChanged(online: true)
+        await service.roundFinished()
+        XCTAssertEqual(b.status, .nothingFound)
+        XCTAssertEqual(a.status, .failed)
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A", "Synthetic memory B", "Synthetic memory B"])
+
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(a.status, .nothingFound)
+        XCTAssertNil(service.reminder(for: declined))
+    }
+
+    func testALaunchKeepsWhatAModelWasReadingAndTellsEachReasonOnce() async throws {
+        let context = try makeContext()
+        let now = Date()
+        var notes: [String: PhotoNote] = [:]
+        let kinds: [(id: String, status: PhotoNoteStatus, failure: AIFailure?, daysAgo: Double)] = [
+            ("reading", .organizing, nil, 0),
+            ("key-older", .failed, AIFailure(.badKey, status: 401), 2),
+            ("key-newer", .failed, AIFailure(.badKey, status: 401), 1),
+            ("balance", .failed, AIFailure(.noBalance, status: 402), 3),
+            ("long-ago", .failed, AIFailure(.quotaUsedUp, status: 429), 40),
+            ("partner", .failed, AIFailure(.forbidden, status: 403), 1),
+        ]
+        for (index, kind) in kinds.enumerated() {
+            let item = try photo("photo-\(kind.id)", memory: "Synthetic words \(kind.id)", minutes: Double(index), in: context)
+            let note = PhotoNote(mediaID: item.id, text: "Synthetic words \(kind.id)", createdAt: now.addingTimeInterval(-kind.daysAgo * 86_400), status: kind.status)
+            if kind.id == "partner" { note.authorAccountID = "partner-account" }
+            note.failure = kind.failure
+            context.insert(note)
+            notes[kind.id] = note
+        }
+        try context.save()
+
+        let organizer = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        // Kept by this version: marks were made before these notes.
+        let defaults = try makeDefaults()
+        defaults.set(now.addingTimeInterval(-50 * 86_400), forKey: PhotoNoteService.marksSinceKey)
+        let service = try startedService(organizer, context: context, defaults: defaults)
+        XCTAssertEqual(notes["reading"]?.status, .waiting, "A note a model was reading when the app quit waits again")
+        XCTAssertEqual(notes["key-newer"]?.status, .failed)
+        XCTAssertEqual(notes["key-older"]?.status, .waiting, "One memory says each reason")
+        XCTAssertEqual(notes["balance"]?.status, .failed)
+        XCTAssertEqual(notes["long-ago"]?.status, .waiting, "Words from long ago say nothing")
+        XCTAssertEqual(notes["partner"]?.status, .failed, "The partner's notes are not this Mac's to try")
+        let keyNewer = try XCTUnwrap(notes["key-newer"])
+        let balance = try XCTUnwrap(notes["balance"])
+        XCTAssertEqual(Set(service.reminders.keys), Set([keyNewer.id, balance.id]))
+
+        service.tryKeptNotes()
+        await service.roundFinished()
+        XCTAssertEqual(Set(organizer.asked), ["Synthetic words reading", "Synthetic words key-older", "Synthetic words key-newer", "Synthetic words balance"])
+        XCTAssertEqual(notes["long-ago"]?.status, .waiting, "Not sent again by itself")
+        XCTAssertTrue(service.reminders.isEmpty)
+    }
+
+    func testAFailureLeavesNoWordsOfTheServiceInSettings() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Dinner by the lake with ZZNOTE", in: context)
+        let failure = AIFailure(.badRequest, status: 400, detail: "Flagged: “ZZNOTE”")
+        let organizer = ScriptedOrganizer(.failure(failure))
+        let defaults = try makeDefaults()
+        let service = try startedService(organizer, context: context, defaults: defaults)
+        let note = try XCTUnwrap(service.organize("Dinner by the lake with ZZNOTE", for: item, context: context))
+        await waitUntilDone(note, service)
+        let stored = try XCTUnwrap(defaults.string(forKey: PhotoNoteService.lastFailureKey))
+        XCTAssertFalse(stored.contains("ZZNOTE"), stored)
+        XCTAssertEqual(lastFailure(in: defaults)?.failure.kind, .badRequest)
+    }
+
+    /// A started service asking whichever models `chosen` names now.
+    private func startedService(_ chosen: ChosenModels, context: ModelContext) throws -> PhotoNoteService {
+        let service = PhotoNoteService(makeOrganizers: { chosen.list }, defaults: try makeDefaults())
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        return service
+    }
+
+    func testWordsTheOnDeviceModelReadGoToNoOtherModel() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory on this Mac", in: context)
+        let onDevice = ScriptedOrganizer(.failure(AIFailure(.other, detail: "Synthetic guardrail")))
+        onDevice.staysOnDevice = true
+        let custom = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let chosen = ChosenModels([onDevice, custom])
+        let service = try startedService(chosen, context: context)
+        let markedWhileReading = Seen<Bool>()
+        onDevice.during = { markedWhileReading.value = try context.fetch(FetchDescriptor<PhotoNote>()).first?.staysOnDevice }
+
+        let note = try XCTUnwrap(service.organize("Synthetic memory on this Mac", for: item, context: context))
+        await waitUntilDone(note, service)
+        onDevice.during = nil
+        XCTAssertEqual(markedWhileReading.value, true, "Marked before it reads, so a quit half way keeps the mark")
+        XCTAssertEqual(note.status, .failed)
+        XCTAssertTrue(note.staysOnDevice)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .other)
+        XCTAssertTrue(custom.asked.isEmpty, "Written while this Mac's model could run: the words never leave it")
+
+        // This Mac's model can't run when they are tried again: the custom
+        // model, next in line, still doesn't get them, and they are looked
+        // at again later.
+        onDevice.outcome = .failure(AIFailure(.unavailable, detail: "Synthetic: not ready"))
+        service.pauseEnded()
+        await service.roundFinished()
+        XCTAssertTrue(custom.asked.isEmpty)
+        XCTAssertTrue(note.staysOnDevice)
+        XCTAssertEqual(note.status, .failed, "Still says why")
+        XCTAssertEqual(service.gate, .closed(forNetwork: false))
+        XCTAssertEqual(service.reopensAfter, 600)
+
+        // The custom model chosen in Settings and found working: not these
+        // words, which wait without a line nothing in Settings could clear.
+        chosen.list = [custom]
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertTrue(custom.asked.isEmpty)
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertNil(service.reminder(for: item))
+
+        // Back on this Mac's model, which answers now.
+        onDevice.outcome = .success(NoteOrganizerResult())
+        chosen.list = [onDevice, custom]
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound)
+        XCTAssertNil(service.reminder(for: item))
+        XCTAssertTrue(custom.asked.isEmpty)
+        XCTAssertEqual(onDevice.asked.count, 3)
+    }
+
+    func testWordsTheOnDeviceModelCouldNotRunOnGoToTheCustomModelAsBefore() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let onDevice = ScriptedOrganizer(.failure(AIFailure(.unavailable, detail: "Synthetic: off")))
+        onDevice.staysOnDevice = true
+        let custom = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(ChosenModels([onDevice, custom]), context: context)
+
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertFalse(note.staysOnDevice, "This Mac's model couldn't run, so it never read them")
+        XCTAssertEqual(service.reminder(for: item)?.kind, .badKey)
+
+        custom.outcome = .success(NoteOrganizerResult())
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound)
+        XCTAssertEqual(custom.asked.count, 2)
+    }
+
+    func testAnOnDeviceReadStoppedHalfWayGoesToNoOtherModel() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let onDevice = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        onDevice.staysOnDevice = true
+        onDevice.during = { throw CancellationError() }
+        let custom = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try startedService(ChosenModels([onDevice, custom]), context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertTrue(custom.asked.isEmpty, "Stopped half way: still read on this Mac")
+        XCTAssertTrue(note.staysOnDevice)
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertNil(service.reminder(for: item))
+    }
+
+    func testTheSetupFoundWorkingWhileAnOldAnswerIsUnderWayIsNotLost() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let defaults = try makeDefaults()
+        let service = try startedService(organizer, context: context, defaults: defaults)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .badKey)
+
+        // Settings finds the new key working while a try with the old one
+        // is still waiting for its answer, which then says no.
+        organizer.outcome = .success(NoteOrganizerResult())
+        let fired = Seen<Bool>()
+        // Weakly: the service holds the organizer, and a service kept alive
+        // past its test would answer a later test's signal from a store
+        // already gone.
+        organizer.during = { [weak service] in
+            guard fired.value == nil else { return }
+            fired.value = true
+            service?.setupWorks()
+            throw AIFailure.http(status: 401)
+        }
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound, "Tried again with the new key at once")
+        XCTAssertNil(service.reminder(for: item))
+        XCTAssertNil(lastFailure(in: defaults))
+        XCTAssertEqual(service.gate, .open)
+        XCTAssertEqual(organizer.asked.count, 3)
+    }
+
+    func testAPauseTheServiceAsksForAfterTheSetupWorksStands() async throws {
+        let context = try makeContext()
+        let first = try photo("a", memory: "Synthetic memory A", in: context)
+        let second = try photo("b", memory: "Synthetic memory B", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let a = try XCTUnwrap(service.organize("Synthetic memory A", for: first, context: context))
+        await waitUntilDone(a, service)
+        let b = try XCTUnwrap(service.organize("Synthetic memory B", for: second, context: context))
+        await waitUntilDone(b, service)
+
+        // The setup is found working again while A is read; A gets through,
+        // then B meets a service asking for two minutes.
+        organizer.outcome = .success(NoteOrganizerResult())
+        let calls = Seen<Int>()
+        let body = Data(#"{"error":{"message":"Rate limit reached.","type":"requests","code":"rate_limit_exceeded"}}"#.utf8)
+        organizer.during = { [weak service] in
+            calls.value = (calls.value ?? 0) + 1
+            if calls.value == 1 { service?.setupWorks() }
+            if calls.value == 2 { throw AIFailure.http(status: 429, headers: ["Retry-After": "120"], body: body) }
+        }
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(a.status, .nothingFound)
+        XCTAssertEqual(b.status, .waiting)
+        XCTAssertEqual(service.gate, .closed(forNetwork: false))
+        XCTAssertEqual(service.reopensAfter, 120, "Not sent again at once")
+        XCTAssertEqual(organizer.asked.count, 4)
+    }
+
+    func testWithNothingKeptALaunchAsksForNoModel() async throws {
+        let context = try makeContext()
+        let calls = Seen<Int>()
+        let service = PhotoNoteService(makeOrganizers: { () -> [any NoteOrganizing] in
+            calls.value = (calls.value ?? 0) + 1
+            return []
+        }, defaults: try makeDefaults())
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        service.tryKeptNotes()
+        await service.roundFinished()
+        XCTAssertNil(calls.value, "Nothing to send: the key isn't read")
+    }
+
+    func testAMemoryDeletedForGoodWhileTheModelReadsGetsNothingWritten() async throws {
+        let context = try makeContext()
+        let answers: [Result<NoteOrganizerResult, AIFailure>] = [
+            .failure(AIFailure.http(status: 401)),
+            .success(NoteOrganizerResult(placeName: "Synthetic Lane", memory: "Synthetic day line", memoryScope: "day")),
+        ]
+        for (index, answer) in answers.enumerated() {
+            let item = try photo("p\(index)", memory: "Synthetic memory \(index)", in: context)
+            let organizer = ScriptedOrganizer(answer)
+            // Emptied from Recently Deleted meanwhile: the photo and its notes go.
+            organizer.during = {
+                for note in try context.fetch(FetchDescriptor<PhotoNote>()) { context.delete(note) }
+                context.delete(item)
+                try context.save()
+            }
+            let service = try startedService(organizer, context: context)
+            let note = try XCTUnwrap(service.organize("Synthetic memory \(index)", for: item, context: context))
+            await waitUntilDone(note, service)
+            XCTAssertTrue(service.reminders.isEmpty, "No memory to say it under")
+            XCTAssertTrue(service.placeFixes.isEmpty, "No place written")
+            XCTAssertTrue(service.runningNoteIDs.isEmpty)
+            XCTAssertEqual(service.gate, .open, "Nothing waits")
+            XCTAssertTrue(try context.fetch(FetchDescriptor<PhotoNote>()).isEmpty)
+            XCTAssertTrue(try context.fetch(FetchDescriptor<CollectionMemory>()).isEmpty, "No day line written")
+        }
+    }
+
+    func testWordsKeptBeforeMarksWereMadeThatTheOnDeviceModelMayHaveReadStayOnThisMac() async throws {
+        let context = try makeContext()
+        let launchedAt = Date()
+        // Kept by an earlier version: nothing says which model read them.
+        var notes: [String: PhotoNote] = [:]
+        let earlier: [(id: String, status: PhotoNoteStatus, failure: AIFailure?)] = [
+            ("reading", .organizing, nil),
+            ("on-device", .failed, AIFailure(.other, detail: "Synthetic guardrail")),
+            ("old-words", .failed, AIFailure(.other, detail: "Synthetic words kept before failures were sorted")),
+            ("key", .failed, AIFailure(.badKey, status: 401)),
+            ("offline", .waiting, AIFailure.network(code: -1009)),
+        ]
+        for (index, entry) in earlier.enumerated() {
+            let item = try photo("photo-\(entry.id)", memory: "Synthetic words \(entry.id)", minutes: Double(index), in: context)
+            let createdAt = launchedAt.addingTimeInterval(-86_400 + Double(index) * 60)
+            let note = PhotoNote(mediaID: item.id, text: "Synthetic words \(entry.id)", createdAt: createdAt, status: entry.status)
+            note.failure = entry.failure
+            context.insert(note)
+            notes[entry.id] = note
+        }
+        try context.save()
+
+        let onDevice = ScriptedOrganizer(.failure(AIFailure(.unavailable, detail: "Synthetic: not ready")))
+        onDevice.staysOnDevice = true
+        let custom = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let defaults = try makeDefaults()
+        let service = PhotoNoteService(makeOrganizers: { [onDevice, custom] }, defaults: defaults, now: { launchedAt })
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        XCTAssertEqual(notes["reading"]?.staysOnDevice, true, "A model it was reading when the app quit may have been this Mac's")
+        XCTAssertEqual(notes["on-device"]?.staysOnDevice, true, "Not a service's failure")
+        XCTAssertEqual(notes["old-words"]?.staysOnDevice, true)
+        XCTAssertEqual(notes["key"]?.staysOnDevice, false, "A service answered: the words went to it already")
+        XCTAssertEqual(notes["offline"]?.staysOnDevice, false)
+        let key = try XCTUnwrap(notes["key"])
+        XCTAssertEqual(Set(service.reminders.keys), [key.id], "Words waiting for this Mac's model say why again once it is asked")
+        XCTAssertEqual(notes["old-words"]?.status, .waiting)
+
+        // This Mac's model isn't ready: only the words a service had go.
+        service.tryKeptNotes()
+        await service.roundFinished()
+        XCTAssertEqual(custom.asked, ["Synthetic words key", "Synthetic words offline"])
+        XCTAssertEqual(notes["key"]?.status, .nothingFound)
+        XCTAssertEqual(notes["offline"]?.status, .nothingFound)
+        XCTAssertEqual(notes["reading"]?.status, .waiting)
+        XCTAssertEqual(onDevice.asked.count, 5)
+
+        // Words kept by this version are marked only by what reads them.
+        let later = try photo("photo-later", memory: "Synthetic words later", minutes: 10, in: context)
+        let kept = PhotoNote(mediaID: later.id, text: "Synthetic words later", createdAt: launchedAt.addingTimeInterval(60), status: .failed)
+        kept.failure = AIFailure(.other, detail: "Synthetic: no status")
+        context.insert(kept)
+        try context.save()
+        let relaunched = PhotoNoteService(makeOrganizers: { [onDevice, custom] }, defaults: defaults, now: { launchedAt.addingTimeInterval(3600) })
+        relaunched.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        XCTAssertFalse(kept.staysOnDevice)
+        relaunched.tryKeptNotes()
+        await relaunched.roundFinished()
+        XCTAssertEqual(kept.status, .nothingFound)
+        XCTAssertEqual(custom.asked.last, "Synthetic words later")
+        XCTAssertFalse(custom.asked.contains("Synthetic words reading"))
+    }
+
+    func testAReasonIsToldUnderAMemoryStillInTheLibrary() async throws {
+        let context = try makeContext()
+        let first = try photo("a", memory: "Synthetic memory A", in: context)
+        let second = try photo("b", memory: "Synthetic memory B", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let defaults = try makeDefaults()
+        let service = try startedService(organizer, context: context, defaults: defaults)
+        let a = try XCTUnwrap(service.organize("Synthetic memory A", for: first, context: context))
+        await waitUntilDone(a, service)
+        XCTAssertEqual(service.reminder(for: first)?.kind, .badKey)
+
+        // Its photo went to Recently Deleted, where no one reads the line:
+        // the next memory with the same reason says it.
+        first.deletedAt = Date()
+        try context.save()
+        let b = try XCTUnwrap(service.organize("Synthetic memory B", for: second, context: context))
+        await waitUntilDone(b, service)
+        XCTAssertEqual(b.status, .failed)
+        XCTAssertEqual(service.reminder(for: second)?.kind, .badKey)
+        XCTAssertNil(service.reminder(for: first))
+        XCTAssertEqual(a.status, .waiting)
+
+        // After a launch too, whichever is newer.
+        let relaunched = try startedService(organizer, context: context, defaults: defaults)
+        XCTAssertEqual(Set(relaunched.reminders.keys), [b.id])
+        XCTAssertEqual(a.status, .waiting)
+    }
+
+    func testANewMemoryGettingThroughTakesTheKeptWordsAlong() async throws {
+        let context = try makeContext()
+        let first = try photo("a", memory: "Synthetic memory A", in: context)
+        let second = try photo("b", memory: "Synthetic memory B", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 500)))
+        let service = try startedService(organizer, context: context)
+        let a = try XCTUnwrap(service.organize("Synthetic memory A", for: first, context: context))
+        await waitUntilDone(a, service)
+        XCTAssertEqual(a.status, .waiting)
+        XCTAssertEqual(service.reopensAfter, 60)
+
+        organizer.outcome = .success(NoteOrganizerResult())
+        let b = try XCTUnwrap(service.organize("Synthetic memory B", for: second, context: context))
+        await waitUntilDone(b, service)
+        await service.roundFinished()
+        XCTAssertEqual(b.status, .nothingFound)
+        XCTAssertEqual(a.status, .nothingFound, "The words kept from before go too")
+        XCTAssertEqual(service.gate, .open)
+        XCTAssertNil(service.reopensAfter)
+    }
+
+    func testWhileAIIsOffOrNotSetUpKeptWordsStay() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.network(code: -1009)))
+        let chosen = ChosenModels([organizer])
+        let service = try startedService(chosen, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertEqual(service.gate, .closed(forNetwork: true))
+
+        // AI turned off, then the network comes back: nothing is asked.
+        chosen.list = []
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.networkChanged(online: false)
+        service.networkChanged(online: true)
+        await service.roundFinished()
+        XCTAssertEqual(organizer.asked.count, 1)
+        XCTAssertEqual(note.status, .waiting)
+
+        // On again but not set up: the words are kept, unlike new words
+        // that no model could ever take.
+        chosen.list = [organizer]
+        organizer.outcome = .failure(AIFailure(.notSetUp))
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PhotoNote>()).count, 1)
+        XCTAssertEqual(service.reopensAfter, 600, "Looked at again later, as no word comes when a model gets ready")
+
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound)
+    }
+
+    func testKeptWordsUnderAPhotoInRecentlyDeletedWaitAndGoWithThePhoto() async throws {
+        let context = try makeContext()
+        let binned = try photo("a", memory: "Synthetic memory A", in: context)
+        let removed = try photo("b", memory: "Synthetic memory B", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let a = try XCTUnwrap(service.organize("Synthetic memory A", for: binned, context: context))
+        await waitUntilDone(a, service)
+        let b = try XCTUnwrap(service.organize("Synthetic memory B", for: removed, context: context))
+        await waitUntilDone(b, service)
+        let bID = b.id
+
+        // One photo in Recently Deleted, the other gone for good (a sync).
+        binned.deletedAt = Date()
+        context.delete(removed)
+        try context.save()
+        organizer.outcome = .success(NoteOrganizerResult())
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(organizer.asked, ["Synthetic memory A", "Synthetic memory B"], "Neither is sent")
+        let ids = try context.fetch(FetchDescriptor<PhotoNote>()).map(\.id)
+        XCTAssertEqual(ids, [a.id], "The note of a photo gone for good goes with it")
+        XCTAssertFalse(ids.contains(bID))
+
+        // Put back: its words go.
+        binned.deletedAt = nil
+        try context.save()
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(a.status, .nothingFound)
+    }
+
+    func testEmptyingAMemoryDropsItsKeptWordsAndTheLine() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertNotNil(service.reminder(for: item))
+
+        let memory = try XCTUnwrap(item.ownMemory)
+        memory.text = ""
+        try context.save()
+        XCTAssertNil(service.organize("", for: item, context: context))
+        XCTAssertNil(service.reminder(for: item))
+        XCTAssertTrue(try context.fetch(FetchDescriptor<PhotoNote>()).isEmpty)
     }
 
     func testAFailedOrganizingReachesTheDiagnosticsFileAsACodeOnly() async throws {
@@ -551,7 +1306,7 @@ final class PhotoNoteTests: XCTestCase {
         // A service that quotes the question back in its error.
         let words = "Dinner by the lake with ZZNOTE"
         let failure = AIFailure(.badRequest, status: 400, detail: "Flagged: “ZZNOTE” at Lakeside ZZPLACE")
-        let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(failure))] })
+        let failing = try makeService({ [StubOrganizer(outcome: .failure(failure))] })
         let note = try XCTUnwrap(failing.organize(words, for: item, context: context))
         await waitUntilDone(note, failing)
         XCTAssertEqual(note.status, .failed)
@@ -720,6 +1475,90 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in nil }), .failure(AIFailure(.notSetUp, detail: "no key")))
     }
 
+    /// A key typed for one service never goes to another, a letter off or
+    /// half-typed (12-05 review, item 25).
+    func testTheKeyGoesOnlyToTheHostItWasTypedFor() throws {
+        var settings = AISettings()
+        settings.provider = .openAICompatible
+        settings.model = "some-model"
+        settings.keyHost = "api.deepseek.com"
+        for address in ["https://api.deepseek.com/v1", "https://API.deepseek.com:443/beta"] {
+            settings.baseURL = address
+            XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().apiKey, "k", address)
+        }
+        for address in ["https://api.deepseek.co/v1", "https://api.deeps", "https://example.com/api.deepseek.com", ""] {
+            settings.baseURL = address
+            let endpoint = NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { (_: CloudProvider) -> String? in
+                XCTFail("The key is not even read for “\(address)”")
+                return "k"
+            })
+            XCTAssertEqual(endpoint, .failure(AIFailure(.notSetUp, detail: "no key")), address)
+        }
+
+        // Typed before any address: it goes nowhere.
+        settings.baseURL = "https://api.deepseek.com/v1"
+        settings.keyHost = ""
+        XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }), .failure(AIFailure(.notSetUp, detail: "no key")))
+        // Kept from before keys were tied: as before, until the app ties it.
+        settings.keyHost = nil
+        XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().apiKey, "k")
+        // A key saved for Anthropic before the custom model goes to Anthropic only.
+        settings.provider = .claude
+        settings.keyHost = "api.deepseek.com"
+        XCTAssertEqual(try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "k" }).get().url, AIService.anthropicMessagesURL)
+    }
+
+    /// The key kept before this version goes on with the address it was used
+    /// with, tied once at launch; a key typed later is tied to its own.
+    func testAKeyKeptFromBeforeIsTiedOnceToTheAddressItWasUsedWith() throws {
+        let defaults = try makeDefaults()
+        defaults.set("https://api.deepseek.com/v1", forKey: AISettings.baseURLKey)
+        XCTAssertNil(AISettings.load(from: defaults).keyHost)
+        AISettings.tieKeptKey(defaults: defaults)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.deepseek.com")
+        defaults.set("https://api.openai.com/v1", forKey: AISettings.baseURLKey)
+        AISettings.tieKeptKey(defaults: defaults)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.deepseek.com", "Only once: an address changed later doesn't take the key along")
+        AISettings.tieKey(toAddress: "https://api.openai.com/v1", defaults: defaults)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+
+        let empty = try makeDefaults()
+        AISettings.tieKeptKey(defaults: empty)
+        XCTAssertEqual(AISettings.load(from: empty).keyHost, "", "No address yet: the key, if any, goes nowhere")
+    }
+
+    /// A key is tied to no host while it goes into the keychain, so the app
+    /// stopping in between sends neither key anywhere new; a keychain that
+    /// says no leaves the key kept before tied as it was.
+    func testAKeyIsTiedToNoHostWhileItGoesIntoTheKeychain() throws {
+        let defaults = try makeDefaults()
+        AISettings.tieKey(toAddress: "https://api.deepseek.com/v1", defaults: defaults)
+        var tieWhileStoring: String?
+        XCTAssertTrue(AISettings.keepKey("test-key-2", forAddress: "https://api.openai.com/v1", defaults: defaults, store: { (_: String, _: CloudProvider) -> Bool in
+            tieWhileStoring = AISettings.load(from: defaults).keyHost
+            return true
+        }))
+        XCTAssertEqual(tieWhileStoring, AIKeyGuard.keyBeingKept)
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+
+        // Stopped in between: no address gets the key, and none shows it.
+        var caught = AISettings.load(from: defaults)
+        caught.provider = .openAICompatible
+        caught.model = "some-model"
+        caught.keyHost = tieWhileStoring
+        for address in ["https://api.deepseek.com/v1", "https://api.openai.com/v1"] {
+            caught.baseURL = address
+            XCTAssertEqual(NoteOrganizerFactory.cloudEndpoint(settings: caught, apiKey: { _ in "k" }), .failure(AIFailure(.notSetUp, detail: "no key")), address)
+        }
+
+        // The keychain says no: the key kept before is still the one tied.
+        XCTAssertFalse(AISettings.keepKey("test-key-3", forAddress: "https://api.example.com/v1", defaults: defaults, store: { _, _ in false }))
+        XCTAssertEqual(AISettings.load(from: defaults).keyHost, "api.openai.com")
+        let untied = try makeDefaults()
+        XCTAssertFalse(AISettings.keepKey("test-key-3", forAddress: "https://api.example.com/v1", defaults: untied, store: { _, _ in false }))
+        XCTAssertNil(AISettings.load(from: untied).keyHost, "Nothing was tied before, and nothing is now")
+    }
+
     func testMissingKeyIsReportedBeforeAnyRequest() async {
         var organizer = NoteOrganizerFactory.cloudOrganizer(settings: AISettings(), apiKey: { _ in nil })
         organizer.send = { _ in
@@ -783,6 +1622,8 @@ final class PhotoNoteTests: XCTestCase {
     func testFailuresSayWhatToDo() async throws {
         func failure(_ send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) async -> AIFailure? {
             var organizer = CloudOrganizer(endpoint: .success(.anthropic(apiKey: "k", model: ClaudeModel.opus.rawValue)))
+            // A throttle of its own: the slow-downs below pause no other test's service.
+            organizer.throttle = AIThrottle()
             organizer.send = send
             do {
                 _ = try await organizer.organize(NoteOrganizerContext(noteText: "x"))

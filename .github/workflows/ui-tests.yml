@@ -7,9 +7,10 @@ name: macOS UI tests
 # whole suite in batches (main-batch.yml), as two jobs (see `plan`). A pull
 # request touching the UI tests (other than the page probe's or the release
 # tour's), the core list
-# or this workflow, or a high-risk one (stored data and its migrations, the
-# sync format and CloudKit schema, backups, entitlements, signing, a version
-# bump), also runs the whole suite.
+# or this workflow, or a high-risk one (a file marked `high-risk:`, such as
+# stored data and its migrations, the sync format, backups, entitlements and
+# signing; the CloudKit schema; a SwiftData @Model; a version bump:
+# scripts/check_high_risk.py), also runs the whole suite.
 #
 # The page probe (MomentsPageProbeUITests: a first import of a large
 # synthetic library, then every page) is its own job and runs only by hand:
@@ -35,28 +36,13 @@ run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.ru
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: &paths
-      # What the app under test is built from (every file in its targets),
-      # the UI tests, their fixtures and core list, and this workflow. Left
-      # out: the package's own tests, which the app does not build.
-      - 'macos/Sources/**'
-      - 'macos/MomentsCore/Package.swift'
-      - 'macos/MomentsCore/Package.resolved'
-      - 'macos/MomentsCore/Sources/**'
-      - 'macos/Tests/MomentsUITests/**'
-      - 'macos/project.yml'
-      - 'macos/Config/**'
-      - 'demo/sample-data.json'
-      - 'scripts/make_synthetic_import_fixtures.swift'
-      - 'scripts/make_synthetic_photo_folder.swift'
-      - 'scripts/release_mac.sh'
-      - 'scripts/ui_core_tests.txt'
-      - 'scripts/check_ui_core_tests.py'
-      - 'scripts/mac_pick.py'
-      - 'scripts/ui_screen_watch.py'
-      - 'scripts/already_passed.py'
-      - '.github/workflows/ui-tests.yml'
-      - '.github/actions/**'
+    # No paths filter: the required checks must report on every pull request.
+    # The files this workflow uses are listed in .github/ci-paths/ui-tests.txt, and
+    # a change that touches none of them skips the Mac jobs (see pick/plan).
+  # The merge queue (main is protected by it since the move to OA-Creation)
+  # checks each group of pull requests on top of main before it merges.
+  merge_group:
+    types: [checks_requested]
   # main runs the whole suite in batches of a few merges, started by
   # main-batch.yml, not on every push.
   workflow_dispatch:
@@ -110,6 +96,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# The token only reads the repository; a job that needs more asks for it
+# itself.
+permissions:
+  contents: read
+
 jobs:
   # Picks the tests on a cheap Linux runner, so the Mac's window lane only
   # runs tests. The whole suite is split in two window jobs of about 25
@@ -133,8 +124,9 @@ jobs:
       runs-on: ${{ steps.mac.outputs.runs-on }}
       skip: ${{ steps.same.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       # A pull request that only took in main, or changed files this
       # workflow does not use, since its Mac checks passed is not checked
@@ -142,11 +134,11 @@ jobs:
       # came from settling conflicts in AGENTS.md and docs).
       - name: Did this change already pass
         id: same
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: python3 scripts/already_passed.py ui-tests.yml
       # maple's Mac (window lane) while it is reachable (its heartbeat,
@@ -175,8 +167,8 @@ jobs:
       - name: Choose the UI tests
         id: pick
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           DAILY_CHECK: ${{ inputs.daily_check }}
         run: |
@@ -189,7 +181,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DAILY_CHECK" = true ]; then
             mode=core
             reason="the daily check runs the core list"
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
@@ -197,28 +189,20 @@ jobs:
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi
-              # High-risk changes never wait for main's batch: stored data
-              # (any file declaring a SwiftData @Model, the schema versions and
-              # migrations), sharing and the sync format, backups and the
-              # stores they carry, the app's identity and signing, or a
-              # version bump.
-              high_risk='^(macos/Sources/Moments/(Models\.swift|Schema[^/]*\.swift|AppIdentityMigration\.swift|Sharing/|Backup/|Places/KnownPlaceStore\.swift|Import/ImportResumeStore\.swift|Import/ScreenImageRecordStore\.swift)|macos/MomentsCore/Sources/MomentsCore/(Sync|Backup)/|macos/Config/(CloudKitSchema\.ckdb|Signing\.xcconfig|Moments-Info\.plist|[^/]*\.entitlements)$|scripts/release_mac\.sh$)'
-              if [ "$mode" = core ] && printf '%s\n' "$changed" | grep -Eq "$high_risk"; then
-                mode=full
-                reason="pull request changes stored data, sharing and sync, backups, identity or signing"
-              fi
+              # High-risk changes never wait for main's batch: files that say
+              # so in a `high-risk:` line of their own (stored data and its
+              # migrations, sharing and the sync format, backups, the app's
+              # identity and signing), the CloudKit schema, any file declaring
+              # a SwiftData @Model, and a version bump
+              # (scripts/check_high_risk.py; when it fails, the whole suite).
               if [ "$mode" = core ]; then
-                for f in $(printf '%s\n' "$changed" | grep -E '^macos/.*\.swift$'); do
-                  if { git show "$HEAD_SHA:$f" 2>/dev/null; git show "$BASE_SHA:$f" 2>/dev/null; } | grep -Eq '^[[:space:]]*@Model([^[:alnum:]_]|$)'; then
-                    mode=full
-                    reason="pull request changes $f, which declares stored data (@Model)"
-                    break
-                  fi
-                done
-              fi
-              if [ "$mode" = core ] && git diff "$BASE_SHA" "$HEAD_SHA" -- macos/project.yml | grep -Eq '^[+-][[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION):'; then
-                mode=full
-                reason="pull request changes the app version"
+                if ! why=$(python3 scripts/check_high_risk.py changes "$BASE_SHA" "$HEAD_SHA"); then
+                  mode=full
+                  reason="scripts/check_high_risk.py could not tell whether it is high-risk"
+                elif [ -n "$why" ]; then
+                  mode=full
+                  reason="$why"
+                fi
               fi
             else
               mode=full
@@ -251,8 +235,9 @@ jobs:
       matrix:
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Use the newest Xcode on GitHub's macOS 15 image
         uses: ./.github/actions/newest-xcode
@@ -294,7 +279,7 @@ jobs:
       # are made, before any test touches the folder.
       - name: Restore synthetic import fixtures
         id: fixtures
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -307,7 +292,7 @@ jobs:
           swift scripts/make_synthetic_import_fixtures.swift "$RUNNER_TEMP/synthetic-trip-folder"
       - name: Save synthetic import fixtures
         if: steps.fixtures.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -316,26 +301,32 @@ jobs:
         # gives them today's, so a restored folder does too.
         if: steps.fixtures.outputs.cache-hit == 'true'
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
-      # The folders the import line test picks one after another while the
-      # first still imports (MomentsImportUITests): 40, 1,500 and 500
-      # synthetic photos, each folder at its own size so no two files are the
-      # same, named like the folders in the review's picture. Only for runs
-      # that include that test (the second part of the whole suite, or a
-      # manual run naming the test, its bare class or the whole target); the
-      # core list does not. A partial match from an older script would be rebuilt anyway,
-      # so there are no restore keys.
+      # The folders of the MomentsImportUITests tests: the import line test
+      # picks them one after another while the first still imports, and the
+      # first-launch test imports the big one into an empty library. 40, 1,500
+      # and 500 synthetic photos, each folder at its own size so no two files
+      # are the same, named like the folders in the review's picture. The
+      # import problem tests (review item 3) add shots (7 copies named like
+      # screenshots, never read), junk (5 files of random bytes named .jpg)
+      # and mixed (30 synthetic photos and 10 such files). The same-trip test
+      # (review item 16) adds same-trip: a phone's 240 photos of 200 days with
+      # two trips, and two cameras' 16 photos of those trips, without GPS
+      # (scripts/make_synthetic_trip_folders.swift). Only for
+      # runs that include that class (the second part of the whole suite, or a
+      # manual run naming one of its tests, the class or the whole target); the
+      # core list does not. A partial match from an older script would be
+      # rebuilt anyway, so there are no restore keys.
       - name: Restore the import line folders
         id: line-folders
         if: >-
           (needs.plan.outputs.mode == 'full' && matrix.part != '1')
           || (needs.plan.outputs.mode == 'only'
-          && (contains(inputs.only_testing, 'testAFolderPickedDuringAnImportWaitsItsTurn')
-          || contains(format(' {0} ', inputs.only_testing), 'MomentsImportUITests ')
+          && (contains(inputs.only_testing, 'MomentsImportUITests')
           || contains(format(' {0} ', inputs.only_testing), ' MomentsUITests ')))
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-sametrip-${{ hashFiles('scripts/make_synthetic_photo_folder.swift', 'scripts/make_synthetic_trip_folders.swift') }}
       - name: Make the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
         run: |
@@ -345,14 +336,38 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$root/small" 40 800 600
           swift scripts/make_synthetic_photo_folder.swift "$root/Camera 2024" 1500 640 480
           swift scripts/make_synthetic_photo_folder.swift "$root/Weekend" 500 720 540
+          swift scripts/make_synthetic_photo_folder.swift "$root/mixed" 30 600 450
+          swift scripts/make_synthetic_trip_folders.swift "$root/same-trip"
+          mkdir -p "$root/junk" "$root/shots"
+          for i in 1 2 3 4 5 6 7 8 9 10; do head -c 30000 /dev/urandom > "$root/mixed/IMG_9$(printf %03d "$i").jpg"; done
+          for i in 1 2 3 4 5; do head -c 30000 /dev/urandom > "$root/junk/IMG_8$(printf %03d "$i").jpg"; done
+          i=0
+          for photo in "$root"/small/*.jpg; do
+            i=$((i + 1))
+            [ "$i" -le 7 ] || break
+            if [ "$i" -le 6 ]; then name="截屏2026-11-30 10.00.0$i.png"; else name="Screenshot 2026-11-30 at 10.00.0$i.png"; fi
+            cp "$photo" "$root/shots/$name"
+          done
           echo "made the import line folders in $(( $(date +%s) - start )) s"
           du -sh "$root"/*
       - name: Save the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-sametrip-${{ hashFiles('scripts/make_synthetic_photo_folder.swift', 'scripts/make_synthetic_trip_folders.swift') }}
+      # Test launches pile window-size keys into the app's defaults on the
+      # owner's Mac; past 4 MB macOS refuses every write there (12-06).
+      - name: Trim the app's saved window sizes on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        run: python3 -u scripts/trim_app_defaults.py
+      # A copy of the app left running for hours by a killed or hung job
+      # can keep the next test host from connecting (12-07).
+      - name: Stop copies of the app left running on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 2
+        run: python3 -u scripts/stop_stale_app.py
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
       # Debug and Release builds differ in one default: the photo replica is
@@ -367,6 +382,12 @@ jobs:
         run: |
           defaults write com.momentsphotomemory.Moments MomentsPhotoReplica -bool NO
           echo "the app runs with the photo replica off, as a Release build does"
+      - name: Show the runner account's login session
+        # The runner account is not the owner's: its session sits in the
+        # background, and UI tests only run in a session that is logged in
+        # and unlocked. Printed so a silent run says which it was.
+        if: runner.environment == 'self-hosted'
+        run: python3 scripts/mac_session_state.py
       - name: Run UI smoke suite and import check
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
@@ -378,6 +399,9 @@ jobs:
           # A run of a few named tests may also keep the frames of motions (they
           # are attached as evidence); a full or core run does not.
           TEST_RUNNER_MOMENTS_MOTION_FRAMES: ${{ needs.plan.outputs.mode == 'only' && '1' || '' }}
+          # Likewise only there: timing the chapter judge against the test's
+          # own slow service, several minutes a test (MomentsJudgeTimingUITests).
+          TEST_RUNNER_MOMENTS_AI_TIMING: ${{ needs.plan.outputs.mode == 'only' && '1' || '' }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           TEST_MODE: ${{ needs.plan.outputs.mode }}
           PART: ${{ matrix.part }}
@@ -407,8 +431,22 @@ jobs:
           fi
           log="$RUNNER_TEMP/ui-test-output.log"
           : > "$log"
+          # The owner's Mac does not always empty the runner's temp folder
+          # between jobs: a result bundle left there stopped xcodebuild at once
+          # (exit 64), and a marker left there read as a silent session (12-06).
+          rm -rf "$RUNNER_TEMP/MomentsUITests.xcresult" "$RUNNER_TEMP/screen-silent"
+          # On the owner's Mac the first keystroke or click of a run often
+          # waits 30 s and fails ("Timed out while synthesizing event",
+          # "...setting keyboard modifier flags"), while every later test
+          # passes (12-06, #371). Xcode's own retry runs a failed test once
+          # more there; "Print test failures" says when the run passed so.
+          retry=()
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            retry=(-retry-tests-on-failure -test-iterations 2)
+          fi
           # Ad-hoc signing is enough for the test runner on the hosted Mac.
           xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
+            ${retry[@]+"${retry[@]}"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -420,8 +458,8 @@ jobs:
             -skip-testing:MomentsUITests/MomentsVisualTourUITests \
             test > >(tee -a "$log") 2>&1 &
           pid=$!
-          # On the owner's Mac, stop early when its screen does not answer
-          # (locked or asleep), instead of failing every test after minutes.
+          # On the owner's Mac, stop early when the runner account's session
+          # does not answer UI tests, instead of failing every test after minutes.
           watch=""
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
             python3 scripts/ui_screen_watch.py "$log" "$pid" "$RUNNER_TEMP/screen-silent" &
@@ -437,7 +475,8 @@ jobs:
         if: always() && runner.environment == 'self-hosted'
         run: |
           if [ -f "$RUNNER_TEMP/screen-silent" ]; then
-            echo "::error::The Mac's screen did not answer UI tests; the next UI runs go to GitHub's Macs for two hours."
+            echo "::error::The runner account's session on the owner's Mac did not answer UI tests (not the owner's own screen); the next UI runs go to GitHub's Macs for two hours."
+            python3 scripts/mac_session_state.py
             exit 1
           fi
           echo "no sign of a silent screen"
@@ -523,7 +562,7 @@ jobs:
         # Not on maple's Mac, for the same reason (failure screenshots are
         # whole-screen captures).
         if: always() && runner.environment == 'github-hosted'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-screenshots-${{ matrix.part }}
           path: ${{ runner.temp }}/ui-screenshots
@@ -558,7 +597,33 @@ jobs:
           for failure in failures:
               print(f"{failure.get('testIdentifierString') or failure.get('testName')}: {failure.get('failureText')}")
           print("FAILURES-END")
+          if failures and summary.get("result") == "Passed":
+              print("The run passed: each test above failed once and passed when Xcode ran it again (owner's Mac).")
           PY
+
+  # The check the merge queue requires (OA-Creation's ruleset on main): it
+  # always reports, also when the jobs above were skipped (a change
+  # that touches none of .github/ci-paths/ui-tests.txt, or one that already
+  # passed), and fails when any of them failed or was cancelled. Its name is
+  # what the ruleset lists, so keep it.
+  passed:
+    name: UI checks passed
+    needs: [plan, ui]
+    # Not on a draft: a draft's run must not count as an earlier pass
+    # (scripts/already_passed.py reads successful pull_request runs).
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every job above passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::A required job failed or was cancelled"; exit 1 ;;
+          esac
 
   page-probe:
     name: Page probe (synthetic library)
@@ -571,7 +636,9 @@ jobs:
     # 40 for the folder import, and the watchdog much sooner when stuck.
     timeout-minutes: 100
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # Before the checkout below swaps the tree: an older commit to measure
       # may not have this action yet.
       - name: Set up XcodeGen
@@ -628,7 +695,7 @@ jobs:
       - name: Restore the folder import's photos
         id: photo_folder
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -645,7 +712,7 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$RUNNER_TEMP/synthetic-photo-folder" "$PHOTO_COUNT"
       - name: Save the folder import's photos
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted' && steps.photo_folder.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -675,6 +742,7 @@ jobs:
           TEST_RUNNER_MOMENTS_PAGE_APP_ARGS: ${{ inputs.app_arguments }}
           FOLDER_IMPORT_COUNT: ${{ inputs.folder_import_count }}
         run: |
+          rm -rf "$RUNNER_TEMP/PageProbe.xcresult"  # left from an earlier job on the owner's Mac (12-06)
           if [ "$FOLDER_IMPORT_COUNT" != "0" ] && [ -d "$RUNNER_TEMP/synthetic-photo-folder" ]; then
             export TEST_RUNNER_MOMENTS_PAGE_IMPORT_FOLDER="$RUNNER_TEMP/synthetic-photo-folder"
             echo "CACHE probe photos: $(ls "$RUNNER_TEMP/synthetic-photo-folder" | wc -l | tr -d ' ') files"
@@ -719,7 +787,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/probe-diagnostics/screen.png" "$RUNNER_TEMP/probe-diagnostics/processes.txt"
       - name: Upload the probe's files
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: page-probe
           # The synthetic test store is large and says nothing a report does not.
@@ -772,7 +840,7 @@ jobs:
   # its groups), and always on a GitHub Mac: its shots go into the public
   # log and artifacts, and nothing captured on the owner's Mac may.
   # scripts/preflight.py starts it and reads the images back from the log.
-  # The PR paths above leave out scripts/contact_sheet.py and
+  # .github/ci-paths/ui-tests.txt leaves out scripts/contact_sheet.py and
   # scripts/tour-requirements.txt on purpose: no pull request runs this job.
   tour:
     name: Release tour (every page and sheet)
@@ -784,7 +852,9 @@ jobs:
     # Build about 6 minutes, each language about 10 to 15.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Set up XcodeGen
         id: xcodegen
         uses: ./.github/actions/setup-xcodegen
@@ -811,6 +881,7 @@ jobs:
           status=0
           for language in zh-Hans en; do
             echo "TOUR-LANGUAGE $language"
+            rm -rf "$RUNNER_TEMP/tour-$language.xcresult"
             # The variable reaches the tests without its TEST_RUNNER_ prefix.
             TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" xcodebuild \
               -project macos/Moments.xcodeproj \
@@ -842,7 +913,7 @@ jobs:
       - name: Set up Python
         id: python
         if: always()
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -857,7 +928,7 @@ jobs:
             --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
       - name: Upload the overview and shots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-tour
           path: |

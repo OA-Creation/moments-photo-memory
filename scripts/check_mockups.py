@@ -45,6 +45,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pr_commits  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 LISTS = 'docs/design/approved/'
 TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
@@ -57,7 +60,7 @@ COLUMNS = ['编号', '页面 · 状态', '样稿上有的', '定稿', '样稿', 
 MARKER = re.compile(r'<!--\s*approved:\s*(.*?)\s*-->', re.S)
 ROW_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+')
 DATE = re.compile(r'20\d\d-\d\d-\d\d')
-TOUR_ID = re.compile(r'\d\d-\d\d')
+TOUR_ID = re.compile(r'\d\d[a-z]?-\d\d')
 TEST_ID = re.compile(r'`?(\w+)/(\w+)/(test\w*)`?')
 DONE, UNTOUCHED, CHANGED, NOT_DONE = '做了', '没碰', '改了', '没做'
 RESULTS = {DONE, UNTOUCHED, CHANGED, NOT_DONE, 'done', 'untouched', 'changed', 'not done'}
@@ -158,7 +161,7 @@ def tour_stops(root: Path, files: list[str] | None = None, phone: bool = False) 
 def stops_in(text: str) -> set[str]:
     stops, group = set(), None
     for line in text.split('\n'):
-        begun = re.search(r'\bbegin\(\s*"(\d\d)"', line)
+        begun = re.search(r'\bbegin\(\s*"(\d\d[a-z]?)"', line)
         if begun:
             group = begun.group(1)
         shot = re.search(r'\bshot\(\s*"(\d\d)"', line)
@@ -244,7 +247,7 @@ def changed(root: Path, base: str) -> list[str]:
 
 
 def commit_messages(root: Path, base: str) -> str:
-    return git(root, 'log', '--format=%B', f'{base}..HEAD')
+    return pr_commits.own_messages(root, base)
 
 
 def base_lists(root: Path, base: str) -> dict[str, ApprovedList]:

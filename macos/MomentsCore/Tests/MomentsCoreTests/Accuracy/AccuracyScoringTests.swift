@@ -162,32 +162,43 @@ final class AccuracyScoringTests: XCTestCase {
     /// relative to the machine running the test: a Mac scores in well under
     /// a second, the iPhone simulator took 1.7 to 2.5 s, so the limit is
     /// whichever is larger of 1 s and `slowestRatio` times what putting the
-    /// same ids into a set and a dictionary once takes there. Scoring is
-    /// timed twice and the faster try counts, so a moment of contention on a
-    /// shared machine does not fail it.
+    /// same ids into a set and a dictionary once takes there. Each try times
+    /// that hashing right before scoring, so both see the same machine, and
+    /// the test passes as soon as one of up to three tries is within its
+    /// limit: a busy shared machine (12-08, a GitHub Mac in the merge queue
+    /// scored in 4.9 s against a hashing time measured while it was idle)
+    /// does not fail it, while counting pair by pair would fail every try.
     func testPairwiseAndAdjustedRandIndexScoreFiftyThousandItemsQuickly() {
         var rng = SplitMix64(seed: 99)
         let ids = (0..<50_000).map { "item-\($0)" }
         let truth = randomPartition(of: ids, into: 1_000, using: &rng)
         let predicted = randomPartition(of: ids, into: 1_000, using: &rng)
 
-        let hashing = hashingTime(of: ids)
-        var elapsed = TimeInterval.infinity
+        var tries: [(elapsed: TimeInterval, hashing: TimeInterval, limit: TimeInterval)] = []
         var scores: [(pairs: PairwiseScore, ari: Double)] = []
-        for _ in 0..<2 {
+        for _ in 0..<3 {
+            let hashing: TimeInterval = hashingTime(of: ids)
             let start = ProcessInfo.processInfo.systemUptime
             let pairs: PairwiseScore = AccuracyScoring.pairwise(predicted: predicted, truth: truth, universe: ids)
             let ari: Double = AccuracyScoring.adjustedRandIndex(predicted: predicted, truth: truth, universe: ids)
-            elapsed = min(elapsed, ProcessInfo.processInfo.systemUptime - start)
+            let elapsed: TimeInterval = ProcessInfo.processInfo.systemUptime - start
+            let limit: TimeInterval = max(1.0, Self.slowestRatio * hashing)
+            print("SCORING-SPEED 50000 items: \(elapsed) s, hashing them once \(hashing) s, limit \(limit) s")
+            tries.append((elapsed: elapsed, hashing: hashing, limit: limit))
             scores.append((pairs: pairs, ari: ari))
+            if elapsed < limit && scores.count >= 2 { break }
         }
         let score: PairwiseScore = scores[0].pairs
         let ari: Double = scores[0].ari
         XCTAssertEqual(scores[1].pairs, score)
 
-        let limit = max(1.0, Self.slowestRatio * hashing)
-        print("SCORING-SPEED 50000 items: \(elapsed) s, hashing them once \(hashing) s, limit \(limit) s")
-        XCTAssertLessThan(elapsed, limit, "scoring took \(elapsed) s; putting the ids into a set and a dictionary once took \(hashing) s")
+        let within: Bool = tries.contains { (attempt: (elapsed: TimeInterval, hashing: TimeInterval, limit: TimeInterval)) -> Bool in
+            attempt.elapsed < attempt.limit
+        }
+        let report: String = tries.map { (attempt: (elapsed: TimeInterval, hashing: TimeInterval, limit: TimeInterval)) -> String in
+            "scoring \(attempt.elapsed) s with hashing \(attempt.hashing) s"
+        }.joined(separator: "; ")
+        XCTAssertTrue(within, "no try scored within \(Self.slowestRatio) times its hashing time (at least 1 s): \(report)")
         XCTAssertEqual(score.truePairs, pairsInside(groups: truth))
         XCTAssertEqual(score.predictedPairs, pairsInside(groups: predicted))
         XCTAssertTrue(ari.isFinite)

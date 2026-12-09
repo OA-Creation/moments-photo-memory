@@ -10,11 +10,13 @@
   "color-literal": {},
   "copy-punctuation": {},
   "core-import": {},
-  "corner-radius": {},
-  "corner-style": {},
-  "empty-state": {
-   "macos/Sources/Moments/MomentsApp.swift": 1
+  "corner-radius": {
+   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
   },
+  "corner-style": {
+   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
+  },
+  "empty-state": {},
   "font-size": {
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1
   },
@@ -22,7 +24,7 @@
   "image-decode": {
    "macos/Sources/Moments/Export/MemoryBookPDF.swift": 2,
    "macos/Sources/Moments/Import/MediaMetadataReader.swift": 1,
-   "macos/Sources/Moments/People/PeopleScreen.swift": 1,
+   "macos/Sources/Moments/People/PeopleScanning.swift": 1,
    "macos/Sources/Moments/Sharing/SharedPreviewProducer.swift": 1,
    "macos/Sources/Moments/Stacks/PhotoStackAnalysis.swift": 1
   },
@@ -37,6 +39,7 @@
   "phone-data": {},
   "raw-spinner": {
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
+   "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2
   },

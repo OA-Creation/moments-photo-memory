@@ -1,3 +1,4 @@
+// high-risk: sharing: the stand-in CloudKit zone the sync tests and the synthetic library run against
 import Foundation
 
 /// A stand-in for one CloudKit zone, for tests and for the app's synthetic
@@ -24,8 +25,26 @@ public final class InMemorySyncServer {
         var tag: Int
     }
 
+    /// One device's entry in the zone's device list
+    /// (``SyncSchema/deviceRecordType``), as a fetch hands it over.
+    public struct DeviceEntry: Equatable {
+        public var recordName: String
+        public var fields: [String: SyncValue]
+        public var systemFields: Data
+        /// When the server saved it.
+        public var modifiedAt: Date
+    }
+
+    public enum DeviceSaveResult: Equatable {
+        case saved(systemFields: Data)
+        case conflict(systemFields: Data)
+        case storageFull
+    }
+
     private var stored: [String: Stored] = [:]
     private var deleted = Set<String>()
+    /// The device list, by record name, with the sequence of its last save.
+    private var devices: [String: (entry: DeviceEntry, tag: Int, sequence: Int)] = [:]
     private var log: [(sequence: Int, change: Change)] = []
     private var sequence = 0
     private var nextTag = 1
@@ -38,6 +57,14 @@ public final class InMemorySyncServer {
     public init() {}
 
     public var recordCount: Int { stored.count }
+
+    /// The token a fetch of every change so far ends at.
+    public var latestToken: Int { sequence }
+
+    /// The records of one type the zone holds.
+    public func records(of type: SyncRecordType) -> [SyncRecord] {
+        stored.values.map(\.record).filter { $0.type == type }
+    }
 
     public func record(type: SyncRecordType, recordName: String) -> SyncRecord? {
         stored[Self.slot(type, recordName)]?.record
@@ -73,8 +100,37 @@ public final class InMemorySyncServer {
         return true
     }
 
-    /// Changes after `token`, each record's latest state once, and the new token.
-    public func changes(since token: Int) -> (changes: [Change], token: Int)? {
+    /// Saves one device's entry, quoting the change tag it last saw like any
+    /// record. `now` is the server's clock.
+    public func saveDevice(_ registration: SyncDeviceRegistration, systemFields: Data?, now: Date) -> DeviceSaveResult? {
+        guard isReachable else { return nil }
+        guard !isStorageFull else { return .storageFull }
+        let name = registration.recordName
+        if let current = devices[name], systemFields.flatMap(Self.tag(from:)) != current.tag {
+            return .conflict(systemFields: Self.systemFields(current.tag))
+        }
+        let tag = nextTag
+        nextTag += 1
+        sequence += 1
+        let fields = Self.systemFields(tag)
+        let entry = DeviceEntry(recordName: name, fields: registration.fields, systemFields: fields, modifiedAt: now)
+        devices[name] = (entry, tag, sequence)
+        return .saved(systemFields: fields)
+    }
+
+    /// The device entries saved after `token` (every entry from 0).
+    public func deviceEntries(since token: Int) -> [DeviceEntry]? {
+        guard isReachable else { return nil }
+        return devices.values.filter { $0.sequence > token }.sorted { $0.sequence < $1.sequence }.map(\.entry)
+    }
+
+    /// The zone's device list (tests).
+    public var deviceRecordNames: [String] { devices.keys.sorted() }
+
+    /// Changes after `token`, each record's latest state once, and the new
+    /// token. With a `limit`, only the first changes, and a token that picks
+    /// up after them, as a fetch that stopped partway.
+    public func changes(since token: Int, limit: Int? = nil) -> (changes: [Change], token: Int)? {
         guard isReachable else { return nil }
         var latest: [String: (Int, Change)] = [:]
         for entry in log where entry.sequence > token {
@@ -85,8 +141,12 @@ public final class InMemorySyncServer {
             }
             latest[slot] = (entry.sequence, entry.change)
         }
-        let ordered = latest.values.sorted { $0.0 < $1.0 }.map { $0.1 }
-        return (ordered, sequence)
+        let ordered = latest.values.sorted { $0.0 < $1.0 }
+        if let limit, ordered.count > limit {
+            let part = ordered.prefix(max(0, limit))
+            return (part.map { $0.1 }, part.last?.0 ?? token)
+        }
+        return (ordered.map { $0.1 }, sequence)
     }
 
     private func append(_ change: Change) {
@@ -109,11 +169,15 @@ public final class InMemorySyncServer {
 }
 
 /// Runs one device's send and fetch against an ``InMemorySyncServer`` the
-/// way the app's `CKSyncEngine` delegate does against CloudKit.
+/// way the app's `CKSyncEngine` delegate does against CloudKit. With the
+/// coordinator's ``SyncCoordinator/formats`` set, it keeps the device list
+/// the way the app does (``SyncDeviceRegistry``).
 public final class InMemorySyncDriver {
     public let coordinator: SyncCoordinator
     public let server: InMemorySyncServer
-    private var token = 0
+    /// Where fetches have got to: the engine's change token, which the app
+    /// saves with the engine's state.
+    public private(set) var token: Int
     /// New words from the other person seen by the last ``fetch()``, as
     /// the app would announce them.
     public private(set) var lastArrivals: [SyncArrival] = []
@@ -130,21 +194,25 @@ public final class InMemorySyncDriver {
     /// every field.
     private let receive: (SyncRecord, String) -> SyncRecord
 
+    /// `token` picks up where an earlier launch's fetches got to.
     public init(
         coordinator: SyncCoordinator,
         server: InMemorySyncServer,
+        token: Int = 0,
         transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record },
         receive: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
     ) {
         self.coordinator = coordinator
         self.server = server
+        self.token = token
         self.transport = transport
         self.receive = receive
     }
 
     /// Sends until the queue is empty, the server is unreachable or its
     /// storage is full. While ``storageHold`` holds, nothing is sent. Returns
-    /// the merges that happened.
+    /// the merges that happened. This device's entry in the device list
+    /// goes first, when it is due.
     @discardableResult
     public func send(now: Date = Date()) -> [SyncMergeResult] {
         var merges: [SyncMergeResult] = []
@@ -153,9 +221,10 @@ public final class InMemorySyncDriver {
             // Nothing is left to send: nothing waits for space.
             if coordinator.pending.isEmpty { storageHold.saved() }
         }
+        guard sendRegistration(now: now) else { return merges }
         while !coordinator.pending.isEmpty && rounds < 50 && !storageHold.holds(now: now) {
             rounds += 1
-            let batch = coordinator.outgoingBatch()
+            let batch = coordinator.outgoingBatch(now: now)
             if batch.isEmpty { break }
             // As in the app: room again only when a save went through and
             // none of the batch was refused for space.
@@ -192,12 +261,88 @@ public final class InMemorySyncDriver {
         return merges
     }
 
+    /// Saves this device's entry in the device list when it is due. False
+    /// when the server cannot be reached.
+    private func sendRegistration(now: Date) -> Bool {
+        guard let formats = coordinator.formats, !storageHold.holds(now: now) else { return true }
+        // A second try after a conflict, quoting the server's copy.
+        for _ in 0..<2 {
+            guard let due = formats.registrationToSend(now: now) else { return true }
+            switch server.saveDevice(due.entry, systemFields: due.systemFields, now: now) {
+            case .saved(let systemFields)?:
+                formats.didSendRegistration(due.entry, systemFields: systemFields)
+                return true
+            case .conflict(let systemFields)?:
+                formats.registrationConflicted(serverSystemFields: systemFields)
+            case .storageFull?:
+                storageHold.refused(now: now)
+                return true
+            case nil:
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Fetches what changed since the last fetch. With a `limit`, stops
+    /// after that many changes, as a fetch the app quit in the middle of:
+    /// the zone is then not all here (``SyncCoordinator/zoneIsComplete``).
+    ///
+    /// With ``SyncCoordinator/formats`` set, device entries go to the
+    /// registry, and a record in a format this build cannot read is refused
+    /// by the coordinator; the token moves past it all the same, the worst
+    /// the engine may do. When the registry asks, the zone is first read
+    /// apart from the token, as the app reads it directly: every record
+    /// again after records were refused, or the whole device list.
     @discardableResult
-    public func fetch() -> [SyncMergeResult] {
+    public func fetch(limit: Int? = nil) -> [SyncMergeResult] {
         lastArrivals = []
-        guard let result = server.changes(since: token) else { return [] }
         var merges: [SyncMergeResult] = []
-        for change in result.changes {
+        let formats: SyncDeviceRegistry? = coordinator.formats
+        if let formats, token > 0, formats.needsRefetch || formats.needsDeviceList {
+            guard let entries = server.deviceEntries(since: 0) else { return [] }
+            if formats.needsRefetch {
+                guard let all = server.changes(since: 0) else { return [] }
+                take(entries, into: formats)
+                // As from CloudKit, a read from the start brings what the
+                // zone holds, and no deletions.
+                merges += apply(all.changes.filter { (change: InMemorySyncServer.Change) -> Bool in
+                    if case .saved = change { return true }
+                    return false
+                })
+                formats.fetchFromStartCompleted()
+            } else {
+                take(entries, into: formats)
+                formats.deviceListFetched()
+            }
+        }
+        let fromStart: Bool = token == 0
+        guard let result = server.changes(since: token, limit: limit) else { return merges }
+        if let formats {
+            guard let entries = server.deviceEntries(since: token) else { return merges }
+            take(entries, into: formats)
+        }
+        merges += apply(result.changes)
+        token = result.token
+        let complete: Bool = result.token == server.latestToken
+        coordinator.zoneIsComplete = complete
+        // A first fetch that stopped partway goes on from its token: the
+        // read apart from the token then brings the device list.
+        if complete {
+            if fromStart { formats?.fetchFromStartCompleted() } else { formats?.fetchCompleted() }
+        }
+        return merges
+    }
+
+    private func take(_ entries: [InMemorySyncServer.DeviceEntry], into formats: SyncDeviceRegistry) {
+        for entry in entries {
+            formats.fetchedDevice(recordName: entry.recordName, fields: entry.fields, systemFields: entry.systemFields, modifiedAt: entry.modifiedAt)
+        }
+    }
+
+    private func apply(_ changes: [InMemorySyncServer.Change]) -> [SyncMergeResult] {
+        var merges: [SyncMergeResult] = []
+        for change in changes {
             switch change {
             case .saved(let stored, let name, let fields):
                 let record: SyncRecord = receive(stored, name)
@@ -209,8 +354,6 @@ public final class InMemorySyncDriver {
                 coordinator.fetchedDeletion(type: type, recordName: name)
             }
         }
-        token = result.token
-        coordinator.zoneIsComplete = true
         return merges
     }
 

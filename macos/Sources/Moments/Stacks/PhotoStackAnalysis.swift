@@ -1,3 +1,4 @@
+// not-high-risk: a cache of burst measurements; lost, the photos are measured again
 #if os(macOS)
 import AppKit
 #else
@@ -258,7 +259,8 @@ final class PhotoStackAnalyzer {
                     for photo in slice {
                         guard !Task.isCancelled else { break }
                         if let image = await Self.loadImage(photo) {
-                            let measured = Self.measure(image)
+                            // Vision on its lane: the wait holds no task's thread.
+                            let measured = await VisionLane.run { PhotoStackAnalyzer.measure(image) }
                             if measured.failed {
                                 failed[photo.id] = measured.analysis
                             } else {

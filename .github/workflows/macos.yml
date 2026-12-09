@@ -6,36 +6,21 @@ name: macOS
 # tests and repository checks run on Linux (linux.yml); the UI suite is
 # ui-tests.yml. With `daily_check` and runner macos-15 it runs the app's
 # unit tests and the MomentsCore tests on GitHub's macOS 15 image, the
-# oldest macOS the app supports: by hand for now, and from main's batch
-# once DAILY_STARTED in scripts/main_batch_gate.py lists it.
+# oldest macOS the app supports, once a day from main's batch
+# (DAILY_STARTED in scripts/main_batch_gate.py) and by hand.
 # The daily check's runs carry their own title, so the batch and a reader of
 # the run list tell them from the regular runs.
 run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}"
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: &paths
-      # Only what this workflow builds or checks: everything under macos/
-      # (even a .md there can land in a bundle), the demo seed bundled into
-      # the app, and the scripts and checks it runs. A change elsewhere (web
-      # prototype, probe tools, Linux or UI-test workflow, docs) cannot
-      # change its result.
-      - 'macos/**'
-      - 'demo/sample-data.json'
-      - 'scripts/check_date_symbols.sh'
-      - 'scripts/check_date_operators.sh'
-      - 'scripts/check_date_operators.py'
-      - 'scripts/check_app_archs.sh'
-      - 'scripts/mac_pick.py'
-      - 'scripts/already_passed.py'
-      - 'scripts/check_localization.py'
-      - 'scripts/check_ios_shared.sh'
-      - 'scripts/apple_photos_bridge.swift'
-      - 'scripts/apple_photos_host.swift'
-      - 'tests/check-apple-host.py'
-      - 'tests/check-apple-bridge.py'
-      - '.github/workflows/macos.yml'
-      - '.github/actions/**'
+    # No paths filter: the required checks must report on every pull request.
+    # The files this workflow uses are listed in .github/ci-paths/macos.txt, and
+    # a change that touches none of them skips the Mac jobs (see pick/plan).
+  # The merge queue (main is protected by it since the move to OA-Creation)
+  # checks each group of pull requests on top of main before it merges.
+  merge_group:
+    types: [checks_requested]
   # main runs in batches: main-batch.yml starts a manual run on main once a
   # few merges are waiting, not on every push.
   workflow_dispatch:
@@ -57,7 +42,7 @@ on:
         required: false
         default: ''
       daily_check:
-        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml does not start it yet): only what can behave differently there, i.e. the app''s unit tests, the MomentsCore tests and the Apple Photos checks; the source checks, the Release build, the iPhone checks and the translations are left out'
+        description: 'The daily check on another macOS (with runner macos-15; main-batch.yml starts it once a day): only what can behave differently there, i.e. the app''s unit tests and the MomentsCore tests; the source checks, the Release build, the iPhone checks and the translations are left out'
         type: boolean
         default: false
 
@@ -67,6 +52,11 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+
+# The token only reads the repository; a job that needs more asks for it
+# itself.
+permissions:
+  contents: read
 
 jobs:
   # Where native runs: maple's Mac while it is reachable (its heartbeat,
@@ -84,15 +74,18 @@ jobs:
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
+      self: ${{ steps.pick.outputs.self }}
       skip: ${{ steps.same.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
           sparse-checkout: |
             scripts/mac_pick.py
             scripts/already_passed.py
             .github/workflows/macos.yml
+            .github/ci-paths/macos.txt
           sparse-checkout-cone-mode: false
       # A pull request that only took in main, or changed files this
       # workflow does not use, since its Mac checks passed is not checked
@@ -100,11 +93,11 @@ jobs:
       # came from settling conflicts in AGENTS.md and docs).
       - name: Did this change already pass
         id: same
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: python3 scripts/already_passed.py macos.yml
       - id: pick
@@ -126,11 +119,15 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 120
-    steps:
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    # The same steps run again in native-again (a YAML alias).
+    steps: &native-steps
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           # Full history so each file can get the time of the commit that last
           # changed it (see "Restore file times").
           fetch-depth: 0
@@ -169,6 +166,18 @@ jobs:
           ln -sfn "$keep/DerivedData" macos/.derivedData
           ln -sfn "$keep/MomentsCore-build" macos/MomentsCore/.build
           echo "build folders kept in $keep"
+      # Test launches pile window-size keys into the app's defaults on the
+      # owner's Mac; past 4 MB macOS refuses every write there (12-06).
+      - name: Trim the app's saved window sizes on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        run: python3 -u scripts/trim_app_defaults.py
+      # A copy of the app left running for hours by a killed or hung job
+      # can keep the next test host from connecting (12-07).
+      - name: Stop copies of the app left running on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 2
+        run: python3 -u scripts/stop_stale_app.py
       # Restored files get new inodes; without this Xcode reruns every task.
       - name: Let Xcode reuse restored build results
         run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
@@ -184,7 +193,7 @@ jobs:
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
@@ -212,7 +221,52 @@ jobs:
           TEST_RUNNER_MOMENTS_REPLICA_TIMING_COUNT: ${{ github.event.inputs.replica_timing_count }}
         # SKIP_ICON_TESTS: set only on GitHub's macOS 15 image, whose builds
         # leave the app icon out (.github/actions/newest-xcode).
-        run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"}
+        # On the owner's Mac the test runner twice never connected to the test
+        # host, after "Timed out ... initiating control session with daemon",
+        # on both parallel-lane runners at once (12-07 10:35 and 10:46): there
+        # this account's test daemon is restarted and the tests run once more.
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/native-test.log"
+          rm -f "$RUNNER_TEMP/runner-hung"
+          run_xcodebuild() {
+            xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments \
+              -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
+              "$@" ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"} 2>&1 | tee "$log"
+          }
+          status=0
+          run_xcodebuild build test || status=$?
+          if [ "$status" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ] \
+             && grep -qE 'hung before establishing connection|initiating control session with daemon' "$log"; then
+            echo "::warning::The test runner did not connect on the owner's Mac; restarting this account's test daemon and running the tests once more"
+            python3 -u scripts/stop_stale_app.py
+            pkill -U "$(id -u)" -x testmanagerd || true
+            sleep 5
+            status=0
+            run_xcodebuild test-without-building || status=$?
+            if [ "$status" != 0 ] && grep -qE 'hung before establishing connection' "$log"; then
+              echo "the test runner did not connect after the restart either" > "$RUNNER_TEMP/runner-hung"
+            fi
+          fi
+          exit "$status"
+      # scripts/mac_pick.py reads this step: a failure sends the parallel
+      # lane's jobs to GitHub's Macs for two hours.
+      - name: Check that the Mac's test runner connected
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          if [ -f "$RUNNER_TEMP/runner-hung" ]; then
+            echo "::error::The test runner on the owner's Mac did not connect, even after its test daemon was restarted; the next Mac jobs go to GitHub's Macs for two hours."
+            exit 1
+          fi
+          echo "the test runner connected"
+      # Tells native-again a failure of the code (the tests ran and gave a
+      # verdict) from a failure of the machine (no verdict).
+      - name: Note that the tests gave a verdict
+        id: verdict
+        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        run: |
+          if [ ! -f "$RUNNER_TEMP/runner-hung" ]; then echo "given=true" >> "$GITHUB_OUTPUT"; fi
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
       # The binary check above only catches Date >= / <= when this runner's
@@ -259,7 +313,7 @@ jobs:
         run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
-        uses: actions/cache/save@v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
@@ -274,7 +328,7 @@ jobs:
       - name: Restore the MomentsCore build
         id: core-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/MomentsCore/.build
           key: swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -283,22 +337,17 @@ jobs:
       - name: Test MomentsCore package on macOS
         id: core-test
         run: swift test ${MAPLE_MAC_CORES:+--jobs "$MAPLE_MAC_CORES"} --package-path macos/MomentsCore
+      # The daily check (another macOS) only restores it: it is the regular
+      # runs' cache, and a daily run a day would otherwise become its writer.
       - name: Save the MomentsCore build
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
-        uses: actions/cache/save@v4.2.4
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && !inputs.daily_check }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/MomentsCore/.build
           key: ${{ steps.core-cache.outputs.cache-primary-key }}
-      - name: Apple Photos bridge and host checks
-        run: |
-          python3 tests/check-apple-host.py
-          python3 tests/check-apple-bridge.py
-      # The sources the iPhone app will share (macos/ios-shared-sources.txt)
-      # must type-check against the iOS SDK, with and without DEBUG, so no
-      # Mac-only API creeps into them. Needs only the SDK, no simulator.
-      - name: Check the shared sources type-check for iOS
-        if: ${{ !cancelled() && !inputs.daily_check }}
-        run: bash scripts/check_ios_shared.sh
+      # The sources the iPhone app shares (macos/ios-shared-sources.txt) are
+      # built for iOS by ios.yml (Debug and Release) whenever they change,
+      # on pull requests, merge-queue groups and main's batches.
       # The planned iPhone app shares MomentsCore, so its tests also run on
       # an iPhone simulator, but only when the package (or this workflow)
       # changed: on a pull request against main as merged (the checkout is
@@ -311,9 +360,10 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           base=""
-          if [ "$EVENT" = pull_request ]; then base="$(git rev-parse HEAD^1)"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; fi
+          if [ "$EVENT" = pull_request ]; then base="$(git rev-parse HEAD^1)"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; elif [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; fi
           changed=true
           if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
             && git diff --quiet "$base" HEAD -- macos/MomentsCore .github/workflows/macos.yml; then
@@ -328,7 +378,7 @@ jobs:
       - name: Restore the MomentsCore iPhone build
         id: core-ios-cache
         if: steps.core-ios-changed.outputs.changed == 'true'
-        uses: actions/cache/restore@v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/core-ios-derived
           key: core-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -407,7 +457,7 @@ jobs:
           xcrun simctl delete "$OWN_UDID"
       - name: Save the MomentsCore iPhone build
         if: ${{ !cancelled() && steps.core-ios-test.outcome == 'success' && steps.core-ios-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        uses: actions/cache/save@v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/core-ios-derived
           key: ${{ steps.core-ios-cache.outputs.cache-primary-key }}
@@ -475,3 +525,51 @@ jobs:
           echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
           echo "CACHE deriveddata: $([ -n "$BUILD_KEY" ] && echo "hit ($BUILD_KEY)" || echo miss)"
           echo "CACHE momentscore: $([ "$CORE_HIT" = true ] && echo "hit ($CORE_KEY)" || { [ -n "$CORE_KEY" ] && echo "partial ($CORE_KEY)" || echo miss; })"
+
+  # The check the merge queue requires (OA-Creation's ruleset on main): it
+  # always reports, also when the jobs above were skipped (a change
+  # that touches none of .github/ci-paths/macos.txt, or one that already
+  # passed), and fails when any of them failed or was cancelled. Its name is
+  # what the ruleset lists, so keep it.
+  # Merge queues retry a failure of the machine once rather than drop the
+  # pull request (Mergify, Trunk). A native job that failed on the owner's
+  # Mac before its tests gave a verdict (its runner lost contact, it could
+  # not download its actions, the test runner never connected) runs once
+  # more here, on GitHub's Macs; a failure of the code is not run again.
+  native-again:
+    name: native again on GitHub's Macs
+    needs: [pick, native]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch'
+      && needs.pick.outputs.self == 'true'
+      && (needs.native.result == 'failure' || needs.native.result == 'cancelled')
+      && needs.native.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps: *native-steps
+
+  passed:
+    name: Mac checks passed
+    needs: [pick, native, native-again]
+    # Not on a draft: a draft's run must not count as an earlier pass
+    # (scripts/already_passed.py reads successful pull_request runs).
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every job above passed or was skipped
+        env:
+          PICK: ${{ needs.pick.result }}
+          NATIVE: ${{ needs.native.result }}
+          AGAIN: ${{ needs.native-again.result }}
+        run: |
+          echo "pick: $PICK, native: $NATIVE, native again on GitHub's Macs: $AGAIN"
+          case "$PICK" in failure|cancelled) echo "::error::Picking the Mac failed or was cancelled"; exit 1 ;; esac
+          case "$NATIVE" in success|skipped) exit 0 ;; esac
+          if [ "$AGAIN" = success ]; then
+            echo "::warning::native failed on the owner's Mac without a verdict from the tests and passed on GitHub's Macs"
+            exit 0
+          fi
+          echo "::error::native failed or was cancelled"
+          exit 1

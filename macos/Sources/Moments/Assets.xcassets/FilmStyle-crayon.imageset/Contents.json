@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "FilmStyle-crayon.jpg",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

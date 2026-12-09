@@ -160,6 +160,7 @@ targets:
     scheme:
       testTargets:
         - MomentsPhoneTests
+        - MomentsPhoneUITests
   MomentsPhoneTests:
     type: bundle.unit-test
     platform: iOS
@@ -172,6 +173,20 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneTests
+  # The iPhone UI tests and the iPhone release tour (one file per page; see
+  # PhoneTourCase.swift). They open the test app on synthetic data only.
+  MomentsPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/MomentsPhoneUITests
+    dependencies:
+      - target: MomentsPhone
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsPhoneUITests
 
 schemes:
   Moments:
