@@ -31,8 +31,8 @@ Moments is a private app for two people to organize photos, places and shared me
 - The iPhone app (being built, iOS 26+, iPhone only, portrait) is a second app in the same project (`macos/project.yml`), in `macos/Sources/MomentsPhone/`.
   It builds the package and the shared files listed in `macos/ios-shared-sources.txt` with the Mac app, and adds only its own pages; see iPhone below.
   Both apps ship together, one version from one commit.
-- The web prototype in `src/` is an interaction reference only: do not embed it in the app or extend it. Never hand-edit `dist/`; it is generated.
-- A cloud sandbox can run Python, Node, the privacy check and the `MomentsCore` package tests (Linux).
+- The first web prototype is kept on the branch `archive/first-web-prototype` as a memento: it is not built, checked or referred to, and never merged back into `main`.
+- A cloud sandbox can run Python, the privacy check and the `MomentsCore` package tests (Linux).
   It cannot build the Swift app; the GitHub macOS runner does that.
 - The owner's Mac runs a newer macOS than the GitHub runner and has no Apple Intelligence, so some problems appear only there.
   Reproduce on the runner first; if that is impossible, say the fix is a guess and put the check on the owner's handover list (see Verification).
@@ -61,12 +61,12 @@ Moments is a private app for two people to organize photos, places and shared me
 - Sessions on the owner's Mac (started by the coordinator; cloud threads reach them only through it): at most 3 at a time, so one can stay free for the owner's own requests.
   Only one at a time runs anything that opens a window or measures speed (UI tests, the page probe, timing runs), because the Mac runs one UI test at a time and a second build skews the numbers; the others do only work that opens no window, and pause builds while a measurement runs.
   While the owner is using the Mac, nothing takes the foreground.
-- Model and effort when starting a thread: lookups, checks and setup guidance: Sonnet 5.5 medium; documentation and copy: Sonnet 5.5 high; ordinary bug fixes and small features: Opus 5.5 medium; cross-module work, performance, algorithms and planning: Opus 5.5 xhigh.
-  A mixed task takes the highest tier it needs.
-  The independent review (see Review) is a separate job at Opus 5.5 high.
+- Model and effort when starting a thread: code threads: Opus 5.5 (bug fixes and small features medium; cross-module work, performance, algorithms and planning xhigh); per-batch check threads (open the PR, queue it, read failures, fix small things, merge): Sonnet 5.5; purely mechanical work (watching checks, re-running a flaky job, queueing, changing a setting): Haiku subtasks of the check thread; lookups and setup guidance: Sonnet 5.5 medium; documentation and copy: Sonnet 5.5 high;.
+  A mixed task takes the highest tier it needs. Open no new threads for polish, animation or performance work until the Mac version is released (owner, 12-08); the per-batch check threads still open as usual.
+  The independent review (see Review) is a separate job at Opus 5.5 high, at most one round.
   Do not use Fable unless the owner names it.
 - After a thread's PR merges, reset its branch to the latest `main` before the next PR on that branch.
-- **iPhone work is split by folder.** A page thread changes only its page's folder in the iPhone app (`Chapters`, `ChapterRead`, `Writing`, `Comments`, `Recent`, `Welcome`, `Status`, `Settings`, later `People`, `Moments`, `Map`), its own test and tour files, and its `docs/design/approved/iphone-<page>.md`.
+- **iPhone work is paused** until the Mac version is released and the owner and partner have tried it (owner, 12-08): open no iPhone page threads and do not run iPhone-only checks for it. When it resumes, **iPhone work is split by folder.** A page thread changes only its page's folder in the iPhone app (`Chapters`, `ChapterRead`, `Writing`, `Comments`, `Recent`, `Welcome`, `Status`, `Settings`, later `People`, `Moments`, `Map`), its own test and tour files, and its `docs/design/approved/iphone-<page>.md`.
   Everything else has one owner thread at a time, and other threads ask it through the coordinator: the iPhone app's `App/` folder and the iPhone part of `macos/project.yml` (the app thread); its `Design/` folder, the colour pairs in `Paper.swift` and the iPhone section of `docs/design/ui.md` (the design-foundation thread); the package's `Sync/`, the app's `Sharing/`, `SyncSchema.swift` and the CloudKit schema (the sync thread, alone); the iPhone test targets, their tour framework and the iPhone workflow (the test-foundation thread); `PhotoReplica.swift` and `ReplicaRecords.swift` (the replica thread).
   Where a package needs a change in someone else's file, it queues behind that thread.
 - Each thread writes, tests and checks its own code; work is not handed to coding agents or services outside the project.
@@ -79,7 +79,7 @@ Moments is a private app for two people to organize photos, places and shared me
 - Split a PR that mixes fixes with a product decision, so the fixes can merge while the decision waits.
 - Open the PR as a **draft** while iterating: drafts get only the fast Linux checks.
   Mark it ready once Linux is green and your own checks have run; that starts the Mac checks, once per push (see CI).
-- **Right after opening a PR, subscribe to its activity (`subscribe_pr_activity`) and end the turn.** CI results, reviews and merge conflicts wake the thread.
+- **A coding thread only writes code:** it runs unit tests, type check and lint, pushes the branch and ends. A per-batch check thread then opens the PR, queues it, reads failures, fixes small things and merges; a one- or two-file fix is pushed and queued by its own author with no check thread. **Whoever holds the PR subscribes to its activity (`subscribe_pr_activity`) right after opening it and ends the turn.** CI results, reviews and merge conflicts wake the thread.
   Never sleep, poll, or schedule a "check CI every few minutes" routine.
   A scheduled check-in is only for something time-based that no event announces; space such check-ins further apart each time and stop after a few with no change.
 - Tell the owner about a PR at most twice: when it is up, and when it needs them. Fixes in between go on the checklist.
@@ -89,7 +89,7 @@ Moments is a private app for two people to organize photos, places and shared me
 
 ## Merging
 
-- The author thread squash-merges its own PR once every check is green on the head commit and its self-test passed, then tells the owner.
+- The check thread (the author, for a one- or two-file fix) squash-merges the PR once every check is green on the head commit and its self-test passed, then tells the owner.
   Use the PR title with its number as the commit title.
 - Before merging confirm that every workflow finished successfully on the head commit **after** the PR was marked ready, and that `main`'s latest batch is not red (the `batch-checks` status on `main`'s commits).
   `macos.yml`, `ui-tests.yml` and `ios.yml` run on every ready PR; the jobs "Mac checks passed", "UI checks passed" and "iPhone result" say whether they are green.
@@ -107,16 +107,16 @@ Moments is a private app for two people to organize photos, places and shared me
 ## Review
 
 Default quality comes from the author's self-test plus CI.
-An extra independent review by Opus 5.5 at high effort is required before merging only for schema or migration changes, cross-module changes, performance work, and CI or workflow changes; there is no other review tier.
+An extra independent review by Opus 5.5 at high effort is required, at most one round, only for sync, data structures and migrations, privacy and secrets; there is no other review tier (owner, 12-08: cross-module, performance and CI changes no longer need one).
 The reviewer is read-only: it checks the diff against `main`, the acceptance criteria, the privacy rules and the named tests, reports findings with file and line references (most severe first), lists missing tests and risks, and ends with exactly one verdict: `APPROVED` or `CHANGES_REQUESTED`.
 
 ## CI
 
 | Workflow | Runs on | When | What |
 |---|---|---|---|
-| `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, CloudKit schema check, whitespace check |
+| `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; the scripts' tests (`tests/`), privacy check, CloudKit schema check, whitespace check |
 | `guard.yml` | ubuntu | every PR (drafts included) when it is opened, pushed, marked ready or its description is edited, and every push to `main` | in seconds: `scripts/check_docs.py`, `scripts/check_design.py`, `scripts/check_tour.py` and `scripts/check_mockups.py` (see Docs and design checks); `scripts/check_high_risk.py` (see High-risk PRs below) |
-| `macos.yml` | the owner's Mac, parallel lane (see below); the daily check on GitHub's macOS 15 image | every ready (non-draft) PR and merge-queue group, with `native` skipped unless they touch `macos/`, the bundled demo seed, or a script or check it runs (`.github/ci-paths/macos.txt`), and `main` in batches | app build + `MomentsTests`, UI test compile, `MomentsCore` tests (also on an iPhone simulator when the package or the workflow changed, and on manual runs), Apple Photos bridge checks, translation check; the daily check (`daily_check`) runs only what can differ on another macOS: `MomentsTests` (without the app icon's tests: that build leaves the icon out), the check of the built app's Date calls, the `MomentsCore` tests and the Apple Photos checks; main's batch starts it once a day (see `main-batch.yml`) |
+| `macos.yml` | the owner's Mac, parallel lane (see below); the daily check on GitHub's macOS 15 image | every ready (non-draft) PR and merge-queue group, with `native` skipped unless they touch `macos/`, the bundled demo seed, or a script or check it runs (`.github/ci-paths/macos.txt`), and `main` in batches | app build + `MomentsTests`, UI test compile, `MomentsCore` tests (also on an iPhone simulator when the package or the workflow changed, and on manual runs), translation check; the daily check (`daily_check`) runs only what can differ on another macOS: `MomentsTests` (without the app icon's tests: that build leaves the icon out), the check of the built app's Date calls and the `MomentsCore` tests; main's batch starts it once a day (see `main-batch.yml`) |
 | `ios.yml` | the owner's Mac, parallel lane (see below) | every ready PR and merge-queue group, taking a Mac only when they touch what the iPhone app is built from: its sources and tests, a file listed in `macos/ios-shared-sources.txt`, `MomentsCore`, the project or its configuration, the synthetic demo seed its Debug build carries (`demo/sample-data.json`) (`scripts/ios_ci.py changed`; otherwise its `iPhone result` passes at once); `main` in batches (`.github/ci-paths/ios.txt`); the release tour only by hand | the generated shared-source list matches `macos/ios-shared-sources.txt`; the iPhone app's Debug build, `MomentsPhoneTests` and the iPhone UI tests (`MomentsPhoneUITests`, without the tour) on a simulator of the job's own, a launch in three languages in light and dark (screenshots only on GitHub's Macs), the Release build for iPhone, and a type-check of the self-check's Mac helper (`scripts/iphone_selfcheck_mac.swift`). Wait for its `iPhone result` job. Suite `tour`: the iPhone release tour on a GitHub Mac, every page in Chinese and English, light and dark, on four overview images (see Releases) |
 | `ui-tests.yml` | the owner's Mac, window lane (see below); the daily check on GitHub's macOS 15 image | every ready (non-draft) PR and merge-queue group, with the UI jobs skipped unless they touch what the app is built from, the UI tests, their fixtures or core list (`.github/ci-paths/ui-tests.txt`; not the package's own tests), and `main` in batches; the release tour only by hand | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data, as two window jobs of about 25 minutes (the `MomentsUITests` class, then every other class), after an ubuntu job picks the tests; the daily check (`daily_check`, only on GitHub's Macs): the core list with the app keeping the Release build's defaults (the photo replica off); suite `tour`: the release tour on a GitHub Mac, every page and sheet in Chinese and English laid out on one overview image per language (see Releases) |
 | `mac-heartbeat.yml` | the owner's Mac, parallel lane | every 15 minutes, or by hand | downloads 256 KB from GitHub's action host; Mac jobs read it to decide between the owner's Mac and GitHub's Macs (`scripts/mac_pick.py`) |
@@ -177,7 +177,9 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   The lasting fix is the runner's own action cache on the Mac (`ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE`), which is Lantern's to set up.
   It scans at most every 5 minutes, and the pick and rescue read only runs of the Mac workflows: the workflows' token may make 1,000 API calls an hour for the whole repository, and on 12-06 a rescue on every event used them all up.
   GitHub's Macs also for a fork's pull request (enforced in the end by the guard on the Mac, since a fork can edit workflows), a manual run with `runner: hosted` (or a GitHub image), or when maple sets `MAC_RUNNER` (App checks) or `MAC_UI_RUNNER` (UI suite) to `hosted`; threads cannot change those variables.
-  Merge-queue groups use the owner's Mac only while it is known to work, since a failure in the queue throws the pull request out of it (12-07: two were thrown out by a test runner that hung there), and GitHub's Macs otherwise: for an hour after a queue run's job failed on the Mac, and on the window lane until a UI job has passed there in the last two hours, besides every reason above.
+  Merge-queue groups use the owner's Mac only while it is known to work, since a failure in the queue throws the pull request out of it (12-07: two were thrown out by a test runner that hung there), and GitHub's Macs otherwise: for an hour after a queue run's job failed on the Mac (also when that run then passed), and on the window lane until a UI job has passed there in the last two hours, besides every reason above.
+  As merge queues do (Mergify, Trunk), a failure of the machine is retried once rather than failing the check: a `native` or iPhone job that failed on the Mac before its tests gave a verdict (its runner lost contact, it could not download its actions, the test runner never connected) runs once more in the same run on GitHub's Macs (`native-again`, `iphone-again`, the same steps through a YAML alias), and the summary check passes when that one does; a failure of the code is not run again, nor anything in a manual run.
+  The UI suite has no such retry yet: its parts are a matrix, and a job after it sees only one result for all parts.
   Before tests there, `scripts/stop_stale_app.py` stops copies of the app or its UI test runner left running longer than any job (100 minutes); the runners share one account, so younger copies belong to running jobs and stay.
   When `native`'s test runner there never connects to the test host ("hung before establishing connection", after a timed-out control session with the test daemon; 12-07, both parallel-lane runners at once), the step restarts the account's `testmanagerd` and runs the tests once more; if it still does not connect, "Check that the Mac's test runner connected" fails and the parallel lane's jobs go to GitHub's Macs for two hours (the rescue runs that run again there), until a later `native` there passes.
   The page probe stays on GitHub's Macs unless a manual run asks for `self`, because earlier probe results were measured there.
@@ -219,13 +221,13 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
 Every check runs in the cheapest, fastest place that can prove it, and moves to a later tier only when the earlier one truly cannot.
 Cloud threads cannot reach the owner's Mac themselves; work for it goes through the coordinator to the Mac sessions (see Threads and work split).
 
-1. **The thread's own cloud container (default, no queue):** the `MomentsCore` package tests (`swift test`), the web prototype and Node checks, the privacy and repository checks, scripts and their tests.
+1. **The thread's own cloud container (default, no queue):** the `MomentsCore` package tests (`swift test`), the privacy and repository checks, scripts and their tests.
    New logic goes into `MomentsCore` so that it is checked here, for both apps at once.
 2. **GitHub hosted Mac (on demand):** whatever needs AppKit, UIKit, SwiftUI, SwiftData, Vision, MapKit or PhotoKit: the Mac app build, `MomentsTests`, the UI suite on synthetic data, the Release build and its architecture check, translations; and the iPhone app on the iOS simulator: its build, unit and UI tests, its release tour, both appearances.
    A change to a shared file or the package builds and tests both apps.
    The Mac app ships for Apple silicon Macs on macOS 15 and later: every check runs on the newest macOS (`macos-latest`, or the owner's Mac), and main's daily check runs the core UI tests, `MomentsTests` and the `MomentsCore` tests on GitHub's macOS 15 image, built with the newest Xcode that image has and without the app icon or its tests, as that Xcode cannot compile the icon on macOS 15 (`.github/actions/newest-xcode`; see CI).
    To reproduce something on macOS 15, dispatch `macos.yml` or `ui-tests.yml` with `runner: macos-15`.
-3. **Sessions on the owner's Mac (through the coordinator, see Threads and work split):** what needs a real Mac of the owner's kind but not the owner in person: page-probe and timing runs (at night, when it is the checking machine), the large map, UI or unit tests when the hosted Macs are stuck in a queue, and two-person sharing as a run of the sharing lab (`docs/sharing-lab.md`): one script runs the whole flow between two macOS users set aside for it, on CloudKit's development environment with synthetic photos, and writes a report.
+3. **Sessions on the owner's Mac (through the coordinator, see Threads and work split):** what needs a real Mac of the owner's kind but not the owner in person: page-probe and timing runs (at night, when it is the checking machine), the large map, UI or unit tests only when no runner can do them (the runner pick sends jobs to the owner's Mac or GitHub's Macs by itself; do not hand queue-stuck checks over by hand), and two-person sharing as a run of the sharing lab (`docs/sharing-lab.md`): one script runs the whole flow between two macOS users set aside for it, on CloudKit's development environment with synthetic photos, and writes a report.
    Hand one over for any change to sharing or sync.
    Nothing there opens a window while the owner is using the Mac.
 4. **The owner's handover list (only what no runner can do):** the real Photos library and real user data, anything that needs a real iPhone (a device install, background sync and notifications over time, the camera roll, TestFlight), signing and notarization with `scripts/release_mac.sh`, the final check of sharing with both real accounts and the release build (the only part of sharing that needs the two people), upgrading a copy of the real store before a release, and problems seen only on the owner's newer macOS.
@@ -260,8 +262,8 @@ Do not state why something is slow or failing until the cause is checked.
   Suspects (loading every photo at once, database queries or image decoding on the main thread, grids without on-demand loading, whole-page recomputation on every change, background work after import saturating the main thread) are directions, not conclusions.
 - The page probe measures, on synthetic libraries of 5,000, 20,000 and 50,000 items: first import, post-import work, the large map, Chapters, Library, viewer open/close, chapter open/close, repeat navigation, one person's photos, a Library search (pasted and typed), and the refresh after a memory is written.
   Each report gives ready time, longest main-thread stall, count of stalls over 100 ms, main-thread busy time, memory and a stack sample.
-- Each performance fix carries a focused test and the independent review, and fixes the shared mechanism when the same slowness appears on several pages.
-  It merges once its unit tests and core UI tests pass; speed is measured in batches: after every 3 to 5 merged performance PRs, one before/after page-probe run on `main` (batch before against batch after).
+- Each performance fix carries a focused test (no independent review unless it touches sync, data or privacy), and fixes the shared mechanism when the same slowness appears on several pages.
+  Performance work other than real bugs waits until the Mac version is released (owner, 12-08). It merges once its unit tests and core UI tests pass; speed is measured in batches: after every 3 to 5 merged performance PRs, one before/after page-probe run on `main` (batch before against batch after).
   Only when the batch is slower are its PRs measured one by one.
   A high-risk change (for example opening a copy of the real store) is measured on its own before merging.
 - Page-probe and timing runs go to the owner's Mac at night (it is the checking machine then), not to the hosted Macs, which the PRs need; the large map is measured only there.
@@ -301,7 +303,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 - Never commit photos, videos, previews, EXIF, real GPS, real place history, real paths, Apple Photos data, pairing tokens, credentials or personal memories.
   The repository is public (only to use free hosted Macs): add no README, description or topics.
 - API keys live only in the Keychain, never in code, docs or logs.
-- Personal data lives only in gitignored `private-data/`, `dist/` or the app's Application Support folder on the Mac.
+- Personal data lives only in the gitignored `private-data/` or the app's Application Support folder on the Mac.
 - `demo/sample-data.json` stays synthetic (`kind: synthetic-demo-only`, coordinates near 0,0). Tests and scale measurements use synthetic data.
 - When adding a new file type or folder, extend the allowlist in `scripts/check_privacy.py` narrowly.
 - Do not put personal details about the owner or their partner in repository files.
@@ -309,6 +311,8 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   Originals, videos, file names, paths, EXIF and exact coordinates never go out.
   Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except for chapter films below.
   Memory organizing sends only the user's own words, the photo's date and its place name to the AI the user set up.
+  Judging a chapter's kind (owner, 2026-12-05 review, item 21) sends that AI only a text description of the chapter: its dates and weekend days, how many photos and how many were taken in working hours, its place name, how far it is from home or work and from the home town, whether it is abroad, how many of the photos looked at show work or leisure and what they show most, the name the person gave it, the kinds to choose from (with the ones the person named), and the person's earlier decisions on the chapters most like it, summed up the same way.
+  Never photos, coordinates or the names of the person's own places; `ChapterJudgeTests.testThePromptSendsOnlyTheListedFacts` pins these facts, and Settings › AI says what each of these sends.
 - **Chapter films (owner, 2026-12-05):** to make one chapter's animated film, the app may send that chapter's package to Claude only, through the owner's own relay: both people's memories, comments and place notes; the chapter's days, places and route as the app already grouped them (coordinates rounded to about 1 km, private places such as home and work left out); who is in each photo; a thumbnail of at most 512 px on the long edge for every photo; and clear copies of at most 2048 px on the long edge for up to about 60 photos most likely to appear, plus any single photo Claude asks for while drawing.
   Never originals, videos, file names, paths, other EXIF, face embeddings or face crops.
   The relay deletes a package once its film is collected, and nothing from a package, a character design or a finished film is committed to any repository.
@@ -341,13 +345,14 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   The iPhone app has light and dark (colours come in pairs in `Paper.swift`) and follows the system text size; check both appearances.
 - Every user-visible string needs German and Chinese (Simplified) as well as English.
   Add them with `scripts/add_translations.py`; the translation check in `macos.yml` fails on any string missing de or zh-Hans.
+  The catalog is kept sorted by key (case-insensitive); the script inserts each new string at its sorted place. Never append strings to the end of `Localizable.xcstrings` by hand: every other PR that adds text then conflicts at the file's tail.
 - **Big UI changes need a mock-up before implementation.** Make a single-file static HTML sample (synthetic data only, no build step) that shows the states that matter: empty, loading, normal or expanded, and any dangerous confirmation.
   Show it to the owner and implement after they agree.
   Big means any of: a new screen, sheet or panel; a changed layout or navigation structure; a new interaction pattern (gesture, drag, multi-step flow); or a change to how a whole page looks.
   Small means no mock-up: bug fixes, spacing or alignment, wording of existing strings (still the owner's call, see Who decides), icon swaps, moving one control within the same container, and adding a state to an existing view in the existing style.
   When unsure, treat it as small if the owner can judge it from one screenshot after the fact, otherwise as big.
 - **What the owner approves in a mock-up is written down and compared, row by row.** When the owner approves a mock-up (an HTML sample, a before/after picture, a review's after picture), the thread that made it writes it into a list in `docs/design/approved/` the same day: one row per state of a page, saying what must be there, when it was approved, where the mock-up is, the release-tour stop that shows it, and the UI test that holds it where one can (see its `README.md`).
-  A PR that changes a file a list covers puts a comparison table in its description, one row per list row: done (with a GitHub Mac screenshot), untouched (a row whose look the PR leaves alone, with the reason; any visible change to that state, however small, is done or goes to the owner, and a state that could not be screenshotted is not untouched for that reason), changed or not done (with the reason).
+  A PR that changes a file a list covers puts a comparison table in its description, one row per list row: done (screenshots are sampled: per batch only the 2 or 3 most changed screens, one phone and one desktop each, not every row, language, appearance or before/after), untouched (a row whose look the PR leaves alone, with the reason; any visible change to that state, however small, is done or goes to the owner, and a state that could not be screenshotted is not untouched for that reason), changed or not done (with the reason).
   A changed or not-done row goes to the owner on a decision card first, and the PR merges only after their answer is linked in the table; a design the owner has seen merges once green without asking again only when every row is done or untouched.
   Dropping or rewriting an approved row also needs the owner's answer, and the lists change only through a PR, never by a push straight to `main`.
 - Respect reduced motion. Never lose user input, memories, tags or filter state on view switches.
@@ -364,7 +369,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   Stage 3 widens what it may add and change, never that last line.
   Until S3 part 2 turns round every `testKnownGap…` test in `PhoneWriteRuleModelTests`, nothing in the app syncs through `PhoneSyncWriter`.
 - iPhone code is clean from its first line: it never goes on `scripts/design_baseline.json`, and the iPhone's own components live in its `Design/` folder (`docs/design/ui.md`, iPhone).
-- Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with screenshots from the iOS simulator on a GitHub Mac, light and dark.
+- Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with sampled screenshots from the iOS simulator on a GitHub Mac (the iPhone app is paused, see Threads and work split).
 - **Both apps stay alike** (from the iPhone app's stage-1 acceptance on): a PR that adds or changes something visible in one app says, in a line `Other-app: <what>` (or `另一端：…`) in its description or a commit message, what the other app does about it: the same change in this PR, a named later package, or why it belongs to one app only (no camera on the Mac, no menu bar on the iPhone).
   `scripts/check_tour.py` enforces it for a new page, sheet, alert, menu or other surface the tour counts; a changed one is on the author.
   The thread that passes stage-1 acceptance turns the check on (`ONE_RELEASE`); until then it only suggests the line.
@@ -411,8 +416,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 
 ```sh
 swift test --package-path macos/MomentsCore   # if you have a Swift toolchain
-python3 -m unittest discover -s tests          # builds dist/ first
-for f in tests/check-*.mjs; do node "$f" || exit 1; done
+python3 -m unittest discover -s tests
 python3 scripts/check_privacy.py
 python3 scripts/check_docs.py --base origin/main
 python3 scripts/check_design.py --base origin/main
@@ -421,7 +425,6 @@ python3 scripts/check_high_risk.py check --base origin/main
 python3 scripts/cloudkit_schema.py --base origin/main
 git diff --check
 ```
-On a Mac, also `python3 tests/check-apple-host.py` and `python3 tests/check-apple-bridge.py`.
 Swift app code is verified by `macos.yml` and `ui-tests.yml`; a Linux sandbox cannot build it.
 The app build command used by CI is `xcodegen generate --spec macos/project.yml` followed by `xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test`.
 

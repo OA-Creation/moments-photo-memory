@@ -264,6 +264,44 @@ public enum DemoSeeder {
     }
     #endif
 
+    #if DEBUG
+    /// UI tests (`-MomentsUITestChapters <count>`): `count` more chapters of
+    /// three photos a day apart, a week apart from 2001 on, each at its own
+    /// synthetic spot near 0,0, with no image files, so the chapter judge
+    /// has many to ask the test's own AI service about.
+    public static func addSyntheticChapters(count: Int, context: ModelContext) throws {
+        guard count > 0 else { return }
+        let existing = Set(try context.fetch(FetchDescriptor<Trip>()).map(\.id))
+        let start = Date(timeIntervalSince1970: 978_307_200)
+        for index in 0..<count {
+            let tripID = String(format: "synthetic-chapter-%03d", index)
+            guard !existing.contains(tripID) else { continue }
+            let first = start.addingTimeInterval(Double(index) * 7 * 86_400 + 12 * 3_600)
+            let trip = Trip(id: tripID, name: "Synthetic chapter \(index + 1)", startDate: first, endDate: first.addingTimeInterval(2 * 86_400))
+            context.insert(trip)
+            var photos: [MediaItem] = []
+            for day in 0..<3 {
+                let item = MediaItem(
+                    id: "\(tripID)-\(day)",
+                    captureDate: first.addingTimeInterval(Double(day) * 86_400),
+                    latitude: 0.5 + Double(index % 20) / 100,
+                    longitude: 0.5 + Double(index / 20) / 100,
+                    kind: .photo,
+                    width: 1_600,
+                    height: 1_200,
+                    source: .demo,
+                    title: "Synthetic chapter \(index + 1) photo \(day + 1)",
+                    tripID: tripID
+                )
+                context.insert(item)
+                photos.append(item)
+            }
+            trip.items.append(contentsOf: photos)
+        }
+        try context.save()
+    }
+    #endif
+
     public static func seedIfNeeded(context: ModelContext, bundle: Bundle = .main) throws {
         guard let url = bundle.url(forResource: "sample-data", withExtension: "json") else { return }
         try seedIfNeeded(context: context, data: Data(contentsOf: url))
