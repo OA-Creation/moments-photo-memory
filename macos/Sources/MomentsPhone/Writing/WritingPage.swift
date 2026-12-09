@@ -36,6 +36,7 @@ struct WritingPage: View {
     @FocusState private var isEditorFocused: Bool
 
     var body: some View {
+        let _ = shelf.cards
         let photo: TimelineItemSnapshot? = shelf.photo(id: photoID)
         let memories: [WritingMemoryItem] = orderedMemories(for: photo)
         let isFavorite: Bool = actions.isFavorite(photoID: photoID)
@@ -199,6 +200,7 @@ struct WritingPage: View {
             }
         }
         .phoneGlassPanel(solid: mode == .reading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(mode == .typing ? "writing.panel.typing" : "writing.panel.reading")
     }
 
@@ -256,6 +258,7 @@ struct WritingPage: View {
         Binding(
             get: { actions.memoryText(for: photoID) },
             set: { (newText: String) in
+                guard newText != actions.memoryText(for: photoID) else { return }
                 draftHasUnsavedEdits = true
                 actions.updateDraft(newText, for: photoID)
             }
@@ -273,6 +276,11 @@ struct WritingPage: View {
                 .lineLimit(3...6)
                 .focused($isEditorFocused)
                 .accessibilityIdentifier("writing.editor")
+                .task {
+                    await Task.yield()
+                    guard !Task.isCancelled, mode == .typing else { return }
+                    isEditorFocused = true
+                }
 
             if showsDraftSaved {
                 HStack(spacing: 4) {
