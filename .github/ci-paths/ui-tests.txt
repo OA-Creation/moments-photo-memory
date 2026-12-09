@@ -18,7 +18,9 @@ scripts/make_synthetic_import_fixtures.swift
 scripts/make_synthetic_photo_folder.swift
 scripts/release_mac.sh
 scripts/ui_core_tests.txt
+scripts/ui_quarantine_tests.txt
 scripts/check_ui_core_tests.py
+scripts/ui_machine_failure.py
 scripts/check_high_risk.py
 scripts/mac_pick.py
 scripts/trim_app_defaults.py

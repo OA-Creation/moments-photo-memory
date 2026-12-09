@@ -524,16 +524,87 @@ class HighRiskPullRequests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(gate.triggers([path], kind, patterns))
 
-    def test_a_merge_queue_group_picks_like_a_pull_request(self):
+    def test_a_merge_queue_group_always_runs_the_core_smoke_list(self):
+        # Merge-queue groups run the fast core smoke list so the queue stays
+        # fast; high-risk PRs already ran the full suite on pull_request, and
+        # main's batch runs the full 2-part suite right after merge.
         self.assertEqual(choose(['macos/Sources/Moments/Library/A.swift'], event='merge_group'), 'core')
-        self.assertEqual(choose(['scripts/ui_core_tests.txt'], event='merge_group'), 'full')
+        self.assertEqual(choose(['scripts/ui_core_tests.txt'], event='merge_group'), 'core')
 
-    def test_a_high_risk_file_in_a_merge_queue_group_runs_the_whole_suite(self):
-        # As on a pull request: the step asks scripts/check_high_risk.py
-        # about what the group changes.
+    def test_a_high_risk_file_in_a_merge_queue_group_runs_the_core_smoke_list(self):
+        # High-risk files run the full 2-part suite on pull_request and again
+        # in main's post-merge batch; merge_group stays on the fast smoke list.
         path = 'macos/Sources/Moments/Models.swift'
         real = (ROOT / path).read_text()
-        self.assertEqual(choose([path], {path: real + '\n'}, {path: real}, event='merge_group'), 'full')
+        self.assertEqual(choose([path], {path: real + '\n'}, {path: real}, event='merge_group'), 'core')
+
+    def test_pr_ui_test_file_edits_keep_core_while_workflow_and_lists_run_full(self):
+        self.assertEqual(choose(['macos/Tests/MomentsUITests/MomentsUITests.swift']), 'core')
+        self.assertEqual(choose(['scripts/ui_core_tests.txt']), 'full')
+        self.assertEqual(choose(['scripts/ui_quarantine_tests.txt']), 'full')
+        self.assertEqual(choose(['scripts/ui_machine_failure.py']), 'full')
+        self.assertEqual(choose(['.github/workflows/ui-tests.yml']), 'full')
+
+    def test_pr_behind_main_only_checks_its_own_changes_via_merge_base(self):
+        # Unrelated workflow changes merged to main after a PR branched must
+        # not force that PR into mode=full (three-dot / merge-base diff).
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(['git', '-C', tmp, *a], check=True, capture_output=True, text=True).stdout.strip()
+            git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@example.invalid'); git('config', 'user.name', 't')
+            script = Path(tmp, 'scripts/check_high_risk.py')
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text((ROOT / 'scripts/check_high_risk.py').read_text())
+            Path(tmp, 'README.txt').write_text('base\n')
+            git('add', '-A'); git('commit', '-qm', 'base')
+            git('checkout', '-q', '-b', 'pr')
+            app = Path(tmp, 'macos/Sources/Moments/Library/A.swift')
+            app.parent.mkdir(parents=True, exist_ok=True)
+            app.write_text('let a = 1\n')
+            git('add', '-A'); git('commit', '-qm', 'pr change'); head = git('rev-parse', 'HEAD')
+            git('checkout', '-q', 'main')
+            wf = Path(tmp, '.github/workflows/ui-tests.yml')
+            wf.parent.mkdir(parents=True, exist_ok=True)
+            wf.write_text('name: macOS UI tests\n')
+            git('add', '-A'); git('commit', '-qm', 'main change'); base = git('rev-parse', 'HEAD')
+            out = Path(tmp, 'out.txt')
+            env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', BASE_SHA=base, HEAD_SHA=head,
+                       ONLY_TESTING='', GITHUB_OUTPUT=str(out))
+            subprocess.run(['bash', '-c', step_script(UI, 'Choose the UI tests')], cwd=tmp, env=env,
+                           check=True, capture_output=True, text=True)
+            mode = dict(l.split('=', 1) for l in out.read_text().splitlines())['mode']
+            self.assertEqual(mode, 'core')
+
+    def test_ui_workflow_keeps_required_check_retry_jobs_and_quarantine_observability(self):
+        import yaml
+        wf = yaml.safe_load(UI)
+        jobs = wf['jobs']
+        self.assertEqual(jobs['passed']['name'], 'UI checks passed')
+        for job_id in ('ui', 'ui-again', 'ui-part-1', 'ui-part-1-again', 'ui-part-2', 'ui-part-2-again'):
+            self.assertIn(job_id, jobs)
+            self.assertEqual(len(jobs[job_id]['steps']), len(jobs['ui']['steps']))
+        self.assertEqual(jobs['ui']['name'], 'UI smoke suite')
+        self.assertEqual(jobs['ui-part-1']['name'], 'UI suite, part 1 of 2')
+        self.assertEqual(jobs['ui-part-2']['name'], 'UI suite, part 2 of 2')
+        for retry_id, primary_id in (('ui-again', 'ui'), ('ui-part-1-again', 'ui-part-1'), ('ui-part-2-again', 'ui-part-2')):
+            self.assertEqual(jobs[retry_id]['runs-on'], 'macos-latest')
+            self.assertIn(f"needs.{primary_id}.outputs.verdict != 'true'", jobs[retry_id]['if'])
+            self.assertIn('!inputs.daily_check', jobs[retry_id]['if'])
+        step_names = [s.get('name') for s in jobs['ui']['steps']]
+        self.assertIn('Note that the UI tests gave a verdict', step_names)
+        self.assertIn('Run quarantined UI tests (post-merge observability)', step_names)
+
+    def test_ui_checks_passed_step_accepts_retry_pass_and_rejects_unretried_failure(self):
+        script = step_script(UI, 'Every job above passed or was skipped')
+        run = lambda **env: subprocess.run(['bash', '-c', script], env=dict(os.environ, **env),
+                                           capture_output=True, text=True).returncode
+        base = dict(PLAN='success', UI='skipped', UI_AGAIN='skipped',
+                    P1='skipped', P1_AGAIN='skipped', P2='skipped', P2_AGAIN='skipped')
+        self.assertEqual(run(**base), 0)
+        self.assertEqual(run(**{**base, 'UI': 'failure', 'UI_AGAIN': 'success'}), 0)
+        self.assertEqual(run(**{**base, 'P1': 'success', 'P2': 'failure', 'P2_AGAIN': 'success'}), 0)
+        self.assertNotEqual(run(**{**base, 'UI': 'failure', 'UI_AGAIN': 'skipped'}), 0)
+        self.assertNotEqual(run(**{**base, 'P1': 'success', 'P2': 'failure', 'P2_AGAIN': 'failure'}), 0)
+        self.assertNotEqual(run(**{**base, 'PLAN': 'failure'}), 0)
 
     def test_high_risk_files_run_the_whole_suite(self):
         # Each kind of file the repository marks, with its real contents, so

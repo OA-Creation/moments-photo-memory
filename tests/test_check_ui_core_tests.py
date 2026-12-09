@@ -76,6 +76,41 @@ class CoreUITestManifestTests(unittest.TestCase):
             self.assertIn("invalid test ID", errors[0])
             self.assertIn("unexpected target", errors[1])
 
+    def test_quarantine_manifest_is_validated_and_must_not_overlap_core(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            sources = root / "macos" / "Tests" / "MomentsUITests"
+            sources.mkdir(parents=True)
+            (sources / "Fixtures.swift").write_text(
+                "final class FirstTests: XCTestCase {\n"
+                "    func testCore() {}\n"
+                "    func testFlaky() {}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            scripts = root / "scripts"
+            scripts.mkdir()
+            (scripts / "ui_core_tests.txt").write_text(
+                "MomentsUITests/FirstTests/testCore\n",
+                encoding="utf-8",
+            )
+            (scripts / "ui_quarantine_tests.txt").write_text(
+                "MomentsUITests/FirstTests/testFlaky\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MODULE.check(root), [])
+
+            # Overlapping test in both core and quarantine fails.
+            (scripts / "ui_quarantine_tests.txt").write_text(
+                "MomentsUITests/FirstTests/testCore\n"
+                "MomentsUITests/FirstTests/testMissing\n",
+                encoding="utf-8",
+            )
+            errors = MODULE.check(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(any("testMissing" in e for e in errors))
+            self.assertTrue(any("also listed in scripts/ui_core_tests.txt" in e for e in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

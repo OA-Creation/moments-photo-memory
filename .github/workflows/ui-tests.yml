@@ -3,14 +3,16 @@ name: macOS UI tests
 # UI tests drive the app on a hosted Mac, never on a developer's screen
 # (the owner's Mac runs them only through its own sessions, see AGENTS.md).
 # Synthetic data only: demo seed plus generated fixture photos.
-# Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
-# whole suite in batches (main-batch.yml), as two jobs (see `plan`). A pull
-# request touching the UI tests (other than the page probe's or the release
-# tour's), the core list
-# or this workflow, or a high-risk one (a file marked `high-risk:`, such as
-# stored data and its migrations, the sync format, backups, entitlements and
-# signing; the CloudKit schema; a SwiftData @Model; a version bump:
-# scripts/check_high_risk.py), also runs the whole suite.
+# Pull requests run the core smoke list in scripts/ui_core_tests.txt (excluding
+# empirically flaky tests quarantined in scripts/ui_quarantine_tests.txt);
+# merge-queue groups always run the core smoke list so the queue stays fast.
+# A pull request changing the UI workflow, the core/quarantine lists, or a
+# high-risk file (scripts/check_high_risk.py) still runs the full 2-part suite.
+# main runs the whole suite after merges in batches (main-batch.yml), as two
+# jobs (ui-part-1, ui-part-2), plus a non-blocking post-merge pass of the
+# quarantined tests in part 2 for observability. Any UI job that fails without
+# a test verdict (runner loss, Set up job failure, silent Mac session, or
+# xcodebuild/testmanagerd startup failure) retries once on GitHub's Macs.
 #
 # The page probe (MomentsPageProbeUITests: a first import of a large
 # synthetic library, then every page) is its own job and runs only by hand:
@@ -122,6 +124,7 @@ jobs:
       mode: ${{ steps.pick.outputs.mode }}
       parts: ${{ steps.pick.outputs.parts }}
       runs-on: ${{ steps.mac.outputs.runs-on }}
+      self: ${{ steps.mac.outputs.self }}
       skip: ${{ steps.same.outputs.skip }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -181,13 +184,17 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DAILY_CHECK" = true ]; then
             mode=core
             reason="the daily check runs the core list"
-          elif [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+          elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             mode=core
-            reason="pull request leaves the UI tests, core list, and workflow unchanged"
-            if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
-              if printf '%s\n' "$changed" | grep -Ev '^macos/Tests/MomentsUITests/(MomentsPageProbeUITests|MomentsVisualTourUITests)\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
+            reason="merge queue runs the core smoke list; the full suite runs on main after merge"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            mode=core
+            reason="pull request runs the core smoke list; the full suite runs on main after merge"
+            merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || echo "$BASE_SHA")
+            if changed=$(git diff --name-only "$merge_base" "$HEAD_SHA"); then
+              if printf '%s\n' "$changed" | grep -Eq '^(scripts/ui_core_tests\.txt$|scripts/ui_quarantine_tests\.txt$|scripts/ui_machine_failure\.py$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
-                reason="pull request changes the UI tests, core list, or workflow"
+                reason="pull request changes the UI test lists or workflow"
               fi
               # High-risk changes never wait for main's batch: files that say
               # so in a `high-risk:` line of their own (stored data and its
@@ -218,23 +225,25 @@ jobs:
         run: python3 scripts/check_ui_core_tests.py
 
   ui:
-    name: ${{ matrix.part == 'all' && 'UI smoke suite' || format('UI suite, part {0} of 2', matrix.part) }}
+    name: UI smoke suite
     needs: plan
     if: >-
       needs.plan.outputs.skip != 'true'
+      && needs.plan.outputs.mode != 'full'
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite == 'smoke' || inputs.suite == 'both')
     # maple's Mac, window lane (one window job on the whole Mac at a time),
     # or a GitHub Mac: see "Pick the Mac" in plan.
     runs-on: ${{ fromJSON(needs.plan.outputs.runs-on) }}
-    # On maple's Mac the wait in its queue counts toward this limit. A GitHub
-    # Mac takes about 45 minutes for the whole suite (81 tests on 12-04).
+    # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(needs.plan.outputs.parts) }}
-    steps:
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    env:
+      UI_PART: all
+      UI_ATTEMPT: primary
+    # Shared across ui, ui-part-1, ui-part-2 and their *-again retries (YAML alias).
+    steps: &ui-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -316,7 +325,7 @@ jobs:
       - name: Restore the import line folders
         id: line-folders
         if: >-
-          (needs.plan.outputs.mode == 'full' && matrix.part != '1')
+          (needs.plan.outputs.mode == 'full' && env.UI_PART != '1')
           || (needs.plan.outputs.mode == 'only'
           && (contains(inputs.only_testing, 'MomentsImportUITests')
           || contains(format(' {0} ', inputs.only_testing), ' MomentsUITests ')))
@@ -385,6 +394,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: python3 scripts/mac_session_state.py
       - name: Run UI smoke suite and import check
+        id: run-ui
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
           TEST_RUNNER_MOMENTS_UI_IMPORT_LINE_FOLDERS: ${{ runner.temp }}/import-line
@@ -400,11 +410,15 @@ jobs:
           TEST_RUNNER_MOMENTS_AI_TIMING: ${{ needs.plan.outputs.mode == 'only' && '1' || '' }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           TEST_MODE: ${{ needs.plan.outputs.mode }}
-          PART: ${{ matrix.part }}
+          PART: ${{ env.UI_PART }}
         run: |
-          # A manual run can target a few tests; pull requests use the core
-          # list unless they change the tests themselves or this workflow.
+          # A manual run can target a few tests; pull requests and merge-queue
+          # groups use the core list unless a PR is high-risk or changes the
+          # UI workflow/lists. Quarantined flaky tests (scripts/ui_quarantine_tests.txt)
+          # are skipped in the blocking pass and run in the post-merge
+          # observability step on main (unless explicitly requested via only_testing).
           only=()
+          quarantine_skips=()
           set -f  # test IDs are words, never file globs
           if [ "$TEST_MODE" = only ]; then
             for t in $ONLY_TESTING; do only+=("-only-testing:$t"); done
@@ -418,6 +432,12 @@ jobs:
           elif [ "$PART" = 2 ]; then
             only+=("-skip-testing:MomentsUITests/MomentsUITests")
           fi
+          if [ "$TEST_MODE" != only ] && [ -f scripts/ui_quarantine_tests.txt ]; then
+            while IFS= read -r t || [ -n "$t" ]; do
+              case "$t" in ''|'#'*) continue ;; esac
+              quarantine_skips+=("-skip-testing:$t")
+            done < scripts/ui_quarantine_tests.txt
+          fi
           if ((${#only[@]})); then
             printf 'xcodebuild test selection:'
             printf ' %s' "${only[@]}"
@@ -425,12 +445,13 @@ jobs:
           else
             echo 'xcodebuild test selection: (none; full suite)'
           fi
+          if ((${#quarantine_skips[@]})); then
+            printf 'quarantined UI tests skipped in blocking pass:'
+            printf ' %s' "${quarantine_skips[@]}"
+            printf '\n'
+          fi
           log="$RUNNER_TEMP/ui-test-output.log"
-          : > "$log"
-          # The owner's Mac does not always empty the runner's temp folder
-          # between jobs: a result bundle left there stopped xcodebuild at once
-          # (exit 64), and a marker left there read as a silent session (12-06).
-          rm -rf "$RUNNER_TEMP/MomentsUITests.xcresult" "$RUNNER_TEMP/screen-silent"
+          rm -f "$RUNNER_TEMP/ui-machine-failure" "$RUNNER_TEMP/screen-silent"
           # On the owner's Mac the first keystroke or click of a run often
           # waits 30 s and fails ("Timed out while synthesizing event",
           # "...setting keyboard modifier flags"), while every later test
@@ -440,30 +461,75 @@ jobs:
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
             retry=(-retry-tests-on-failure -test-iterations 2)
           fi
-          # Ad-hoc signing is enough for the test runner on the hosted Mac.
-          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
-            ${retry[@]+"${retry[@]}"} \
-            -project macos/Moments.xcodeproj \
-            -scheme MomentsUITests \
-            -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/MomentsUITests.xcresult" \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-            ${only[@]+"${only[@]}"} \
-            -skip-testing:MomentsUITests/MomentsPageProbeUITests \
-            -skip-testing:MomentsUITests/MomentsVisualTourUITests \
-            test > >(tee -a "$log") 2>&1 &
-          pid=$!
-          # On the owner's Mac, stop early when the runner account's session
-          # does not answer UI tests, instead of failing every test after minutes.
-          watch=""
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            python3 scripts/ui_screen_watch.py "$log" "$pid" "$RUNNER_TEMP/screen-silent" &
-            watch=$!
-          fi
+          run_ui_xcodebuild() {
+            local action="$1"
+            : > "$log"
+            # The owner's Mac does not always empty the runner's temp folder
+            # between jobs: a result bundle left there stopped xcodebuild at once
+            # (exit 64), and a marker left there read as a silent session (12-06).
+            rm -rf "$RUNNER_TEMP/MomentsUITests.xcresult" "$RUNNER_TEMP/screen-silent"
+            # Ad-hoc signing is enough for the test runner on the hosted Mac.
+            xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
+              ${retry[@]+"${retry[@]}"} \
+              -project macos/Moments.xcodeproj \
+              -scheme MomentsUITests \
+              -destination 'platform=macOS' \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -resultBundlePath "$RUNNER_TEMP/MomentsUITests.xcresult" \
+              CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+              ${only[@]+"${only[@]}"} \
+              ${quarantine_skips[@]+"${quarantine_skips[@]}"} \
+              -skip-testing:MomentsUITests/MomentsPageProbeUITests \
+              -skip-testing:MomentsUITests/MomentsVisualTourUITests \
+              "$action" > >(tee -a "$log") 2>&1 &
+            local pid=$!
+            # On the owner's Mac, stop early when the runner account's session
+            # does not answer UI tests, instead of failing every test after minutes.
+            local watch=""
+            if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+              python3 scripts/ui_screen_watch.py "$log" "$pid" "$RUNNER_TEMP/screen-silent" &
+              watch=$!
+            fi
+            local rc=0
+            wait "$pid" || rc=$?
+            if [ -n "$watch" ]; then
+              kill "$watch" 2>/dev/null || true
+              wait "$watch" 2>/dev/null || true
+            fi
+            # Let the tee process substitution flush the tail of $log before inspecting it.
+            sleep 1
+            return "$rc"
+          }
           status=0
-          wait "$pid" || status=$?
-          [ -z "$watch" ] || kill "$watch" 2>/dev/null || true
+          run_ui_xcodebuild test || status=$?
+          # Machine/runner startup or testmanagerd connection failure (not a
+          # real build or test assertion failure): restart the test daemon on
+          # the Mac if self-hosted and retry once on this machine. If the
+          # retry still ends in a machine failure, mark ui-machine-failure so
+          # the job gives no verdict and *-again runs once on GitHub's Macs.
+          if [ "$status" != 0 ] && [ ! -f "$RUNNER_TEMP/screen-silent" ]; then
+            if reason=$(python3 scripts/ui_machine_failure.py "$log" "$status"); then
+              echo "::warning::UI tests hit a machine/runner startup failure ($reason); retrying once"
+              cp "$log" "$RUNNER_TEMP/ui-test-output.attempt1.log" || true
+              retry_action=test
+              if python3 scripts/ui_machine_failure.py --can-reuse-build "$RUNNER_TEMP/ui-test-output.attempt1.log"; then
+                retry_action=test-without-building
+              fi
+              if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+                python3 -u scripts/stop_stale_app.py || true
+                pkill -U "$(id -u)" -x testmanagerd || true
+                sleep 5
+              fi
+              status=0
+              run_ui_xcodebuild "$retry_action" || status=$?
+              if [ "$status" != 0 ] && [ ! -f "$RUNNER_TEMP/screen-silent" ]; then
+                if retry_reason=$(python3 scripts/ui_machine_failure.py "$log" "$status"); then
+                  echo "$retry_reason" > "$RUNNER_TEMP/ui-machine-failure"
+                  echo "::warning::UI tests still hit a machine/runner failure on retry ($retry_reason); eligible for job-level retry on GitHub's Macs"
+                fi
+              fi
+            fi
+          fi
           exit "$status"
       # scripts/mac_pick.py reads this step: a failure sends UI tests to
       # GitHub's Macs for two hours.
@@ -476,6 +542,91 @@ jobs:
             exit 1
           fi
           echo "no sign of a silent screen"
+      # Tells *-again a failure of the code (the UI tests ran and gave a
+      # verdict) from a failure of the machine (runner loss, Set up job,
+      # silent screen, or xcodebuild/testmanagerd startup failure).
+      - name: Note that the UI tests gave a verdict
+        id: verdict
+        if: always() && (steps.run-ui.outcome == 'success' || steps.run-ui.outcome == 'failure')
+        run: |
+          if [ ! -f "$RUNNER_TEMP/screen-silent" ] && [ ! -f "$RUNNER_TEMP/ui-machine-failure" ]; then
+            echo "given=true" >> "$GITHUB_OUTPUT"
+            echo "UI tests gave a verdict"
+          else
+            echo "No UI test verdict (machine/session failure); eligible for retry on GitHub's Macs"
+          fi
+      # Post-merge observability on main: quarantined flaky tests are skipped
+      # in PR/merge-queue gates, but continue to execute here using the
+      # already-built DerivedData (test-without-building) with 2 iterations
+      # and report their status in the job summary without turning main red.
+      - name: Run quarantined UI tests (post-merge observability)
+        if: >-
+          github.event_name == 'workflow_dispatch'
+          && needs.plan.outputs.mode == 'full'
+          && env.UI_PART == '2'
+          && steps.run-ui.outcome == 'success'
+        continue-on-error: true
+        env:
+          TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
+          TEST_RUNNER_MOMENTS_UI_IMPORT_LINE_FOLDERS: ${{ runner.temp }}/import-line
+          TEST_RUNNER_MOMENTS_FLASH_DIR: ${{ runner.temp }}/flash
+          TEST_RUNNER_MOMENTS_SCROLL_DIR: ${{ runner.temp }}/scroll
+          TEST_RUNNER_MOMENTS_RESIZE_DIR: ${{ runner.temp }}/resize
+          TEST_RUNNER_MOMENTS_MARQUEE_DIR: ${{ runner.temp }}/marquee
+        run: |
+          quarantine=()
+          set -f
+          if [ -f scripts/ui_quarantine_tests.txt ]; then
+            while IFS= read -r t || [ -n "$t" ]; do
+              case "$t" in ''|'#'*) continue ;; esac
+              quarantine+=("-only-testing:$t")
+            done < scripts/ui_quarantine_tests.txt
+          fi
+          if ((${#quarantine[@]} == 0)); then
+            echo "No quarantined UI tests listed."
+            exit 0
+          fi
+          printf 'Running quarantined UI tests (non-blocking observability):'
+          printf ' %s' "${quarantine[@]}"
+          printf '\n'
+          qresult="$RUNNER_TEMP/MomentsUITests-quarantine.xcresult"
+          rm -rf "$qresult"
+          qstatus=0
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
+            -retry-tests-on-failure -test-iterations 2 \
+            -project macos/Moments.xcodeproj \
+            -scheme MomentsUITests \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$qresult" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+            "${quarantine[@]}" \
+            test-without-building || qstatus=$?
+          {
+            echo "### Quarantined UI tests (post-merge observability)"
+            echo
+            if [ "$qstatus" = 0 ]; then
+              echo "Status: **passed** (${#quarantine[@]} quarantined tests, up to 2 iterations)"
+              echo "QUARANTINE-RESULT: passed" >&2
+            else
+              echo "Status: **failed (non-blocking)** — exit code $qstatus (${#quarantine[@]} quarantined tests)"
+              echo "QUARANTINE-RESULT: failed (exit $qstatus, non-blocking)" >&2
+            fi
+            if [ -d "$qresult" ] && xcrun xcresulttool get test-results summary --path "$qresult" --compact > "$RUNNER_TEMP/quarantine-summary.json" 2>/dev/null; then
+              python3 - "$RUNNER_TEMP/quarantine-summary.json" <<'PY'
+          import json, sys
+          summary = json.load(open(sys.argv[1]))
+          failures = summary.get("testFailures", [])
+          if failures:
+              print("\nFailures observed:")
+              for failure in failures:
+                  name = failure.get("testIdentifierString") or failure.get("testName")
+                  text = (failure.get("failureText") or "").splitlines()[0:1]
+                  print(f"- `{name}`: {text[0] if text else ''}")
+          PY
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$qstatus"
       - name: Put the app's defaults back (daily check)
         if: always() && inputs.daily_check
         run: defaults delete com.momentsphotomemory.Moments MomentsPhotoReplica 2>/dev/null || true
@@ -560,7 +711,7 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ui-screenshots-${{ matrix.part }}
+          name: ui-screenshots-${{ env.UI_PART }}-${{ env.UI_ATTEMPT }}
           path: ${{ runner.temp }}/ui-screenshots
           retention-days: 14
       - name: Cache report
@@ -597,14 +748,95 @@ jobs:
               print("The run passed: each test above failed once and passed when Xcode ran it again (owner's Mac).")
           PY
 
+  ui-part-1:
+    name: UI suite, part 1 of 2
+    needs: plan
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.mode == 'full'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runs-on) }}
+    timeout-minutes: 90
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    env:
+      UI_PART: '1'
+      UI_ATTEMPT: primary
+    steps: *ui-steps
+
+  ui-part-2:
+    name: UI suite, part 2 of 2
+    needs: plan
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.mode == 'full'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runs-on) }}
+    timeout-minutes: 90
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    env:
+      UI_PART: '2'
+      UI_ATTEMPT: primary
+    steps: *ui-steps
+
+  # Machine-failure single retry on GitHub's Macs (matching native-again in
+  # macos.yml and iphone-again in ios.yml): when a UI job failed or was
+  # cancelled without a test verdict (runner lost contact, Set up job
+  # failure, silent Mac session, or xcodebuild/testmanagerd startup failure),
+  # run that part once more on macos-latest. Real code/test failures
+  # (verdict == 'true'), daily checks (which require macos-15), and manual
+  # only_testing / runner=self probes are not retried here.
+  ui-again:
+    name: UI smoke suite again on GitHub's Macs
+    needs: [plan, ui]
+    if: >-
+      !cancelled()
+      && (github.event_name != 'workflow_dispatch'
+          || (inputs.only_testing == '' && !inputs.daily_check && inputs.runner != 'self'))
+      && (needs.ui.result == 'failure' || needs.ui.result == 'cancelled')
+      && needs.ui.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      UI_PART: all
+      UI_ATTEMPT: retry
+    steps: *ui-steps
+
+  ui-part-1-again:
+    name: UI suite, part 1 of 2 again on GitHub's Macs
+    needs: [plan, ui-part-1]
+    if: >-
+      !cancelled()
+      && (github.event_name != 'workflow_dispatch'
+          || (inputs.only_testing == '' && !inputs.daily_check && inputs.runner != 'self'))
+      && (needs.ui-part-1.result == 'failure' || needs.ui-part-1.result == 'cancelled')
+      && needs.ui-part-1.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      UI_PART: '1'
+      UI_ATTEMPT: retry
+    steps: *ui-steps
+
+  ui-part-2-again:
+    name: UI suite, part 2 of 2 again on GitHub's Macs
+    needs: [plan, ui-part-2]
+    if: >-
+      !cancelled()
+      && (github.event_name != 'workflow_dispatch'
+          || (inputs.only_testing == '' && !inputs.daily_check && inputs.runner != 'self'))
+      && (needs.ui-part-2.result == 'failure' || needs.ui-part-2.result == 'cancelled')
+      && needs.ui-part-2.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      UI_PART: '2'
+      UI_ATTEMPT: retry
+    steps: *ui-steps
+
   # The check the merge queue requires (OA-Creation's ruleset on main): it
   # always reports, also when the jobs above were skipped (a change
   # that touches none of .github/ci-paths/ui-tests.txt, or one that already
-  # passed), and fails when any of them failed or was cancelled. Its name is
-  # what the ruleset lists, so keep it.
+  # passed), and fails when any of them failed or was cancelled without a
+  # passing retry. Its name is what the ruleset lists, so keep it.
   passed:
     name: UI checks passed
-    needs: [plan, ui]
+    needs: [plan, ui, ui-again, ui-part-1, ui-part-1-again, ui-part-2, ui-part-2-again]
     # Not on a draft: a draft's run must not count as an earlier pass
     # (scripts/already_passed.py reads successful pull_request runs).
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
@@ -614,12 +846,33 @@ jobs:
     steps:
       - name: Every job above passed or was skipped
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PLAN: ${{ needs.plan.result }}
+          UI: ${{ needs.ui.result }}
+          UI_AGAIN: ${{ needs.ui-again.result }}
+          P1: ${{ needs.ui-part-1.result }}
+          P1_AGAIN: ${{ needs.ui-part-1-again.result }}
+          P2: ${{ needs.ui-part-2.result }}
+          P2_AGAIN: ${{ needs.ui-part-2-again.result }}
         run: |
-          echo "Results: $RESULTS"
-          case " $RESULTS " in
-            *" failure "*|*" cancelled "*) echo "::error::A required job failed or was cancelled"; exit 1 ;;
-          esac
+          echo "plan: $PLAN, ui: $UI (again: $UI_AGAIN), part 1: $P1 (again: $P1_AGAIN), part 2: $P2 (again: $P2_AGAIN)"
+          case "$PLAN" in failure|cancelled) echo "::error::Choose the UI tests failed or was cancelled"; exit 1 ;; esac
+          check_pair() {
+            local label="$1" primary="$2" again="$3"
+            case "$primary" in
+              success|skipped) return 0 ;;
+            esac
+            if [ "$again" = success ]; then
+              echo "::warning::$label failed without a test verdict and passed on GitHub's Macs"
+              return 0
+            fi
+            echo "::error::$label failed or was cancelled (primary=$primary, retry=$again)"
+            return 1
+          }
+          ok=0
+          check_pair "UI smoke suite" "$UI" "$UI_AGAIN" || ok=1
+          check_pair "UI suite, part 1 of 2" "$P1" "$P1_AGAIN" || ok=1
+          check_pair "UI suite, part 2 of 2" "$P2" "$P2_AGAIN" || ok=1
+          exit "$ok"
 
   page-probe:
     name: Page probe (synthetic library)

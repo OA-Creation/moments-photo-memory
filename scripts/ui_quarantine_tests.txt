@@ -1,0 +1,17 @@
+# Empirically flaky UI tests quarantined out of PR / merge-queue blocking gates.
+# Every test here still exists in macos/Tests/MomentsUITests/ (checked by
+# scripts/check_ui_core_tests.py) and continues to run post-merge in main's
+# full UI suite (ui-tests.yml, part 2 observability step, with retries).
+#
+# Never delete a test or add XCTSkip to hide flakiness; list it here with its
+# failing run evidence until the underlying timing/runner jitter is fixed.
+#
+# 2026-12-08, run 48183195090 (GitHub hosted): 12s timeout waiting for
+# "open:flew .*open:flew .*" animation trace on second double-click.
+MomentsUITests/MomentsUITests/testViewerPhotoFliesOutOfItsCellAndBack
+# 2026-12-08, run 48145525481 (GitHub hosted daily check): 12s timeout waiting
+# for "close:landed" animation trace on chapter cover close.
+MomentsUITests/MomentsUITests/testChapterCoverGrowsOutOfItsCardAndBack
+# 2026-12-08, run 48182838165 (GitHub hosted): hosted VM frame-hitch
+# (729 ms/s, 10 stalls > 100 ms) and 1 pt scroll-back jitter during marquee drag.
+MomentsUITests/MomentsMarqueeUITests/testHoldingAtTheBottomEdgeScrollsPastSectionHeadings

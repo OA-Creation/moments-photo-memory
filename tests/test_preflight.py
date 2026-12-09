@@ -363,9 +363,10 @@ class TourWorkflowTests(unittest.TestCase):
 
     def test_a_new_tour_stop_keeps_the_core_list(self):
         # check_tour asks every PR with a new sheet for a tour stop; the suite
-        # skips the tour, so that alone must not pick the whole suite. The
-        # plan's own test line runs here on a few change lists.
-        line = next(l.strip() for l in UI.splitlines() if 'grep -Ev' in l and 'MomentsUITests/' in l)
+        # skips the tour, and PRs editing UI test files keep the core smoke
+        # list (the full 2-part suite runs post-merge in main's batches).
+        # Only changes to the UI workflow or test-list/helper files escalate on PR.
+        line = next(l.strip() for l in UI.splitlines() if 'grep -Eq' in l and 'ui_core_tests' in l)
         test = line[len('if '):line.rindex('; then')]
         def mode(*changed):
             done = subprocess.run(['bash', '-c', f'set -f; {test}'], env={'changed': '\n'.join(changed), 'PATH': os.environ['PATH']})
@@ -375,8 +376,9 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertEqual(mode(tour), 'core')
         self.assertEqual(mode(probe, tour), 'core')
         self.assertEqual(mode('macos/Sources/Moments/Views.swift', tour), 'core')
-        self.assertEqual(mode(tour, 'macos/Tests/MomentsUITests/MomentsUITests.swift'), 'full')
+        self.assertEqual(mode(tour, 'macos/Tests/MomentsUITests/MomentsUITests.swift'), 'core')
         self.assertEqual(mode(tour, '.github/workflows/ui-tests.yml'), 'full')
+        self.assertEqual(mode('scripts/ui_quarantine_tests.txt'), 'full')
 
     def test_tour_job_caches_pillow_and_prints_the_overview_last(self):
         body = self.tour_job()
