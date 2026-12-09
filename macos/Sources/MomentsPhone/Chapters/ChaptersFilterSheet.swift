@@ -49,7 +49,7 @@ struct ChaptersFilterSheet: View {
 
     var body: some View {
         PhoneSheet(sheetTitle) {
-            Group {
+            VStack(alignment: .leading, spacing: 0) {
                 switch pane {
                 case .main:
                     mainPane
@@ -60,6 +60,8 @@ struct ChaptersFilterSheet: View {
                 }
             }
             .transition(.opacity)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chapters.filter.sheet")
         } leading: {
             if pane == .main {
                 PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
@@ -80,7 +82,6 @@ struct ChaptersFilterSheet: View {
             }
             .accessibilityIdentifier("chapters.filter.apply")
         }
-        .accessibilityIdentifier("chapters.filter.sheet")
     }
 
     private var sheetTitle: LocalizedStringKey {

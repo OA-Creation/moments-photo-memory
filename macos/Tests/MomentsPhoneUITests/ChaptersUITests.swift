@@ -52,7 +52,12 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("chapters.filter.sheet", "Filter sheet did not reopen")
         let favoritesSwitch: XCUIElement = app.switches["chapters.filter.favorites"].firstMatch
         if favoritesSwitch.waitForExistence(timeout: 5) {
-            favoritesSwitch.tap()
+            let innerSwitch: XCUIElement = favoritesSwitch.switches.firstMatch
+            if innerSwitch.exists {
+                innerSwitch.tap()
+            } else {
+                favoritesSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+            }
         } else {
             expect("chapters.filter.favorites", "Favorites toggle is missing").tap()
         }
