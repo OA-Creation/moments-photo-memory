@@ -580,14 +580,17 @@ final class MomentsUITests: XCTestCase {
 
     /// When the original doesn't come, the viewer says why in one line where
     /// "Disk not connected" sits, with "Try Again" where trying again can
-    /// help, for a video too (review item 13). Each launch tells the first
-    /// load it came back for one reason; trying again asks for real, and the
-    /// demo photos have no original anywhere, so then nothing is said.
+    /// help, for a video too (review item 13); with no reason it can name, it
+    /// says it couldn't open the original (owner, 12-07). Each launch tells
+    /// the first load it came back for one reason; trying again asks for
+    /// real, and the demo photos have no original anywhere, so then nothing
+    /// is said.
     func testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain() {
         let reasons: [(problem: String, identifier: String, words: String, tryAgain: Bool)] = [
             ("needsNetwork", "viewer.originalNeedsNetwork", "要联网才能从 iCloud 取原图", true),
             ("noPhotosAccess", "viewer.noPhotosAccess", "没有「照片」App 的权限", true),
             ("gone", "viewer.originalMissing", "找不到原图", false),
+            ("couldNotOpen", "viewer.originalCouldNotOpen", "原图没能打开", true),
         ]
         for (index, reason) in reasons.enumerated() {
             let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestOriginalProblem", reason.problem])
@@ -631,10 +634,36 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(tryAgain.exists, "No Try Again for the video")
         XCTAssertTrue(tryAgain.frame.width > 0 && line.frame.insetBy(dx: -1, dy: -1).contains(tryAgain.frame),
                       "Try Again is squeezed out of the line (\(tryAgain.frame) in \(line.frame))")
-        capture(app, named: "viewer-original-04-video-small-window-evidence")
+        capture(app, named: "viewer-original-05-video-small-window-evidence")
         tryAgain.click()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: line)
         waitForExpectations(timeout: launchTimeout)
+    }
+
+    /// A video whose file is on this Mac but won't play says it couldn't
+    /// open the original, with Try Again, where the other lines sit, and the
+    /// player that failed leaves the screen (owner, 12-07). Nothing is
+    /// forced: the player's own failure on a file that isn't a movie brings
+    /// the line. After Try Again the file still isn't a movie, so the viewer
+    /// settles the same way again.
+    func testAVideoThatWontPlaySaysItCouldNotOpen() {
+        let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBrokenVideo"])
+        let video = element(in: app, identifier: "library.photo.demo-video-broken")
+        XCTAssertTrue(video.waitForExistence(timeout: launchTimeout), "The synthetic video that won't play is not in the grid")
+        video.doubleClick()
+        let line = element(in: app, identifier: "viewer.originalCouldNotOpen")
+        let player = element(in: app, identifier: "viewer.video")
+        XCTAssertTrue(line.waitForExistence(timeout: launchTimeout), "A video that won't play says nothing")
+        XCTAssertTrue(says(line, "原图没能打开"), "The line does not say 原图没能打开")
+        XCTAssertFalse(player.exists, "The player that failed stays on screen under the line")
+        let tryAgain = element(in: app, identifier: "viewer.original.tryAgain")
+        XCTAssertTrue(tryAgain.exists, "No Try Again for a video that won't play")
+        capture(app, named: "viewer-original-06-broken-video-evidence")
+        tryAgain.click()
+        let settled = NSPredicate { (_: Any?, _: [String: Any]?) -> Bool in line.exists && !player.exists }
+        expectation(for: settled, evaluatedWith: nil)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertEqual(app.state, .runningForeground, "Moments quit after trying the video again")
     }
 
     /// Whether an element or one of its texts shows these words: a SwiftUI
