@@ -138,6 +138,14 @@ struct MomentsApp: App {
             }
         }
         #endif
+        // The AI key kept before keys were tied to a host stays with the
+        // address it was used with (12-05 review, item 25). Not in the unit
+        // tests' host, whose settings are the Mac's own.
+        #if DEBUG
+        if !UnitTestHostDelegate.isUnitTestHost { AISettings.tieKeptKey() }
+        #else
+        AISettings.tieKeptKey()
+        #endif
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
         // First of the probes, so a launch that hangs before the window
@@ -239,6 +247,9 @@ struct MomentsApp: App {
                 }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
                     try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)
+                }
+                if let count = Self.launchValue(after: "-MomentsUITestChapters").flatMap({ (value: String) -> Int? in Int(value) }) {
+                    try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
                 }
             }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
