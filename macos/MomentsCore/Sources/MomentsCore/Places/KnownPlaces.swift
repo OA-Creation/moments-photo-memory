@@ -95,9 +95,11 @@ public struct KnownPlaceBook: Codable, Equatable, Sendable {
 
     /// Two points this close are the same place.
     public static let samePlaceMeters: Double = 25_000
-    /// The default and the range for `livedThereDays`.
+    /// The default and the range for `livedThereDays`. A stay is a long
+    /// stay only from `TripSegmenter.minimumLongStayDays` (21) on, so a
+    /// shorter setting would do nothing: the range starts there.
     public static let defaultLivedThereDays = 30
-    public static let livedThereDaysRange = 7...365
+    public static let livedThereDaysRange = 21...365
 
     public var places: [KnownPlace] = []
     /// Candidates answered "No" (or "It was a trip").
@@ -116,7 +118,15 @@ public struct KnownPlaceBook: Codable, Equatable, Sendable {
 
     public var coordinates: [GeoPoint] { places.map(\.centre) }
 
-    public var effectiveLivedThereDays: Int { livedThereDays ?? Self.defaultLivedThereDays }
+    /// The setting as it is used; one stored below the range before the
+    /// range started at 21 counts as 21.
+    public var effectiveLivedThereDays: Int {
+        Self.clampedLivedThereDays(livedThereDays ?? Self.defaultLivedThereDays)
+    }
+
+    private static func clampedLivedThereDays(_ days: Int) -> Int {
+        min(max(days, livedThereDaysRange.lowerBound), livedThereDaysRange.upperBound)
+    }
 
     public func place(near point: GeoPoint) -> KnownPlace? {
         places.first { $0.centre.distance(to: point) <= Self.samePlaceMeters }
@@ -204,7 +214,7 @@ public struct KnownPlaceBook: Codable, Equatable, Sendable {
     }
 
     public mutating func setLivedThereDays(_ days: Int) {
-        let clamped = min(max(days, Self.livedThereDaysRange.lowerBound), Self.livedThereDaysRange.upperBound)
+        let clamped = Self.clampedLivedThereDays(days)
         livedThereDays = clamped == Self.defaultLivedThereDays ? nil : clamped
     }
 
