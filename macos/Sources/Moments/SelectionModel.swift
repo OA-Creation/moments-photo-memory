@@ -338,12 +338,28 @@ final class SelectionModel {
         return up
     }
 
+    /// Where the window is now, without the open viewer: used when the back
+    /// stack is empty so checking `backTarget` does not observe `viewerRequest`.
+    private var pageStop: NavigationStop {
+        NavigationStop(
+            page: page,
+            libraryScope: libraryScope,
+            openTripID: openTripID,
+            mapScope: mapScope,
+            mapItemID: mapScope == nil ? nil : mapOpenPlaceItemID,
+            viewerRequest: nil
+        )
+    }
+
     /// Where the back button leads: where the last jump came from, else one
     /// level up. `nil` on a page's top level with nothing to go back to.
     var backTarget: NavigationStop? {
-        let here = currentStop
-        if let stop = backStack.last(where: { (stop: NavigationStop) -> Bool in stop != here }) { return stop }
-        return Self.levelUp(from: here)
+        if !backStack.isEmpty {
+            let here = currentStop
+            if let stop = backStack.last(where: { (stop: NavigationStop) -> Bool in stop != here }) { return stop }
+            return Self.levelUp(from: here)
+        }
+        return Self.levelUp(from: pageStop)
     }
 
     /// The back button and ⌘[. The open photo closes first; then the window

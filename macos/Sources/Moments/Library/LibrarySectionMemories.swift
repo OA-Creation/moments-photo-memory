@@ -8,29 +8,49 @@ enum LibrarySectionMemories {
     /// "trip:<id>" section, and day or photo memories for the days its
     /// photos were taken. Same rule as `LibrarySectionView.sectionMemories` had.
     /// The day keys come ready-made from the page (`cachedSectionDayKeys`).
+    ///
+    /// Indexes `memories` once in O(memories) instead of scanning every
+    /// SwiftData memory model for every section (O(sections × memories)).
     static func make(
         sections: [LibrarySection],
         dayKeysBySection: [String: Set<String>],
         memories: [CollectionMemory]
     ) -> [String: [CollectionMemory]] {
-        guard !memories.isEmpty else { return [:] }
+        guard !memories.isEmpty, !sections.isEmpty else { return [:] }
+        var tripMemories: [String: [(order: Int, memory: CollectionMemory)]] = [:]
+        var dayMemories: [String: [(order: Int, memory: CollectionMemory)]] = [:]
+        for (order, memory) in memories.enumerated() {
+            switch memory.scope {
+            case .trip:
+                tripMemories[memory.scopeKey, default: []].append((order, memory))
+            case .day, .photo:
+                dayMemories[memory.scopeKey, default: []].append((order, memory))
+            }
+        }
         var result: [String: [CollectionMemory]] = [:]
         result.reserveCapacity(sections.count)
         for section in sections {
-            let tripID: String? = section.id.hasPrefix("trip:")
-                ? String(section.id.dropFirst("trip:".count))
-                : nil
-            let dayKeys: Set<String> = dayKeysBySection[section.id] ?? []
-            var matched: [CollectionMemory] = []
-            for memory in memories {
-                switch memory.scope {
-                case .trip:
-                    if let tripID, memory.scopeKey == tripID { matched.append(memory) }
-                case .day, .photo:
-                    if dayKeys.contains(memory.scopeKey) { matched.append(memory) }
+            var matched: [(order: Int, memory: CollectionMemory)] = []
+            if section.id.hasPrefix("trip:") {
+                let tripID = String(section.id.dropFirst("trip:".count))
+                if let entries = tripMemories[tripID] {
+                    matched.append(contentsOf: entries)
                 }
             }
-            if !matched.isEmpty { result[section.id] = matched }
+            if !dayMemories.isEmpty, let dayKeys = dayKeysBySection[section.id], !dayKeys.isEmpty {
+                for key in dayKeys {
+                    if let entries = dayMemories[key] {
+                        matched.append(contentsOf: entries)
+                    }
+                }
+            }
+            guard !matched.isEmpty else { continue }
+            if matched.count > 1 {
+                matched.sort { (lhs: (order: Int, memory: CollectionMemory), rhs: (order: Int, memory: CollectionMemory)) -> Bool in
+                    lhs.order < rhs.order
+                }
+            }
+            result[section.id] = matched.map(\.memory)
         }
         return result
     }
@@ -44,12 +64,13 @@ enum LibrarySectionMemories {
         _ current: [String: [CollectionMemory]],
         _ next: [String: [CollectionMemory]]
     ) -> Bool {
-        let currentIDs: [String: [String]] = current.mapValues { (memories: [CollectionMemory]) -> [String] in
-            memories.map { (memory: CollectionMemory) -> String in memory.id }
+        guard current.count == next.count else { return false }
+        for (sectionID, left) in current {
+            guard let right = next[sectionID], left.count == right.count else { return false }
+            for index in left.indices where left[index].id != right[index].id {
+                return false
+            }
         }
-        let nextIDs: [String: [String]] = next.mapValues { (memories: [CollectionMemory]) -> [String] in
-            memories.map { (memory: CollectionMemory) -> String in memory.id }
-        }
-        return currentIDs == nextIDs
+        return true
     }
 }

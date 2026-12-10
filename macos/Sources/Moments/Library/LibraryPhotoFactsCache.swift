@@ -155,7 +155,8 @@ final class LibraryPhotoFactsCache {
     ) async -> LibraryPhotoFactsSnapshot? {
         forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
         var drops: Int = dropGeneration
-        guard await readMissing(store.regularIDs, store: store),
+        guard await bulkFillMissingFromReplicaIfNeeded(store: store),
+              await readMissing(store.regularIDs, store: store),
               await readMissing(store.screenshotIDs, store: store) else { return nil }
         // Facts another caller dropped while this read waited are read again
         // (only those: the rest are kept).
@@ -257,8 +258,39 @@ final class LibraryPhotoFactsCache {
         }
     }
 
-    /// Reads every place into `places`.
+    /// Reads every place into `places`. Uses the photo replica's place table
+    /// when it is current and there are no unsaved edits, avoiding faulting
+    /// every `Place` SwiftData model on the main thread.
     private func readAllPlaces(store: LibraryStore) {
+        if !store.hasUnsavedEdits,
+           let placeTable: PlaceTable = store.photoReplica.placeTable(),
+           placeTable.byRow.count == store.places.count {
+            var table: [String: LibraryPlaceFacts] = [:]
+            table.reserveCapacity(placeTable.byRow.count)
+            var ids: [PersistentIdentifier: String] = [:]
+            ids.reserveCapacity(placeTable.byRow.count)
+            var hashes: [PersistentIdentifier: Int] = [:]
+            hashes.reserveCapacity(placeTable.byRow.count)
+            for (pid, record) in placeTable.byRow {
+                let read = LibraryStore.PlaceRead(record: record)
+                table[read.id] = read.facts
+                ids[pid] = read.id
+                hashes[pid] = read.hash
+            }
+            places = table
+            placeReadCount += placeTable.byRow.count
+            #if DEBUG
+            PageProbe.tally("photo facts: every place read")
+            #endif
+            if table.count == ids.count {
+                placeIDs = ids
+                placeHashes = hashes
+            } else {
+                placeIDs = [:]
+                placeHashes = [:]
+            }
+            return
+        }
         let listed: [Place] = store.places
         var table: [String: LibraryPlaceFacts] = [:]
         table.reserveCapacity(listed.count)
@@ -429,6 +461,66 @@ final class LibraryPhotoFactsCache {
             if let facts = factsOf(photoID, store: store, fromRecords: fromRecords) { result.append(facts) }
         }
         return result
+    }
+
+    /// When many photos are missing (e.g., first regroup after cold launch)
+    /// and the photo replica's records are current, builds their
+    /// `LibraryPhotoFacts` off the main thread in one pass and installs them
+    /// atomically instead of reading 50,000 facts on the main thread.
+    /// Returns false only if cancelled.
+    private func bulkFillMissingFromReplicaIfNeeded(store: LibraryStore) async -> Bool {
+        guard !store.hasUnsavedEdits else { return true }
+        let regularIDs: [String] = store.regularIDs
+        let screenshotIDs: [String] = store.screenshotIDs
+        let totalCount: Int = regularIDs.count + screenshotIDs.count
+        guard totalCount > byID.count + 500 else { return true }
+        let regularPIDs: [PersistentIdentifier] = store.regularItemPIDs
+        let screenshotPIDs: [PersistentIdentifier] = store.screenshotItemPIDs
+        guard regularIDs.count == regularPIDs.count, screenshotIDs.count == screenshotPIDs.count else { return true }
+        guard let snapshot: ReplicaSnapshot = store.photoReplica.photosSnapshot() else { return true }
+        let removed: Set<String> = store.removedPendingRebuildIDs
+        let existingKeys: Set<String> = byID.isEmpty ? [] : Set(byID.keys)
+        let dropGenBefore: Int = dropGeneration
+        let storeBefore: ObjectIdentifier? = storeID
+        #if DEBUG
+        let started: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        let built: [String: LibraryPhotoFacts] = await Task.detached(priority: .userInitiated) { () -> [String: LibraryPhotoFacts] in
+            let formatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
+            var result: [String: LibraryPhotoFacts] = [:]
+            result.reserveCapacity(max(0, totalCount - existingKeys.count))
+            func fill(_ ids: [String], _ pids: [PersistentIdentifier]) {
+                for index in ids.indices {
+                    let id: String = ids[index]
+                    if !removed.isEmpty && removed.contains(id) { continue }
+                    if !existingKeys.isEmpty && existingKeys.contains(id) { continue }
+                    guard let record = snapshot.tables.recordByRow[pids[index]] else { continue }
+                    result[id] = LibraryPhotoFacts(record: record, monthFormatter: formatter)
+                }
+            }
+            fill(regularIDs, regularPIDs)
+            fill(screenshotIDs, screenshotPIDs)
+            return result
+        }.value
+        guard !Task.isCancelled else { return false }
+        guard dropGenBefore == dropGeneration, storeBefore == storeID, !store.hasUnsavedEdits else { return true }
+        if byID.isEmpty {
+            byID = built
+            readCount += built.count
+            readFromRecordsCount += built.count
+        } else {
+            var added = 0
+            for (id, facts) in built where byID[id] == nil {
+                byID[id] = facts
+                added += 1
+            }
+            readCount += added
+            readFromRecordsCount += added
+        }
+        #if DEBUG
+        PageProbe.tally("photo facts: bulk read from replica (off main)", seconds: CACurrentMediaTime() - started)
+        #endif
+        return true
     }
 
     /// Reads the photos in `ids` the cache has no facts for, a slice at a

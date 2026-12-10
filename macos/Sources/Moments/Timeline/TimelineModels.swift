@@ -200,11 +200,121 @@ struct TimelineTrip: Identifiable, Sendable {
     /// The trip's own end when it has one; `endDate` falls back to the last photo.
     var plannedEndDate: Date? = nil
 
-    var itemCount: Int {
-        days.reduce(into: 0) { result, day in
-            result += day.events.reduce(into: 0) { count, event in
-                if case let .place(place) = event { count += place.photoCount }
+    /// Precomputed once when the trip is built (off the main thread in
+    /// `TimelineBuilder`) so `TripShelfView`, `TripCoverCard` and
+    /// `ChapterFootprints` read covers, stops, counts and membership in O(1)
+    /// without re-flattening thousands of photos on the main thread.
+    let itemCount: Int
+    let datedDayCount: Int
+    let placeCount: Int
+    let cityNames: [String]
+    let covers: [TimelineItemSnapshot]
+    let routeStops: [TripRouteStop]
+    let media: MediaCounts
+    let itemIDSet: Set<String>
+    private let latestPhotoDate: Date?
+
+    init(
+        id: String,
+        name: String,
+        days: [TimelineDay],
+        startDate: Date?,
+        plannedEndDate: Date? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.days = days
+        self.startDate = startDate
+        self.plannedEndDate = plannedEndDate
+
+        var totalItems = 0
+        var datedDays = 0
+        var distinctPlaceNames: Set<String> = []
+        var seenCities: Set<String> = []
+        var cities: [String] = []
+        var routeOrder: [String] = []
+        var routeSums: [String: (latitude: Double, longitude: Double, count: Int)] = [:]
+        var videoTotal = 0
+        var latestDate: Date?
+        var idSet: Set<String> = []
+        var photos: [TimelineItemSnapshot] = []
+        var videos: [TimelineItemSnapshot] = []
+
+        for day in days {
+            if day.date != nil { datedDays += 1 }
+            for event in day.events {
+                guard case let .place(place) = event else { continue }
+                if let placeName = place.name { distinctPlaceNames.insert(placeName) }
+                if let cityName = place.cityName, seenCities.insert(cityName).inserted {
+                    cities.append(cityName)
+                }
+                let stopName: String? = place.cityName ?? place.name
+                let items: [TimelineItemSnapshot] = place.items
+                totalItems += items.count
+                for item in items {
+                    idSet.insert(item.id)
+                    if let date = item.date {
+                        if let current = latestDate {
+                            if current < date { latestDate = date }
+                        } else {
+                            latestDate = date
+                        }
+                    }
+                    if item.kindRaw == MediaKind.video.rawValue {
+                        videoTotal += 1
+                        videos.append(item)
+                    } else {
+                        photos.append(item)
+                    }
+                    if let stopName, let coordinate = item.coordinate {
+                        if routeSums[stopName] == nil { routeOrder.append(stopName) }
+                        let sum = routeSums[stopName] ?? (0, 0, 0)
+                        routeSums[stopName] = (sum.latitude + coordinate.latitude, sum.longitude + coordinate.longitude, sum.count + 1)
+                    }
+                }
             }
+        }
+        let finalLastPlace: [TimelineItemSnapshot] = days.last?.places.last?.items ?? []
+
+        self.itemCount = totalItems
+        self.datedDayCount = datedDays
+        self.placeCount = distinctPlaceNames.count
+        self.cityNames = cities
+        self.media = MediaCounts(all: totalItems, videos: videoTotal)
+        self.latestPhotoDate = latestDate
+        self.itemIDSet = idSet
+        self.routeStops = routeOrder.compactMap { (stopName: String) -> TripRouteStop? in
+            guard let sum = routeSums[stopName], sum.count > 0 else { return nil }
+            return TripRouteStop(
+                name: stopName,
+                latitude: sum.latitude / Double(sum.count),
+                longitude: sum.longitude / Double(sum.count)
+            )
+        }
+
+        // Up to three pictures for the card: first photo, one from the last
+        // place visited (or the trip's last photo), and one from the middle.
+        let pool: [TimelineItemSnapshot] = photos.count >= 2 ? photos : photos + videos
+        if let first = pool.first {
+            let lastPlaceIDs: Set<String> = Set(finalLastPlace.map(\.id))
+            if let second = pool.last(where: { (item: TimelineItemSnapshot) -> Bool in item.id != first.id && lastPlaceIDs.contains(item.id) })
+                ?? pool.last(where: { (item: TimelineItemSnapshot) -> Bool in item.id != first.id }) {
+                let third: TimelineItemSnapshot?
+                if pool.count > 2 {
+                    let middle: Int = (pool.count - 2) / 2
+                    third = pool.lazy.filter { (item: TimelineItemSnapshot) -> Bool in item.id != first.id && item.id != second.id }
+                        .dropFirst(middle).first
+                } else if pool.count == photos.count {
+                    third = videos.isEmpty ? nil : videos[videos.count / 2]
+                } else {
+                    third = nil
+                }
+                self.covers = [first, second] + (third.map { [$0] } ?? [])
+            } else {
+                self.covers = [first]
+            }
+        } else {
+            self.covers = []
         }
     }
 
@@ -216,80 +326,33 @@ struct TimelineTrip: Identifiable, Sendable {
         days.flatMap { $0.places.flatMap(\.items) }
     }
 
-    var endDate: Date? { plannedEndDate ?? orderedItems.compactMap(\.date).max() }
-
-    var datedDayCount: Int { days.filter { $0.date != nil }.count }
-
-    /// Distinct named places, so a place visited on two days counts once.
-    var placeCount: Int {
-        Set(days.flatMap { $0.places.compactMap(\.name) }).count
+    /// O(1) membership check without flattening `orderedItems`.
+    func containsItem(id: String) -> Bool {
+        itemIDSet.contains(id)
     }
 
-    /// Cities in the order they were first visited.
-    var cityNames: [String] {
-        var seen: Set<String> = []
-        return days.flatMap { $0.places.compactMap(\.cityName) }.filter { seen.insert($0).inserted }
+    /// True when at least two photos of this trip exist in `itemByID`,
+    /// stopping immediately after finding the second match.
+    func hasAtLeastTwoItems<Value>(in map: [String: Value]) -> Bool {
+        var found = 0
+        for day in days {
+            for event in day.events {
+                guard case let .place(place) = event else { continue }
+                for item in place.items where map[item.id] != nil {
+                    found += 1
+                    if found >= 2 { return true }
+                }
+            }
+        }
+        return false
     }
+
+    var endDate: Date? { plannedEndDate ?? latestPhotoDate }
 
     /// The first photo (not video) of the trip; a video only when there is nothing else.
     var cover: TimelineItemSnapshot? { covers.first }
 
-    /// Up to three pictures for the card: the first photo, one from the
-    /// last place visited (or the trip's last photo), and one from the middle,
-    /// so the stack shows three moments of the trip. Videos only when there
-    /// are not enough photos.
-    var covers: [TimelineItemSnapshot] {
-        let items = orderedItems
-        let photos = items.filter { $0.kindRaw != MediaKind.video.rawValue }
-        let videos = { items.filter { $0.kindRaw == MediaKind.video.rawValue } }
-        let pool = photos.count >= 2 ? photos : photos + videos()
-        guard let first = pool.first else { return [] }
-        let lastPlace = days.last?.places.last?.items ?? []
-        guard let second = pool.last(where: { item in item.id != first.id && lastPlace.contains { $0.id == item.id } })
-            ?? pool.last(where: { $0.id != first.id }) else { return [first] }
-        // The third from the middle of what is left; a video only when the
-        // photos run out.
-        let third: TimelineItemSnapshot?
-        if pool.count > 2 {
-            let middle = (pool.count - 2) / 2
-            third = pool.lazy.filter { (item: TimelineItemSnapshot) -> Bool in item.id != first.id && item.id != second.id }
-                .dropFirst(middle).first
-        } else if pool.count == photos.count {
-            let clips = videos()
-            third = clips.isEmpty ? nil : clips[clips.count / 2]
-        } else {
-            third = nil
-        }
-        return [first, second] + (third.map { [$0] } ?? [])
-    }
-
-    /// Cities in visiting order with the middle of their photos, for the
-    /// little route drawing on the trip's card.
-    var routeStops: [TripRouteStop] {
-        var order: [String] = []
-        var sums: [String: (latitude: Double, longitude: Double, count: Int)] = [:]
-        for place in days.flatMap(\.places) {
-            guard let name = place.cityName ?? place.name else { continue }
-            for coordinate in place.items.compactMap(\.coordinate) {
-                if sums[name] == nil { order.append(name) }
-                let sum = sums[name] ?? (0, 0, 0)
-                sums[name] = (sum.latitude + coordinate.latitude, sum.longitude + coordinate.longitude, sum.count + 1)
-            }
-        }
-        return order.compactMap { name in
-            guard let sum = sums[name], sum.count > 0 else { return nil }
-            return TripRouteStop(name: name, latitude: sum.latitude / Double(sum.count), longitude: sum.longitude / Double(sum.count))
-        }
-    }
-
-    var videoCount: Int {
-        orderedItems.filter { $0.kindRaw == MediaKind.video.rawValue }.count
-    }
-
-    /// Its photos and videos, counted apart, as every page shows them.
-    var media: MediaCounts {
-        days.reduce(MediaCounts.zero) { (sum: MediaCounts, day: TimelineDay) -> MediaCounts in sum + day.media }
-    }
+    var videoCount: Int { media.videos }
 
     /// Its days on the calendar: its own dates (else its first and last
     /// photo's), taking in every day it has photos on. Every count of its
@@ -386,7 +449,7 @@ struct TimelineTravel: Identifiable, Sendable {
     let toStopID: String?
 }
 
-struct TripRouteStop: Equatable, Sendable {
+struct TripRouteStop: Equatable, Hashable, Sendable {
     let name: String
     let latitude: Double
     let longitude: Double

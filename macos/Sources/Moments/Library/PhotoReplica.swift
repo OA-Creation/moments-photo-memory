@@ -340,6 +340,9 @@ private struct ReplicaFullRead: Sendable {
     /// none to compare with.
     let changes: ReplicaChanges?
     let failed: Bool
+    /// Prepared store hydration built off the main thread for the first read
+    /// when `LibraryStore` deferred its startup load.
+    let hydration: LibraryStore.InitialHydration?
 }
 
 /// What one background read brought back.
@@ -477,6 +480,11 @@ final class PhotoReplica {
     /// was kept from those answers (the store's caches of photo facts)
     /// learns it here.
     @ObservationIgnored var onSnapshotCorrected: (@MainActor (Set<String>) -> Void)?
+    /// When `LibraryStore` defers its startup load to the replica, the first
+    /// snapshot or full read prepares the store's maps and sorted lanes off
+    /// the main thread and hands them over here right when the tables swap in.
+    @ObservationIgnored var preparesInitialHydration = false
+    @ObservationIgnored var onInitialHydration: (@MainActor (LibraryStore.InitialHydration?) -> Void)?
 
     @ObservationIgnored private var container: ModelContainer?
     @ObservationIgnored private let inbox = SaveInbox()
@@ -662,6 +670,13 @@ final class PhotoReplica {
     func places() -> [String: PlaceRecord]? {
         guard placeTableIsCurrent else { return nil }
         return tables.placeTable.byID
+    }
+
+    /// The whole place table (by row and by id), or nil while a save to a
+    /// place or a place override waits to be read.
+    func placeTable() -> PlaceTable? {
+        guard placeTableIsCurrent else { return nil }
+        return tables.placeTable
     }
 
     /// A record's place names, or nil while a save to a place or a place
@@ -954,13 +969,20 @@ final class PhotoReplica {
             // The tables as they are now, to tell which records the read
             // changes (no other read changes them while this one runs).
             let previous = HandOff<ReplicaTables>(isReady ? tables : nil)
+            let preparesHydration: Bool = preparesInitialHydration && !isReady
             #if DEBUG
             PageProbe.event("replica: full read starts")
             #endif
             reading = Task { @MainActor [weak self] in
                 let started: CFTimeInterval = CACurrentMediaTime()
-                let read: ReplicaFullRead = await Task.detached(priority: .utility) { () -> ReplicaFullRead in
-                    PhotoReplica.readAll(container: container, previous: previous.take(), facesKnown: !checksSnapshot)
+                let priority: TaskPriority = preparesHydration ? .userInitiated : .utility
+                let read: ReplicaFullRead = await Task.detached(priority: priority) { () -> ReplicaFullRead in
+                    PhotoReplica.readAll(
+                        container: container,
+                        previous: previous.take(),
+                        facesKnown: !checksSnapshot,
+                        prepareHydration: preparesHydration
+                    )
                 }.value
                 #if DEBUG
                 await self?.waitWhileHeld()
@@ -1017,7 +1039,12 @@ final class PhotoReplica {
     /// gives is read once for the whole read. Off the main thread.
     /// `facesKnown` is false when the tables before came from a snapshot:
     /// they hold no face, and none was answered from them.
-    nonisolated private static func readAll(container: ModelContainer, previous: ReplicaTables?, facesKnown: Bool) -> ReplicaFullRead {
+    nonisolated private static func readAll(
+        container: ModelContainer,
+        previous: ReplicaTables?,
+        facesKnown: Bool,
+        prepareHydration: Bool = false
+    ) -> ReplicaFullRead {
         let listing = ModelContext(container)
         var failed = false
         var rows: [PersistentIdentifier] = []
@@ -1069,7 +1096,41 @@ final class PhotoReplica {
         let changes: ReplicaChanges? = previous.map { (old: ReplicaTables) -> ReplicaChanges in
             Self.difference(from: old, to: tables, facesKnown: facesKnown)
         }
-        return ReplicaFullRead(tables: tables, rows: rows.count + memoryRows.count + faceRows.count, changes: changes, failed: failed)
+        let hydration: LibraryStore.InitialHydration? = (prepareHydration && !failed)
+            ? LibraryStore.InitialHydration(tables: tables, faceRecords: nil, changedPhotoRows: [], fromSnapshot: false)
+            : nil
+        return ReplicaFullRead(
+            tables: tables,
+            rows: rows.count + memoryRows.count + faceRows.count,
+            changes: changes,
+            failed: failed,
+            hydration: hydration
+        )
+    }
+
+    /// Reads every `FaceObservation` row's lightweight metadata off the main
+    /// thread (never the crop or feature embedding bytes), used in parallel
+    /// with the launch snapshot so `LibraryStore` starts with faces ready.
+    nonisolated static func readAllFaceRecords(container: ModelContainer) -> (records: [PersistentIdentifier: FaceRecord], failed: Bool) {
+        let listing = ModelContext(container)
+        let faceRows: [PersistentIdentifier]
+        do {
+            faceRows = try listing.fetchIdentifiers(FetchDescriptor<FaceObservation>())
+        } catch {
+            return ([:], true)
+        }
+        var result: [PersistentIdentifier: FaceRecord] = [:]
+        result.reserveCapacity(faceRows.count)
+        var failed = false
+        for start in stride(from: 0, to: faceRows.count, by: 2_000) {
+            let chunk: [PersistentIdentifier] = Array(faceRows[start..<min(start + 2_000, faceRows.count)])
+            autoreleasepool {
+                let read: (records: [PersistentIdentifier: FaceRecord], failed: Bool) = faceRecords(chunk, in: ModelContext(container))
+                if read.failed { failed = true }
+                for (row, face) in read.records { result[row] = face }
+            }
+        }
+        return (result, failed)
     }
 
     /// Which photos (their records or memories) and faces differ between
@@ -1375,6 +1436,11 @@ final class PhotoReplica {
         if !corrected.isEmpty { PageProbe.event("replica: the check found \(corrected.count) photos different from the snapshot") }
         #endif
         if !corrected.isEmpty { onSnapshotCorrected?(corrected) }
+        if let callback = onInitialHydration {
+            onInitialHydration = nil
+            preparesInitialHydration = false
+            callback(read.failed ? nil : read.hydration)
+        }
         noteApplied()
         if !read.failed { schedule() }
     }
@@ -1528,6 +1594,8 @@ private struct ReplicaSnapshotRead: Sendable {
     var dropped: String?
     /// The error behind it, for tests.
     var detail: String?
+    /// Prepared store hydration built off the main thread alongside the snapshot.
+    var hydration: LibraryStore.InitialHydration?
 
     static func drop(_ reason: String, detail: String? = nil) -> ReplicaSnapshotRead {
         var read = ReplicaSnapshotRead()
@@ -1576,6 +1644,7 @@ extension PhotoReplica {
         let epoch: Int = uncertainEpoch
         let marks: SmallTableMarks = smallNoted
         let build: String = Self.buildStamp
+        let preparesHydration: Bool = preparesInitialHydration
         #if DEBUG
         PageProbe.event("replica: snapshot read starts")
         #endif
@@ -1583,10 +1652,30 @@ extension PhotoReplica {
             let started: CFTimeInterval = CACurrentMediaTime()
             // On the way to the first screen: ahead of the background work.
             let read: ReplicaSnapshotRead = await Task.detached(priority: .userInitiated) { () -> ReplicaSnapshotRead in
-                let read: ReplicaSnapshotRead = PhotoReplica.loadSnapshot(at: url, container: container, build: build)
+                let faceTask: Task<(records: [PersistentIdentifier: FaceRecord], failed: Bool), Never>? = preparesHydration
+                    ? Task.detached(priority: .userInitiated) { () -> (records: [PersistentIdentifier: FaceRecord], failed: Bool) in
+                        PhotoReplica.readAllFaceRecords(container: container)
+                    }
+                    : nil
+                var read: ReplicaSnapshotRead = PhotoReplica.loadSnapshot(at: url, container: container, build: build)
                 // Gone before the full read that follows starts, so it can
                 // never remove a snapshot written after it.
-                if read.tables == nil { try? FileManager.default.removeItem(at: url) }
+                if let loaded = read.tables {
+                    if let faceTask {
+                        let faces = await faceTask.value
+                        if !faces.failed {
+                            read.hydration = LibraryStore.InitialHydration(
+                                tables: loaded,
+                                faceRecords: faces.records,
+                                changedPhotoRows: read.changedRows,
+                                fromSnapshot: true
+                            )
+                        }
+                    }
+                } else {
+                    faceTask?.cancel()
+                    try? FileManager.default.removeItem(at: url)
+                }
                 return read
             }.value
             #if DEBUG
@@ -1642,6 +1731,11 @@ extension PhotoReplica {
         PageProbe.tally("replica: snapshot read (off main)", seconds: readSeconds)
         PageProbe.event(String(format: "replica: snapshot in (%.0f ms)", readSeconds * 1000))
         #endif
+        if let callback = onInitialHydration {
+            onInitialHydration = nil
+            preparesInitialHydration = false
+            callback(read.hydration)
+        }
         noteApplied()
         schedule()
         // Everything, faces too, is read a little later, out of the launch's

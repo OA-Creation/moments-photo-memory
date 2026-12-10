@@ -47,6 +47,8 @@ struct PhotoInfoPanel: View {
     }
 
     var body: some View {
+        let shownFaces: (visible: [FaceObservation], ignored: [FaceObservation]) = categorizedFaces
+        let hasPeople: Bool = !shownFaces.visible.isEmpty || !shownFaces.ignored.isEmpty
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 dateSection
@@ -71,14 +73,14 @@ struct PhotoInfoPanel: View {
                 .entrance(1, active: entrance)
                 row(String(localized: "Chapter")) { tripField }
                     .entrance(2, active: entrance)
-                if !visibleFaces.isEmpty || !ignoredFaces.isEmpty {
-                    row(String(localized: "People")) { peopleList }
+                if hasPeople {
+                    row(String(localized: "People")) { peopleList(visibleFaces: shownFaces.visible, ignoredFaces: shownFaces.ignored) }
                         .entrance(3, active: entrance)
                 }
                 row(String(localized: "Memory")) {
                     PhotoMemories(item: item, state: libraryState, isLarge: true)
                 }
-                .entrance(visibleFaces.isEmpty && ignoredFaces.isEmpty ? 3 : 4, active: entrance)
+                .entrance(hasPeople ? 4 : 3, active: entrance)
             }
             .padding(20)
         }
@@ -328,11 +330,11 @@ struct PhotoInfoPanel: View {
         }
     }
 
-    /// Newest trip first.
+    /// Newest trip first, cached across viewer opens and photo paging by
+    /// `store.chapterSourcesRevision` so opening the viewer does not re-sort
+    /// every trip on the main thread.
     private var namedTrips: [Trip] {
-        trips
-            .filter { !$0.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .sorted { ($0.startDate ?? .distantPast, $0.id) > ($1.startDate ?? .distantPast, $1.id) }
+        PhotoInfoPanelCache.namedTrips(from: trips, store: store)
     }
 
     /// A new trip is named after where and when this photo was taken.
@@ -367,24 +369,32 @@ struct PhotoInfoPanel: View {
         store.faces(inPhoto: item.id)
     }
 
-    /// Faces in this photo, left to right, leaving out people the person hid.
-    private var visibleFaces: [FaceObservation] {
-        faces.filter { face in face.personID.map { !hiddenPersonIDs.contains($0) } ?? true }
+    /// Partitions this photo's faces into visible and ignored in one pass,
+    /// skipping person scans altogether when the photo has no faces.
+    private var categorizedFaces: (visible: [FaceObservation], ignored: [FaceObservation]) {
+        let all: [FaceObservation] = faces
+        guard !all.isEmpty else { return ([], []) }
+        let hiddenIDs: Set<String> = Set(people.lazy.filter(\.hidden).map(\.id))
+        let ignoredIDs: Set<String> = Set(PeopleStoreActions.ignoredPeople(people).map { (person: Person) -> String in person.id })
+        var visible: [FaceObservation] = []
+        var ignored: [FaceObservation] = []
+        for face in all {
+            if let personID = face.personID {
+                if !hiddenIDs.contains(personID) { visible.append(face) }
+                if ignoredIDs.contains(personID) { ignored.append(face) }
+            } else {
+                visible.append(face)
+            }
+        }
+        return (visible, ignored)
     }
 
-    /// Faces of groups the person chose to ignore. They are listed last, so
-    /// that choice can be taken back from any photo the face is in.
-    private var ignoredFaces: [FaceObservation] {
-        let ignoredIDs: Set<String> = Set(PeopleStoreActions.ignoredPeople(people).map { (person: Person) -> String in person.id })
-        return faces.filter { (face: FaceObservation) -> Bool in
-            face.personID.map { (id: String) -> Bool in ignoredIDs.contains(id) } ?? false
-        }
+    private var visibleFaces: [FaceObservation] {
+        categorizedFaces.visible
     }
 
     private var namedPeople: [Person] {
-        people
-            .filter { !$0.hidden && $0.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
-            .sorted { ($0.name ?? "").localizedStandardCompare($1.name ?? "") == .orderedAscending }
+        PhotoInfoPanelCache.namedPeople(from: people, store: store)
     }
 
     private func name(of face: FaceObservation) -> String? {
@@ -394,7 +404,7 @@ struct PhotoInfoPanel: View {
         return name
     }
 
-    private var peopleList: some View {
+    private func peopleList(visibleFaces: [FaceObservation], ignoredFaces: [FaceObservation]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(visibleFaces, id: \.id) { face in
                 HStack(spacing: 8) {
@@ -628,5 +638,70 @@ private extension View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
+    }
+}
+
+/// Caches sorted chapter and named-person lists for `PhotoInfoPanel` across
+/// viewer opens and photo paging, invalidated whenever `Trip` or `Person`
+/// revisions move on `LibraryStore` or while unsaved edits exist.
+@MainActor
+private enum PhotoInfoPanelCache {
+    private struct TripsKey: Equatable {
+        let storeSerial: Int
+        let chapterSourcesRevision: Int
+        let count: Int
+        let firstID: PersistentIdentifier?
+        let lastID: PersistentIdentifier?
+    }
+
+    private struct PeopleKey: Equatable {
+        let storeSerial: Int
+        let writtenTextRevision: Int
+        let count: Int
+        let firstID: PersistentIdentifier?
+        let lastID: PersistentIdentifier?
+    }
+
+    private static var tripsCache: (key: TripsKey, trips: [Trip])?
+    private static var peopleCache: (key: PeopleKey, people: [Person])?
+
+    static func namedTrips(from trips: [Trip], store: LibraryStore) -> [Trip] {
+        let key = TripsKey(
+            storeSerial: store.serial,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            count: trips.count,
+            firstID: trips.first?.persistentModelID,
+            lastID: trips.last?.persistentModelID
+        )
+        if !store.hasUnsavedEdits, let cached = tripsCache, cached.key == key {
+            return cached.trips
+        }
+        let sorted: [Trip] = trips
+            .filter { !$0.effectiveName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { ($0.startDate ?? .distantPast, $0.id) > ($1.startDate ?? .distantPast, $1.id) }
+        if !store.hasUnsavedEdits {
+            tripsCache = (key, sorted)
+        }
+        return sorted
+    }
+
+    static func namedPeople(from people: [Person], store: LibraryStore) -> [Person] {
+        let key = PeopleKey(
+            storeSerial: store.serial,
+            writtenTextRevision: store.writtenTextRevision,
+            count: people.count,
+            firstID: people.first?.persistentModelID,
+            lastID: people.last?.persistentModelID
+        )
+        if !store.hasUnsavedEdits, let cached = peopleCache, cached.key == key {
+            return cached.people
+        }
+        let sorted: [Person] = people
+            .filter { !$0.hidden && $0.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+            .sorted { ($0.name ?? "").localizedStandardCompare($1.name ?? "") == .orderedAscending }
+        if !store.hasUnsavedEdits {
+            peopleCache = (key, sorted)
+        }
+        return sorted
     }
 }
