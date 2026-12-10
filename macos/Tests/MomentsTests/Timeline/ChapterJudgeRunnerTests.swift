@@ -112,6 +112,19 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTFail("never: \(what)")
     }
 
+    func testTheSwitchIsOnUnlessSetOff() {
+        XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "Not set, the switch is off")
+        // A launch argument comes as text: `-MomentsChapterJudgeAsksAgain NO`.
+        defaults.set("NO", forKey: ChapterJudgeMisses.key)
+        XCTAssertFalse(ChapterJudgeMisses.isEnabled(in: defaults), "-MomentsChapterJudgeAsksAgain NO left it on")
+        defaults.set("YES", forKey: ChapterJudgeMisses.key)
+        XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "-MomentsChapterJudgeAsksAgain YES left it off")
+        defaults.set(false, forKey: ChapterJudgeMisses.key)
+        XCTAssertFalse(ChapterJudgeMisses.isEnabled(in: defaults), "Set off, it is on")
+        defaults.set(true, forKey: ChapterJudgeMisses.key)
+        XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "Set on, it is off")
+    }
+
     func testAWrongKeyCostsOneRequestAndTheChaptersAreAskedAgainOnceTheSetupWorks() async throws {
         let trips = try chapters()
         let ids: [String] = trips.map(\.id)
