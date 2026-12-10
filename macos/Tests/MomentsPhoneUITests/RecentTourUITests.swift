@@ -1,7 +1,7 @@
 import XCTest
 
-/// Release tour, Recent (package U5): the first tab in stage 1 (mock-ups A2
-/// and N1), with shared chapters and empty.
+/// Release tour, Recent (U5 + stage 2 R1): the first tab across stage 1
+/// (mock-ups A2, N1) and stage 2 (mock-ups A1, B4, C4, C5).
 final class RecentTourUITests: PhoneTourCase {
     func test02Recent() {
         begin("02", "最近")
@@ -16,6 +16,45 @@ final class RecentTourUITests: PhoneTourCase {
         } else {
             missing("02", "最近（空的）", "底栏没有「最近」")
         }
+
+        // Stage 2: people strip + day-grouped phone photos (A1) & Write about this day (B4).
+        relaunchWithArgs(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        if openTab("tab.recent") {
+            shot("03", "最近（按天照片与人物）", when: "recent.days.list", else: "阶段 2「最近」没有按天展示照片")
+            if let writeDay = find("recent.day.writeButton") {
+                writeDay.tap()
+                shot("04", "最近（写下这一天）", when: "recent.writeDay.editor", else: "点「写下这一天…」没打开编辑面板")
+                if let close = find("recent.writeDay.close", timeout: 3) {
+                    close.tap()
+                }
+            } else {
+                missing("04", "最近（写下这一天）", "按天卡片下方缺少「写下这一天…」入口")
+            }
+        } else {
+            missing("03", "最近（按天照片与人物）", "底栏没有「最近」")
+            missing("04", "最近（写下这一天）", "底栏没有「最近」")
+        }
+
+        // Stage 2: limited Photos access notice (C4).
+        relaunchWithArgs(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "limited", "-MomentsPhoneLimitedCount", "4"])
+        if openTab("tab.recent") {
+            shot("05", "最近（照片权限只选了部分）", when: "recent.photos.limited", else: "限权状态没有出现顶部提示卡")
+        } else {
+            missing("05", "最近（照片权限只选了部分）", "底栏没有「最近」")
+        }
+
+        // Stage 2: denied Photos access guidance (C5).
+        relaunchWithArgs(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "denied"])
+        if openTab("tab.recent") {
+            shot("06", "最近（照片权限被拒）", when: "recent.photos.denied", else: "权限被拒状态没有出现引导卡片")
+        } else {
+            missing("06", "最近（照片权限被拒）", "底栏没有「最近」")
+        }
         finish()
+    }
+
+    private func relaunchWithArgs(scenario: String? = nil, more: [String] = []) {
+        if app.state != .notRunning { app.terminate() }
+        launch(scenario: scenario, open: nil, language: language, more: more)
     }
 }

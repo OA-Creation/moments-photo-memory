@@ -1633,6 +1633,58 @@
         }
       }
     },
+    "%lld people" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Personen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld person"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld people"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 人"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld photos" : {
       "localizations" : {
         "de" : {
@@ -4144,6 +4196,50 @@
         }
       }
     },
+    "Allow All Photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Fotos erlauben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow All Photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许全部照片"
+          }
+        }
+      }
+    },
+    "Allow in Settings" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Einstellungen erlauben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow in Settings"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "去设置里允许"
+          }
+        }
+      }
+    },
     "Also Import" : {
       "localizations" : {
         "de" : {
@@ -6276,6 +6372,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "选择封面"
+          }
+        }
+      }
+    },
+    "Choose More" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mehr auswählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose More"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再选一些"
           }
         }
       }
@@ -12598,6 +12716,28 @@
         }
       }
     },
+    "Moments can't see your photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments kann deine Fotos nicht sehen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments can't see your photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 看不到你的照片"
+          }
+        }
+      }
+    },
     "Moments could not open its local store. Your existing data was left untouched." : {
       "localizations" : {
         "de" : {
@@ -12814,6 +12954,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「时刻」页还是空的，可以再选一个文件夹。"
+          }
+        }
+      }
+    },
+    "Moments shows your recent photos by day so you can write memories right away. Your photos stay on your iPhone and are never uploaded without your choice." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments ordnet deine letzten Fotos nach Tagen, damit du gleich Erinnerungen schreiben kannst. Deine Fotos bleiben auf deinem iPhone und werden ohne deine Wahl nicht hochgeladen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments shows your recent photos by day so you can write memories right away. Your photos stay on your iPhone and are never uploaded without your choice."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 会按天整理你手机里的照片，方便随时写下回忆。照片只留在你的 iPhone 上，没有你的选择不会上传。"
           }
         }
       }
@@ -15091,6 +15253,58 @@
         }
       }
     },
+    "Only the %lld photos you chose" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Nur das %lld Foto, das du gewählt hast"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Nur die %lld Fotos, die du gewählt hast"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Only the %lld photo you chose"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Only the %lld photos you chose"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "只能看到你选的 %lld 张照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Only the %lld shots picked are redrawn, about 5 to 15 minutes" : {
       "localizations" : {
         "de" : {
@@ -16505,6 +16719,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除的照片会在这里保留 30 天。"
+          }
+        }
+      }
+    },
+    "Photos you haven't chosen won't appear here or join your chapters." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos, die du nicht ausgewählt hast, erscheinen hier nicht und kommen in kein Kapitel."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photos you haven't chosen won't appear here or join your chapters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没选的照片不会出现在这里，也不会进入你的篇章。"
           }
         }
       }

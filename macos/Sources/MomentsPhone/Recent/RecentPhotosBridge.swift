@@ -1,0 +1,565 @@
+import CoreGraphics
+import Foundation
+import MomentsCore
+import Observation
+import PhotosUI
+import SwiftUI
+import UIKit
+
+/// One recent photo asset supplied by Apple Photos (or a synthetic provider in
+/// tests and the release tour), before grouping into days.
+struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let localIdentifier: String
+    let creationDate: Date?
+    let libraryPhotoID: String?
+    let chapterID: String?
+    let chapterName: String?
+    let writers: RecentPhotoWriter
+    let personIDs: Set<String>
+
+    init(
+        id: String? = nil,
+        localIdentifier: String,
+        creationDate: Date?,
+        libraryPhotoID: String? = nil,
+        chapterID: String? = nil,
+        chapterName: String? = nil,
+        writers: RecentPhotoWriter = .none,
+        personIDs: Set<String> = []
+    ) {
+        self.id = id ?? localIdentifier
+        self.localIdentifier = localIdentifier
+        self.creationDate = creationDate
+        self.libraryPhotoID = libraryPhotoID
+        self.chapterID = chapterID
+        self.chapterName = chapterName
+        self.writers = writers
+        self.personIDs = personIDs
+    }
+}
+
+/// Injectable source of the phone's recent photos and its Photos permission
+/// state, so the real app reads through the shared `PhotoKitAssetSource` while
+/// unit tests and UI tests stay deterministic without system permission sheets.
+@MainActor
+protocol RecentPhotosProvider: AnyObject {
+    var authorizationStatus: RecentPhotoAuthorization { get }
+    var syntheticPeople: [RecentPersonItem] { get }
+
+    func requestAuthorization() async -> RecentPhotoAuthorization
+    func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset]
+    func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage?
+    func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage?
+    func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)?
+    func presentLimitedLibraryPicker()
+    func openAppSettings()
+}
+
+extension RecentPhotosProvider {
+    var syntheticPeople: [RecentPersonItem] { [] }
+}
+
+/// Maps the shared `PhotosAuthorizationStatus` into `MomentsCore`'s pure
+/// `RecentPhotoAuthorization`.
+extension RecentPhotoAuthorization {
+    init(_ status: PhotosAuthorizationStatus) {
+        switch status {
+        case .notDetermined: self = .notDetermined
+        case .restricted: self = .restricted
+        case .denied: self = .denied
+        case .limited: self = .limited
+        case .authorized: self = .authorized
+        }
+    }
+}
+
+/// Maps `MomentsCore.RecentPhotoWriter` to the iPhone design system's
+/// `PhoneWriters` dot.
+extension RecentPhotoWriter {
+    var phoneWriters: PhoneWriters? {
+        switch self {
+        case .none: nil
+        case .me: .me
+        case .partner: .partner
+        case .both: .both
+        }
+    }
+}
+
+/// Live provider backed by the shared `PhotoKitAssetSource` (in
+/// `macos/Sources/Moments/Import/Photos/PhotoKitAssetSource.swift`) and an
+/// in-memory `NSCache` for smooth scrolling.
+@MainActor
+final class LiveRecentPhotosProvider: RecentPhotosProvider {
+    private let source: any PhotosAssetSource
+    private let thumbnailCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 240
+        return cache
+    }()
+
+    init(source: any PhotosAssetSource = PhotoKitAssetSource.shared) {
+        self.source = source
+    }
+
+    var authorizationStatus: RecentPhotoAuthorization {
+        RecentPhotoAuthorization(source.authorizationStatus)
+    }
+
+    func requestAuthorization() async -> RecentPhotoAuthorization {
+        let granted: PhotosAuthorizationStatus = await source.requestAuthorization()
+        return RecentPhotoAuthorization(granted)
+    }
+
+    func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset] {
+        guard authorizationStatus.canShowPhotos, limit > 0 else { return [] }
+        let photoSource: any PhotosAssetSource = source
+        let candidates: [PhotosLibraryCandidate] = await Task.detached(priority: .userInitiated) {
+            (try? await photoSource.importableAssets(in: .all)) ?? []
+        }.value
+        let dated: [PhotosLibraryCandidate] = candidates
+            .filter { (candidate: PhotosLibraryCandidate) -> Bool in candidate.creationDate != nil }
+            .sorted { (lhs: PhotosLibraryCandidate, rhs: PhotosLibraryCandidate) -> Bool in
+                let leftDate: Date = lhs.creationDate ?? .distantPast
+                let rightDate: Date = rhs.creationDate ?? .distantPast
+                if leftDate != rightDate { return rightDate < leftDate }
+                return lhs.localIdentifier < rhs.localIdentifier
+            }
+        return dated.prefix(limit).map { (candidate: PhotosLibraryCandidate) -> RecentSystemAsset in
+            RecentSystemAsset(
+                localIdentifier: candidate.localIdentifier,
+                creationDate: candidate.creationDate
+            )
+        }
+    }
+
+    func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
+        thumbnailCache.object(forKey: cacheKey(for: localIdentifier, pixelSize: pixelSize))
+    }
+
+    func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage? {
+        let key: NSString = cacheKey(for: localIdentifier, pixelSize: pixelSize)
+        if let cached: UIImage = thumbnailCache.object(forKey: key) {
+            return cached
+        }
+        guard let cgImage: CGImage = await source.thumbnailImage(
+            forLocalIdentifier: localIdentifier,
+            targetSize: pixelSize,
+            networkAccessAllowed: true
+        ) else {
+            return nil
+        }
+        let image = UIImage(cgImage: cgImage)
+        thumbnailCache.setObject(image, forKey: key)
+        return image
+    }
+
+    func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)? {
+        source.observeChanges { _ in
+            handler()
+        }
+    }
+
+    func presentLimitedLibraryPicker() {
+        guard let presenter: UIViewController = Self.topViewController() else { return }
+        // design-allow: phone-data 系统相册限权再选弹窗仅能通过 PHPhotoLibrary 呈现
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: presenter)
+    }
+
+    func openAppSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    private func cacheKey(for localIdentifier: String, pixelSize: CGSize) -> NSString {
+        let w: Int = max(1, Int(pixelSize.width.rounded()))
+        let h: Int = max(1, Int(pixelSize.height.rounded()))
+        return "\(localIdentifier)|\(w)x\(h)" as NSString
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene: UIWindowScene? = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard var top: UIViewController = activeScene?.windows.first(where: \.isKeyWindow)?.rootViewController
+            ?? activeScene?.windows.first?.rootViewController else {
+            return nil
+        }
+        while let presented: UIViewController = top.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+}
+
+/// How this launch configures stage-2 local Photos access on Recent.
+enum RecentPhotosLaunchMode: Equatable {
+    /// Real device launch: connects directly to the iPhone's Photos library.
+    case live
+    /// Synthetic demo/UI-test state with an explicit Photos permission state.
+    case synthetic(RecentPhotoAuthorization, limitedCount: Int, includePeople: Bool)
+    /// Stage-1 demo or unit-test host without stage-2 Photos override: keeps
+    /// stage-1 scenarios (`empty`, `notShared`, `threeChapters`) untouched and
+    /// never triggers a system permission alert.
+    case inactive
+
+    static var current: RecentPhotosLaunchMode {
+        reading(arguments: ProcessInfo.processInfo.arguments, environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func reading(arguments: [String], environment: [String: String]) -> RecentPhotosLaunchMode {
+        #if DEBUG
+        if let index = arguments.firstIndex(of: "-MomentsPhonePhotosAccess"),
+           index + 1 < arguments.count,
+           let status = RecentPhotoAuthorization(rawValue: arguments[index + 1]) {
+            var limitedCount = 4
+            if let countIndex = arguments.firstIndex(of: "-MomentsPhoneLimitedCount"),
+               countIndex + 1 < arguments.count,
+               let parsed = Int(arguments[countIndex + 1]), parsed > 0 {
+                limitedCount = parsed
+            }
+            let includePeople: Bool = !arguments.contains("-MomentsPhoneNoRecentPeople")
+            return .synthetic(status, limitedCount: limitedCount, includePeople: includePeople)
+        }
+        let launch: PhoneLaunch = PhoneLaunch.reading(arguments: arguments, environment: environment)
+        if launch.library == .inMemory {
+            return .inactive
+        }
+        return .live
+        #else
+        return .live
+        #endif
+    }
+}
+
+#if DEBUG
+/// Deterministic synthetic Photos provider for stage-2 UI tests and the
+/// release tour (mock-ups A1, B4, C4, C5). Draws warm palette scenes at run
+/// time; contains zero real photos, names, or paths.
+@MainActor
+final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
+    var authorizationStatus: RecentPhotoAuthorization
+    let limitedCount: Int
+    let includePeople: Bool
+    private(set) var openSettingsCallCount = 0
+    private(set) var limitedPickerCallCount = 0
+    private var renderedCache: [String: UIImage] = [:]
+
+    init(
+        authorizationStatus: RecentPhotoAuthorization,
+        limitedCount: Int = 4,
+        includePeople: Bool = true
+    ) {
+        self.authorizationStatus = authorizationStatus
+        self.limitedCount = max(1, limitedCount)
+        self.includePeople = includePeople
+    }
+
+    var syntheticPeople: [RecentPersonItem] {
+        guard includePeople else { return [] }
+        return [
+            RecentPersonItem(id: "synth-person-1", name: "Alex", photoCount: 18, avatarLocalAssetID: "synth-face-1"),
+            RecentPersonItem(id: "synth-person-2", name: "Sam", photoCount: 14, avatarLocalAssetID: "synth-face-2"),
+            RecentPersonItem(id: "synth-person-3", name: "Robin", photoCount: 7, avatarLocalAssetID: "synth-face-3"),
+        ]
+    }
+
+    func requestAuthorization() async -> RecentPhotoAuthorization {
+        authorizationStatus
+    }
+
+    func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset] {
+        guard authorizationStatus.canShowPhotos, limit > 0 else { return [] }
+        let now = Date()
+        let calendar = Calendar.autoupdatingCurrent
+        let todayStart: Date = calendar.startOfDay(for: now)
+        let yesterdayStart: Date = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart.addingTimeInterval(-86_400)
+
+        var assets: [RecentSystemAsset] = []
+        // Today: 6 photos (1 big + 2 small + "+3") with terracotta, plum, and half-and-half writer dots.
+        for index in 0..<6 {
+            let writers: RecentPhotoWriter = switch index {
+            case 5: .both
+            case 4: .me
+            case 3: .partner
+            default: .none
+            }
+            let people: Set<String> = index % 2 == 0 ? ["synth-person-1", "synth-person-2"] : ["synth-person-2", "synth-person-3"]
+            assets.append(RecentSystemAsset(
+                localIdentifier: "synth-today-\(index + 1)",
+                creationDate: todayStart.addingTimeInterval(Double(9 + index) * 3_600),
+                writers: writers,
+                personIDs: people
+            ))
+        }
+        // Yesterday: 3 photos belonging to the first demo chapter (journeyC) so tapping the chip opens the chapter.
+        for index in 0..<3 {
+            assets.append(RecentSystemAsset(
+                localIdentifier: "synth-yesterday-\(index + 1)",
+                creationDate: yesterdayStart.addingTimeInterval(Double(10 + index) * 3_600),
+                libraryPhotoID: String(format: "D%04d", 28 + index),
+                chapterID: DemoSeeder.thirdDemoTripID,
+                chapterName: DemoSeeder.thirdDemoTripID,
+                writers: index == 2 ? .me : .none,
+                personIDs: ["synth-person-1"]
+            ))
+        }
+
+        let capped: [RecentSystemAsset] = authorizationStatus == .limited
+            ? Array(assets.prefix(limitedCount))
+            : assets
+        return Array(capped.prefix(limit))
+    }
+
+    func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
+        renderedCache[localIdentifier]
+    }
+
+    func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage? {
+        if let existing = renderedCache[localIdentifier] { return existing }
+        let width: CGFloat = max(48, min(pixelSize.width, 480))
+        let height: CGFloat = max(48, min(pixelSize.height, 480))
+        let hash: Int = abs(localIdentifier.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) })
+        let palette: [Color] = [Paper.accent, Paper.partner, Paper.positive, Paper.muted]
+        let primary: Color = palette[hash % palette.count]
+        let secondary: Color = palette[(hash + 1) % palette.count]
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
+        let image: UIImage = renderer.image { (ctx: UIGraphicsImageRendererContext) in
+            UIColor(Paper.well).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            UIColor(primary).withAlphaComponent(0.45).setFill()
+            ctx.fill(CGRect(x: 0, y: height * 0.45, width: width, height: height * 0.55))
+            UIColor(secondary).withAlphaComponent(0.35).setFill()
+            ctx.cgContext.fillEllipse(in: CGRect(x: width * 0.52, y: height * 0.14, width: width * 0.34, height: width * 0.34))
+        }
+        renderedCache[localIdentifier] = image
+        return image
+    }
+
+    func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)? {
+        nil
+    }
+
+    func presentLimitedLibraryPicker() {
+        limitedPickerCallCount += 1
+    }
+
+    func openAppSettings() {
+        openSettingsCallCount += 1
+    }
+}
+#endif
+
+/// Stores single-day memories ("Write about this day…") and local-only iPhone
+/// photo memories so writing works immediately even for phone photos that have
+/// not been imported into a shared chapter yet.
+@MainActor
+@Observable
+final class RecentDayMemoryStore {
+    static let dayMemoriesDefaultsKey = "moments.phone.recent.dayMemories.v1"
+    static let localPhotoMemoriesDefaultsKey = "moments.phone.recent.localPhotoMemories.v1"
+
+    private(set) var dayMemories: [String: String]
+    private(set) var localPhotoMemories: [String: String]
+    private(set) var revision = 0
+
+    @ObservationIgnored private let defaults: UserDefaults?
+
+    init(persistsIn defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        self.dayMemories = (defaults?.dictionary(forKey: Self.dayMemoriesDefaultsKey) as? [String: String]) ?? [:]
+        self.localPhotoMemories = (defaults?.dictionary(forKey: Self.localPhotoMemoriesDefaultsKey) as? [String: String]) ?? [:]
+    }
+
+    static func liveOrInMemory(mode: RecentPhotosLaunchMode = .current) -> RecentDayMemoryStore {
+        switch mode {
+        case .live:
+            return RecentDayMemoryStore(persistsIn: .standard)
+        case .synthetic, .inactive:
+            return RecentDayMemoryStore(persistsIn: nil)
+        }
+    }
+
+    func dayMemory(for dayKey: String) -> String {
+        dayMemories[dayKey] ?? ""
+    }
+
+    func saveDayMemory(_ text: String, for dayKey: String) {
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            dayMemories.removeValue(forKey: dayKey)
+        } else {
+            dayMemories[dayKey] = trimmed
+        }
+        defaults?.set(dayMemories, forKey: Self.dayMemoriesDefaultsKey)
+        revision &+= 1
+    }
+
+    func localPhotoMemory(for photoID: String) -> String {
+        localPhotoMemories[photoID] ?? ""
+    }
+
+    func saveLocalPhotoMemory(_ text: String, for photoID: String) {
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            localPhotoMemories.removeValue(forKey: photoID)
+        } else {
+            localPhotoMemories[photoID] = trimmed
+        }
+        defaults?.set(localPhotoMemories, forKey: Self.localPhotoMemoriesDefaultsKey)
+        revision &+= 1
+    }
+}
+
+/// Drives stage-2 photo library access, change observation, and thumbnail
+/// loading for `RecentPage`.
+@MainActor
+@Observable
+final class RecentPhotosController {
+    static let defaultRecentAssetLimit = 240
+
+    private(set) var authorization: RecentPhotoAuthorization = .notDetermined
+    private(set) var assets: [RecentSystemAsset] = []
+    private(set) var isLoading = false
+    private(set) var hasLoadedOnce = false
+    let isActive: Bool
+
+    var syntheticPeople: [RecentPersonItem] {
+        provider?.syntheticPeople ?? []
+    }
+
+    @ObservationIgnored private let provider: (any RecentPhotosProvider)?
+    @ObservationIgnored private var changeObservation: (any PhotosChangeObservation)?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+
+    init(mode: RecentPhotosLaunchMode = .current) {
+        switch mode {
+        case .live:
+            let live = LiveRecentPhotosProvider()
+            self.provider = live
+            self.authorization = live.authorizationStatus
+            self.isActive = true
+        case .synthetic(let status, let limitedCount, let includePeople):
+            #if DEBUG
+            let synthetic = SyntheticRecentPhotosProvider(
+                authorizationStatus: status,
+                limitedCount: limitedCount,
+                includePeople: includePeople
+            )
+            self.provider = synthetic
+            self.authorization = status
+            self.isActive = true
+            #else
+            let live = LiveRecentPhotosProvider()
+            self.provider = live
+            self.authorization = live.authorizationStatus
+            self.isActive = true
+            #endif
+        case .inactive:
+            self.provider = nil
+            self.authorization = .notDetermined
+            self.isActive = false
+        }
+    }
+
+    /// Injectable initializer for unit tests.
+    init(provider: any RecentPhotosProvider) {
+        self.provider = provider
+        self.authorization = provider.authorizationStatus
+        self.isActive = true
+    }
+
+    deinit {
+        changeObservation?.invalidate()
+        loadTask?.cancel()
+    }
+
+    func startIfNeeded() async {
+        guard isActive, let provider else { return }
+        var current: RecentPhotoAuthorization = provider.authorizationStatus
+        if current.needsRequest {
+            current = await provider.requestAuthorization()
+        }
+        authorization = current
+        registerObserverIfNeeded()
+        await reloadAssets()
+    }
+
+    func refreshFromForeground() async {
+        guard isActive, let provider else { return }
+        let updated: RecentPhotoAuthorization = provider.authorizationStatus
+        let statusChanged: Bool = updated != authorization
+        authorization = updated
+        if updated.canShowPhotos {
+            registerObserverIfNeeded()
+            await reloadAssets()
+        } else if statusChanged {
+            assets = []
+            hasLoadedOnce = true
+        }
+    }
+
+    func reloadAssets(limit: Int = RecentPhotosController.defaultRecentAssetLimit) async {
+        guard isActive, let provider else { return }
+        guard authorization.canShowPhotos else {
+            assets = []
+            isLoading = false
+            hasLoadedOnce = true
+            return
+        }
+        isLoading = true
+        let fetched: [RecentSystemAsset] = await provider.fetchRecentAssets(limit: limit)
+        assets = fetched
+        isLoading = false
+        hasLoadedOnce = true
+    }
+
+    func presentLimitedLibraryPicker() {
+        provider?.presentLimitedLibraryPicker()
+    }
+
+    func openAppSettings() {
+        provider?.openAppSettings()
+    }
+
+    func cachedThumbnail(forLocalIdentifier localIdentifier: String, size: CGSize, scale: CGFloat) -> UIImage? {
+        guard let provider else { return nil }
+        let pixels = PhoneThumbnails.pixelSize(for: size, scale: scale)
+        return provider.cachedThumbnail(
+            forLocalIdentifier: localIdentifier,
+            pixelSize: CGSize(width: pixels.width, height: pixels.height)
+        )
+    }
+
+    func thumbnail(forLocalIdentifier localIdentifier: String, size: CGSize, scale: CGFloat) async -> UIImage? {
+        guard let provider else { return nil }
+        let pixels = PhoneThumbnails.pixelSize(for: size, scale: scale)
+        return await provider.thumbnail(
+            forLocalIdentifier: localIdentifier,
+            pixelSize: CGSize(width: pixels.width, height: pixels.height)
+        )
+    }
+
+    private func registerObserverIfNeeded() {
+        guard changeObservation == nil, authorization.canShowPhotos, let provider else { return }
+        changeObservation = provider.observeChanges { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.reloadAssets()
+            }
+        }
+    }
+}
+
+/// Optional people list injected from `MomentsPhone/App/` once synced/local
+/// `Person` records are wired into the environment; empty by default so the
+/// people strip hides cleanly without leaving a blank container.
+private struct RecentPeopleEnvironmentKey: EnvironmentKey {
+    static let defaultValue: [RecentPersonItem] = []
+}
+
+extension EnvironmentValues {
+    var recentPeople: [RecentPersonItem] {
+        get { self[RecentPeopleEnvironmentKey.self] }
+        set { self[RecentPeopleEnvironmentKey.self] = newValue }
+    }
+}

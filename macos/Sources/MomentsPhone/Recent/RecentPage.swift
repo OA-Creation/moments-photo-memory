@@ -1,22 +1,36 @@
 import MomentsCore
 import SwiftUI
 
-/// The Recent tab in stage 1 (mock-ups A2 and N1): "What's new" (what the
-/// other person wrote) and "Not written yet" (shared chapters with photos
-/// waiting for a memory), plus the floating glass bar when new partner
-/// memories arrive while the app is open. All selection and grouping rules
-/// live in `MomentsCore.RecentFeed`; this view only reads the shared products
-/// from the environment and lays them out.
+/// The Recent tab (mock-ups A1, A2, B4, C4, C5, N1):
+/// - Stage 1: "What's new" (partner writes), "Not written yet" (shared chapters
+///   waiting for memories), and the floating partner-arrival glass bar.
+/// - Stage 2: people avatar strip below the title (hidden when empty), direct
+///   iPhone Photos library grouped by day in 1-big + 2-small collages with `+N`
+///   and writer dots, chapter glass chip navigation, "Write about this day…",
+///   and the `.limited` / `.denied` Photos permission states.
+///
+/// Selection and grouping rules live in `MomentsCore` (`RecentFeed`,
+/// `RecentStage2Feed`); this view only coordinates layout, navigation and
+/// sheets.
 struct RecentPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneRouter.self) private var router
+    @Environment(\.recentPeople) private var injectedPeople
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var readIDs: Set<String> = []
     @State private var knownPartnerMemoryIDs: Set<String>?
     @State private var partnerArrival: RecentPartnerArrival?
+    @State private var photosController = RecentPhotosController()
+    @State private var dayMemoryStore = RecentDayMemoryStore.liveOrInMemory()
+    @State private var selectedPersonID: String?
+    @State private var writingDayGroup: RecentDayGroup?
+    @State private var writingLocalPhoto: RecentLocalPhoto?
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
@@ -28,10 +42,20 @@ struct RecentPage: View {
         )
         let partnerName: String = AuthorNames.label(isOwn: false)
         let currentPartnerIDs: Set<String> = RecentFeed.partnerMemoryIDs(in: inputs.activities)
+        let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
+            from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
+        )
+        let dayGroups: [RecentDayGroup] = buildDayGroups(chapterLookup: inputs.chapterByDayKey)
 
         ZStack(alignment: .bottom) {
             Paper.canvas.ignoresSafeArea()
-            content(shelfState: shelfState, feed: feed, partnerName: partnerName)
+            content(
+                shelfState: shelfState,
+                feed: feed,
+                partnerName: partnerName,
+                peopleModel: peopleModel,
+                dayGroups: dayGroups
+            )
             if let arrival = partnerArrival {
                 RecentPartnerToastView(arrival: arrival, partnerName: partnerName) {
                     openArrival(arrival)
@@ -57,6 +81,14 @@ struct RecentPage: View {
             guard shelf.isBuilt else { return }
             recordOrDetectPartnerMemories(currentIDs: updated, activities: inputs.activities)
         }
+        .task {
+            await photosController.startIfNeeded()
+        }
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase == .active {
+                Task { await photosController.refreshFromForeground() }
+            }
+        }
         .task(id: partnerArrival) {
             guard partnerArrival != nil else { return }
             try? await Task.sleep(for: .seconds(RecentFeed.toastLifetime))
@@ -65,10 +97,62 @@ struct RecentPage: View {
                 partnerArrival = nil
             }
         }
+        .sheet(item: $writingDayGroup) { (group: RecentDayGroup) in
+            RecentWriteDaySheet(
+                dayGroup: group,
+                dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
+                initialText: dayMemoryStore.dayMemory(for: group.dayKey),
+                photosController: photosController
+            ) { (savedText: String) in
+                dayMemoryStore.saveDayMemory(savedText, for: group.dayKey)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $writingLocalPhoto) { (photo: RecentLocalPhoto) in
+            RecentLocalPhotoSheet(
+                photo: photo,
+                initialText: dayMemoryStore.localPhotoMemory(for: photo.id),
+                photosController: photosController
+            ) { (savedText: String) in
+                dayMemoryStore.saveLocalPhotoMemory(savedText, for: photo.id)
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
     @ViewBuilder
-    private func content(shelfState: ChaptersShelfState, feed: RecentFeed, partnerName: String) -> some View {
+    private func content(
+        shelfState: ChaptersShelfState,
+        feed: RecentFeed,
+        partnerName: String,
+        peopleModel: RecentPeopleStripModel,
+        dayGroups: [RecentDayGroup]
+    ) -> some View {
+        if photosController.isActive {
+            stage2ScrollContent(
+                shelfState: shelfState,
+                feed: feed,
+                partnerName: partnerName,
+                peopleModel: peopleModel,
+                dayGroups: dayGroups
+            )
+        } else {
+            stage1Content(
+                shelfState: shelfState,
+                feed: feed,
+                partnerName: partnerName,
+                peopleModel: peopleModel
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func stage1Content(
+        shelfState: ChaptersShelfState,
+        feed: RecentFeed,
+        partnerName: String,
+        peopleModel: RecentPeopleStripModel
+    ) -> some View {
         if shelfState == .noSharedChapters {
             NoSharedChaptersView()
         } else if !shelf.isBuilt {
@@ -99,6 +183,7 @@ struct RecentPage: View {
                             .padding(.horizontal, PhoneMetrics.screenInset)
                     }
                     pageHeader
+                    peopleStrip(model: peopleModel)
                     if !feed.updates.isEmpty {
                         whatsNewSection(updates: feed.updates, partnerName: partnerName)
                     }
@@ -109,6 +194,112 @@ struct RecentPage: View {
                 .padding(.top, 12)
                 .padding(.bottom, 32)
             }
+        }
+    }
+
+    private func stage2ScrollContent(
+        shelfState: ChaptersShelfState,
+        feed: RecentFeed,
+        partnerName: String,
+        peopleModel: RecentPeopleStripModel,
+        dayGroups: [RecentDayGroup]
+    ) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if shelfState == .joining {
+                    JoiningBanner()
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    pageHeader
+                    peopleStrip(model: peopleModel)
+                }
+
+                if photosController.authorization.showsLimitedNotice {
+                    RecentPhotosLimitedBanner(
+                        photoCount: photosController.assets.count,
+                        onAllowAll: { photosController.openAppSettings() },
+                        onChooseMore: { photosController.presentLimitedLibraryPicker() }
+                    )
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                }
+
+                if !feed.updates.isEmpty {
+                    whatsNewSection(updates: feed.updates, partnerName: partnerName)
+                }
+                if !feed.unwritten.isEmpty {
+                    unwrittenSection(chapters: feed.unwritten)
+                }
+
+                localPhotosSection(feed: feed, dayGroups: dayGroups)
+            }
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+        }
+    }
+
+    @ViewBuilder
+    private func localPhotosSection(feed: RecentFeed, dayGroups: [RecentDayGroup]) -> some View {
+        if photosController.authorization.showsDeniedNotice {
+            RecentPhotosDeniedView {
+                photosController.openAppSettings()
+            }
+            .padding(.horizontal, PhoneMetrics.screenInset)
+        } else if !dayGroups.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                ForEach(dayGroups) { (group: RecentDayGroup) in
+                    RecentDayCardView(
+                        group: group,
+                        dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
+                        photosController: photosController,
+                        onOpenPhoto: { openDayPhoto($0) },
+                        onOpenChapter: { openChapter(id: $0) },
+                        onWriteDay: { writingDayGroup = $0 }
+                    )
+                }
+            }
+            .padding(.horizontal, PhoneMetrics.screenInset)
+            .accessibilityIdentifier("recent.days.list")
+        } else if photosController.isLoading && !photosController.hasLoadedOnce {
+            HStack {
+                Spacer(minLength: 0)
+                WaitingIndicator()
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 24)
+        } else if feed.updates.isEmpty && feed.unwritten.isEmpty {
+            PaperEmptyState(
+                symbol: "photo",
+                title: String(localized: "No photos yet")
+            )
+            .padding(.horizontal, PhoneMetrics.screenInset)
+            .accessibilityIdentifier("recent.empty")
+        }
+    }
+
+    @ViewBuilder
+    private func peopleStrip(model: RecentPeopleStripModel) -> some View {
+        if model.isVisible {
+            RecentPeopleStripView(
+                model: model,
+                selectedPersonID: selectedPersonID,
+                photosController: photosController,
+                onSelectPerson: { (person: RecentPersonItem) in
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        selectedPersonID = selectedPersonID == person.id ? nil : person.id
+                    }
+                },
+                onShowAll: {
+                    if selectedPersonID != nil {
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            selectedPersonID = nil
+                        }
+                    } else {
+                        router.tab = .moments
+                    }
+                }
+            )
         }
     }
 
@@ -200,6 +391,18 @@ struct RecentPage: View {
         router.recentPath.append(.photo(arrival.photoID, memoryID: arrival.memoryID))
     }
 
+    private func openChapter(id chapterID: String) {
+        router.recentPath.append(.chapter(chapterID))
+    }
+
+    private func openDayPhoto(_ photo: RecentLocalPhoto) {
+        if let libraryPhotoID = photo.libraryPhotoID, shelf.photo(id: libraryPhotoID) != nil {
+            router.recentPath.append(.photo(libraryPhotoID, memoryID: nil))
+        } else {
+            writingLocalPhoto = photo
+        }
+    }
+
     private func recordOrDetectPartnerMemories(currentIDs: Set<String>, activities: [RecentActivityInput]) {
         if knownPartnerMemoryIDs == nil {
             knownPartnerMemoryIDs = currentIDs
@@ -218,9 +421,57 @@ struct RecentPage: View {
         }
     }
 
-    private func buildInputs() -> (activities: [RecentActivityInput], chapters: [RecentChapterInput]) {
+    private func buildDayGroups(
+        chapterLookup: [String: (id: String, name: String)]
+    ) -> [RecentDayGroup] {
+        guard photosController.isActive, photosController.authorization.canShowPhotos else {
+            return []
+        }
+        _ = dayMemoryStore.revision
+        let photos: [RecentLocalPhoto] = photosController.assets.map { (asset: RecentSystemAsset) -> RecentLocalPhoto in
+            let dayKey: String? = asset.creationDate.map { RecentStage2Feed.dayKey(for: $0, calendar: calendar) }
+            let shelfChapter: (id: String, name: String)? = dayKey.flatMap { chapterLookup[$0] }
+            let resolvedChapterID: String? = asset.chapterID ?? shelfChapter?.id
+            let resolvedChapterName: String? = asset.chapterName ?? shelfChapter?.name
+
+            let libraryPhoto: TimelineItemSnapshot? = asset.libraryPhotoID.flatMap { shelf.photo(id: $0) }
+            let libraryMemories: [TimelineMemorySnippet] = libraryPhoto?.memories.filter { (memory: TimelineMemorySnippet) -> Bool in
+                !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            } ?? []
+            let hasLibraryOwn: Bool = libraryMemories.contains(where: \.isOwn)
+            let hasLibraryPartner: Bool = libraryMemories.contains { !$0.isOwn }
+            let hasLocalOwn: Bool = !dayMemoryStore.localPhotoMemory(for: asset.id).isEmpty
+            let mergedWriters: RecentPhotoWriter = RecentPhotoWriter.resolve(
+                hasOwnMemory: hasLibraryOwn || hasLocalOwn || asset.writers == .me || asset.writers == .both,
+                hasPartnerMemory: hasLibraryPartner || asset.writers == .partner || asset.writers == .both
+            )
+            return RecentLocalPhoto(
+                id: asset.id,
+                localAssetID: asset.localIdentifier,
+                libraryPhotoID: asset.libraryPhotoID,
+                date: asset.creationDate,
+                chapterID: resolvedChapterID,
+                chapterName: resolvedChapterName,
+                writers: mergedWriters,
+                personIDs: asset.personIDs
+            )
+        }
+        return RecentStage2Feed.groupByDay(
+            photos: photos,
+            dayMemories: dayMemoryStore.dayMemories,
+            filterPersonID: selectedPersonID,
+            calendar: calendar
+        )
+    }
+
+    private func buildInputs() -> (
+        activities: [RecentActivityInput],
+        chapters: [RecentChapterInput],
+        chapterByDayKey: [String: (id: String, name: String)]
+    ) {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
+        var chapterByDayKey: [String: (id: String, name: String)] = [:]
 
         for card in shelf.cards {
             guard let chapter = shelf.chapter(id: card.id) else { continue }
@@ -228,6 +479,9 @@ struct RecentPage: View {
             photoInputs.reserveCapacity(chapter.orderedItems.count)
 
             for photo in chapter.orderedItems {
+                if let key = photo.dayKey, chapterByDayKey[key] == nil {
+                    chapterByDayKey[key] = (id: chapter.id, name: chapter.name)
+                }
                 let hasWritten: Bool = photo.memories.contains { (memory: TimelineMemorySnippet) -> Bool in
                     !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }
@@ -292,6 +546,6 @@ struct RecentPage: View {
             ))
         }
 
-        return (activities, chapters)
+        return (activities, chapters, chapterByDayKey)
     }
 }
