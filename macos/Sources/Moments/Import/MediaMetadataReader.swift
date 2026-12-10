@@ -19,32 +19,52 @@ enum MediaMetadataReaderError: LocalizedError {
 }
 
 struct MediaMetadataReader {
+    /// Photos up to this size are read once into memory so SHA-256 hashing and
+    /// ImageIO metadata/thumbnail decoding share the same bytes without a
+    /// second disk read. Larger files (and all videos) stream from disk.
+    private static let maxInMemoryPhotoBytes = 32 * 1024 * 1024
+
+    #if os(macOS)
+    /// Security-scoped bookmarks succeed only inside an App Sandbox; skipping
+    /// the guaranteed-to-fail attempt when unsandboxed avoids an extra system
+    /// call per file while preserving security-scoped bookmarks in sandboxed builds.
+    private static let isSandboxed: Bool = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    #else
+    private static let isSandboxed: Bool = false
+    #endif
+
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     func read(url: URL) async throws -> ImportedMediaMetadata {
-        let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
         let kind = mediaKind(for: url, contentType: nil)
-        let hash = try Self.sha256(url: url)
-        // Sandboxed releases receive a security-scoped bookmark. The regular
-        // bookmark fallback keeps synthetic/unit-test folders usable in an
-        // unsandboxed test host while preserving the same in-place reference.
-        let bookmark: Data
-        if let scoped = try? url.bookmarkData(options: OriginalMediaBookmark.securityScopedCreation) {
-            bookmark = scoped
-        } else if let regular = try? url.bookmarkData() {
-            bookmark = regular
-        } else {
-            // Some unsandboxed command-line test hosts cannot create Cocoa
-            // bookmarks. Keep an explicitly tagged runtime-only fallback so
-            // the test still verifies in-place access without committing paths.
-            bookmark = Data(OriginalMediaBookmark.pathFallbackPrefix.utf8) + Data(url.path.utf8)
-        }
+        let bookmark = Self.makeBookmark(for: url)
 
         switch kind {
         case .photo, .live:
-            // Any bytes named .jpg open as an image source. One with no size,
-            // or nothing to draw (not a photo, or damaged), is not imported:
-            // Moments could only show a made-up picture for it.
-            guard let decoded = ImageDecoding.propertiesAndThumbnail(at: url, maxPixelSize: 64) else {
-                throw MediaMetadataReaderError.unreadable(url)
+            let hash: String
+            let decoded: (properties: [CFString: Any], pixelWidth: Int, pixelHeight: Int, thumbnail: CGImage)
+            if let fileSize = values?.fileSize, fileSize > 0, fileSize <= Self.maxInMemoryPhotoBytes {
+                let data: Data
+                do {
+                    data = try Data(contentsOf: url)
+                } catch {
+                    throw MediaMetadataReaderError.unreadable(url)
+                }
+                hash = Self.sha256(data: data)
+                // Any bytes named .jpg open as an image source. One with no size,
+                // or nothing to draw (not a photo, or damaged), is not imported:
+                // Moments could only show a made-up picture for it.
+                guard let result = ImageDecoding.propertiesAndThumbnail(from: data, maxPixelSize: 64) else {
+                    throw MediaMetadataReaderError.unreadable(url)
+                }
+                decoded = result
+            } else {
+                hash = try Self.sha256(url: url)
+                guard let result = ImageDecoding.propertiesAndThumbnail(at: url, maxPixelSize: 64) else {
+                    throw MediaMetadataReaderError.unreadable(url)
+                }
+                decoded = result
             }
             let properties = decoded.properties
             let pixelWidth = decoded.pixelWidth
@@ -83,6 +103,7 @@ struct MediaMetadataReader {
                 perceptualHash: perceptualHash
             )
         case .video:
+            let hash = try Self.sha256(url: url)
             let asset = AVURLAsset(url: url)
             let durationTime = try? await asset.load(.duration)
             let duration = durationTime?.seconds
@@ -195,27 +216,105 @@ struct MediaMetadataReader {
         return .photo
     }
 
+    private static func makeBookmark(for url: URL) -> Data {
+        // Sandboxed releases receive a security-scoped bookmark. The regular
+        // bookmark fallback keeps synthetic/unit-test folders usable in an
+        // unsandboxed test host while preserving the same in-place reference.
+        if isSandboxed, let scoped = try? url.bookmarkData(options: OriginalMediaBookmark.securityScopedCreation) {
+            return scoped
+        }
+        if let regular = try? url.bookmarkData() {
+            return regular
+        }
+        // Some unsandboxed command-line test hosts cannot create Cocoa
+        // bookmarks. Keep an explicitly tagged runtime-only fallback so
+        // the test still verifies in-place access without committing paths.
+        return Data(OriginalMediaBookmark.pathFallbackPrefix.utf8) + Data(url.path.utf8)
+    }
+
     private static func captureDate(from exif: [CFString: Any]?) -> (date: Date, offsetMinutes: Int?, wallClockDate: Date?)? {
         guard let exif,
               let value = (exif[kCGImagePropertyExifDateTimeOriginal] as? String)
                 ?? (exif[kCGImagePropertyExifDateTimeDigitized] as? String) else { return nil }
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.timeZone = TimeZone(secondsFromGMT: 0)
-        dateFormatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        let parsed = dateFormatter.date(from: value)
-        guard let parsed else { return nil }
+        guard let parsed = parseEXIFUTCDate(value) else { return nil }
 
         let offsetString = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String
             ?? exif[kCGImagePropertyExifOffsetTimeDigitized] as? String
         guard let offsetString, let offsetMinutes = parseOffset(offsetString) else {
-            // DateFormatter deliberately used UTC here: this preserves the
-            // wall-clock components without claiming that they are UTC.
+            // UTC wall-clock preserves the components without claiming they are UTC.
             return (parsed, nil, parsed)
         }
         // The EXIF wall-clock value is interpreted in the declared offset.
         let utcDate = parsed.addingTimeInterval(TimeInterval(-offsetMinutes * 60))
         return (utcDate, offsetMinutes, nil)
+    }
+
+    /// Parses standard EXIF `"yyyy:MM:dd HH:mm:ss"` into a UTC `Date` without
+    /// allocating a `DateFormatter` per photo, falling back to `DateFormatter`
+    /// only for non-standard formats.
+    static func parseEXIFUTCDate(_ value: String) -> Date? {
+        if let fast = parseStandardEXIFDate(value) { return fast }
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+        dateFormatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        return dateFormatter.date(from: value)
+    }
+
+    private static func parseStandardEXIFDate(_ value: String) -> Date? {
+        let bytes = Array(value.utf8)
+        guard bytes.count == 19,
+              bytes[4] == 58, bytes[7] == 58, bytes[10] == 32, bytes[13] == 58, bytes[16] == 58,
+              let year = parseDigits(bytes, 0, 4),
+              let month = parseDigits(bytes, 5, 2),
+              let day = parseDigits(bytes, 8, 2),
+              let hour = parseDigits(bytes, 11, 2),
+              let minute = parseDigits(bytes, 14, 2),
+              let second = parseDigits(bytes, 17, 2),
+              (1...9999).contains(year),
+              (1...12).contains(month),
+              (0...23).contains(hour),
+              (0...59).contains(minute),
+              (0...59).contains(second) else {
+            return nil
+        }
+        let maxDay = daysInMonth(year: year, month: month)
+        guard (1...maxDay).contains(day) else { return nil }
+        let days = daysSinceUnixEpoch(year: year, month: month, day: day)
+        let seconds = days * 86_400 + Int64(hour * 3_600 + minute * 60 + second)
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    private static func parseDigits(_ bytes: [UInt8], _ start: Int, _ count: Int) -> Int? {
+        var result = 0
+        for index in start..<(start + count) {
+            let byte = bytes[index]
+            guard byte >= 48, byte <= 57 else { return nil }
+            result = result * 10 + Int(byte - 48)
+        }
+        return result
+    }
+
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2:
+            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            return leap ? 29 : 28
+        default: return 0
+        }
+    }
+
+    /// Howard Hinnant's civil-to-days algorithm (proleptic Gregorian calendar,
+    /// days relative to 1970-01-01).
+    private static func daysSinceUnixEpoch(year: Int, month: Int, day: Int) -> Int64 {
+        let adjustedYear = Int64(year - (month <= 2 ? 1 : 0))
+        let era = (adjustedYear >= 0 ? adjustedYear : adjustedYear - 399) / 400
+        let yearOfEra = adjustedYear - era * 400
+        let dayOfYear = (153 * Int64(month + (month > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
     }
 
     private static func appleContentIdentifier(from properties: [CFString: Any]) -> String? {
@@ -261,6 +360,10 @@ struct MediaMetadataReader {
         return ImportLocation.usable(latitude: signedLatitude, longitude: signedLongitude)
     }
 
+    static func sha256(data: Data) -> String {
+        hexString(for: SHA256.hash(data: data))
+    }
+
     static func sha256(url: URL) throws -> String {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             throw MediaMetadataReaderError.unreadable(url)
@@ -272,6 +375,16 @@ struct MediaMetadataReader {
             if chunk.isEmpty { break }
             digest.update(data: chunk)
         }
-        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+        return hexString(for: digest.finalize())
+    }
+
+    private static func hexString(for digest: SHA256Digest) -> String {
+        var output = [UInt8]()
+        output.reserveCapacity(SHA256.byteCount * 2)
+        for byte in digest {
+            output.append(hexDigits[Int(byte >> 4)])
+            output.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: output, as: UTF8.self)
     }
 }

@@ -2105,7 +2105,7 @@ private struct LibraryPhotoCell: View {
                     }
                 }
 
-                LibraryPhotoMarks(item: item, isCompact: isCompact)
+                LibraryPhotoMarks(itemID: item.id, isCompact: isCompact)
             }
 
             if !isCompact {
@@ -2160,7 +2160,7 @@ private struct LibraryPhotoCell: View {
 private struct LibraryPhotoMarks: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let item: MediaItem
+    let itemID: String
     let isCompact: Bool
 
     var body: some View {
@@ -2168,10 +2168,12 @@ private struct LibraryPhotoMarks: View {
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: photo marks")
         #endif
-        let isSelected = selection.isSelected(item.id)
-        HStack(spacing: 6) {
+        let isSelected = selection.isSelected(itemID)
+        // The dense grid is photos only: the circle shows on selected ones.
+        // Command-click and the rubber band select there, as in the Finder.
+        if !isCompact || isSelected {
             Button {
-                selection.click(item.id, command: true)
+                selection.click(itemID, command: true)
             } label: {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(isCompact ? .body : .title3)
@@ -2182,13 +2184,8 @@ private struct LibraryPhotoMarks: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Select"))
-
-            Spacer()
+            .padding(isCompact ? 6 : 11)
         }
-        .padding(isCompact ? 6 : 11)
-        // The dense grid is photos only: the circle shows on selected ones.
-        // Command-click and the rubber band select there, as in the Finder.
-        .opacity(!isCompact || isSelected ? 1 : 0)
     }
 }
 
@@ -2215,9 +2212,10 @@ private struct LibraryPhotoSelectionAccessibility: ViewModifier {
     let itemID: String
 
     func body(content: Content) -> some View {
+        let isSelected = selection.isSelected(itemID)
         content
-            .accessibilityValue(selection.isSelected(itemID) ? String(localized: "Selected") : String(localized: "Not selected"))
-            .accessibilityAddTraits(selection.isSelected(itemID) ? .isSelected : [])
+            .accessibilityValue(isSelected ? String(localized: "Selected") : String(localized: "Not selected"))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -2310,12 +2308,54 @@ private struct PartnerMemoryText: View {
 /// Names show once someone else has written on the photo, so a photo with
 /// only your words reads as before.
 struct PhotoMemories: View {
-    @AppStorage(AuthorNames.myNameKey) private var myName = ""
-    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let item: MediaItem
     let state: LibraryViewState
     /// The viewer's column: a box of several lines instead of a ruled line.
     var isLarge = false
+
+    var body: some View {
+        let own = item.ownMemory
+        let ownID = own?.id
+        let others = item.writtenMemories.filter { $0.id != ownID }
+        if others.isEmpty {
+            ownSection(own: own, showsNames: false)
+        } else {
+            PhotoMemoriesWithOthers(item: item, state: state, own: own, others: others, isLarge: isLarge)
+        }
+    }
+
+    @ViewBuilder
+    private func ownSection(own: Memory?, showsNames: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let own {
+                MemoryByline(memory: own, showsName: showsNames, name: "")
+            }
+            if isLarge {
+                MemoryEditor(item: item, state: state, isLarge: true)
+            } else {
+                GridMemoryLine(item: item, state: state, storedText: own?.text)
+            }
+            // Why the AI couldn't organize what was written here, once
+            // for each reason (12-05 review, item 5).
+            AINotOrganizedLine(item: item)
+            if let own {
+                MemoryComments(memory: own, isLarge: isLarge)
+                    .padding(.leading, isLarge ? 12 : 0)
+            }
+        }
+    }
+}
+
+/// Only built when a photo also has another person's (or older) memories, so
+/// ordinary grid photos never register `@AppStorage` observers for author names.
+private struct PhotoMemoriesWithOthers: View {
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    let item: MediaItem
+    let state: LibraryViewState
+    let own: Memory?
+    let others: [Memory]
+    let isLarge: Bool
 
     @ViewBuilder
     private func memoryText(_ memory: Memory) -> some View {
@@ -2327,8 +2367,6 @@ struct PhotoMemories: View {
     }
 
     var body: some View {
-        let ownID = item.ownMemory?.id
-        let others = item.writtenMemories.filter { $0.id != ownID }
         let showsNames = others.contains { !$0.isOwn }
         VStack(alignment: .leading, spacing: 8) {
             ForEach(others, id: \.id) { memory in
@@ -2351,7 +2389,7 @@ struct PhotoMemories: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                if let own = item.ownMemory {
+                if let own {
                     MemoryByline(memory: own, showsName: showsNames, name: name(isOwn: true))
                 } else if showsNames {
                     Text(name(isOwn: true))
@@ -2359,11 +2397,15 @@ struct PhotoMemories: View {
                         .foregroundStyle(LibraryPalette.accent)
                         .lineLimit(1)
                 }
-                MemoryEditor(item: item, state: state, isLarge: isLarge)
+                if isLarge {
+                    MemoryEditor(item: item, state: state, isLarge: true)
+                } else {
+                    GridMemoryLine(item: item, state: state, storedText: own?.text)
+                }
                 // Why the AI couldn't organize what was written here, once
                 // for each reason (12-05 review, item 5).
                 AINotOrganizedLine(item: item)
-                if let own = item.ownMemory {
+                if let own {
                     MemoryComments(memory: own, isLarge: isLarge)
                         .padding(.leading, isLarge ? 12 : 0)
                 }
@@ -2373,6 +2415,118 @@ struct PhotoMemories: View {
 
     private func name(isOwn: Bool) -> String {
         AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName)
+    }
+}
+
+/// Attaches the floating-card anchor only for the single cell currently open
+/// in the floating card, so scrolling cells carry no anchor preference node.
+private struct FloatingMemoryAnchorModifier: ViewModifier {
+    let itemID: String
+    let isActive: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isActive {
+            content.anchorPreference(key: FloatingMemoryAnchor.self, value: .bounds) { bounds in
+                FloatingMemoryAnchor.Line(id: itemID, bounds: bounds)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Lightweight read-only ruled line under a grid photo. Avoids instantiating a
+/// `MemoryEditor` (AppKit `NSTextField` / AutoLayout / `@FocusState` / save
+/// tasks) for every cell entering the viewport during scrolling; clicking the
+/// line lazily mounts the floating `MemoryEditor` card in its place.
+struct GridMemoryLine: View {
+    @Environment(PhotoNoteService.self) private var service
+    let item: MediaItem
+    let state: LibraryViewState
+    let storedText: String?
+    /// Frozen while the floating card is open, so the photos below never shift
+    /// while typing; the row takes its new height once typing ends.
+    @State private var layoutText: String?
+
+    /// Activates the floating `MemoryEditor` for `item` and returns the frozen
+    /// text used to hold the row height steady while editing.
+    @discardableResult
+    static func activateEditing(for item: MediaItem, in state: LibraryViewState) -> String {
+        let draft = state.draft(for: item)
+        state.memoryLineFocusedID = item.id
+        state.focusedMemoryItemID = item.id
+        state.floatingMemoryItemID = item.id
+        return draft
+    }
+
+    /// Resolves the text shown by a static grid line (an unsaved draft takes
+    /// precedence over the stored memory).
+    static func displayedText(itemID: String, storedText: String?, drafts: [String: String]) -> String {
+        if drafts.isEmpty { return storedText ?? "" }
+        return drafts[itemID] ?? storedText ?? ""
+    }
+
+    var body: some View {
+        let draft = Self.displayedText(itemID: item.id, storedText: storedText, drafts: state.memoryDrafts)
+        let isFloatingHere = state.floatingMemoryItemID == item.id
+        let sized = isFloatingHere ? (layoutText ?? draft) : draft
+        Button(action: beginEditing) {
+            Group {
+                if isFloatingHere {
+                    Text(verbatim: sized.isEmpty ? " " : sized)
+                        .lineLimit(MemoryEditor.gridLines)
+                        .opacity(0)
+                } else if draft.isEmpty {
+                    Text(String(localized: "Write a memory…"))
+                        .foregroundStyle(LibraryPalette.muted.opacity(0.65))
+                        .lineLimit(1)
+                } else {
+                    Text(verbatim: draft)
+                        .foregroundStyle(LibraryPalette.ink)
+                        .lineLimit(MemoryEditor.gridLines)
+                }
+            }
+            .font(.system(.body, design: .serif))
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(FloatingMemoryAnchorModifier(itemID: item.id, isActive: isFloatingHere))
+        .overlay(alignment: .topTrailing) {
+            if !isFloatingHere && service.isOrganizing(item) {
+                AIOrganizingMark()
+                    .allowsHitTesting(false)
+            }
+        }
+        .help(String(localized: "Write what happened, how it felt, where it was. It is saved as you type. Option-Return starts a new line."))
+        .accessibilityLabel(String(localized: "Your memory of this photo"))
+        .accessibilityValue(Text(verbatim: draft))
+        .accessibilityIdentifier("library.memory.\(item.id)")
+        .accessibilityHidden(isFloatingHere)
+        .padding(.vertical, 4)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(LibraryPalette.rule)
+                .frame(height: 1)
+                .opacity(isFloatingHere ? 0 : 1)
+        }
+        .onChange(of: isFloatingHere) { _, floating in
+            if !floating { layoutText = nil }
+        }
+    }
+
+    private func beginEditing() {
+        layoutText = Self.activateEditing(for: item, in: state)
+        let id = item.id
+        let state = state
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard state.floatingMemoryItemID == id, !state.floatingMemoryHasFocus else { return }
+            state.floatingMemoryItemID = nil
+            if state.memoryLineFocusedID == id { state.memoryLineFocusedID = nil }
+            if state.focusedMemoryItemID == id { state.focusedMemoryItemID = nil }
+        }
     }
 }
 
@@ -2606,7 +2760,17 @@ struct MemoryEditor: View {
                     // The card takes the focus only from its own line: when
                     // a click has already moved it elsewhere (a photo, the
                     // viewer), the card closes again instead of stealing it.
-                    if state.memoryLineFocusedID == item.id { isFocused = true }
+                    if state.memoryLineFocusedID == item.id {
+                        isFocused = true
+                        // Next-tick retry in case the newly mounted TextField
+                        // had not attached its NSView responder yet on frame 1.
+                        let id = item.id
+                        DispatchQueue.main.async {
+                            if state.floatingMemoryItemID == id, state.memoryLineFocusedID == id, !state.floatingMemoryHasFocus {
+                                isFocused = true
+                            }
+                        }
+                    }
                 } else if state.focusedMemoryItemID == item.id, !isFloatingHere {
                     // A grid line whose card is open leaves the focus to the card.
                     isFocused = true
@@ -2628,7 +2792,12 @@ struct MemoryEditor: View {
                     }
                     return
                 }
-                if floats { state.floatingMemoryHasFocus = focused }
+                if floats {
+                    state.floatingMemoryHasFocus = focused
+                    if focused, state.memoryLineFocusedID == item.id {
+                        state.memoryLineFocusedID = nil
+                    }
+                }
                 if !focused, floats, state.floatingMemoryItemID == item.id {
                     state.floatingMemoryItemID = nil
                 }
@@ -2651,6 +2820,7 @@ struct MemoryEditor: View {
                 if floats, state.floatingMemoryItemID == item.id {
                     state.floatingMemoryItemID = nil
                     state.floatingMemoryHasFocus = false
+                    if state.memoryLineFocusedID == item.id { state.memoryLineFocusedID = nil }
                 }
                 if state.focusedMemoryItemID == item.id { state.focusedMemoryItemID = nil }
             }

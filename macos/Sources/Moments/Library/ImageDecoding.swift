@@ -36,6 +36,26 @@ enum ImageDecoding {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
             return nil
         }
+        return propertiesAndThumbnail(from: source, maxPixelSize: maxPixelSize)
+    }
+
+    /// Reads image metadata and decodes a small transformed thumbnail from
+    /// already-loaded bytes, avoiding a second disk read when the caller also
+    /// hashes the file's contents.
+    static func propertiesAndThumbnail(
+        from data: Data,
+        maxPixelSize: Int
+    ) -> (properties: [CFString: Any], pixelWidth: Int, pixelHeight: Int, thumbnail: CGImage)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return propertiesAndThumbnail(from: source, maxPixelSize: maxPixelSize)
+    }
+
+    private static func propertiesAndThumbnail(
+        from source: CGImageSource,
+        maxPixelSize: Int
+    ) -> (properties: [CFString: Any], pixelWidth: Int, pixelHeight: Int, thumbnail: CGImage)? {
         let properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
         let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
         let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
