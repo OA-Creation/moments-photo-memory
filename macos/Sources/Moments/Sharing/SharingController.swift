@@ -1970,20 +1970,29 @@ final class SharingController {
                 if let shared = capturedShared {
                     if await shared.syncNow(readZone: readZone) { ranAny = true }
                 }
+                let privateFetchedBefore = await capturedPrivate?.fetchedBatchCount ?? 0
                 if let priv = capturedPrivate {
                     if await priv.syncNow(readZone: readZone) { ranAny = true }
                 }
+                let privateFetchedAfter = await capturedPrivate?.fetchedBatchCount ?? 0
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
                 if !self.phonePushOnly,
                    let output = ownPreviewOutput,
                    output.didReconcileOwn,
                    let transport {
-                    self.ownPreviewSyncTask = Task {
-                        await transport.syncPreviews(
-                            desiredMediaIDs: output.desiredOwnMediaIDs,
-                            sources: output.ownPreviewSources
-                        )
+                    // Never prune server previews using a pre-fetch snapshot
+                    // if the sync pass just fetched new own-zone records or
+                    // the own zone has not finished fetching yet.
+                    let pruneStrays = output.allowStrayPreviewCleanup && privateFetchedBefore == privateFetchedAfter
+                    if !output.desiredOwnMediaIDs.isEmpty || pruneStrays {
+                        self.ownPreviewSyncTask = Task {
+                            await transport.syncPreviews(
+                                desiredMediaIDs: output.desiredOwnMediaIDs,
+                                sources: output.ownPreviewSources,
+                                pruneStrays: pruneStrays
+                            )
+                        }
                     }
                 }
             }

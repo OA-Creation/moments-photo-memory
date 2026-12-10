@@ -99,12 +99,23 @@ struct ThumbnailSource: Sendable, Equatable {
     /// A photo shared from the other person's Mac has no original here,
     /// only the preview that came with it.
     let sharedPreview: URL?
+    /// True when this photo arrived from a sync zone (`moments-own` or
+    /// `moments-shared`): it is a real photo, never a synthetic demo item,
+    /// even while its preview file has not arrived on disk yet.
+    let isSyncedPhoto: Bool
 
-    init(id: String, photosLocalIdentifier: String? = nil, bookmark: Data? = nil, sharedPreview: URL? = nil) {
+    init(
+        id: String,
+        photosLocalIdentifier: String? = nil,
+        bookmark: Data? = nil,
+        sharedPreview: URL? = nil,
+        isSyncedPhoto: Bool = false
+    ) {
         self.id = id
         self.photosLocalIdentifier = photosLocalIdentifier
         self.bookmark = bookmark
         self.sharedPreview = sharedPreview
+        self.isSyncedPhoto = isSyncedPhoto
     }
 
     init(item: MediaItem) {
@@ -112,13 +123,14 @@ struct ThumbnailSource: Sendable, Equatable {
             id: item.id,
             photosLocalIdentifier: item.photosLocalIdentifier,
             bookmark: item.originalBookmarkData,
-            sharedPreview: SharedPreviewFiles.previewURL(for: item)
+            sharedPreview: SharedPreviewFiles.previewURL(for: item),
+            isSyncedPhoto: SyncModelCoding.isFromZone(item)
         )
     }
 
     /// Items with a real photo behind them never show the generated picture
     /// for good; a failed read is retried next time.
-    var hasOriginal: Bool { photosLocalIdentifier != nil || bookmark != nil || sharedPreview != nil }
+    var hasOriginal: Bool { photosLocalIdentifier != nil || bookmark != nil || sharedPreview != nil || isSyncedPhoto }
 }
 
 /// Thumbnails for every screen. Reading, scaling and decoding happen off the
@@ -269,6 +281,9 @@ final class ThumbnailCache {
             if writes, let diskURL { writeJPEG(made, to: diskURL) }
             return (made, true)
         }
+        // Synced real photos whose preview has not arrived yet never fall back
+        // to the synthetic demo stand-in and never write a placeholder to disk.
+        if source.isSyncedPhoto { return nil }
         guard let generated = DeterministicThumbnailRenderer.image(id: source.id, width: width, height: height) else { return nil }
         // Demo items have nothing else to show; real photos try again next time.
         if writes, !source.hasOriginal, let diskURL { writeJPEG(generated, to: diskURL) }
@@ -397,12 +412,25 @@ final class ThumbnailCache {
 
     /// Creates the folder and, once, removes the PNG thumbnails of earlier
     /// versions: some of them saved the generated picture for real photos.
+    /// On iOS, also clears once any stale JPEG stand-ins saved for synced
+    /// photos before `isSyncedPhoto` kept them off disk.
     private static func prepare(_ directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        let purgeSyncedStandIns: Bool = {
+            guard directory == defaultDirectory else { return false }
+            let key = "moments.thumbnails.purgedSyncedStandIns.v1"
+            guard !UserDefaults.standard.bool(forKey: key) else { return false }
+            UserDefaults.standard.set(true, forKey: key)
+            return true
+        }()
+        #else
+        let purgeSyncedStandIns = false
+        #endif
         Task.detached(priority: .utility) {
             let manager = FileManager.default
             guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
-            for name in names where name.hasSuffix(".png") {
+            for name in names where name.hasSuffix(".png") || (purgeSyncedStandIns && name.hasSuffix(".jpg")) {
                 try? manager.removeItem(at: directory.appending(path: name))
             }
         }

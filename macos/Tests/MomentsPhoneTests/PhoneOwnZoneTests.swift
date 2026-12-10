@@ -3,6 +3,8 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import MomentsCore
+import Observation
+import Photos
 import SwiftData
 import UniformTypeIdentifiers
 import XCTest
@@ -42,9 +44,7 @@ final class PhoneOwnZoneTests: XCTestCase {
         return url
     }
 
-    private func makeSyntheticJPEGData() throws -> Data {
-        let width = 120
-        let height = 120
+    private func makeSyntheticJPEGData(width: Int = 120, height: Int = 120) throws -> Data {
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let ctx = try XCTUnwrap(CGContext(
             data: nil,
@@ -384,5 +384,169 @@ final class PhoneOwnZoneTests: XCTestCase {
         )
         let deleteBatch = await phoneEngine.testBuildOutgoingRecords(for: .own, now: t1.addingTimeInterval(10))
         XCTAssertTrue(deleteBatch.deletes.isEmpty, "iPhone must never propagate deletions of Mac's photos or chapters to moments-own")
+    }
+
+    // MARK: 5. Item 76 regressions: synced stand-ins, degraded previews, PhotoKit cloud callback & shelf reactivity
+
+    func testPhoneThumbnailsNeverCachesSyntheticStandInForMissingSyncedPreviewAndRetriesWhenReady() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let previewFiles = SharedPreviewFiles(folder: temporaryFolder("retry-previews"))
+        let cacheFolder = temporaryFolder("retry-thumb-cache")
+        let jpegData = try makeSyntheticJPEGData(width: 400, height: 300)
+
+        let ownPhoto = MediaItem(id: "own-missing-1", source: .file)
+        ownPhoto.ownerAccountID = MomentsAccount.localID
+        ownPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+
+        let partnerPhoto = MediaItem(id: "partner-missing-1", source: .file)
+        partnerPhoto.ownerAccountID = "_synthetic-partner"
+        partnerPhoto.sourceRaw = SyncModelCoding.sharedSourceRaw
+
+        let demoPhoto = MediaItem(id: "demo-standin-1", source: .demo)
+
+        context.insert(ownPhoto)
+        context.insert(partnerPhoto)
+        context.insert(demoPhoto)
+        try context.save()
+
+        actor FetchGate {
+            var isReady = false
+            func setReady(_ ready: Bool) { isReady = ready }
+            func ready() -> Bool { isReady }
+        }
+        let gate = FetchGate()
+
+        let store = LibraryStore()
+        let cache = ThumbnailCache(directory: cacheFolder, photos: nil)
+        let thumbnails = PhoneThumbnails(
+            store: store,
+            context: context,
+            cache: cache,
+            fetchOwnPreview: { mediaID in
+                guard await gate.ready() else { return nil }
+                return try? previewFiles.write(jpegData, mediaID: mediaID)
+            }
+        )
+
+        // Before transport is ready, synced photos must return nil (quiet Paper.well)
+        // and NEVER write a pastel synthetic stand-in JPEG to disk or memory.
+        let initialOwn = await thumbnails.image(for: "own-missing-1", width: 240, height: 240)
+        XCTAssertNil(initialOwn)
+        let initialPartner = await thumbnails.image(for: "partner-missing-1", width: 240, height: 240)
+        XCTAssertNil(initialPartner)
+        XCTAssertNil(thumbnails.cachedImage(for: "own-missing-1", width: 240, height: 240))
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: cacheFolder.path)) ?? [], [])
+
+        // Demo items still render deterministic synthetic thumbnails as designed.
+        let demoImage = await thumbnails.image(for: "demo-standin-1", width: 120, height: 120)
+        XCTAssertNotNil(demoImage)
+
+        // Once ownPreviewTransport becomes ready and retryMissingSyncedPreviews() runs,
+        // edition increments for missed IDs and the next fetch decodes the real preview.
+        XCTAssertEqual(thumbnails.edition(of: "own-missing-1"), 0)
+        await gate.setReady(true)
+        thumbnails.retryMissingSyncedPreviews()
+        XCTAssertEqual(thumbnails.edition(of: "own-missing-1"), 1)
+        XCTAssertEqual(thumbnails.edition(of: "partner-missing-1"), 1)
+
+        let retriedOwn = await thumbnails.image(for: "own-missing-1", width: 240, height: 240)
+        XCTAssertNotNil(retriedOwn)
+        XCTAssertNotNil(thumbnails.cachedImage(for: "own-missing-1", width: 240, height: 240))
+    }
+
+    func testSharedPreviewProducerRejectsDegradedMicroThumbnailsAndDetectsDegradedFiles() throws {
+        // Degraded 48x36 or 120x90 cloud micro-thumbnails for full-res photos are rejected.
+        XCTAssertFalse(SharedPreviewProducer.isUsablePreview(pixelWidth: 48, pixelHeight: 36, originalWidth: 4032, originalHeight: 3024))
+        XCTAssertFalse(SharedPreviewProducer.isUsablePreview(pixelWidth: 120, pixelHeight: 90, originalWidth: 4032, originalHeight: 3024))
+        XCTAssertFalse(SharedPreviewProducer.isUsablePreview(pixelWidth: 64, pixelHeight: 48, originalWidth: 0, originalHeight: 0))
+
+        // Sharp local derivatives and genuinely tiny originals are accepted.
+        XCTAssertTrue(SharedPreviewProducer.isUsablePreview(pixelWidth: 640, pixelHeight: 480, originalWidth: 4032, originalHeight: 3024))
+        XCTAssertTrue(SharedPreviewProducer.isUsablePreview(pixelWidth: 160, pixelHeight: 120, originalWidth: 160, originalHeight: 120))
+
+        // On-disk degraded detection distinguishes tiny blurry JPEGs from sharp previews.
+        let folder = temporaryFolder("degraded-check")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tinyURL = folder.appending(path: "tiny.jpg")
+        try makeSyntheticJPEGData(width: 48, height: 36).write(to: tinyURL)
+        let sharpURL = folder.appending(path: "sharp.jpg")
+        try makeSyntheticJPEGData(width: 480, height: 360).write(to: sharpURL)
+
+        XCTAssertTrue(SharedPreviewProducer.isDegradedPreviewFile(at: tinyURL, originalWidth: 4032, originalHeight: 3024))
+        XCTAssertFalse(SharedPreviewProducer.isDegradedPreviewFile(at: sharpURL, originalWidth: 4032, originalHeight: 3024))
+        XCTAssertFalse(SharedPreviewProducer.isDegradedPreviewFile(at: tinyURL, originalWidth: 48, originalHeight: 36))
+    }
+
+    func testPhotoKitImageCallbackWaitsForCloudDownloadWhenNetworkAccessAllowed() {
+        // With networkAccessAllowed == true, a degraded in-cloud callback is NOT terminal.
+        let waiting = PhotoKitAssetSource.imageCallbackDecision(
+            deliveryMode: .highQualityFormat,
+            isDegraded: true,
+            isCancelled: false,
+            hasError: false,
+            isInCloud: true,
+            networkAccessAllowed: true
+        )
+        XCTAssertFalse(waiting.resume)
+
+        // When the downloaded full-quality callback arrives, it resumes with usable == true.
+        let downloaded = PhotoKitAssetSource.imageCallbackDecision(
+            deliveryMode: .highQualityFormat,
+            isDegraded: false,
+            isCancelled: false,
+            hasError: false,
+            isInCloud: true,
+            networkAccessAllowed: true
+        )
+        XCTAssertTrue(downloaded.resume)
+        XCTAssertTrue(downloaded.usable)
+
+        // With networkAccessAllowed == false, a degraded in-cloud callback IS terminal and unusable.
+        let offline = PhotoKitAssetSource.imageCallbackDecision(
+            deliveryMode: .highQualityFormat,
+            isDegraded: true,
+            isCancelled: false,
+            hasError: false,
+            isInCloud: true,
+            networkAccessAllowed: false
+        )
+        XCTAssertTrue(offline.resume)
+        XCTAssertFalse(offline.usable)
+    }
+
+    func testChapterShelfObservationTriggersWhenMissingChapterLaterAppears() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .empty)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            _ = await session.shelf.refresh()
+            if session.shelf.isBuilt { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.shelf.isBuilt)
+        XCTAssertNil(session.shelf.chapter(id: "later-trip"))
+
+        let changed = expectation(description: "shelf.chapter(id:) triggers observation when chapter arrives")
+        withObservationTracking {
+            _ = session.shelf.chapter(id: "later-trip")
+        } onChange: {
+            changed.fulfill()
+        }
+
+        let ctx = session.container.mainContext
+        let trip = Trip(id: "later-trip", name: "Arrived Trip", startDate: Date(), endDate: Date())
+        let item = MediaItem(id: "later-photo", captureDate: Date(), kind: .photo, source: .demo, tripID: "later-trip", trip: trip)
+        ctx.insert(trip)
+        ctx.insert(item)
+        try ctx.save()
+
+        let appearDeadline = Date().addingTimeInterval(5)
+        while Date() < appearDeadline {
+            _ = await session.shelf.refresh()
+            if session.shelf.chapter(id: "later-trip") != nil { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        await fulfillment(of: [changed], timeout: 2)
+        XCTAssertNotNil(session.shelf.chapter(id: "later-trip"))
     }
 }

@@ -78,6 +78,14 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.sharing?.effectiveSharedTripIDs) { (_: Set<String>?, _: Set<String>?) in
                     session.syncSharedChapterIDs()
                 }
+                .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in
+                    if active == true {
+                        session.thumbnails.retryMissingSyncedPreviews()
+                    }
+                }
+                .onChange(of: session.status.combinedLastSync) { (_: Date?, _: Date?) in
+                    session.thumbnails.retryMissingSyncedPreviews()
+                }
         }
         .sheet(isPresented: $router.isShowingSettings) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())

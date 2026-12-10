@@ -283,6 +283,30 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         var error: Error?
     }
 
+    /// Decides whether one `PHImageManager.requestImage` callback is terminal
+    /// and whether its image should be handed back.
+    ///
+    /// When `networkAccessAllowed == true` and an asset is downloading from
+    /// iCloud, PhotoKit can invoke the handler first with `isDegraded == true`
+    /// and `isInCloud == true` before delivering the downloaded full-quality
+    /// image; only when `networkAccessAllowed == false` is `isInCloud`
+    /// terminal.
+    static func imageCallbackDecision(
+        deliveryMode: PHImageRequestOptionsDeliveryMode,
+        isDegraded: Bool,
+        isCancelled: Bool,
+        hasError: Bool,
+        isInCloud: Bool,
+        networkAccessAllowed: Bool
+    ) -> (resume: Bool, usable: Bool) {
+        let terminalInCloud = isInCloud && !networkAccessAllowed
+        guard deliveryMode == .fastFormat || !isDegraded || isCancelled || hasError || terminalInCloud else {
+            return (resume: false, usable: false)
+        }
+        let usable = !isCancelled && !hasError && !(terminalInCloud && isDegraded && deliveryMode != .fastFormat)
+        return (resume: true, usable: usable)
+    }
+
     private func request(
         _ asset: PHAsset,
         targetSize: CGSize,
@@ -303,10 +327,15 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
                 let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
                 let error = info?[PHImageErrorKey] as? Error
                 let isInCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
-                // High quality can call back with a preview first; wait for the
-                // final image (or a terminal error, cancellation or "in iCloud").
-                // The fast format calls back once, with whatever is here.
-                guard deliveryMode == .fastFormat || !isDegraded || isCancelled || error != nil || isInCloud else { return }
+                let decision = Self.imageCallbackDecision(
+                    deliveryMode: deliveryMode,
+                    isDegraded: isDegraded,
+                    isCancelled: isCancelled,
+                    hasError: error != nil,
+                    isInCloud: isInCloud,
+                    networkAccessAllowed: networkAccessAllowed
+                )
+                guard decision.resume else { return }
 
                 lock.lock()
                 guard !resumed else {
@@ -316,7 +345,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
                 resumed = true
                 lock.unlock()
 
-                let usable = isCancelled || error != nil || (isInCloud && isDegraded && deliveryMode != .fastFormat) ? nil : image
+                let usable = decision.usable ? image : nil
                 continuation.resume(returning: ImageResult(image: usable, isInCloud: isInCloud, error: error))
             }
         }

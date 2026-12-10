@@ -15,6 +15,10 @@ final class PhoneThumbnails {
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let cache: ThumbnailCache
     @ObservationIgnored private let fetchOwnPreview: (@Sendable (String) async -> URL?)?
+    /// Synced photos whose preview was unavailable when requested (for example
+    /// before `ownPreviewTransport` finished starting at launch), retried once
+    /// sync connects or completes a pass.
+    @ObservationIgnored private var missingSyncedPreviewIDs: Set<String> = []
 
     init(
         store: LibraryStore,
@@ -55,17 +59,36 @@ final class PhoneThumbnails {
         if resolved.sharedPreview == nil,
            resolved.photosLocalIdentifier == nil,
            resolved.bookmark == nil,
-           SyncModelCoding.isFromZone(item),
-           SyncModelCoding.isOwnPhoto(item),
-           let fetchedURL = await fetchOwnPreview?(photoID) {
-            resolved = ThumbnailSource(
-                id: resolved.id,
-                photosLocalIdentifier: resolved.photosLocalIdentifier,
-                bookmark: resolved.bookmark,
-                sharedPreview: fetchedURL
-            )
+           SyncModelCoding.isFromZone(item) {
+            if SyncModelCoding.isOwnPhoto(item),
+               let fetchedURL = await fetchOwnPreview?(photoID) {
+                resolved = ThumbnailSource(
+                    id: resolved.id,
+                    photosLocalIdentifier: resolved.photosLocalIdentifier,
+                    bookmark: resolved.bookmark,
+                    sharedPreview: fetchedURL,
+                    isSyncedPhoto: true
+                )
+            } else {
+                // Keep showing the quiet Paper.well placeholder until the real
+                // preview is ready, and remember this photo so cells retry once
+                // own-zone transport connects or sync finishes.
+                missingSyncedPreviewIDs.insert(photoID)
+                return nil
+            }
         }
+        missingSyncedPreviewIDs.remove(photoID)
         return await cache.image(for: resolved, width: width, height: height)
+    }
+
+    /// Wakes visible tiles that previously missed their synced preview (for
+    /// example while `ownPreviewTransport` was still starting at cold launch)
+    /// so they retry fetching from disk or iCloud.
+    func retryMissingSyncedPreviews() {
+        guard !missingSyncedPreviewIDs.isEmpty else { return }
+        let ids = missingSyncedPreviewIDs
+        missingSyncedPreviewIDs.removeAll()
+        cache.editions.bump(ids)
     }
 
     /// Loads a thumbnail sized for a view's point `size` and display `scale`.
