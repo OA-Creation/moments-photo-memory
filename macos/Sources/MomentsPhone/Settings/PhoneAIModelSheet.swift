@@ -1,0 +1,469 @@
+import MomentsCore
+import SwiftUI
+
+/// AI model setup sheet opened from Settings › Organize with AI › Model
+/// (package S5). Reads any custom setup synced from the person's Mac via
+/// iCloud Keychain, and lets someone without iCloud Keychain enter or update
+/// the address, model name and API key by hand. Preserves item 25: a key is
+/// tied to the host of the address it was typed for and never sent elsewhere.
+struct PhoneAIModelSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
+    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
+
+    @State private var apiKey = ""
+    /// Only a key the person typed is ever written, so a failed keychain read
+    /// cannot erase the stored key.
+    @State private var keyEdited = false
+    /// The custom model's key in the keychain and the host it was typed for:
+    /// the key box shows it only while the address is on that host (item 25).
+    @State private var keptKey: String?
+    @State private var keptHost: String?
+    @State private var throttleHeard = true
+    @State private var status: ConnectionStatus = .idle
+    @State private var showsDetails = false
+    @State private var testRun: Task<Void, Never>?
+
+    private enum ConnectionStatus: Equatable {
+        case idle
+        case incomplete
+        case testing
+        case connected
+        case failed(AIFailure)
+    }
+
+    private var engine: AIEngine {
+        AIEngine(rawValue: engineRaw) ?? AISettings.defaultEngine
+    }
+
+    var body: some View {
+        PhoneSheet("Model") {
+            VStack(alignment: .leading, spacing: 20) {
+                enginePicker
+
+                switch engine {
+                case .onDevice:
+                    onDeviceSection
+                case .cloud:
+                    customFieldsSection
+                    connectionTestSection
+                }
+
+                Text("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+        } leading: {
+            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                commitAndDismiss()
+            }
+            .accessibilityIdentifier("settings.ai-model.close")
+        } trailing: {
+            PhoneGlassButton("Done", glass: .prominent) {
+                commitAndDismiss()
+            }
+            .accessibilityIdentifier("settings.ai-model.done")
+        }
+        .phoneSheetFillsScreen()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.ai-model-sheet")
+        .onAppear {
+            loadFromKeychain()
+        }
+        .onDisappear {
+            commitEdits()
+            stopTest()
+        }
+    }
+
+    // MARK: - Sections
+
+    private var enginePicker: some View {
+        Picker("Model", selection: $engineRaw) {
+            Text("On-device model").tag(AIEngine.onDevice.rawValue)
+            Text("Custom").tag(AIEngine.cloud.rawValue)
+        }
+        .pickerStyle(.segmented)
+        .onChange(of: engineRaw) {
+            stopTest()
+            if engine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
+                AISettings.noteSetupWorks()
+            }
+        }
+        .accessibilityIdentifier("settings.ai-engine")
+    }
+
+    private var onDeviceSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Status")
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                Spacer(minLength: 8)
+                if let reason = AppleOnDeviceOrganizer.unavailableReason() {
+                    Text(reason)
+                        .font(.subheadline)
+                        .foregroundStyle(Paper.muted)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    PaperStatus(.done, String(localized: "Ready"))
+                        .font(.subheadline)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .phoneGroup()
+    }
+
+    private var customFieldsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            fieldRow("Address") {
+                TextField("Address", text: edited($baseURL, as: .address), prompt: Text(verbatim: "https://example.com/v1"))
+                    .textFieldStyle(.plain)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier("settings.ai-address")
+            }
+
+            rowDivider
+
+            fieldRow("Model name") {
+                TextField("Model name", text: edited($model, as: .model), prompt: Text(verbatim: "model-name"))
+                    .textFieldStyle(.plain)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .accessibilityIdentifier("settings.ai-model-name")
+            }
+
+            rowDivider
+
+            fieldRow("API key") {
+                SecureField("API key", text: Binding(
+                    get: { apiKey },
+                    set: { (typed: String) in
+                        guard typed != apiKey else { return }
+                        apiKey = typed
+                        keyEdited = true
+                        markEdited()
+                    }
+                ))
+                .textFieldStyle(.plain)
+                // Prevent iOS AutoFill from treating an API key as a login
+                // password and showing a "Save Password?" prompt on dismiss.
+                .textContentType(.oneTimeCode)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .onSubmit { storeKey() }
+                .accessibilityIdentifier("settings.ai-key")
+            }
+        }
+        .phoneGroup()
+    }
+
+    private var connectionTestSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PhoneActionButton("Test connection", kind: .prominent, size: .large) {
+                testClicked()
+            }
+            .disabled(status == .testing)
+            .opacity(status == .testing ? 0.6 : 1)
+            .accessibilityIdentifier("settings.ai-test")
+
+            statusView
+        }
+    }
+
+    @ViewBuilder
+    private var statusView: some View {
+        switch status {
+        case .idle:
+            EmptyView()
+        case .incomplete:
+            Text("Fill in the address, model name and API key.")
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+                .accessibilityIdentifier("settings.ai-status")
+        case .testing:
+            PaperStatus(.waiting, String(localized: "Testing…"))
+                .font(.footnote)
+                .padding(.horizontal, 4)
+                .accessibilityIdentifier("settings.ai-status")
+        case .connected:
+            PaperStatus(.done, String(localized: "Connected."))
+                .font(.footnote)
+                .padding(.horizontal, 4)
+                .accessibilityIdentifier("settings.ai-status")
+        case .failed(let failure):
+            VStack(alignment: .leading, spacing: 8) {
+                PaperStatus(failure.fixesItself ? .waiting : .problem, Self.failureMessage(failure))
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.ai-status")
+
+                let details = Self.failureDetails(failure)
+                if !details.isEmpty {
+                    Button {
+                        showsDetails.toggle()
+                    } label: {
+                        Label("Details", systemImage: showsDetails ? "chevron.down" : "chevron.right")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Paper.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.ai-details-toggle")
+
+                    if showsDetails {
+                        Text(verbatim: details)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Paper.muted)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("settings.ai-details")
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func fieldRow<Field: View>(_ labelKey: LocalizedStringKey, @ViewBuilder field: () -> Field) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(labelKey)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Paper.muted)
+            field()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Paper.line)
+            .frame(height: 0.5)
+            .padding(.leading, 16)
+    }
+
+    // MARK: - Keychain & Item 25 Guard
+
+    private func loadFromKeychain() {
+        AISettings.tieKeptKey()
+        AISettings.syncWithKeychain()
+        if case .found(let key) = AIKeychain.lookup(for: .openAICompatible) {
+            keptKey = key
+        } else {
+            keptKey = nil
+        }
+        let current = AISettings.load()
+        keptHost = current.keyHost
+        apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: current.baseURL)
+        keyEdited = false
+    }
+
+    private func edited(_ binding: Binding<String>, as field: AIKeyGuard.Field) -> Binding<String> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { (typed: String) in
+                guard typed != binding.wrappedValue else { return }
+                // Item 25: changing to another host empties the key box so the
+                // saved key can never go to a different domain.
+                if field == .address, AIKeyGuard.changesHost(from: binding.wrappedValue, to: typed) {
+                    apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: typed)
+                    keyEdited = false
+                }
+                binding.wrappedValue = typed
+                markEdited()
+            }
+        )
+    }
+
+    private func markEdited() {
+        throttleHeard = false
+        stopTest()
+        AISettings.store.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
+    }
+
+    private func storeKey() {
+        guard keyEdited else { return }
+        if apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL).isEmpty {
+            keyEdited = false
+            return
+        }
+        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model) {
+            let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            keptKey = trimmed.isEmpty ? nil : trimmed
+            keptHost = AISettings.load().keyHost
+        }
+        keyEdited = false
+        tellTheThrottle()
+        NotificationCenter.default.post(name: .aiKeySaved, object: nil)
+    }
+
+    private func commitEdits() {
+        storeKey()
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+        if !throttleHeard { tellTheThrottle() }
+    }
+
+    private func commitAndDismiss() {
+        commitEdits()
+        // Clear the SecureField before dismissing so iOS AutoFill does not
+        // mistake an API key for a login password and show "Save Password?".
+        apiKey = ""
+        keyEdited = false
+        dismiss()
+    }
+
+    private func tellTheThrottle() {
+        throttleHeard = true
+        let setUp = customSetUp()
+        Task { await AIThrottle.shared.forget(setUp: setUp) }
+    }
+
+    private func customSetUp() -> AIEndpoint? {
+        var settings = AISettings.load()
+        settings.provider = .openAICompatible
+        return try? NoteOrganizerFactory.cloudEndpoint(settings: settings).get()
+    }
+
+    // MARK: - Connection Test
+
+    private var setupFilledIn: Bool {
+        [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && Self.looksLikeAddress(baseURL)
+    }
+
+    private func testClicked() {
+        storeKey()
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+        guard setupFilledIn else {
+            if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
+            status = .incomplete
+            return
+        }
+        testRun?.cancel()
+        throttleHeard = true
+        showsDetails = false
+        status = .testing
+        testRun = Task { await runTest() }
+    }
+
+    private func stopTest() {
+        guard let run = testRun else { return }
+        run.cancel()
+        testRun = nil
+        status = .idle
+    }
+
+    private func runTest() async {
+        var settings = AISettings.load()
+        settings.provider = .openAICompatible
+        var organizer = NoteOrganizerFactory.cloudOrganizer(settings: settings, apiKey: AIKeychain.key(for:))
+        organizer.wait = AIConnection.testingWait
+        organizer.send = { request in try await AIConnection.testing.data(for: request) }
+        let tested: AIEndpoint? = try? organizer.endpoint.get()
+        await AIThrottle.shared.forget(setUp: tested)
+        guard !Task.isCancelled else { return }
+        let sample = NoteOrganizerContext(noteText: String(localized: "The café by the river was quiet in the afternoon."))
+        do {
+            _ = try await organizer.organize(sample)
+            guard !Task.isCancelled else { return }
+            status = .connected
+            if customSetUp() == tested { AISettings.noteSetupWorks() }
+        } catch {
+            guard !Task.isCancelled else { return }
+            let failure: AIFailure
+            do {
+                failure = try AIFailure.reading(error)
+            } catch {
+                failure = AIFailure(.other)
+            }
+            MomentsLog.aiConnectionTestFailed(failure)
+            status = .failed(failure)
+        }
+    }
+
+    static func looksLikeAddress(_ text: String) -> Bool {
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else { return false }
+        return host.contains(".") || host == "localhost"
+    }
+
+    static func failureMessage(_ failure: AIFailure) -> String {
+        switch failure.kind {
+        case .notSetUp:
+            return String(localized: "Fill in the address, model name and API key.")
+        case .unavailable:
+            return failure.detail.isEmpty ? String(localized: "The model couldn't answer. What it said is under Details.") : failure.detail
+        case .badKey:
+            return String(localized: "The API key is wrong or no longer valid. Copy it again from the service's website.")
+        case .noBalance:
+            return String(localized: "This account is out of credit. Moments carries on by itself after you top it up.")
+        case .quotaUsedUp:
+            return String(localized: "This account's quota is used up. Moments carries on by itself after you top it up or use another key.")
+        case .regionNotServed:
+            return String(localized: "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service.")
+        case .forbidden:
+            return String(localized: "This key isn't allowed to use this model. Check the key's permissions on the service's website.")
+        case .modelNotFound:
+            let name = failure.model ?? ""
+            return String(localized: "This service has no model called “\(name)”. Check the model name.")
+        case .addressNotFound:
+            return String(localized: "There's no AI service at this address. Check the address.")
+        case .badRequest:
+            return String(localized: "The service didn't accept the request. Check the address and the model name.")
+        case .badAnswer:
+            return String(localized: "The model answered, but not in the form needed. Try another model.")
+        case .refused:
+            return String(localized: "The model declined to answer.")
+        case .insecureAddress:
+            return String(localized: "needs an https:// address")
+        case .cannotConnect:
+            return String(localized: "Can't reach this address. Check the address and the network.")
+        case .offline:
+            return String(localized: "No connection")
+        case .timedOut:
+            return String(localized: "The service took too long to answer. Moments tries again later.")
+        case .rateLimited:
+            return String(localized: "Too many requests too quickly. Moments tries again later.")
+        case .serverError:
+            return String(localized: "Something went wrong at the service's end. Moments tries again later.")
+        case .overloaded:
+            return String(localized: "The service is too busy right now. Moments tries again later.")
+        case .other:
+            return String(localized: "The model couldn't answer. What it said is under Details.")
+        }
+    }
+
+    static func failureDetails(_ failure: AIFailure) -> String {
+        var parts: [String] = []
+        if let status = failure.status, !failure.detail.hasPrefix("HTTP \(status)") {
+            parts.append("HTTP \(status)")
+        }
+        if let networkCode = failure.networkCode {
+            parts.append("NSURLErrorDomain \(networkCode)")
+        }
+        if !failure.detail.isEmpty {
+            parts.append(failure.detail)
+        }
+        return parts.joined(separator: " · ")
+    }
+}

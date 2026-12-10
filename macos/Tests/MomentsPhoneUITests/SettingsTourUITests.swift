@@ -1,7 +1,7 @@
 import XCTest
 
-/// Release tour, Settings (package U7): the sheet from the toolbar and its
-/// Send Diagnostics preview sheet.
+/// Release tour, Settings (packages U7 and S5): the sheet from the toolbar,
+/// its Send Diagnostics preview sheet, and its AI Model setup sheet.
 final class SettingsTourUITests: PhoneTourCase {
     func test08Settings() {
         begin("08", "设置")
@@ -16,10 +16,19 @@ final class SettingsTourUITests: PhoneTourCase {
             } else {
                 missing("02", "发送诊断", "设置里没有发送诊断按钮")
             }
+            if let aiModel = find("settings.ai-model") {
+                if !aiModel.isHittable { app.swipeDown() }
+                aiModel.tap()
+                shot("03", "AI 模型", when: "settings.ai-model-sheet", else: "点模型行没打开 AI 模型弹窗")
+                find("settings.ai-model.close", timeout: 5)?.tap()
+            } else {
+                missing("03", "AI 模型", "设置里没有 AI 模型入口")
+            }
             find("settings.close", timeout: 5)?.tap()
         } else {
             missing("01", "设置", "工具栏没有设置按钮")
             missing("02", "发送诊断", "工具栏没有设置按钮")
+            missing("03", "AI 模型", "工具栏没有设置按钮")
         }
         finish()
     }

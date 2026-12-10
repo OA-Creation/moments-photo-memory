@@ -79,9 +79,11 @@ struct AISettingsSections: View {
                     // away, so the form dropped it) is kept before the box
                     // is read again.
                     storeKey()
+                    AISettings.syncWithKeychain()
                     if case .found(let key) = AIKeychain.lookup(for: .openAICompatible) { keptKey = key } else { keptKey = nil }
-                    keptHost = AISettings.load().keyHost
-                    apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: baseURL)
+                    let current = AISettings.load()
+                    keptHost = current.keyHost
+                    apiKey = AIKeyGuard.keyShown(kept: keptKey, keyHost: keptHost, address: current.baseURL)
                     keyEdited = false
                     // Settings opened again, not this row back in sight:
                     // nothing changed yet, and a result from before goes.
@@ -93,6 +95,7 @@ struct AISettingsSections: View {
                 }
                 .onDisappear {
                     storeKey()
+                    AISettings.syncMetadataToKeychain(address: baseURL, model: model)
                     // Closed before the throttle heard of an edit: it
                     // hears of it now, or the key before would stay its
                     // service's.
@@ -144,6 +147,7 @@ struct AISettingsSections: View {
                     // first row may be gone already when Settings closes.
                     .onDisappear {
                         storeKey()
+                        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
                         if !throttleHeard { tellTheThrottle() }
                     }
                     .accessibilityIdentifier("settings.ai-key")
@@ -265,8 +269,9 @@ struct AISettingsSections: View {
             keyEdited = false
             return
         }
-        // Tied to the host it was typed for (12-05 review, item 25).
-        if AISettings.keepKey(apiKey, forAddress: baseURL) {
+        // Tied to the host it was typed for (12-05 review, item 25), and
+        // stored together with the address and model in iCloud Keychain.
+        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model) {
             let trimmed: String = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             keptKey = trimmed.isEmpty ? nil : trimmed
             keptHost = AISettings.load().keyHost
@@ -316,6 +321,7 @@ struct AISettingsSections: View {
         // typed for. An edit before this settles it instead.
         if switched { edits.switched() }
         storeKey()
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
         guard setupFilledIn else {
             // Not tested (an address the test won't try, say), but a whole
             // setup all the same: the throttle hears of it now.
@@ -340,6 +346,7 @@ struct AISettingsSections: View {
     /// Test connection: asks the model now, with the setup as it is here.
     private func testClicked() {
         storeKey()
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
         guard setupFilledIn else {
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .incomplete
