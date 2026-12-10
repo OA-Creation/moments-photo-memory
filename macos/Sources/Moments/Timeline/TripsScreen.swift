@@ -77,6 +77,8 @@ struct TripsScreen: View {
     /// Covers chosen by hand, by trip id; a library decision. This screen is
     /// the only place that changes them.
     @State private var coverStore = TripAssignmentLocks.store.string(forKey: TripCoverChoice.defaultsKey) ?? ""
+    /// Manual cover framing overrides, by chapter id then photo id; a library decision.
+    @State private var coverFocusStore = TripAssignmentLocks.store.string(forKey: TripCoverFocusChoice.defaultsKey) ?? ""
     /// Covers the device (or the person's AI) picked for chapters nobody
     /// chose one for, by chapter id (`ChapterCoverRunner`).
     @State private var pickedCovers: [String: String] = ChapterCoverStore.picked()
@@ -456,6 +458,8 @@ struct TripsScreen: View {
     ) -> Int {
         var hasher = Hasher()
         hasher.combine(documentKey)
+        hasher.combine(coverStore)
+        hasher.combine(coverFocusStore)
         hasher.combine(store.writtenTextRevision)
         hasher.combine(receivedTripIDs)
         hasher.combine(placeBook.longStaysThatLookLikeTravel == nil)
@@ -807,6 +811,10 @@ struct TripsScreen: View {
             case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
             case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.picked()
+            case TripCoverChoice.defaultsKey:
+                coverStore = TripAssignmentLocks.store.string(forKey: TripCoverChoice.defaultsKey) ?? ""
+            case TripCoverFocusChoice.defaultsKey:
+                coverFocusStore = TripAssignmentLocks.store.string(forKey: TripCoverFocusChoice.defaultsKey) ?? ""
             case SameTripImport.offersKey, SameTripImport.datesByHandKey: refreshNewPhotoOffers()
             default: break
             }
@@ -1629,6 +1637,24 @@ struct TripsScreen: View {
                 choices[tripID] = itemID
                 coverStore = TripCoverChoice.encode(choices)
                 TripAssignmentLocks.store.set(coverStore, forKey: TripCoverChoice.defaultsKey)
+            },
+            resetCover: { tripID in
+                var choices = TripCoverChoice.decode(coverStore)
+                if choices.removeValue(forKey: tripID) != nil {
+                    coverStore = TripCoverChoice.encode(choices)
+                    TripAssignmentLocks.store.set(coverStore, forKey: TripCoverChoice.defaultsKey)
+                }
+                coverFocusStore = TripCoverFocusChoice.clearChapter(tripID)
+            },
+            hasManualCover: { tripID in
+                TripCoverChoice.decode(coverStore)[tripID] != nil
+                    || TripCoverFocusChoice.hasOverride(for: tripID, in: coverFocusStore)
+            },
+            coverFocus: { tripID, itemID in
+                TripCoverFocusChoice.focus(for: tripID, itemID: itemID, in: coverFocusStore)
+            },
+            setCoverFocus: { tripID, itemID, focus in
+                coverFocusStore = TripCoverFocusChoice.set(focus, for: tripID, itemID: itemID)
             },
             judged: judgeState(for:),
             setKind: { trip, kind in _ = setKind(trip.id, kind) },
@@ -2460,6 +2486,14 @@ struct TripActions {
     /// Opens "This is not a trip" for the trip.
     var notTrip: (Trip) -> Void
     var setCover: (String, String) -> Void
+    /// Clears any manual cover choice and custom framing focus for a chapter.
+    var resetCover: (String) -> Void = { _ in }
+    /// True when the chapter has a manual cover photo or custom framing focus.
+    var hasManualCover: (String) -> Bool = { _ in false }
+    /// Returns the saved manual framing focus for `(chapterID, itemID)`, if any.
+    var coverFocus: (String, String) -> CoverFocus? = { _, _ in nil }
+    /// Persists a manual framing focus for `(chapterID, itemID)`.
+    var setCoverFocus: (String, String, CoverFocus) -> Void = { _, _, _ in }
     /// What the chapter judge says about a trip, while it shows a kind.
     var judged: (String) -> ChapterJudgeState?
     /// The person picked the trip's kind.
@@ -3195,10 +3229,21 @@ private struct TripCoverCard: View {
             )
             .frame(width: 262 * scale, height: 186 * scale)
             .popover(isPresented: $isPickingCover, arrowEdge: .trailing) {
-                TripCoverPicker(photos: photos(), current: covers.first?.id) { item in
-                    actions.setCover(trip.id, item.id)
-                    isPickingCover = false
-                }
+                TripCoverPicker(
+                    photos: photos(),
+                    shortlistIDs: ChapterCoverStore.shortlist(for: trip.id),
+                    memoryItemIDs: Set(trip.orderedItems.filter { !$0.memories.isEmpty }.map(\.id)),
+                    current: covers.first?.id,
+                    canResetToAutomatic: actions.hasManualCover(trip.id),
+                    onPick: { item in
+                        actions.setCover(trip.id, item.id)
+                        isPickingCover = false
+                    },
+                    onReset: {
+                        actions.resetCover(trip.id)
+                        isPickingCover = false
+                    }
+                )
             }
         }
     }
@@ -3234,38 +3279,153 @@ private struct TripCoverCard: View {
     }
 }
 
-/// Every photo of the trip, to pick the one in front.
+/// Warm-paper cover picker shared by the shelf card front print and the
+/// chapter detail cover: Vision-ranked suggested covers first, then all
+/// photos in the chapter, plus a reset back to automatic selection.
 private struct TripCoverPicker: View {
     let photos: [MediaItem]
+    let shortlistIDs: [String]
+    let memoryItemIDs: Set<String>
     let current: String?
+    let canResetToAutomatic: Bool
     let onPick: (MediaItem) -> Void
+    let onReset: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @State private var favoriteIDs: Set<String> = []
+
+    private static let tileSize: CGFloat = 76
+    private static let gridSpacing: CGFloat = 6
+    private static let gridWidth: CGFloat = 4 * tileSize + 3 * gridSpacing
+    private let columns = Array(repeating: GridItem(.fixed(tileSize), spacing: gridSpacing), count: 4)
+
+    private var suggestedPhotos: [MediaItem] {
+        guard !shortlistIDs.isEmpty else { return [] }
+        let byID = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return shortlistIDs.prefix(CoverRanking.shortlistSize).compactMap { byID[$0] }
+    }
+
+    private func estimatedHeight(suggestedCount: Int) -> CGFloat {
+        let allRows = CGFloat((photos.count + 3) / 4)
+        var total = allRows * (Self.tileSize + Self.gridSpacing) + 28
+        if suggestedCount > 0 {
+            let suggestedRows = CGFloat((suggestedCount + 3) / 4)
+            total += suggestedRows * (Self.tileSize + Self.gridSpacing) + 42
+        }
+        return min(max(total, 110), 360)
+    }
 
     var body: some View {
+        let suggested = suggestedPhotos
         VStack(alignment: .leading, spacing: 10) {
-            PaperFormLabel(String(localized: "Choose the cover"))
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(String(localized: "Choose the cover"))
+                    .font(.headline)
+                    .foregroundStyle(Paper.ink)
+                Spacer(minLength: 8)
+                Button(action: onReset) {
+                    Text(String(localized: "Use automatic cover"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(canResetToAutomatic ? Paper.accent : Paper.muted.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canResetToAutomatic)
+                .accessibilityIdentifier("chapter.cover.reset")
+            }
+
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(76), spacing: 6), count: 4), spacing: 6) {
-                    ForEach(photos, id: \.id) { item in
-                        Button { onPick(item) } label: {
-                            ThumbnailView(item: item, width: 76, height: 76)
-                                .frame(width: 76, height: 76)
-                                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                                .overlay {
-                                    if item.id == current {
-                                        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
-                                            .stroke(Paper.accent, lineWidth: 2.5)
-                                    }
+                VStack(alignment: .leading, spacing: 12) {
+                    if !suggested.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            sectionHeader(String(localized: "Suggested covers"), count: suggested.count)
+                            LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
+                                ForEach(suggested, id: \.id) { item in
+                                    coverTile(item: item, identifierPrefix: "trips.cover.suggested", showBadges: true)
                                 }
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.title)
-                        .accessibilityIdentifier("trips.cover.pick.\(item.id)")
+                        Paper.line
+                            .frame(height: 1)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionHeader(String(localized: "All photos"), count: photos.count)
+                        LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
+                            ForEach(photos, id: \.id) { item in
+                                coverTile(item: item, identifierPrefix: "trips.cover.pick", showBadges: false)
+                            }
+                        }
                     }
                 }
             }
-            .frame(width: 4 * 76 + 3 * 6, height: min(CGFloat((photos.count + 3) / 4) * 82, 330))
+            .frame(width: Self.gridWidth, height: estimatedHeight(suggestedCount: suggested.count))
         }
         .padding(14)
+        .background(Paper.raised)
+        .task {
+            favoriteIDs = ChapterCoverRunner.favoriteIDs(modelContext)
+        }
+    }
+
+    private func sectionHeader(_ title: String, count: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.muted)
+            Spacer(minLength: 8)
+            Text(verbatim: "\(count)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(Paper.muted)
+        }
+    }
+
+    private func coverTile(item: MediaItem, identifierPrefix: String, showBadges: Bool) -> some View {
+        let isCurrent = item.id == current
+        let shape = RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+        return Button { onPick(item) } label: {
+            ThumbnailView(item: item, width: Int(Self.tileSize), height: Int(Self.tileSize))
+                .frame(width: Self.tileSize, height: Self.tileSize)
+                .clipShape(shape)
+                .overlay {
+                    if isCurrent {
+                        shape.stroke(Paper.accent, lineWidth: 2.5)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isCurrent {
+                        Circle()
+                            .fill(Paper.accent)
+                            .frame(width: 18, height: 18)
+                            .overlay {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .shadow(color: Paper.shadow.opacity(0.25), radius: 2, y: 1)
+                            .padding(5)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if showBadges && (favoriteIDs.contains(item.id) || memoryItemIDs.contains(item.id)) {
+                        HStack(spacing: 3) {
+                            if favoriteIDs.contains(item.id) {
+                                Image(systemName: "heart.fill")
+                            }
+                            if memoryItemIDs.contains(item.id) {
+                                Image(systemName: "text.quote")
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .background(Paper.shadow.opacity(0.55), in: Capsule())
+                        .padding(4)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+        .accessibilityIdentifier("\(identifierPrefix).\(item.id)")
     }
 }
 
@@ -3500,9 +3660,55 @@ private struct TripDetailView: View {
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var exportingBook = false
     @State private var filmPanel: FilmPanel?
     @State private var around: [TripNearbyDay] = []
+    @State private var isPickingCover = false
+    @State private var isRepositioningCover = false
+
+    private var canChangeCover: Bool {
+        !trip.isUnsorted && cover != nil
+    }
+
+    private var hasPhotosToPickCover: Bool {
+        trip.hasAtLeastTwoItems(in: itemByID)
+    }
+
+    private func coverPickerView() -> AnyView {
+        let photos: [MediaItem] = trip.orderedItems.compactMap { itemByID[$0.id] }
+        let memoryIDs: Set<String> = Set(trip.orderedItems.filter { !$0.memories.isEmpty }.map(\.id))
+        return AnyView(
+            TripCoverPicker(
+                photos: photos,
+                shortlistIDs: ChapterCoverStore.shortlist(for: trip.id),
+                memoryItemIDs: memoryIDs,
+                current: cover?.id,
+                canResetToAutomatic: actions.hasManualCover(trip.id),
+                onPick: { item in
+                    actions.setCover(trip.id, item.id)
+                    isPickingCover = false
+                },
+                onReset: {
+                    actions.resetCover(trip.id)
+                    isPickingCover = false
+                }
+            )
+        )
+    }
+
+    private func openCoverPicker(scrollingWith proxy: ScrollViewProxy) {
+        if flight?.coverUnderTitleBar == trip.id {
+            isPickingCover = true
+        } else {
+            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                proxy.scrollTo(trip.id, anchor: .top)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                isPickingCover = true
+            }
+        }
+    }
 
     private var aroundTaskKey: Int {
         var hasher = Hasher()
@@ -3674,6 +3880,7 @@ private struct TripDetailView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
             // The card's print in front, grown into the page's cover.
@@ -3684,7 +3891,18 @@ private struct TripDetailView: View {
                     name: TripText.name(trip),
                     detail: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     shared: isTogether,
-                    entering: flight?.isEntering(trip.id) ?? false
+                    entering: flight?.isEntering(trip.id) ?? false,
+                    canChangeCover: canChangeCover,
+                    canPickCover: hasPhotosToPickCover,
+                    isPickingCover: $isPickingCover,
+                    coverPickerContent: coverPickerView,
+                    manualFocus: actions.coverFocus(trip.id, cover.id),
+                    onSaveFocus: { focus in
+                        actions.setCoverFocus(trip.id, cover.id, focus)
+                    },
+                    onRepositioningChange: { active in
+                        isRepositioningCover = active
+                    }
                 ) {
                     dateHeading(onCover: true)
                 }
@@ -3820,7 +4038,9 @@ private struct TripDetailView: View {
                                 memories: day.memoryKey.flatMap { (key: String) -> [CollectionMemory]? in dayMemories[key] } ?? [],
                                 itemByID: itemByID,
                                 onOpen: open,
-                                dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated)
+                                dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated),
+                                currentCoverID: cover?.id,
+                                onSetCover: trip.isUnsorted ? nil : { itemID in actions.setCover(trip.id, itemID) }
                             )
                             }
                         }
@@ -3844,6 +4064,7 @@ private struct TripDetailView: View {
             .modifier(ChapterBodyRise(entering: cover != nil && flight?.isEntering(trip.id) == true))
             }
         }
+        .scrollDisabled(isRepositioningCover)
         .scrollIndicators(.automatic)
         // The cover starts at the window's top edge, under the title bar.
         .ignoresSafeArea(.container, edges: cover == nil ? [] : .top)
@@ -3882,6 +4103,27 @@ private struct TripDetailView: View {
                         help: String(localized: "Merge, make a book or delete"),
                         style: .toolbar
                     ) {
+                        if canChangeCover {
+                            if hasPhotosToPickCover {
+                                TrailingMenuItem.action(
+                                    title: String(localized: "Change Cover…"),
+                                    identifier: "trips.more.changeCover"
+                                ) {
+                                    openCoverPicker(scrollingWith: scrollProxy)
+                                }
+                            }
+                            if actions.hasManualCover(trip.id) {
+                                TrailingMenuItem.action(
+                                    title: String(localized: "Use automatic cover"),
+                                    identifier: "trips.more.resetCover"
+                                ) {
+                                    actions.resetCover(trip.id)
+                                }
+                            }
+                            if hasPhotosToPickCover || actions.hasManualCover(trip.id) {
+                                TrailingMenuItem.divider
+                            }
+                        }
                         TrailingMenuItem.action(
                             title: String(localized: "Make a Memory Book…"),
                             identifier: "trips.exportBook"
@@ -3976,6 +4218,7 @@ private struct TripDetailView: View {
             PageProbe.shellReady(token: PageProbe.phaseToken)
         }
         #endif
+        }
     }
 
     /// "October 2026", and for a long stay how much of it has photos.
@@ -4106,6 +4349,10 @@ struct TripDaySection: View {
     let onOpen: (String) -> Void
     /// Inside a trip: take the day out, or start a new trip from it.
     var dayActions: TripDayActions? = nil
+    /// The chapter's current cover photo ID, for the photo context menu.
+    var currentCoverID: String? = nil
+    /// Sets a photo as the chapter's cover from its context menu.
+    var onSetCover: ((String) -> Void)? = nil
     @Environment(\.locale) private var locale
 
 
@@ -4177,7 +4424,13 @@ struct TripDaySection: View {
             ForEach(day.events) { event in
                 switch event {
                 case let .place(place):
-                    TripPlaceBlock(place: place, itemByID: itemByID, onOpen: onOpen)
+                    TripPlaceBlock(
+                        place: place,
+                        itemByID: itemByID,
+                        onOpen: onOpen,
+                        currentCoverID: currentCoverID,
+                        onSetCover: onSetCover
+                    )
                 case let .travel(travel):
                     TripTravelRow(travel: travel)
                 }
@@ -4190,6 +4443,10 @@ struct TripPlaceBlock: View {
     let place: TimelinePlace
     let itemByID: [String: MediaItem]
     let onOpen: (String) -> Void
+    /// The chapter's current cover photo ID, for the photo context menu.
+    var currentCoverID: String? = nil
+    /// Sets a photo as the chapter's cover from its context menu.
+    var onSetCover: ((String) -> Void)? = nil
     @Environment(SelectionModel.self) private var selection
     @Environment(PhotoStackModel.self) private var stacks
     @Environment(\.locale) private var locale
@@ -4259,6 +4516,24 @@ struct TripPlaceBlock: View {
                             StackCountBadge(count: shown.count)
                                 .accessibilityIdentifier("trips.stack.\(item.id)")
                                 .allowsHitTesting(false)
+                        }
+                    }
+                    .contextMenu {
+                        Button { onOpen(item.id) } label: {
+                            Label(String(localized: "Open photo"), systemImage: "photo")
+                        }
+                        if let onSetCover {
+                            Divider()
+                            if item.id == currentCoverID {
+                                Button {} label: {
+                                    Label(String(localized: "Current cover"), systemImage: "checkmark")
+                                }
+                                .disabled(true)
+                            } else {
+                                Button { onSetCover(item.id) } label: {
+                                    Label(String(localized: "Set as cover"), systemImage: "photo.on.rectangle")
+                                }
+                            }
                         }
                     }
                 }

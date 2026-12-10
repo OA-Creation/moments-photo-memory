@@ -183,6 +183,13 @@ final class ChapterFlight {
         }
     }
 
+    /// The open chapter switched to a different cover photo in place, so
+    /// closing immediately flies the new cover back onto the shelf card.
+    func updateCoverItem(_ item: MediaItem, of tripID: String) {
+        guard let existing = covers[tripID] else { return }
+        covers[tripID] = (existing.frame, item)
+    }
+
     /// The chapter's page went: the title bar is paper again.
     func coverGone(_ tripID: String) {
         guard coverUnderTitleBar == tripID else { return }
@@ -678,12 +685,34 @@ struct ChapterCover<DateLine: View>: View {
     /// "5 days · 86 photos", after the dates.
     var detail: String? = nil
     var shared: Bool = false
+    /// Whether the cover can be changed or repositioned on this chapter.
+    var canChangeCover: Bool = false
+    /// Whether the chapter has at least two photos to pick another cover from.
+    var canPickCover: Bool = false
+    /// Shared popover state so both the hover pill and the `•••` menu open it.
+    var isPickingCover: Binding<Bool>? = nil
+    /// Popover body for choosing a cover, shared with the shelf card.
+    var coverPickerContent: (() -> AnyView)? = nil
+    /// Custom framing saved for `(tripID, item.id)` in `TripCoverFocusChoice`.
+    var manualFocus: CoverFocus? = nil
+    /// Persists a custom framing focus when the person clicks Done.
+    var onSaveFocus: ((CoverFocus) -> Void)? = nil
+    /// Tells the outer `ScrollView` to pause scrolling while framing drags run.
+    var onRepositioningChange: ((Bool) -> Void)? = nil
     @ViewBuilder let dateLine: () -> DateLine
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var titleShown: Bool
     @State private var sharp: NSImage?
+    @State private var sharpItemID: String?
     /// Where the photo's subject is (0–1 from the top left), so a wide crop keeps it.
     @State private var focus: CoverFocus?
+    @State private var isHovering = false
+    @State private var isRepositioning = false
+    @State private var draftFocus: CoverFocus?
+    @State private var dragStartFocus: CoverFocus?
+    @State private var coverSize: CGSize = .zero
+    @State private var hasLoadedInitialCover = false
 
     /// The sharp image fades in no earlier than this after the page opens.
     static var sharpNotBefore: Double { MotionTiming.chapterSharpNotBefore }
@@ -695,6 +724,13 @@ struct ChapterCover<DateLine: View>: View {
         detail: String? = nil,
         shared: Bool = false,
         entering: Bool,
+        canChangeCover: Bool = false,
+        canPickCover: Bool = false,
+        isPickingCover: Binding<Bool>? = nil,
+        coverPickerContent: (() -> AnyView)? = nil,
+        manualFocus: CoverFocus? = nil,
+        onSaveFocus: ((CoverFocus) -> Void)? = nil,
+        onRepositioningChange: ((Bool) -> Void)? = nil,
         @ViewBuilder dateLine: @escaping () -> DateLine
     ) {
         self.tripID = tripID
@@ -702,8 +738,44 @@ struct ChapterCover<DateLine: View>: View {
         self.name = name
         self.detail = detail
         self.shared = shared
+        self.canChangeCover = canChangeCover
+        self.canPickCover = canPickCover
+        self.isPickingCover = isPickingCover
+        self.coverPickerContent = coverPickerContent
+        self.manualFocus = manualFocus
+        self.onSaveFocus = onSaveFocus
+        self.onRepositioningChange = onRepositioningChange
         self.dateLine = dateLine
         _titleShown = State(initialValue: !entering)
+    }
+
+    private var displayedFocus: CoverFocus {
+        draftFocus ?? manualFocus ?? focus ?? CoverFocus(x: 0.5, y: 0.5)
+    }
+
+    private var currentImageSize: CGSize {
+        if let sharp, sharpItemID == item.id, sharp.size.width > 0, sharp.size.height > 0 {
+            return sharp.size
+        }
+        if item.width > 0, item.height > 0 {
+            return CGSize(width: item.width, height: item.height)
+        }
+        return .zero
+    }
+
+    private var canReposition: Bool {
+        guard canChangeCover, onSaveFocus != nil else { return false }
+        guard coverSize.width >= 1, coverSize.height >= 1,
+              currentImageSize.width >= 1, currentImageSize.height >= 1 else { return true }
+        return FocusedFill.hasOverflow(imageSize: currentImageSize, in: coverSize)
+    }
+
+    private var showsHoverControls: Bool {
+        canChangeCover && !isRepositioning && (isHovering || isPickingCover?.wrappedValue == true)
+    }
+
+    private var pickingBinding: Binding<Bool> {
+        isPickingCover ?? .constant(false)
     }
 
     var body: some View {
@@ -712,6 +784,14 @@ struct ChapterCover<DateLine: View>: View {
             photo
                 .modifier(ChapterCoverFlightOpacity(tripID: tripID))
                 .accessibilityHidden(true)
+
+            if isRepositioning {
+                repositionHint
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 14)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
 
             HStack(alignment: .bottom, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -733,8 +813,24 @@ struct ChapterCover<DateLine: View>: View {
                         }
                     }
                 }
+                .allowsHitTesting(!isRepositioning)
+
                 Spacer(minLength: 0)
-                if shared { ChapterTogetherBadge() }
+
+                HStack(spacing: 8) {
+                    if isRepositioning {
+                        repositionActionButtons
+                            .transition(.opacity)
+                    } else {
+                        if canChangeCover && (canPickCover || canReposition) {
+                            hoverControlPill
+                                .opacity(showsHoverControls ? 1 : 0)
+                                .allowsHitTesting(showsHoverControls)
+                                .modifier(ChapterCoverFlightOpacity(tripID: tripID))
+                        }
+                        if shared { ChapterTogetherBadge() }
+                    }
+                }
             }
             .padding(.horizontal, PaperMetrics.screenInset)
             .padding(.bottom, 24)
@@ -744,41 +840,259 @@ struct ChapterCover<DateLine: View>: View {
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .clipped()
+        .onHover { hovering in
+            withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+                isHovering = hovering
+            }
+        }
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .global)
         } action: { frame in
+            if abs(coverSize.width - frame.width) >= 0.5 || abs(coverSize.height - frame.height) >= 0.5 {
+                coverSize = frame.size
+            }
             flight?.record(cover: frame, of: tripID, item: item)
+        }
+        .onChange(of: item.id) { (_: String, _: String) in
+            flight?.updateCoverItem(item, of: tripID)
+            if isRepositioning { cancelReposition() }
         }
         .onAppear {
             guard !titleShown else { return }
             withAnimation(Motion.move.delay(ChapterCoverTiming.titleDelay)) { titleShown = true }
         }
-        .onDisappear { flight?.coverGone(tripID) }
-        .task(id: item.id) {
-            let width = Int(Self.sharpSize.width), height = Int(Self.sharpSize.height)
-            if let cached = ThumbnailCache.shared.cachedImage(for: item.id, width: width, height: height) {
-                focus = ChapterCoverStore.book().focus[item.id]
-                sharp = cached
-                return
+        .onDisappear {
+            flight?.coverGone(tripID)
+            if isRepositioning {
+                isRepositioning = false
+                draftFocus = nil
+                dragStartFocus = nil
+                onRepositioningChange?(false)
             }
-            let start = Date.now
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            if note.object as? String == ChapterCoverStore.key {
+                focus = ChapterCoverStore.book().focus[item.id]
+            }
+        }
+        .task(id: item.id) {
+            await loadSharpAndFocus()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("trips.chapterCover")
+    }
+
+    private var hoverControlPill: some View {
+        HStack(spacing: 0) {
+            if canPickCover {
+                Button {
+                    isPickingCover?.wrappedValue = true
+                } label: {
+                    Label(String(localized: "Change Cover…"), systemImage: "photo")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "Change Cover…"))
+                .accessibilityIdentifier("chapter.cover.change")
+            }
+            if canPickCover && canReposition {
+                Divider()
+                    .frame(height: 14)
+            }
+            if canReposition {
+                Button {
+                    beginReposition()
+                } label: {
+                    Label(String(localized: "Reposition"), systemImage: "arrow.up.and.down")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "Reposition"))
+                .accessibilityIdentifier("chapter.cover.reposition")
+            }
+        }
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+        .environment(\.colorScheme, .dark)
+        .popover(isPresented: pickingBinding, arrowEdge: .bottom) {
+            if let coverPickerContent {
+                coverPickerContent()
+            }
+        }
+    }
+
+    private var repositionHint: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.up.and.down")
+                .font(.caption.weight(.semibold))
+            Text(String(localized: "Drag up or down to frame the cover"))
+                .font(.callout.weight(.medium))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
+        .environment(\.colorScheme, .dark)
+        .accessibilityIdentifier("chapter.cover.reposition.hint")
+    }
+
+    private var repositionActionButtons: some View {
+        HStack(spacing: 8) {
+            Button {
+                cancelReposition()
+            } label: {
+                Text(String(localized: "Cancel"))
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+                    .environment(\.colorScheme, .dark)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("chapter.cover.reposition.cancel")
+
+            Button {
+                commitReposition()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                    Text(String(localized: "Done"))
+                        .font(.callout.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Paper.accent, in: Capsule())
+                .shadow(color: Paper.shadow.opacity(0.25), radius: 4, y: 2)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("chapter.cover.reposition.done")
+        }
+    }
+
+    private func beginReposition() {
+        isPickingCover?.wrappedValue = false
+        draftFocus = displayedFocus
+        dragStartFocus = nil
+        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            isRepositioning = true
+        }
+        onRepositioningChange?(true)
+    }
+
+    private func cancelReposition() {
+        dragStartFocus = nil
+        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            draftFocus = nil
+            isRepositioning = false
+        }
+        onRepositioningChange?(false)
+    }
+
+    private func commitReposition() {
+        let saved = displayedFocus
+        dragStartFocus = nil
+        onSaveFocus?(saved)
+        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            draftFocus = nil
+            isRepositioning = false
+        }
+        onRepositioningChange?(false)
+    }
+
+    private var repositionDrag: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let start = dragStartFocus ?? displayedFocus
+                if dragStartFocus == nil { dragStartFocus = start }
+                draftFocus = FocusedFill.draggedFocus(
+                    from: start,
+                    translation: value.translation,
+                    imageSize: currentImageSize,
+                    in: coverSize
+                )
+            }
+            .onEnded { _ in
+                dragStartFocus = nil
+            }
+    }
+
+    /// Loads the sharp 1600×720 cover image and ensures saliency focus is
+    /// computed off-main right away when switching to a photo without cached focus.
+    private func loadSharpAndFocus() async {
+        let isInitialLoad = !hasLoadedInitialCover
+        hasLoadedInitialCover = true
+        let targetID = item.id
+        let width = Int(Self.sharpSize.width), height = Int(Self.sharpSize.height)
+        let cachedFocus = ChapterCoverStore.book().focus[targetID]
+        if let cached = ThumbnailCache.shared.cachedImage(for: targetID, width: width, height: height) {
+            focus = cachedFocus
+            let fade = isInitialLoad ? nil : Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
+            withAnimation(fade) {
+                sharp = cached
+                sharpItemID = targetID
+            }
+            if cachedFocus == nil, manualFocus == nil {
+                await computeAndCacheFocus(for: targetID, image: cached)
+            }
+            return
+        }
+        if !isInitialLoad, sharpItemID != targetID {
+            sharp = nil
+            sharpItemID = nil
+            focus = cachedFocus
+        }
+        let start = Date.now
+        if isInitialLoad {
             // Let the open flight finish smoothly before decoding a 1600×720
             // image and fading it over the hidden cover slot.
             while flight?.hiddenCover == tripID {
                 try? await Task.sleep(for: .milliseconds(40))
                 guard !Task.isCancelled else { return }
             }
-            let loaded = await ThumbnailCache.shared.image(for: item, width: width, height: height)
-            guard !Task.isCancelled, let loaded else { return }
+        }
+        let loaded = await ThumbnailCache.shared.image(for: item, width: width, height: height)
+        guard !Task.isCancelled, let loaded else { return }
+        if isInitialLoad {
             let wait = Self.sharpNotBefore - Date.now.timeIntervalSince(start)
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard !Task.isCancelled else { return }
-            // The pick finds the subject a little after the page first shows.
-            focus = ChapterCoverStore.book().focus[item.id]
-            withAnimation(Motion.fadeIn) { sharp = loaded }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("trips.chapterCover")
+        let latestFocus = ChapterCoverStore.book().focus[targetID]
+        focus = latestFocus
+        withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+            sharp = loaded
+            sharpItemID = targetID
+        }
+        if latestFocus == nil, manualFocus == nil {
+            await computeAndCacheFocus(for: targetID, image: loaded)
+        }
+    }
+
+    private func computeAndCacheFocus(for targetID: String, image: NSImage) async {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let found: CoverFocus = await VisionLane.run {
+            ChapterCoverLooks.focus(of: cgImage) ?? CoverFocus(x: 0.5, y: 0.5)
+        }
+        guard !Task.isCancelled, item.id == targetID else { return }
+        ChapterCoverStore.recordFocus(found, for: targetID)
+        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            focus = found
+        }
     }
 
     /// The photo, a little slower than the page when scrolled, darkened at
@@ -786,8 +1100,9 @@ struct ChapterCover<DateLine: View>: View {
     private var photo: some View {
         ZStack {
             ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
-            if let sharp {
-                FocusedFill(image: sharp, focus: focus ?? CoverFocus(x: 0.5, y: 0.5))
+            if let sharp, sharpItemID == item.id {
+                FocusedFill(image: sharp, focus: displayedFocus)
+                    .id(item.id)
                     .transition(.opacity)
             }
         }
@@ -808,11 +1123,42 @@ struct ChapterCover<DateLine: View>: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+            .allowsHitTesting(false)
         }
+        .overlay {
+            if isRepositioning {
+                ChapterCoverGridOverlay()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .contentShape(Rectangle())
+        .highPriorityGesture(repositionDrag, including: isRepositioning ? .all : .subviews)
     }
 
     /// Wide enough for a full-width cover on a large window.
     static var sharpSize: CGSize { ChapterCoverMetrics.sharpSize }
+}
+
+/// Subtle rule-of-thirds framing lines shown while dragging to reposition the cover.
+private struct ChapterCoverGridOverlay: View {
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            Path { path in
+                for step in [1.0 / 3.0, 2.0 / 3.0] {
+                    let x = width * step
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: height))
+                    let y = height * step
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: width, y: y))
+                }
+            }
+            .stroke(Color.white.opacity(0.24), lineWidth: 1)
+        }
+    }
 }
 
 /// Isolates `flight?.hiddenCover` observation from `ChapterCover.body` so
@@ -833,10 +1179,8 @@ struct FocusedFill: View {
 
     var body: some View {
         GeometryReader { (proxy: GeometryProxy) in
-            let size: CGSize = image.size
             let box: CGSize = proxy.size
-            let scale: CGFloat = size.width > 0 && size.height > 0 ? max(box.width / size.width, box.height / size.height) : 1
-            let drawn = CGSize(width: size.width * scale, height: size.height * scale)
+            let drawn: CGSize = Self.drawnSize(imageSize: image.size, in: box)
             Image(nsImage: image)
                 .resizable()
                 .frame(width: drawn.width, height: drawn.height)
@@ -848,10 +1192,59 @@ struct FocusedFill: View {
         .clipped()
     }
 
+    /// Aspect-fill size of `imageSize` inside `box`.
+    static func drawnSize(imageSize: CGSize, in box: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0, box.width > 0, box.height > 0 else {
+            return box
+        }
+        let scale: CGFloat = max(box.width / imageSize.width, box.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+
+    /// True when the aspect-filled photo extends past the cover frame along
+    /// either axis so dragging can reposition its crop.
+    static func hasOverflow(imageSize: CGSize, in box: CGSize) -> Bool {
+        let drawn = drawnSize(imageSize: imageSize, in: box)
+        return (drawn.width - box.width) > 1 || (drawn.height - box.height) > 1
+    }
+
     /// Puts the focus in the middle of the box, without showing past the photo's edge.
     static func offset(box: CGFloat, drawn: CGFloat, focus: CGFloat) -> CGFloat {
         let centred: CGFloat = box / 2 - focus * drawn
         return min(0, max(box - drawn, centred))
+    }
+
+    /// Converts a pointer drag `translation` from `start` into a clamped
+    /// `CoverFocus` so the photo tracks the pointer 1:1 with zero dead zone
+    /// and never exposes blank canvas past its edges.
+    static func draggedFocus(
+        from start: CoverFocus,
+        translation: CGSize,
+        imageSize: CGSize,
+        in box: CGSize
+    ) -> CoverFocus {
+        let drawn = drawnSize(imageSize: imageSize, in: box)
+        guard drawn.width > 0, drawn.height > 0 else { return start }
+
+        let nextX: Double
+        if drawn.width - box.width > 0.5 {
+            let startOffset = offset(box: box.width, drawn: drawn.width, focus: CGFloat(start.x))
+            let clampedOffset = min(0, max(box.width - drawn.width, startOffset + translation.width))
+            nextX = Double((box.width / 2 - clampedOffset) / drawn.width)
+        } else {
+            nextX = start.x
+        }
+
+        let nextY: Double
+        if drawn.height - box.height > 0.5 {
+            let startOffset = offset(box: box.height, drawn: drawn.height, focus: CGFloat(start.y))
+            let clampedOffset = min(0, max(box.height - drawn.height, startOffset + translation.height))
+            nextY = Double((box.height / 2 - clampedOffset) / drawn.height)
+        } else {
+            nextY = start.y
+        }
+
+        return CoverFocus(x: nextX, y: nextY)
     }
 }
 

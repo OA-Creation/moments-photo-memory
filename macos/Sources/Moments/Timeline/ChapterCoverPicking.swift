@@ -21,6 +21,19 @@ enum ChapterCoverStore {
         defaults.set(book.encoded(), forKey: key)
     }
 
+    /// The Vision-ranked shortlist of candidate cover photo IDs for a chapter.
+    static func shortlist(for chapterID: String, defaults: any DecisionStore = TripAssignmentLocks.store) -> [String] {
+        book(defaults: defaults).picks[chapterID]?.shortlist ?? []
+    }
+
+    /// Saves a freshly computed saliency focus for a photo in the cover book.
+    static func recordFocus(_ focus: CoverFocus, for itemID: String, defaults: any DecisionStore = TripAssignmentLocks.store) {
+        var current = book(defaults: defaults)
+        guard current.focus[itemID] != focus else { return }
+        current.focus[itemID] = focus
+        save(current, defaults: defaults)
+    }
+
     @MainActor private static var lastPicked: (stored: String, picked: [String: String])?
 
     /// The picked covers by chapter id, decoded once for each version of
@@ -519,7 +532,7 @@ final class ChapterCoverRunner {
     }
 
     /// The photos this Mac's person gave a heart, in one fetch.
-    private static func favoriteIDs(_ context: ModelContext) -> Set<String> {
+    static func favoriteIDs(_ context: ModelContext) -> Set<String> {
         let local: String = MomentsAccount.localID
         let descriptor = FetchDescriptor<Favorite>(predicate: #Predicate<Favorite> { $0.isFavorite && $0.accountID == local })
         let rows: [Favorite] = (try? context.fetch(descriptor)) ?? []
