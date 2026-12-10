@@ -182,3 +182,36 @@ final class FilmPartnerAskTests: XCTestCase {
         XCTAssertNil(director.records["c1"]?.jobKind)
     }
 }
+
+/// Grouping shots in the script sheet: adjacent shots in the same day merge
+/// under one header, while non-adjacent repeats stay distinct.
+final class FilmScriptSheetTests: XCTestCase {
+    func testAdjacentShotsOfTheSamePartMergeIntoOneGroup() throws {
+        let json = """
+        {
+          "format": "moments-film-script/1",
+          "days": [
+            { "day": 1, "date": "2026-05-01", "card": "Harbor walk" },
+            { "day": 2, "date": "2026-05-02", "card": "Morning train" }
+          ],
+          "shots": [
+            { "id": "s1", "part": "opening", "seconds": 3.0, "draw": "Title" },
+            { "id": "s2", "part": "day", "day": 1, "seconds": 4.5, "draw": "Pier" },
+            { "id": "s3", "part": "day", "day": 1, "seconds": 3.5, "draw": "Ferry" },
+            { "id": "s4", "part": "day", "day": 2, "seconds": 5.0, "draw": "Station" },
+            { "id": "s5", "part": "day", "day": 1, "seconds": 2.0, "draw": "Flashback" },
+            { "id": "s6", "part": "ending", "seconds": 4.0, "draw": "Sunset" }
+          ]
+        }
+        """
+        let script = try FilmScript(data: Data(json.utf8))
+        let groups = FilmScriptSheet.groups(script)
+
+        XCTAssertEqual(groups.map(\.key), ["opening", "day-1", "day-2", "day-1", "ending"])
+        XCTAssertEqual(groups.map { $0.shots.map(\.id) }, [["s1"], ["s2", "s3"], ["s4"], ["s5"], ["s6"]])
+        XCTAssertEqual(groups.map(\.start), [0, 1, 3, 4, 5])
+        XCTAssertEqual(groups[1].detail, "Harbor walk")
+        XCTAssertEqual(groups[1].totalSeconds, 8.0, accuracy: 0.001)
+        XCTAssertEqual(Set(groups.map(\.id)).count, groups.count, "non-adjacent groups keep distinct IDs")
+    }
+}

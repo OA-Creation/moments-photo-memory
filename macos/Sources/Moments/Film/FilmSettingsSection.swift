@@ -31,6 +31,7 @@ struct FilmSettingsSection: View {
             if let inviteProblem {
                 PaperStatus(.problem, inviteProblem)
                     .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings.film.problem")
             }
         } header: {
@@ -123,6 +124,8 @@ struct FilmSettingsSection: View {
     private var statusLine: some View {
         if let problem = studio.problem {
             PaperStatus(.problem, FilmStudio.message(for: problem))
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("settings.film.status")
         } else if let status = studio.status {
             // Only the owner hears that the relay paused itself; the
@@ -130,10 +133,13 @@ struct FilmSettingsSection: View {
             if let pause = status.pause, status.isOwner {
                 HStack(spacing: 8) {
                     PaperStatus(.problem, FilmStudio.pauseLine(pause))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("settings.film.paused")
                     if pause.reason != "admin" {
                         Button(String(localized: "Resume")) { Task { await studio.resume() } }
+                            .fixedSize()
                             .accessibilityIdentifier("settings.film.resume")
                     }
                 }
@@ -174,11 +180,15 @@ struct FilmSettingsSection: View {
         LabeledContent(others.isEmpty ? String(localized: "Partner's Mac") : "") {
             HStack(spacing: 8) {
                 if let inviteFile {
-                    Text(String(localized: "Valid for 24 hours, once")).foregroundStyle(Paper.muted)
+                    Text(String(localized: "Valid for 24 hours, once"))
+                        .foregroundStyle(Paper.muted)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("settings.film.invite.valid")
                     ShareLink(item: inviteFile) {
                         Text(String(localized: "Send Invite…"))
                     }
+                    .fixedSize()
                     .accessibilityIdentifier("settings.film.send-invite")
                 } else {
                     if makingInvite { WaitingIndicator() }

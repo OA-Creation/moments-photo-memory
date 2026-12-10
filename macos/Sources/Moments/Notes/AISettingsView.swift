@@ -172,6 +172,7 @@ struct AISettingsSections: View {
                                 .labelStyle(.titleAndIcon)
                         }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .font(.callout)
                         .accessibilityIdentifier("settings.ai-details-toggle")
                         if showsDetails {

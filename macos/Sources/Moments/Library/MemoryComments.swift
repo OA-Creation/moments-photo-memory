@@ -86,6 +86,7 @@ struct MemoryByline: View {
                 if !memory.revisions.isEmpty {
                     Button(String(localized: "Earlier versions")) { showsHistory = true }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .font(.caption)
                         .accessibilityIdentifier("library.memory.history.\(memory.id)")
                         .popover(isPresented: $showsHistory, arrowEdge: .bottom) {
@@ -174,6 +175,7 @@ struct MemoryComments: View {
         } else if !comments.isEmpty {
             Button(String(localized: "\(comments.count) replies")) { showsPopover = true }
                 .buttonStyle(.link)
+                .foregroundStyle(Paper.accent)
                 .font(.caption)
                 .accessibilityIdentifier("library.comments.count.\(memory.id)")
                 .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
@@ -217,6 +219,7 @@ private struct CommentThreadList: View {
             } else {
                 Button(String(localized: "Write back")) { composingFor = memoryID }
                     .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
                     .font(.caption)
                     .accessibilityIdentifier("library.comment.new.\(memoryID)")
             }
@@ -261,6 +264,7 @@ private struct CommentRow: View {
                 }
             }
             .buttonStyle(.link)
+            .foregroundStyle(Paper.accent)
             .font(.caption)
         }
         .contextMenu {

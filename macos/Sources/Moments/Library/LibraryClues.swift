@@ -657,6 +657,7 @@ struct LibraryScopeHeading: View {
             if scope.clusterID != nil {
                 Button(String(localized: "Ignore this group")) { ignore() }
                     .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
                     .accessibilityIdentifier("library.scope.ignore")
             }
             Spacer(minLength: 8)

@@ -281,6 +281,7 @@ struct MemoryBookSheet: View {
                         .accessibilityIdentifier("memoryBook.names")
                     Button(String(localized: "Change…")) { editingNames = true }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .accessibilityIdentifier("memoryBook.changeNames")
                 }
             }

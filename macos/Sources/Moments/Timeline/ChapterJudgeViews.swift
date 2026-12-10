@@ -267,6 +267,7 @@ struct ChapterAskSheet: View {
                     if progress.isTyping { typing(question) } else { choices(question) }
                     Button(String(localized: "Why ask")) { isShowingWhy = true }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .font(.callout)
                         .popover(isPresented: $isShowingWhy, arrowEdge: .bottom) {
                             ChapterWhyView(kind: question.verdict.kind, verdict: question.verdict, action: .ask, choices: [], onChange: { _ in })
@@ -594,6 +595,7 @@ struct ChapterCheckBar: View {
                 }
             Button(String(localized: "Why")) { isShowingWhy = true }
                 .buttonStyle(.link)
+                .foregroundStyle(Paper.accent)
                 .accessibilityIdentifier("chapters.check.why")
                 .popover(isPresented: $isShowingWhy, arrowEdge: .bottom) {
                     ChapterWhyView(kind: kind, verdict: verdict, action: .applyAndCheck, choices: [], onChange: { _ in })
