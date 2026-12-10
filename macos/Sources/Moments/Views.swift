@@ -22,6 +22,7 @@ struct ContentView: View {
     /// The sheet growing from a small map into the large one.
     @State private var mapZoom = MapZoom()
     @State private var chapterFlight = ChapterFlight()
+    @State private var filterPopover = ClampedPopoverState()
 
     /// A click on a page in the sidebar also leaves the large map, even when
     /// that page was already the one behind it: a list tells nobody about a
@@ -138,6 +139,11 @@ struct ContentView: View {
             .overlay(alignment: .bottom) {
                 DetailCorrectionUndoOverlay()
             }
+            // The toolbar Filter bar, centered under Filter when space allows
+            // and clamped 16pt inside the detail bounds near window edges.
+            .overlay {
+                LibraryFilterPopoverOverlay()
+            }
             #if DEBUG
             // The page probe presses Back the way the toolbar button does.
             .onReceive(NotificationCenter.default.publisher(for: PageProbe.pressBack)) { _ in goBack() }
@@ -223,13 +229,21 @@ struct ContentView: View {
         .environment(viewerFlight)
         .environment(mapZoom)
         .environment(chapterFlight)
+        .environment(filterPopover)
         // Somewhere else chosen while a small map was growing (a page, a
         // chapter, a person, a photo): the map stays shut.
-        .onChange(of: shared.openTripID) { _, _ in mapZoom.cancel() }
-        .onChange(of: shared.libraryScope) { _, _ in mapZoom.cancel() }
+        .onChange(of: shared.openTripID) { _, _ in
+            mapZoom.cancel()
+            filterPopover.dismiss()
+        }
+        .onChange(of: shared.libraryScope) { _, _ in
+            mapZoom.cancel()
+            filterPopover.dismiss()
+        }
         .onChange(of: selection) { _, section in
             mapZoom.cancel()
             chapterFlight.cancel()
+            filterPopover.dismiss()
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it
             // reopens; any other switch closes the viewer.

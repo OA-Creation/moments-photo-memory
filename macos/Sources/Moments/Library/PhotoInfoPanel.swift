@@ -206,13 +206,24 @@ struct PhotoInfoPanel: View {
                 } else {
                     Text(String(localized: "Camera location"))
                 }
-                Menu {
-                    Button(String(localized: "Change Location…")) { selection.locationItemIDs = [item.id] }
+                TrailingMenuButton(
+                    identifier: "viewer.location.menu",
+                    accessibilityLabel: String(localized: "Change Location…"),
+                    help: String(localized: "Change Location…"),
+                    style: .borderless
+                ) {
+                    TrailingMenuItem.action(title: String(localized: "Change Location…")) {
+                        selection.locationItemIDs = [item.id]
+                    }
                     if hasOwnManualLocation {
                         if item.cameraLocation != nil {
-                            Button(String(localized: "Use Camera Location")) { clearLocation() }
+                            TrailingMenuItem.action(title: String(localized: "Use Camera Location")) {
+                                clearLocation()
+                            }
                         } else {
-                            Button(String(localized: "Clear Location")) { clearLocation() }
+                            TrailingMenuItem.action(title: String(localized: "Clear Location")) {
+                                clearLocation()
+                            }
                         }
                     }
                 } label: {
@@ -222,12 +233,6 @@ struct PhotoInfoPanel: View {
                         .frame(width: 18, height: 14)
                         .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(String(localized: "Change Location…"))
-                .accessibilityLabel(String(localized: "Change Location…"))
-                .accessibilityIdentifier("viewer.location.menu")
             }
             .font(.caption)
             .foregroundStyle(LibraryPalette.muted)

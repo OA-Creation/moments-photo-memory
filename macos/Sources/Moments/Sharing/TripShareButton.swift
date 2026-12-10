@@ -15,13 +15,21 @@ struct TripShareButton: View {
     var body: some View {
         Group {
             if sharing.isShared(tripID: tripID) {
-                Menu {
-                    Button(String(localized: "Stop sharing…"), role: .destructive) { confirmStop = true }
-                        .accessibilityIdentifier("trips.share.stop")
+                TrailingMenuButton(
+                    identifier: "trips.share",
+                    help: String(localized: "Shared with your partner"),
+                    style: .toolbar
+                ) {
+                    TrailingMenuItem.action(
+                        title: String(localized: "Stop sharing…"),
+                        isDestructive: true,
+                        identifier: "trips.share.stop"
+                    ) {
+                        confirmStop = true
+                    }
                 } label: {
                     Label(String(localized: "Shared"), systemImage: "person.2.fill")
                 }
-                .help(String(localized: "Shared with your partner"))
             } else {
                 Button {
                     share()
