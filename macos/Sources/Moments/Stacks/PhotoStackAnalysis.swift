@@ -343,13 +343,7 @@ final class PhotoStackAnalyzer {
         guard let bookmark = photo.bookmark, let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return nil }
         let scoped = resolved.url.startAccessingSecurityScopedResource()
         defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
-        guard let source = CGImageSourceCreateWithURL(resolved.url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1_024,
-            kCGImageSourceShouldCache: false
-        ] as CFDictionary)
+        return ImageDecoding.thumbnail(at: resolved.url, maxPixelSize: 1_024)
     }
 
     /// Feature print, faces (capture quality, eyes) and sharpness, and

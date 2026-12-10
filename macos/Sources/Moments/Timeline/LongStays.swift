@@ -14,6 +14,8 @@ struct LongStayOuting: Identifiable, Sendable {
     var videoCount: Int = 0
     /// The days it has photos on.
     var photoDays: [Date] = []
+    /// The cover photo id, for a small thumbnail beside the outing.
+    var coverItemID: String? = nil
 }
 
 extension LongStayOuting {
@@ -27,7 +29,8 @@ extension LongStayOuting {
             endDate: trip.endDate,
             photoCount: trip.itemCount,
             videoCount: trip.videoCount,
-            photoDays: trip.days.compactMap(\.date)
+            photoDays: trip.days.compactMap(\.date),
+            coverItemID: trip.covers.first?.id ?? trip.orderedItems.first?.id
         )
     }
 

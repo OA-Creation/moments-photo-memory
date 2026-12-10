@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import Combine
 import MomentsCore
 import Photos
 import SwiftData
@@ -44,6 +45,9 @@ struct PhotoViewer: View {
     /// The video request whose answer still counts; an older one's is dropped.
     @State private var videoRequest = UUID()
     @State private var player: AVPlayer?
+    /// Follows the open video's player item, so a video that came but won't
+    /// play says why.
+    @State private var playbackWatch: Task<Void, Never>?
     @State private var scopedURL: URL?
     @State private var isHovering = false
     @State private var zoom = ViewerZoom()
@@ -266,7 +270,8 @@ struct PhotoViewer: View {
             Spacer(minLength: 8)
             if let index {
                 Text("\(index + 1) / \(paging.pages.count)")
-                    .font(.callout.monospacedDigit())
+                    .font(.callout)
+                    .rollingDigits(index + 1)
                     .foregroundStyle(LibraryPalette.muted)
                     .accessibilityIdentifier("viewer.counter")
                     .accessibilityValue("\(index + 1)")
@@ -985,7 +990,9 @@ struct PhotoViewer: View {
            let resolved = try? OriginalMediaBookmark.resolve(bookmark),
            FileManager.default.fileExists(atPath: resolved.url.path) {
             if resolved.url.startAccessingSecurityScopedResource() { scopedURL = resolved.url }
-            player = AVPlayer(url: resolved.url)
+            let opened = AVPlayer(url: resolved.url)
+            player = opened
+            watchPlayback(of: opened, for: item)
             return
         }
         #if DEBUG
@@ -1013,7 +1020,9 @@ struct PhotoViewer: View {
             DispatchQueue.main.async {
                 guard videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
                 if let playerItem {
-                    player = AVPlayer(playerItem: playerItem)
+                    let opened = AVPlayer(playerItem: playerItem)
+                    player = opened
+                    watchPlayback(of: opened, for: item)
                 } else {
                     originalProblem = problem(for: item)
                 }
@@ -1021,8 +1030,33 @@ struct PhotoViewer: View {
         }
     }
 
+    /// A video that came but won't play (a damaged file, or an item Photos
+    /// sent that fails to load, at once or partway) says why, as a photo
+    /// whose original didn't come does: the player goes, the thumbnail stays
+    /// with the line on it; a file that is there couldn't open (owner,
+    /// 2026-12-07).
+    private func watchPlayback(of opened: AVPlayer, for item: MediaItem) {
+        playbackWatch?.cancel()
+        guard let playerItem = opened.currentItem else { return }
+        playbackWatch = Task { @MainActor in
+            // `first(where:)` takes every status as it comes, so a failure
+            // that arrives while the loop is busy is never dropped; the
+            // current status comes first, so one that has already failed
+            // counts too.
+            let failures = playerItem.publisher(for: \.status).first(where: { $0 == .failed }).values
+            for await _ in failures {
+                guard !Task.isCancelled, player === opened, selection.viewerRequest?.itemID == item.id else { return }
+                let reason: OriginalProblem? = problem(for: item)
+                stopVideo()
+                originalProblem = reason
+            }
+        }
+    }
+
     private func stopVideo() {
         videoRequest = UUID()
+        playbackWatch?.cancel()
+        playbackWatch = nil
         player?.pause()
         player = nil
         scopedURL?.stopAccessingSecurityScopedResource()
@@ -1030,7 +1064,7 @@ struct PhotoViewer: View {
     }
 
     /// Why the original of `item` didn't come, once a load came back
-    /// without it; nil when there is nothing to say.
+    /// without it; nil only when this Mac has no original of it at all.
     private func problem(for item: MediaItem) -> OriginalProblem? {
         #if DEBUG
         if let forced = Self.uiTestProblem {
@@ -1079,6 +1113,10 @@ struct ViewerOriginalNote: Equatable {
             text = String(localized: "No access to Apple Photos")
             symbol = "lock"
             identifier = "viewer.noPhotosAccess"
+        case .couldNotOpen:
+            text = String(localized: "Couldn't open the original")
+            symbol = "exclamationmark.circle"
+            identifier = "viewer.originalCouldNotOpen"
         }
     }
 }

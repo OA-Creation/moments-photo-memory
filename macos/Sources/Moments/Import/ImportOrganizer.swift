@@ -161,15 +161,16 @@ extension ImportGeocodeGate {
     }
 }
 
-/// Spaces reverse-geocoding lookups under CLGeocoder's rate limit.
-/// CLGeocoder allows about 50 calls a minute and then throws throttling errors,
-/// which would trip the gate's three-failure stop and leave most places
-/// unnamed. Keeping every lookup under the limit is what lets the import and
-/// the background backfill name every place (the owner's rule). `wait()` is for
-/// work that can wait for room; `startIfRoom()` is for the import, which must
-/// finish without waiting: it takes the lookups that fit now and leaves the rest
-/// to `PlaceNameBackfill`. Shared, so import and backfill draw on the same
-/// budget instead of adding up past the limit.
+/// Spaces reverse-geocoding lookups under CLGeocoder's rate limit, for the
+/// whole app: the import, the background backfill and the map's visited
+/// lists all draw on it, so together they never add up past the limit.
+/// CLGeocoder allows about 50 calls a minute (no published figure; measured
+/// by developers) and then throws throttling errors, which would trip the
+/// gate's three-failure stop and leave most places unnamed. Keeping every
+/// lookup under the limit is what lets every place get its name (the owner's
+/// rule). `wait()` is for work that can wait for room; `startIfRoom()` is for
+/// the import, which must finish without waiting: it takes the lookups that
+/// fit now and leaves the rest to `PlaceNameBackfill`.
 actor ImportGeocodePacer {
     static let shared = ImportGeocodePacer()
 
@@ -180,7 +181,9 @@ actor ImportGeocodePacer {
     /// Start times of the lookups inside the current window, oldest first.
     private var calls: [ContinuousClock.Instant] = []
 
-    init(limit: Int = 45, window: Duration = .seconds(60), spacing: Duration = .milliseconds(100)) {
+    /// 40 a minute: about 50 is where Apple starts refusing, and the map's
+    /// lists share the budget with any import.
+    init(limit: Int = 40, window: Duration = .seconds(60), spacing: Duration = .milliseconds(100)) {
         self.limit = limit
         self.window = window
         self.spacing = spacing
@@ -283,18 +286,15 @@ struct OrganizedMedia: Equatable, Sendable {
     let metadata: ImportedMediaMetadata
     /// The confidence stored for the photo's time zone. Usually the metadata's
     /// own value; `.zoneUnknown` when the group loop had to fall back to the
-    /// device zone because the photo's city is still waiting for its name.
+    /// device zone (or, with `ImportZoneFromBuiltInMap` on, the built-in map's)
+    /// because the photo's city is still waiting for its name.
     /// `PlaceNameBackfill` repairs those once the city is named.
     let timeConfidence: ImportTimeConfidence
     /// nil for daily life at a usual place (常驻地), which belongs to no trip.
     let tripID: String?
     let placeID: String?
-    let suggestedPlaceID: String?
-    let suggestedPlaceName: String?
     let localDayKey: String
     let timeZoneIdentifier: String?
-    let reasons: [ImportReviewReason]
-    let reviewDetail: String?
 }
 
 struct OrganizedTrip: Equatable, Sendable {
@@ -311,8 +311,6 @@ struct OrganizedImportPlan: Equatable, Sendable {
     let places: [OrganizedPlace]
     let collectionCount: Int
     let routeCount: Int
-    let flags: [ImportReviewFlag]
-    let conflicts: [ImportConflictEvent]
 }
 
 struct ImportOrganizer {
@@ -364,7 +362,7 @@ struct ImportOrganizer {
     ) async throws -> OrganizedImportPlan {
         let metadata = try await resolveCaptureDates(inputMetadata)
         guard !metadata.isEmpty else {
-            return OrganizedImportPlan(media: [], trips: [], places: [], collectionCount: 0, routeCount: 0, flags: [], conflicts: [])
+            return OrganizedImportPlan(media: [], trips: [], places: [], collectionCount: 0, routeCount: 0)
         }
 
         let ordered = metadata.sorted { lhs, rhs in
@@ -374,32 +372,17 @@ struct ImportOrganizer {
         var allMedia: [OrganizedMedia] = []
         var trips: [OrganizedTrip] = []
         var places: [OrganizedPlace] = []
-        var allFlags: [ImportReviewFlag] = []
-        let conflicts = ImportConflictDetector(configuration: configuration.conflictConfiguration).detect(metadata)
-        let conflictsByItemID = conflicts.reduce(into: [String: [ImportConflictEvent]]()) { result, event in
-            for itemID in event.itemIDs { result[itemID, default: []].append(event) }
-        }
-        let nearDuplicateIDs = nearDuplicateIDs(in: ordered)
-        let orderedIndex = Dictionary(ordered.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var outsideDateIDs = Set<String>()
-        for group in tripGroups {
-            guard let current = group.first, let index = orderedIndex[current.id], index > 0 else { continue }
-            let previous = ordered[index - 1]
-            if current.captureDate.timeIntervalSince(previous.captureDate) > configuration.captureDateConflictThreshold {
-                outsideDateIDs.insert(current.id)
-            }
-        }
 
         var undatedTripCount = 0
-        // Daily life at the usual places goes through the same place and review steps as
+        // Daily life at the usual places goes through the same place steps as
         // one group, without a trip.
         let groups = tripGroups.map { (items: $0, isTrip: true) } + (usualPlaceGroup.isEmpty ? [] : [(items: usualPlaceGroup, isTrip: false)])
         try await prefetchCityNames(groups: groups)
+        var builtInZoneCells = OfflineZoneCells(read: configuration.builtInTimeZone)
         for (index, (group, isTrip)) in groups.enumerated() {
             try Task.checkCancellation()
             let tripID = isTrip ? stableID(prefix: "trip", ids: group.map(\.id)) : nil
             let isUndated = isTrip && group.allSatisfy { $0.captureDateSource == .fileDateFallback }
-            let locatedInGroup = group.filter { $0.latitude != nil && $0.longitude != nil }
             // Only a zone with confidence behind it may be lent to another photo:
             // `.zoneUnknown` already means `resolveCaptureDates` fell back to the
             // device zone, which says nothing about where the group was.
@@ -501,12 +484,28 @@ struct ImportOrganizer {
             }
             places.append(contentsOf: placeByID.values)
 
-            for (groupIndex, item) in group.enumerated() {
-                let coordinate = item.latitude.flatMap { latitude in
-                    item.longitude.map { longitude in GeoPoint(latitude: latitude, longitude: longitude) }
+            // The trip's first and last moment, from the photos as stored.
+            var tripDates: [Date] = []
+            for groupItem in group {
+                let coordinate = groupItem.latitude.flatMap { latitude in
+                    groupItem.longitude.map { longitude in GeoPoint(latitude: latitude, longitude: longitude) }
                 }
-                let city = cityByStop[item.id].flatMap { cityNames[$0.id] }
-                let cityWasDeferred = cityByStop[item.id].map { cityLookup.deferred.contains($0.id) } ?? false
+                let city = cityByStop[groupItem.id].flatMap { cityNames[$0.id] }
+                let cityWasDeferred = cityByStop[groupItem.id].map { cityLookup.deferred.contains($0.id) } ?? false
+                // Review item 15: a city no lookup could name (offline, or the
+                // lookup failing) is left to the backfill like a deferred one.
+                let cityLookupFailed = configuration.zoneFromBuiltInMap
+                    && (cityByStop[groupItem.id].map { cityLookup.failed.contains($0.id) } ?? false)
+                let cityIsUnnamed = cityWasDeferred || cityLookupFailed
+                // Review item 15: a wall-clock photo whose own time-zone
+                // lookup failed is a guess; where this import named its city
+                // after all, the city's zone settles it now, as the backfill
+                // settles a guess under a city it names (and it only visits
+                // cities the import left unnamed).
+                let item: ImportedMediaMetadata = configuration.zoneFromBuiltInMap && !cityIsUnnamed
+                    ? Self.settlingGuessedZone(of: groupItem, cityZone: city?.timeZoneIdentifier)
+                    : groupItem
+                if let exactDate = item.exactCaptureDate { tripDates.append(exactDate) }
                 // A photo with no zone of its own (Apple Photos assets carry
                 // none, and an offset-less EXIF value whose time-zone cell could
                 // not be looked up gets only the device zone) whose city the
@@ -523,88 +522,61 @@ struct ImportOrganizer {
                 // A file-dated photo has no EXIF reading at all: its `.low` is
                 // about the date, and its `dateHintUTC` is a file timestamp that
                 // must never be re-read in another zone.
-                let zoneUnknown = !hasOwnZone
-                    && cityWasDeferred
-                    && borrowedZone == nil
-                    && item.captureDateSource != .fileDateFallback
-                // A city the lookup answered without a zone is open sea: the
-                // nautical zone of the photo's longitude, not this Mac's zone.
-                let seaZone: String? = city == nil ? nil : coordinate.map { NauticalTimeZone.identifier(longitude: $0.longitude) }
+                let mayGuess = !hasOwnZone && cityIsUnnamed && item.captureDateSource != .fileDateFallback
+                // Review item 15: the built-in map's zone at the photo's own
+                // position, as a guess until the backfill has Apple's. A zone
+                // borrowed from the photo nearest in time with the same clock
+                // at that moment stands as before.
+                var builtInZone: String?
+                var builtInSea = false
+                if mayGuess, configuration.zoneFromBuiltInMap, item.timeZoneIdentifier == nil, let coordinate {
+                    switch builtInZoneCells.zone(at: coordinate) {
+                    case .zone(let mapZone)?:
+                        let agrees: Bool = borrowedZone.map { (borrowed: String) -> Bool in
+                            Self.sameClock(mapZone, borrowed, at: item.captureDate)
+                        } ?? false
+                        if !agrees { builtInZone = mapZone }
+                    case .sea?:
+                        builtInSea = true
+                    case nil:
+                        break
+                    }
+                }
+                let zoneUnknown = mayGuess && (builtInZone != nil || borrowedZone == nil)
+                // A city the lookup answered without a zone is open sea, and
+                // so is a place where the built-in map has none: the nautical
+                // zone of the photo's longitude, not this Mac's zone, after a
+                // zone lent by a photo nearby in time.
+                let seaZone: String? = city == nil && !builtInSea
+                    ? nil
+                    : coordinate.map { NauticalTimeZone.identifier(longitude: $0.longitude) }
                 let timeZoneIdentifier = item.timeZoneIdentifier
                     ?? city?.timeZoneIdentifier
+                    ?? builtInZone
                     ?? borrowedZone
                     ?? seaZone
                     ?? TimeZone.autoupdatingCurrent.identifier
-                var reasons: [ImportReviewReason] = []
-                var detailParts: [String] = []
-                if coordinate == nil { reasons.append(.missingLocation) }
-                if item.timeConfidence == .zoneUnknown { reasons.append(.timeZoneUnknown) }
-                if item.captureDateSource == .fileDateFallback {
-                    reasons.append(.fileDateFallback)
-                    reasons.append(.needsDate)
-                }
-                if item.isAirDropLike {
-                    reasons.append(.airDropReceived)
-                    detailParts.append(String(localized: "The file name suggests a received/shared copy; check its date and place."))
-                }
-                if isGPSJump(item: item, in: ordered, index: orderedIndex) { reasons.append(.gpsJump) }
-                if isTrip, outsideDateIDs.contains(item.id) || isCaptureDateOutsideTrip(item: item, at: groupIndex, in: group) {
-                    reasons.append(.captureDateOutsideTrip)
-                }
-                if nearDuplicateIDs.contains(item.id) { reasons.append(.nearDuplicate) }
-                if let cityID = cityByStop[item.id]?.id, cityLookup.failed.contains(cityID) {
-                    reasons.append(.geocodingRetry)
-                }
-                for event in conflictsByItemID[item.id] ?? [] {
-                    switch event.kind {
-                    case .transport:
-                        reasons.append(.transportCandidate)
-                    case .noPhotosGap:
-                        reasons.append(.noPhotosGap)
-                    default:
-                        reasons.append(.timePlaceConflict)
-                    }
-                    detailParts.append(event.detail)
-                }
-                reasons = Array(Set(reasons)).sorted { $0.rawValue < $1.rawValue }
-                let suggested = nearestPlaceSuggestion(for: item, located: locatedInGroup, spotByStop: spotByStop)
-                let suggestedName = suggested.flatMap { placeByID[$0]?.name }
                 let dayKey = localDayKey(for: item, timeZoneIdentifier: timeZoneIdentifier)
                 let placeID = item.latitude.flatMap { latitude in
                     item.longitude.flatMap { longitude in
                         spotByStop[item.id]?.id ?? cityByStop[item.id]?.id
                     }
                 }
-                let reviewDetail = detailParts.isEmpty ? nil : Array(Set(detailParts)).joined(separator: " ")
                 allMedia.append(OrganizedMedia(
                     metadata: item,
                     timeConfidence: zoneUnknown ? .zoneUnknown : item.timeConfidence,
                     tripID: tripID,
                     placeID: placeID,
-                    suggestedPlaceID: placeID == nil ? suggested : nil,
-                    suggestedPlaceName: placeID == nil ? suggestedName : nil,
                     localDayKey: dayKey,
-                    timeZoneIdentifier: timeZoneIdentifier,
-                    reasons: reasons,
-                    reviewDetail: reviewDetail
+                    timeZoneIdentifier: timeZoneIdentifier
                 ))
-                if !reasons.isEmpty {
-                    allFlags.append(ImportReviewFlag(
-                        id: item.id,
-                        fileName: item.fileName,
-                        reasons: reasons,
-                        detail: reviewDetail,
-                        suggestedDayKey: dayKey,
-                        suggestedPlaceName: suggestedName
-                    ))
-                }
             }
             guard let tripID else { continue }
             trips.append(OrganizedTrip(
                 id: tripID,
                 name: tripName,
-                startDate: group.compactMap(\.exactCaptureDate).min(),
-                endDate: group.compactMap(\.exactCaptureDate).max(),
+                startDate: tripDates.min(),
+                endDate: tripDates.max(),
                 itemIDs: group.map(\.id)
             ))
         }
@@ -629,14 +601,12 @@ struct ImportOrganizer {
             trips: trips,
             places: places.sorted { $0.id < $1.id },
             collectionCount: collectionCount,
-            routeCount: routeCount,
-            flags: allFlags.sorted { $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending },
-            conflicts: conflicts
+            routeCount: routeCount
         )
     }
 
     /// Resolve offset-less EXIF wall-clock values before any ordering,
-    /// grouping, conflict detection, or Live Photo pairing uses them.
+    /// grouping or Live Photo pairing uses them.
     func resolveCaptureDates(_ metadata: [ImportedMediaMetadata]) async throws -> [ImportedMediaMetadata] {
         let unresolved = metadata.filter { wallClockDate(for: $0) != nil }
         guard !unresolved.isEmpty else { return metadata }
@@ -678,66 +648,103 @@ struct ImportOrganizer {
             for member in members { timeZones[member.id] = identifier }
         }
 
-        let candidates = metadata.compactMap { item -> (date: Date, identifier: String)? in
-            guard let identifier = timeZones[item.id] else { return nil }
-            return (item.captureDate, identifier)
-        }.sorted { $0.date == $1.date ? $0.identifier < $1.identifier : $0.date < $1.date }
+        // Review item 15: where no lookup answered (offline, or the lookup
+        // failing), the built-in map reads each photo's own position. Right
+        // for nearly every photo, but still a guess: the backfill reads the
+        // wall-clock time again in Apple's zone once the place has a name.
+        // Where the map has open sea, the photo is out at sea as for a
+        // lookup that answers without a zone.
+        var builtInZones: [String: String] = [:]
+        if configuration.zoneFromBuiltInMap {
+            var zoneCells = OfflineZoneCells(read: configuration.builtInTimeZone)
+            for item in unresolved where timeZones[item.id] == nil && seaZones[item.id] == nil {
+                guard let point = coordinate(for: item) else { continue }
+                switch zoneCells.zone(at: point) {
+                case .zone(let identifier)?:
+                    builtInZones[item.id] = identifier
+                case .sea?:
+                    seaZones[item.id] = NauticalTimeZone.identifier(longitude: point.longitude)
+                case nil:
+                    break
+                }
+            }
+        }
 
+        // The rules themselves live in MomentsCore (`WallClockZones`), so
+        // the hold-out exam runs them too; with the switch, a photo without
+        // a place of its own takes the zone of a placed photo near in time.
+        let photos: [WallClockZones.Photo] = metadata.map { (item: ImportedMediaMetadata) -> WallClockZones.Photo in
+            WallClockZones.Photo(
+                id: item.id,
+                captureDate: item.captureDate,
+                wallClock: wallClockDate(for: item),
+                knownZone: timeZones[item.id],
+                mapZone: builtInZones[item.id],
+                seaZone: seaZones[item.id]
+            )
+        }
+        let choices: [String: WallClockZones.Choice] = WallClockZones.choose(
+            photos,
+            fallback: TimeZone.autoupdatingCurrent.identifier,
+            lendsPlacedZones: configuration.zoneFromBuiltInMap
+        )
         return metadata.map { item in
-            guard let wallClockDate = wallClockDate(for: item) else { return item }
-            let identifier = timeZones[item.id]
-                ?? Self.nearestIdentifier(in: candidates, to: item.captureDate)
-            let zoneUnknown = identifier == nil
-            let resolvedIdentifier = identifier ?? seaZones[item.id] ?? TimeZone.autoupdatingCurrent.identifier
+            guard let wallClockDate = wallClockDate(for: item), let choice = choices[item.id] else { return item }
             let resolvedDate = Self.resolveWallClockDate(
                 wallClockDate,
-                in: TimeZone(identifier: resolvedIdentifier) ?? .autoupdatingCurrent
+                in: TimeZone(identifier: choice.identifier) ?? .autoupdatingCurrent
             )
             return item.resolving(
                 captureDate: resolvedDate,
                 exactCaptureDate: resolvedDate,
-                dateHintUTC: zoneUnknown ? wallClockDate : nil,
-                timeConfidence: zoneUnknown ? .zoneUnknown : .exact,
-                timeZoneIdentifier: resolvedIdentifier
+                dateHintUTC: choice.isGuess ? wallClockDate : nil,
+                timeConfidence: choice.isGuess ? .zoneUnknown : .exact,
+                timeZoneIdentifier: choice.identifier
             )
         }
+    }
+
+    /// Review item 15: a wall-clock photo left as a guess (its own time-zone
+    /// lookup failed) whose city has a zone: read again in that zone, for
+    /// certain, exactly as `PlaceNameBackfill` settles it once it names the
+    /// city. Any other photo is returned as it is.
+    static func settlingGuessedZone(of item: ImportedMediaMetadata, cityZone: String?) -> ImportedMediaMetadata {
+        guard item.timeConfidence == .zoneUnknown,
+              item.captureDateSource != .fileDateFallback,
+              let wallClock = item.dateHintUTC,
+              let cityZone,
+              let zone = TimeZone(identifier: cityZone) else { return item }
+        let resolved = resolveWallClockDate(wallClock, in: zone)
+        return item.resolving(
+            captureDate: resolved,
+            exactCaptureDate: resolved,
+            dateHintUTC: nil,
+            timeConfidence: .exact,
+            timeZoneIdentifier: cityZone
+        )
+    }
+
+    /// Whether two zones put the same clock on a moment.
+    static func sameClock(_ first: String, _ second: String, at moment: Date) -> Bool {
+        WallClockZones.sameClock(first, second, at: moment)
+    }
+
+    /// Whether two zones read a wall-clock time as the same moment.
+    static func sameClock(_ first: String, _ second: String, wallClock: Date) -> Bool {
+        WallClockZones.sameClock(first, second, wallClock: wallClock)
     }
 
     /// The identifier closest in time (ties go to the smaller identifier),
     /// found by binary search in `sorted` (by date, then identifier).
     static func nearestIdentifier(in sorted: [(date: Date, identifier: String)], to date: Date) -> String? {
-        guard !sorted.isEmpty else { return nil }
-        var low = 0, high = sorted.count
-        while low < high {
-            let mid = (low + high) / 2
-            if sorted[mid].date < date { low = mid + 1 } else { high = mid }
-        }
-        // The nearest entries are the run of equal dates just before `low`
-        // and the run starting at `low`; the first of each run has the
-        // smallest identifier.
-        var options: [(gap: TimeInterval, identifier: String)] = []
-        if low < sorted.count { options.append((sorted[low].date.timeIntervalSince(date), sorted[low].identifier)) }
-        if low > 0 {
-            var start = low - 1
-            while start > 0, sorted[start - 1].date == sorted[low - 1].date { start -= 1 }
-            options.append((date.timeIntervalSince(sorted[start].date), sorted[start].identifier))
-        }
-        return options.min { $0.gap == $1.gap ? $0.identifier < $1.identifier : $0.gap < $1.gap }?.identifier
+        WallClockZones.nearestEntry(in: sorted, to: date)?.identifier
     }
 
     /// The same clock time read in `timeZone`: 22:30 read in Tokyo becomes the
     /// UTC instant of 22:30 Tokyo time. Shared with the backfill's zone repair,
     /// so a resolved wall-clock value is only ever computed one way.
     static func resolveWallClockDate(_ wallClockDate: Date, in timeZone: TimeZone) -> Date {
-        var sourceCalendar = Calendar(identifier: .gregorian)
-        sourceCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = sourceCalendar.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second],
-            from: wallClockDate
-        )
-        var targetCalendar = Calendar(identifier: .gregorian)
-        targetCalendar.timeZone = timeZone
-        return targetCalendar.date(from: components) ?? wallClockDate
+        WallClockZones.read(wallClockDate, in: timeZone)
     }
 
     /// Only items that still carry raw EXIF wall-clock time need resolving.
@@ -862,25 +869,6 @@ struct ImportOrganizer {
         return true
     }
 
-    private func isGPSJump(item: ImportedMediaMetadata, in ordered: [ImportedMediaMetadata], index orderedIndex: [String: Int]) -> Bool {
-        guard let index = orderedIndex[item.id] else { return false }
-        guard index > 0, index + 1 < ordered.count else { return false }
-        let before = ordered[index - 1]
-        let after = ordered[index + 1]
-        guard let first = coordinate(for: before), let middle = coordinate(for: item), let last = coordinate(for: after) else { return false }
-        let withinHour = abs(item.captureDate.timeIntervalSince(before.captureDate)) <= configuration.gpsJumpMaximumTimeGap
-            && abs(after.captureDate.timeIntervalSince(item.captureDate)) <= configuration.gpsJumpMaximumTimeGap
-        return withinHour && first.distance(to: middle) > configuration.gpsJumpDistanceMeters
-            && middle.distance(to: last) > configuration.gpsJumpDistanceMeters
-            && first.distance(to: last) <= configuration.gpsJumpDistanceMeters
-    }
-
-    private func isCaptureDateOutsideTrip(item: ImportedMediaMetadata, at index: Int, in group: [ImportedMediaMetadata]) -> Bool {
-        guard group.count > 1 else { return false }
-        let neighbours = [index > 0 ? group[index - 1] : nil, index + 1 < group.count ? group[index + 1] : nil].compactMap { $0 }
-        return neighbours.contains { abs(item.captureDate.timeIntervalSince($0.captureDate)) > configuration.captureDateConflictThreshold }
-    }
-
     private func localDayKey(for item: ImportedMediaMetadata, timeZoneIdentifier: String?) -> String {
         if let offset = item.timeZoneOffsetMinutes,
            let timeZone = TimeZone(secondsFromGMT: offset * 60) {
@@ -992,25 +980,6 @@ struct ImportOrganizer {
         clusters.reduce(into: [:]) { result, cluster in
             for stopID in cluster.stopIDs { result[stopID] = cluster }
         }
-    }
-
-    private func nearDuplicateIDs(in ordered: [ImportedMediaMetadata]) -> Set<String> {
-        let groups = Dictionary(grouping: ordered) { item in
-            "\(item.captureDate.timeIntervalSinceReferenceDate)|\(item.width)x\(item.height)"
-        }
-        return groups.values
-            .filter { $0.count > 1 }
-            .flatMap { $0.map(\.id) }
-            .reduce(into: Set<String>()) { $0.insert($1) }
-    }
-
-    private func nearestPlaceSuggestion(
-        for item: ImportedMediaMetadata,
-        located: [ImportedMediaMetadata],
-        spotByStop: [String: PlaceCluster]
-    ) -> String? {
-        guard item.latitude == nil || item.longitude == nil else { return nil }
-        return Self.nearest(to: item, in: located).flatMap { spotByStop[$0.id]?.id }
     }
 
     /// The photo closest in time to `item` (the earlier one on a tie), by

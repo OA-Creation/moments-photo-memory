@@ -114,6 +114,8 @@ final class PhotoInfoEditingTests: XCTestCase {
         XCTAssertEqual(trip.startDate, base)
         XCTAssertEqual(trip.endDate, base)
         XCTAssertFalse(trip.isSuggestion)
+        // Its day is the person's: an import asks it only about that day.
+        XCTAssertTrue(SameTripImport.datesByHand(defaults: locks).contains(trip.id))
     }
 
     func testSwipeTurnsThePageWhenFarOrFastEnough() {

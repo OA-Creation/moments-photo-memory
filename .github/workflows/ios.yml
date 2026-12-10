@@ -89,6 +89,7 @@ jobs:
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
+      self: ${{ steps.pick.outputs.self }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -110,9 +111,12 @@ jobs:
     runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 120
-    env:
+    outputs:
+      verdict: ${{ steps.verdict.outputs.given }}
+    # The same environment and steps run again in iphone-again (YAML aliases).
+    env: &iphone-env
       DERIVED: macos/.derivedData-ios
-    steps:
+    steps: &iphone-steps
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -167,7 +171,7 @@ jobs:
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.DERIVED }}/*
@@ -204,6 +208,12 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build test 2>&1 | tee "$RUNNER_TEMP/iphone-build.log" \
             | grep -E "^Test (Suite|Case) '.*' (passed|failed)|Executed [0-9]+ test|error:|failed \(|\*\* (BUILD|TEST)"
+      # Tells iphone-again a failure of the code (the build and tests ran
+      # and gave a verdict) from a failure of the machine (no verdict).
+      - name: Note that the tests gave a verdict
+        id: verdict
+        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        run: echo "given=true" >> "$GITHUB_OUTPUT"
       - name: Launch the app in three languages, light and dark
         if: steps.build.outcome == 'success'
         env:
@@ -216,7 +226,7 @@ jobs:
           python3 scripts/ios_ci.py smoke "$UDID" "$app" "$id" $SHOTS
       - name: Upload the launch screenshots
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iphone-launch-shots
           path: ${{ runner.temp }}/iphone-shots
@@ -251,7 +261,7 @@ jobs:
         run: python3 scripts/ios_ci.py simulator delete "Moments iPhone CI $RUNNER_NAME"
       - name: Save the build cache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name != 'merge_group' && (github.event_name == 'workflow_dispatch' || steps.build-cache.outputs.cache-matched-key == '') }}
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.DERIVED }}/*
@@ -271,9 +281,25 @@ jobs:
 
   # The one result to wait for: green when the iPhone app built and passed,
   # or when this change does not touch it at all (the Mac stays free then).
+  # As native-again in macos.yml: an iPhone job that failed on the owner's
+  # Mac before its build and tests gave a verdict runs once more on
+  # GitHub's Macs; a failure of the code is not run again.
+  iphone-again:
+    name: iPhone app again on GitHub's Macs
+    needs: [pick, iphone]
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch'
+      && needs.pick.outputs.self == 'true'
+      && (needs.iphone.result == 'failure' || needs.iphone.result == 'cancelled')
+      && needs.iphone.outputs.verdict != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env: *iphone-env
+    steps: *iphone-steps
+
   result:
     name: iPhone result
-    needs: [changes, pick, iphone]
+    needs: [changes, pick, iphone, iphone-again]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && inputs.suite != 'tour' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -282,10 +308,15 @@ jobs:
           TOUCHED: ${{ needs.changes.outputs.iphone }}
           CHANGES: ${{ needs.changes.result }}
           IPHONE: ${{ needs.iphone.result }}
+          AGAIN: ${{ needs.iphone-again.result }}
         run: |
-          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE"
+          echo "changes: $CHANGES, iPhone app touched: $TOUCHED, iPhone job: $IPHONE, again on GitHub's Macs: $AGAIN"
           if [ "$CHANGES" != success ]; then exit 1; fi
           if [ "$TOUCHED" != true ]; then echo "not touched: nothing to check"; exit 0; fi
+          if [ "$IPHONE" != success ] && [ "$AGAIN" = success ]; then
+            echo "::warning::the iPhone job failed on the owner's Mac without a verdict and passed on GitHub's Macs"
+            exit 0
+          fi
           [ "$IPHONE" = success ]
 
   # The iPhone release tour: every page, notice and empty state once, on
@@ -341,7 +372,7 @@ jobs:
           xcodebuild -version
       - name: Restore the build cache
         id: build-cache
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.DERIVED }}/*
@@ -422,7 +453,7 @@ jobs:
       - name: Set up Python
         id: python
         if: always()
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -441,7 +472,7 @@ jobs:
           [ "$made" = 4 ]
       - name: Upload the overviews and shots
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iphone-release-tour
           path: |

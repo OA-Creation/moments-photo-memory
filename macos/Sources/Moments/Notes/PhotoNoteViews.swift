@@ -90,7 +90,7 @@ struct AIOrganizingMark: View {
                             .scaleEffect(breathing ? 1.14 : 1)
                             .opacity(breathing ? 1 : 0.75)
                     } animation: { _ in
-                        .easeInOut(duration: 0.8)
+                        Motion.open.speed(0.5)
                     }
             }
         }

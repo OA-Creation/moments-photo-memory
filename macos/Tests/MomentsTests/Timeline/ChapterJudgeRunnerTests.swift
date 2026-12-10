@@ -11,7 +11,9 @@ import XCTest
 /// over; a failure that can be one chapter's own holds up no other; with
 /// the switch off, every chapter is asked and nothing is marked, as before.
 /// The model is a stand-in, the book lives in a throwaway suite and the
-/// photos in an in-memory store. The newer chapter is asked first.
+/// photos in an in-memory store. The newer chapter is asked first. Most
+/// tests ask one chapter at a time, so the order is the test's; the last
+/// ones ask a cloud model many at once (the 12-06 throttling plan).
 @MainActor
 final class ChapterJudgeRunnerTests: XCTestCase {
     private var container: ModelContainer?
@@ -21,6 +23,8 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     /// What the stand-in model was asked, and how it answers now.
     private var calls = 0
     private var reply: (JudgePrompt) throws -> String = { (_: JudgePrompt) throws -> String in throw AIFailure.http(status: 401) }
+    /// An answer that takes its time, used instead of `reply` when set.
+    private var replyLater: ((JudgePrompt) async throws -> String)?
     private var engine: ChapterJudgeEngine = .cloud
     private var setupWorksAt: Date?
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -66,12 +70,17 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         return made
     }
 
-    private func runner(asksAgain: Bool) -> ChapterJudgeRunner {
+    /// One at a time unless `manyAtOnce`, as a cloud model is asked.
+    private func runner(asksAgain: Bool, manyAtOnce: Bool = false) -> ChapterJudgeRunner {
         var tools = ChapterJudgeRunner.Tools()
         tools.engine = { [unowned self] in self.engine }
         tools.answer = { [unowned self] (prompt: JudgePrompt, _: ChapterJudgeEngine) async throws -> String in
             self.calls += 1
+            if let later = self.replyLater { return try await later(prompt) }
             return try self.reply(prompt)
+        }
+        if !manyAtOnce {
+            tools.oneAtATime = { (_: ChapterJudgeEngine) -> Bool in true }
         }
         let defaults: UserDefaults = self.defaults
         tools.decisions = { defaults }
@@ -92,6 +101,28 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
     private func pass(_ runner: ChapterJudgeRunner, _ trips: [Trip]) async {
         await runner.run(trips: trips, places: KnownPlaceBook(), found: [])
+    }
+
+    /// Waits, in real time, until `condition` holds (at most 10 seconds).
+    private func eventually(_ what: String, _ condition: () -> Bool) async {
+        for _ in 0..<2_000 {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("never: \(what)")
+    }
+
+    func testTheSwitchIsOnUnlessSetOff() {
+        XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "Not set, the switch is off")
+        // A launch argument comes as text: `-MomentsChapterJudgeAsksAgain NO`.
+        defaults.set("NO", forKey: ChapterJudgeMisses.key)
+        XCTAssertFalse(ChapterJudgeMisses.isEnabled(in: defaults), "-MomentsChapterJudgeAsksAgain NO left it on")
+        defaults.set("YES", forKey: ChapterJudgeMisses.key)
+        XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "-MomentsChapterJudgeAsksAgain YES left it off")
+        defaults.set(false, forKey: ChapterJudgeMisses.key)
+        XCTAssertFalse(ChapterJudgeMisses.isEnabled(in: defaults), "Set off, it is on")
+        defaults.set(true, forKey: ChapterJudgeMisses.key)
+        XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "Set on, it is off")
     }
 
     func testAWrongKeyCostsOneRequestAndTheChaptersAreAskedAgainOnceTheSetupWorks() async throws {
@@ -435,5 +466,208 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         reply = { (_: JudgePrompt) throws -> String in answer }
         await pass(runner, trips)
         XCTAssertEqual(calls, 2)
+    }
+
+    // MARK: - Many at once
+
+    func testACloudModelIsAskedManyAtOnceOnceTheFirstIsAnswered() async throws {
+        let trips = try chapters(8, photos: [1, 2, 3, 4, 5, 6, 7, 8])
+        let ids: [String] = trips.map(\.id)
+        let gate = Gate()
+        var out = 0
+        var most = 0
+        var outAtArrival: [Int] = []
+        let answer = self.answer
+        replyLater = { [unowned self] (prompt: JudgePrompt) async throws -> String in
+            out += 1
+            most = max(most, out)
+            outAtArrival.append(out)
+            defer { out -= 1 }
+            // The newest is answered at once; the rest wait to be let go.
+            if self.photoCount(in: prompt) != 8 { await gate.pass() }
+            return answer
+        }
+        let runner = runner(asksAgain: true, manyAtOnce: true)
+        let run = Task { await self.pass(runner, trips) }
+        await eventually("the other seven asked together") { out == 7 }
+        XCTAssertEqual(runner.total, 8)
+        XCTAssertEqual(runner.done, 1)
+        XCTAssertTrue(runner.isRunning)
+        gate.open()
+        await run.value
+        XCTAssertEqual(calls, 8)
+        XCTAssertEqual(outAtArrival.first, 1, "the first went alone")
+        XCTAssertEqual(most, 7)
+        for id in ids {
+            XCTAssertEqual(book.verdict(for: id)?.source, .model)
+        }
+        XCTAssertFalse(runner.isRunning)
+        XCTAssertEqual(runner.total, 0)
+    }
+
+    func testAskedManyAtOnceTheVerdictsAreTheSameAsOneAtATime() async throws {
+        // Twelve chapters, each its own kind of answer; one is declined.
+        let trips = try chapters(12, photos: Array(1...12))
+        let ids: [String] = trips.map(\.id)
+        let keys = ["trip", "businessTrip", "homeVisit", "daily"]
+        let confidences = ["high", "medium", "low"]
+        func answer(_ photos: Int) throws -> String {
+            if photos == 5 { throw AIFailure(.refused) }
+            return #"{"kind":"\#(keys[photos % keys.count])","confidence":"\#(confidences[photos % confidences.count])","reason":"Synthetic answer \#(photos)."}"#
+        }
+        reply = { [unowned self] (prompt: JudgePrompt) throws -> String in try answer(self.photoCount(in: prompt) ?? 0) }
+        await pass(runner(asksAgain: true), trips)
+        let oneAtATime = book.verdicts
+        XCTAssertEqual(oneAtATime.count, 12)
+        XCTAssertEqual(calls, 12)
+
+        // Again from a clean book, many at once, answers coming back in
+        // another order than asked: the newest last.
+        defaults.removePersistentDomain(forName: suiteName)
+        calls = 0
+        replyLater = { [unowned self] (prompt: JudgePrompt) async throws -> String in
+            let photos = self.photoCount(in: prompt) ?? 0
+            if photos != 12 { try await Task.sleep(nanoseconds: UInt64(13 - photos) * 3_000_000) }
+            return try answer(photos)
+        }
+        await pass(runner(asksAgain: true, manyAtOnce: true), trips)
+        XCTAssertEqual(calls, 12)
+        XCTAssertEqual(book.verdicts, oneAtATime)
+        XCTAssertEqual(book.misses(among: ids).keys.sorted(), [ids[4]])
+    }
+
+    func testAWrongKeyCostsOneRequestWhenManyCouldGoAtOnce() async throws {
+        let trips = try chapters(6)
+        let ids: [String] = trips.map(\.id)
+        replyLater = { (_: JudgePrompt) async throws -> String in
+            // Slow to say no: the others would have gone meanwhile.
+            try await Task.sleep(nanoseconds: 50_000_000)
+            throw AIFailure.http(status: 401)
+        }
+        await pass(runner(asksAgain: true, manyAtOnce: true), trips)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(book.misses(among: ids).count, 6)
+        XCTAssertEqual(book.verdicts[ids[5]]?.modelMiss?.heldUp, false)
+        for id in ids.dropLast() {
+            XCTAssertEqual(book.verdicts[id]?.modelMiss?.heldUp, true)
+            XCTAssertEqual(book.verdicts[id]?.modelMiss?.failure.kind, .badKey)
+        }
+    }
+
+    func testAnswersInTheWrongFormCostTwoRequestsWhenManyCouldGoAtOnce() async throws {
+        // A model that ignores the form: its first answer opens nothing, and
+        // a second alike holds up the rest, as one at a time.
+        let trips = try chapters(6)
+        let ids: [String] = trips.map(\.id)
+        replyLater = { (_: JudgePrompt) async throws -> String in
+            // Slow to answer: the others would have gone meanwhile.
+            try await Task.sleep(nanoseconds: 50_000_000)
+            return "Sure! These look like lovely days."
+        }
+        await pass(runner(asksAgain: true, manyAtOnce: true), trips)
+        XCTAssertEqual(calls, 2, "an answer in the wrong form let the others go at once")
+        XCTAssertEqual(book.misses(among: ids).count, 6)
+        XCTAssertEqual(book.misses(among: ids)[ids[5]]?.failure.kind, .badAnswer)
+        XCTAssertEqual(book.verdicts[ids[0]]?.modelMiss?.heldUp, true)
+    }
+
+    func testWhatWasAskedBeforeAHoldUpIsTakenAsItComesBack() async throws {
+        // Photos 1 to 6: the newest (six photos) is asked first.
+        let trips = try chapters(6, photos: Array(1...6))
+        let ids: [String] = trips.map(\.id)
+        let gate = Gate()
+        var asked: Set<Int> = []
+        let answer = self.answer
+        replyLater = { [unowned self] (prompt: JudgePrompt) async throws -> String in
+            let photos = self.photoCount(in: prompt) ?? 0
+            asked.insert(photos)
+            switch photos {
+            case 6: return answer
+            // The key stops working: this one hears it at once.
+            case 4: throw AIFailure.http(status: 401)
+            default:
+                await gate.pass()
+                return answer
+            }
+        }
+        let runner = runner(asksAgain: true, manyAtOnce: true)
+        let run = Task { await self.pass(runner, trips) }
+        // The chapters not asked are marked while those asked still wait.
+        await eventually("the held-up chapters marked") {
+            ids.filter { (id: String) -> Bool in self.book.verdicts[id]?.modelMiss?.heldUp == true }.count == 6 - asked.count
+        }
+        gate.open()
+        await run.value
+        XCTAssertEqual(calls, asked.count)
+        XCTAssertTrue(asked.isSuperset(of: [6, 5, 4]), "the one let go with the first answer was asked")
+        for photos in 1...6 {
+            let id = ids[photos - 1]
+            if photos == 4 {
+                XCTAssertEqual(book.verdicts[id]?.modelMiss?.failure.kind, .badKey)
+                XCTAssertEqual(book.verdicts[id]?.modelMiss?.heldUp, false)
+            } else if asked.contains(photos) {
+                XCTAssertEqual(book.verdict(for: id)?.source, .model, "asked before the hold-up, answered after it")
+                XCTAssertNil(book.verdicts[id]?.modelMiss)
+            } else {
+                XCTAssertEqual(book.verdicts[id]?.modelMiss?.failure.kind, .badKey)
+                XCTAssertEqual(book.verdicts[id]?.modelMiss?.heldUp, true)
+            }
+        }
+    }
+
+    func testAPassStoppedHalfwayLeavesTheRestForTheNextAndAsksNothingWrittenAgain() async throws {
+        // Photos 1 to 10: the four newest are answered at once, the rest
+        // wait until the app quits (the pass is cancelled).
+        let trips = try chapters(10, photos: Array(1...10))
+        let ids: [String] = trips.map(\.id)
+        var asked: [Int] = []
+        var waiting = true
+        let answer = self.answer
+        replyLater = { [unowned self] (prompt: JudgePrompt) async throws -> String in
+            let photos = self.photoCount(in: prompt) ?? 0
+            asked.append(photos)
+            if photos <= 6 {
+                while waiting { try await Task.sleep(nanoseconds: 5_000_000) }
+            }
+            return answer
+        }
+        let runner = runner(asksAgain: true, manyAtOnce: true)
+        let first = Task { await self.pass(runner, trips) }
+        await eventually("the four newest answered and the rest asked") {
+            asked.count == 10 && ids.filter { (id: String) -> Bool in self.book.verdict(for: id)?.source == .model }.count == 4
+        }
+        first.cancel()
+        await first.value
+        XCTAssertFalse(runner.isRunning)
+        let written: [String] = ids.filter { (id: String) -> Bool in book.verdict(for: id) != nil }
+        XCTAssertEqual(written, Array(ids[6...]), "only what was answered is written")
+        XCTAssertTrue(book.misses(among: ids).isEmpty, "a question the app stopped is no miss")
+
+        // Opened again: the rest are asked, each once; nothing written is asked again.
+        waiting = false
+        asked = []
+        await pass(runner, trips)
+        XCTAssertEqual(asked.sorted(), Array(1...6))
+        for id in ids {
+            XCTAssertEqual(book.verdict(for: id)?.source, .model)
+        }
+    }
+}
+
+/// Holds the stand-in model's answers until the test lets them go.
+@MainActor
+private final class Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        if isOpen { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in waiters.append(continuation) }
+    }
+
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
     }
 }

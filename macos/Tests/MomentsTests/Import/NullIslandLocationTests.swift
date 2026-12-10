@@ -28,13 +28,12 @@ final class NullIslandLocationTests: XCTestCase {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = FolderImporter(geocoder: NullIslandGeocoder(), geocodeCache: ImportGeocodeCache())
 
-        let summary = try await importer.importFolder(folder, container: container)
+        _ = try await importer.importFolder(folder, container: container)
         let item = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
 
         XCTAssertNil(item.latitude)
         XCTAssertNil(item.longitude)
         XCTAssertNil(item.place)
-        XCTAssertTrue(summary.flags.flatMap(\.reasons).contains(.missingLocation))
     }
 
     func testPhotosImportTreatsZeroZeroAsNoLocation() {

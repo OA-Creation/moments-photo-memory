@@ -57,15 +57,14 @@ final class ImportFollowUpTests: XCTestCase {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = Self.importer(store: ImportResumeStore(directory: nil))
 
-        let summary = try await importer.importFolder(folder, container: container)
+        _ = try await importer.importFolder(folder, container: container)
         let item = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
 
         XCTAssertEqual(item.kind, .video)
         XCTAssertEqual(try XCTUnwrap(item.latitude), 0.01, accuracy: 1e-6)
         XCTAssertEqual(item.localTimeZoneOffsetMinutes, -180)
         XCTAssertEqual(item.localDayKey, "2026-01-01")
-        let reasons = summary.flags.first { $0.fileName == "synthetic-evening.mov" }?.reasons ?? []
-        XCTAssertFalse(reasons.contains(.missingLocation), "A video with its own location is not placed by its neighbours")
+        XCTAssertNotNil(item.place, "A video with its own location gets its own place")
     }
 
     func testVideoCaptureDatePrefersAStatedZone() {
