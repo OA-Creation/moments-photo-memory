@@ -89,28 +89,32 @@ struct ChaptersPage: View {
                     JoiningBanner()
                 }
 
-                if !shelf.isBuilt && shelf.cards.isEmpty {
-                    WaitingIndicator()
-                        .frame(maxWidth: .infinity, minHeight: 160)
-                } else if displayedCards.isEmpty {
-                    emptyStateView
-                        .frame(maxWidth: .infinity, minHeight: 240)
-                } else {
-                    LazyVStack(spacing: 16) {
-                        ForEach(displayedCards) { (card: ChapterCard) in
-                            NavigationLink(value: PhoneRoute.chapter(card.id)) {
-                                ChapterCardRow(
-                                    card: card,
-                                    matchingPhotoCount: filterResult?.matchingPhotoCountByChapterID[card.id]
-                                )
+                StatusNoticeStack(horizontalInset: PhoneMetrics.screenInset)
+
+                Group {
+                    if !shelf.isBuilt && shelf.cards.isEmpty {
+                        WaitingIndicator()
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                    } else if displayedCards.isEmpty {
+                        emptyStateView
+                            .frame(maxWidth: .infinity, minHeight: 240)
+                    } else {
+                        LazyVStack(spacing: 16) {
+                            ForEach(displayedCards) { (card: ChapterCard) in
+                                NavigationLink(value: PhoneRoute.chapter(card.id)) {
+                                    ChapterCardRow(
+                                        card: card,
+                                        matchingPhotoCount: filterResult?.matchingPhotoCountByChapterID[card.id]
+                                    )
+                                }
+                                .buttonStyle(ChapterCardButtonStyle())
+                                .accessibilityIdentifier("chapters.card")
                             }
-                            .buttonStyle(ChapterCardButtonStyle())
-                            .accessibilityIdentifier("chapters.card")
                         }
                     }
                 }
+                .padding(.horizontal, PhoneMetrics.screenInset)
             }
-            .padding(.horizontal, PhoneMetrics.screenInset)
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
@@ -134,7 +138,7 @@ struct ChaptersPage: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
+        .padding(.horizontal, PhoneMetrics.textInset)
     }
 
     @ViewBuilder
