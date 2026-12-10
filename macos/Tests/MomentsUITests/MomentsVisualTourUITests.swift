@@ -1187,7 +1187,54 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("05", "设置：要更新才能同步", "设置里没有提示要更新才能同步")
         }
+        app.terminate()
+
+        // A sync problem in the app's own words: one that passes by itself
+        // has a clock and nothing to press, one the person sees to has Send
+        // Diagnostics beside it.
+        if let settings = settingsWithSyncTrouble("offline") {
+            shot("06", "同步：没联网", base: settings)
+        } else {
+            missing("06", "同步：没联网", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithSyncTrouble("signedOut") {
+            shot("07", "同步：这台 Mac 退出了 iCloud", base: settings)
+        } else {
+            missing("07", "同步：这台 Mac 退出了 iCloud", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        // The lines the mock-up did not draw.
+        if let settings = settingsWithSyncTrouble("busy") {
+            shot("08", "同步：iCloud 太忙", base: settings)
+        } else {
+            missing("08", "同步：iCloud 太忙", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithSyncTrouble("notSavedHere") {
+            shot("09", "同步：有些改动没能存进这台 Mac", base: settings)
+        } else {
+            missing("09", "同步：有些改动没能存进这台 Mac", "设置里没有同步出错的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithSyncTrouble("other") {
+            shot("10", "同步：出了别的问题", base: settings)
+        } else {
+            missing("10", "同步：出了别的问题", "设置里没有同步出错的那一行")
+        }
         finish()
+    }
+
+    /// Starts Moments with the Sharing page as if syncing had run into
+    /// `trouble` (`-MomentsUITestSyncTrouble`), and opens Settings on it;
+    /// nil when Settings did not open or its Sync row shows no problem.
+    private func settingsWithSyncTrouble(_ trouble: String) -> XCUIElement? {
+        launch(["-MomentsUITestSyncTrouble", trouble])
+        guard find("sidebar.library", timeout: 20) != nil else { return nil }
+        app.openSettings()
+        guard find("settings.page", timeout: 20) != nil, find("sharing.sync-trouble", timeout: 10) != nil else { return nil }
+        settle(1.5)
+        return app.windows.containing(.any, identifier: "settings.page").firstMatch
     }
 
     /// The first launch: an empty Library, Chapters and map. The test Mac

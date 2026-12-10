@@ -38,6 +38,9 @@ The app's lab commands:
   While on, nothing is saved to CloudKit and each save is refused the way CloudKit refuses it when iCloud storage is full, and the sync engine forgets it.
   Everything after that is the app's own handling, and the log says the lab did it.
 - `retryStorage`: what the app does when a full iCloud's wait is over, without the wait.
+- `pretendBusy`: `busy` true or false.
+  While on, nothing is saved to or deleted from CloudKit: each change is refused the way CloudKit refuses it when iCloud is busy (`serviceUnavailable`), and the sync engine forgets it, as for a full iCloud.
+  What the page says and when the change goes are the app's own: while the page says to wait, the app tries a pass by itself after 30 seconds, then longer each time, up to every 5 minutes.
 - `pretendNewerFormat`: `format` (default 2, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
   It writes its device entry and records in that format to the development zone, so the other Mac, on format 1, stops syncing and shows "Update Moments to keep syncing".
   Debug builds only; starting the app again ends it.
@@ -55,6 +58,8 @@ Every answer carries the app's status, with:
 - `restore`: the backup's date, or why the restore failed, once a launch carried one out.
 - `exitProblem`: why the last try to leave or stop sharing left that Mac in the share: `offline`, `refused` or `unsent:<count>`.
 - `offline`: the `pretendOffline` switch.
+- `sync.trouble`: what the Sharing page says went wrong (`offline`, `busy`, `signedOut`, `notSavedHere` or `other`), or nothing.
+  `sync.errorCode` holds the error's domain and code for diagnostics, never CloudKit's own words.
 
 The scenario:
 
@@ -66,22 +71,25 @@ The scenario:
    Space comes back, but until the app's next try its own passes send nothing and she does not get it.
    Then the wait is over, and it reaches her with nobody pressing Sync now.
 6. The same with a memory she writes (the shared trip uses his storage).
-7. He restores a backup made a moment before, with the second trip shared again for it, and sharing goes on by itself.
+7. iCloud is busy while she writes: her page says so, with nothing to press, and the memory waits on her Mac while he syncs; the line stays while iCloud still refuses.
+   Once it is free, nobody does anything on her Mac (the lab only reads her page): her app tries again by itself, the memory reaches him, and her page stops saying anything is wrong.
+   Her next try may be up to 5 minutes off, so this wait is that much longer than the others.
+8. He restores a backup made a moment before, with the second trip shared again for it, and sharing goes on by itself.
    What reached her after the backup stays with her and comes back to him (a memory he wrote, the shared trip's new name).
    The second trip, unshared after the backup, stays unshared, and a change only his Mac had (a private trip's new name) is undone.
    Each then writes once more and the other gets it.
-8. With no connection she writes, then tries to leave.
+9. With no connection she writes, then tries to leave.
    Leave first names the change not sent yet, and neither "Sync first, then leave" nor "Leave anyway" leaves while offline: each says she needs a connection, and the memory still waits.
    Her app starts again, which ends the pretended offline: she is still in the share, and the memory reaches him from what her Mac kept on disk.
-   She writes into her memory on a photo already in the zone (from step 7), so an app that lost its sync state would fetch the zone's copy over that line instead.
+   She writes into her memory on a photo already in the zone (from step 8), so an app that lost its sync state would fetch the zone's copy over that line instead.
    Then iCloud refuses "Leave anyway" once: she stays, and her syncing goes on by itself, so the memory she writes next reaches him with nobody pressing Sync now.
-9. She writes once more and at once chooses "Sync first, then leave": that memory reaches him, she is out, and her words stay with him.
-10. Offline, stopping sharing changes nothing and says he needs a connection.
+10. She writes once more and at once chooses "Sync first, then leave": that memory reaches him, she is out, and her words stay with him.
+11. Offline, stopping sharing changes nothing and says he needs a connection.
     Refused by iCloud it changes nothing either, and his syncing goes on: the memory he writes next is sent with nobody pressing Sync now.
     Then he stops sharing.
 
 Most steps sync both sides while they wait and record how long the other side took.
-The full-iCloud steps, and the tries iCloud refuses in steps 8 and 10, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.
+The full-iCloud and busy-iCloud steps, and the tries iCloud refuses in steps 9 and 11, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.
 Two steps always start an app again, with its library as it is: the restore (his), because a restore runs at the next launch, as after Restore… in Settings, and the offline step (hers), so that only what her Mac kept on disk can send what she wrote offline.
 With `--push-wait` above 0, a change from the other Mac that has not come within that long makes the lab reopen the app that should show it, once (see below); its detail, the notes and the result line then say so.
 It is off by default, and the owner seeing the partner join never reopens.
@@ -108,8 +116,9 @@ Twice on 12-06 the owner's invitation failed this way ("Network Failure", NSURLE
 - Every step that reaches iCloud is refused unless the build is signed for
   CloudKit's **development** environment, so the lab never touches the
   production data the real app uses.
-- No real iCloud account is ever filled to test a full iCloud: the app
-  pretends, in debug builds and only through the lab's mailbox.
+- No real iCloud account is ever filled to test a full iCloud, and no real
+  service is made busy: the app pretends, in debug builds and only through
+  the lab's mailbox.
 - Photos are synthetic gradients with coordinates near 0,0. Nothing from the
   owner's library goes into the test users. In each test user, the account's
   iCloud Photos, iCloud Drive, Passwords and Find My are turned off: only app

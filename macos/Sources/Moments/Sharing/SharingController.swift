@@ -90,6 +90,8 @@ final class SharingController {
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
+    /// Whether the Mac's connection is watched (``observeNetwork()``).
+    private var watchesNetwork = false
     /// A pass asked to read the zone directly, kept when a later pass
     /// replaces it before it ran.
     private var readZoneOnNextPass = false
@@ -186,7 +188,15 @@ final class SharingController {
         }
         if Self.uiTestStorageFull {
             phase = .shared(isOwner: true)
-            sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: true)
+            // With `-MomentsUITestSyncTrouble` as well, a sync problem the
+            // full iCloud's line goes before.
+            sync = CloudSyncEngine.Status(pendingCount: 3, trouble: Self.uiTestSyncTrouble, storageFull: true)
+            return
+        }
+        if let trouble = Self.uiTestSyncTrouble {
+            // The owner's page as if syncing had run into this.
+            phase = .shared(isOwner: true)
+            sync = CloudSyncEngine.Status(lastSync: Date.now.addingTimeInterval(-600), trouble: trouble)
             return
         }
         if Self.uiTestLeaveOffline {
@@ -226,6 +236,11 @@ final class SharingController {
     /// UI tests: the partner's Sharing page with changes not sent yet, and
     /// no connection. Nothing talks to iCloud.
     static let uiTestLeaveOffline = ProcessInfo.processInfo.arguments.contains("-MomentsUITestLeaveOffline")
+    /// UI tests and the release tour: the Sharing page as if syncing had run
+    /// into this trouble (`-MomentsUITestSyncTrouble offline`). Nothing talks
+    /// to iCloud.
+    static let uiTestSyncTrouble: SyncTrouble? = UserDefaults.standard.string(forKey: "MomentsUITestSyncTrouble")
+        .flatMap { (name: String) -> SyncTrouble? in SyncTrouble(rawValue: name) }
     /// UI tests: the Sharing page as if the zone held a newer sync format than
     /// this build reads. Nothing talks to iCloud.
     static let uiTestNeedsUpdate = ProcessInfo.processInfo.arguments.contains("-MomentsUITestNeedsUpdate")
@@ -290,6 +305,7 @@ final class SharingController {
             isSyncing: sync.isSyncing,
             lastSync: sync.lastSync,
             lastSyncError: sync.lastErrorCode,
+            lastSyncErrorMessage: sync.lastErrorMessage,
             lastSharingError: lastErrorCode
         )
     }
@@ -873,6 +889,12 @@ final class SharingController {
         let confirmShare: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in await self?.confirmShareAfterRestore() }
         }
+        // The page says to wait (no connection, iCloud busy) or something
+        // else a pass may end: a pass that reads the zone, so it goes as
+        // soon as iCloud answers, with nobody pressing Sync now.
+        let retry: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
@@ -882,10 +904,12 @@ final class SharingController {
             await engine.setConfirmShareHandler(confirmShare)
             // A full iCloud's wait is over: one more pass tries the send.
             await engine.setStorageRetryHandler(settled)
+            await engine.setTroubleRetryHandler(retry)
             await engine.start()
         }
         observeSaves()
         observeActivation()
+        observeNetwork()
         scheduleSync(after: 0)
     }
 
@@ -929,6 +953,35 @@ final class SharingController {
         }
         #endif
     }
+
+    /// Back online while the page says there is no connection: a pass a
+    /// moment later that reads the zone, so the line goes as soon as iCloud
+    /// answers. CloudKit sends again by itself once online, but with nothing
+    /// to send no pass would run, and the engine's own fetch asks the server
+    /// nothing without a push.
+    private func observeNetwork() {
+        #if os(macOS)
+        guard !watchesNetwork else { return }
+        watchesNetwork = true
+        watchNetwork()
+        #endif
+    }
+
+    #if os(macOS)
+    private func watchNetwork() {
+        withObservationTracking {
+            _ = NetworkStatus.shared.isOnline
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if NetworkStatus.shared.isOnline, self.sync.trouble == .offline {
+                    self.scheduleSync(after: 2, readZone: true)
+                }
+                self.watchNetwork()
+            }
+        }
+    }
+    #endif
 
     /// Reconciles and syncs at once, and waits until it is done. A save
     /// meanwhile replaces the pass with a later one: that one is waited for
@@ -1122,6 +1175,13 @@ extension SharingController {
     func labPretendStorageFull(_ full: Bool) async throws {
         guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
         await engine.labPretendStorageFull(full)
+    }
+
+    /// The lab's "iCloud is busy" switch on this Mac's sync engine
+    /// (`CloudSyncEngine.labPretendBusy`).
+    func labPretendBusy(_ busy: Bool) async throws {
+        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        await engine.labPretendBusy(busy)
     }
 
     /// Starts the pass a full iCloud's wait starts when it is over, without
