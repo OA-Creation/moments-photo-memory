@@ -1,4 +1,3 @@
-// high-risk: sharing: tests CloudKit account status and error mapping to SharingAccountAnswer
 import CloudKit
 import Foundation
 import MomentsCore
