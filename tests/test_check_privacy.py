@@ -27,6 +27,8 @@ class PublishedFilesTest(unittest.TestCase):
         self.assertNotIn('outside-source-allowlist', inspect('.github/actions/setup-tool/action.yml', b'name: x'))
         self.assertIn('outside-source-allowlist', inspect('.github/actions/setup-tool/data.json', b'{}'))
         self.assertIn('outside-source-allowlist', inspect('.github/actions/action.yml', b'name: x'))
+        self.assertNotIn('outside-source-allowlist', inspect('docs/release-notes/0.11.0.md', b'# Notes\n'))
+        self.assertIn('outside-source-allowlist', inspect('docs/release-notes/0.11.0.png', b'png'))
 
     def test_the_first_web_prototype_is_gone_from_the_allowlist(self):
         for name in ['src/page.js', 'src/page.html', 'vendor/leaflet/leaflet.js', 'tests/check-model.mjs']:
