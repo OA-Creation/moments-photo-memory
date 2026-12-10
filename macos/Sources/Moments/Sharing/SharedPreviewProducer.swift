@@ -1,7 +1,6 @@
 // high-risk: sharing: makes the preview file for each shared photo
 import CoreGraphics
 import Foundation
-import ImageIO
 
 /// Makes the preview file for each shared photo this Mac owns. Only what is
 /// on this Mac is used: nothing is downloaded from iCloud Photos, and a photo
@@ -41,12 +40,6 @@ enum SharedPreviewProducer {
         guard let bookmark = source.bookmark, let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return nil }
         let scoped = resolved.url.startAccessingSecurityScopedResource()
         defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
-        guard let imageSource = CGImageSourceCreateWithURL(resolved.url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: size,
-            kCGImageSourceShouldCache: false
-        ] as CFDictionary)
+        return ImageDecoding.thumbnail(at: resolved.url, maxPixelSize: size)
     }
 }

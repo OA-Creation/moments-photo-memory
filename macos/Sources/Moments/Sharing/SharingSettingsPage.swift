@@ -52,7 +52,8 @@ struct SharingSettingsSections: View {
                         linkIdentifier: "settings.sharing-check-again"
                     )
                 } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    WaitingLine()
+                        .frame(maxWidth: .infinity)
                 }
             }
         case .signedOut:
@@ -118,7 +119,8 @@ private struct SharingMessageRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 20))
+                .font(.title2)
+                .imageScale(.large)
                 .foregroundStyle(Paper.accent)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
@@ -156,6 +158,7 @@ private struct SharingMessageRow: View {
 private struct SharingLibrarySections: View {
     @Environment(SharingController.self) private var sharing
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \Trip.startDate, order: .reverse) private var trips: [Trip]
     @State private var chosen: Set<String> = []
     @State private var isInviting = false
@@ -169,6 +172,8 @@ private struct SharingLibrarySections: View {
     /// Leave was pressed and the changes not sent yet are being counted.
     @State private var countingUnsent = false
     @State private var anchor = SharingPickerAnchor.Holder()
+    @State private var syncProgress = SharingSyncBatchProgress()
+    @State private var syncFadeTask: Task<Void, Never>?
 
     var body: some View {
         switch sharing.phase {
@@ -407,20 +412,68 @@ private struct SharingLibrarySections: View {
                     }
                 }
             } else {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(!sharing.sync.needsUpdate && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
-                        .frame(width: 7, height: 7)
-                    Text(syncLine)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier(sharing.sync.needsUpdate ? "sharing.needs-update" : "")
-                    Spacer()
-                    if sharing.sync.isSyncing {
-                        ProgressView().controlSize(.small)
-                    } else if allowSyncNow, !sharing.sync.needsUpdate {
-                        Button(String(localized: "Sync now")) { sharing.syncNow() }
-                            .buttonStyle(.link)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(!sharing.sync.needsUpdate && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
+                            .frame(width: 7, height: 7)
+                        Text(syncLine)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(sharing.sync.needsUpdate ? "sharing.needs-update" : "")
+                        Spacer()
+                        if sharing.sync.isSyncing {
+                            WaitingLine()
+                        } else if allowSyncNow, !sharing.sync.needsUpdate {
+                            Button(String(localized: "Sync now")) { sharing.syncNow() }
+                                .buttonStyle(.link)
+                        }
                     }
+                    if let fraction = syncProgress.fraction {
+                        ProgressView(value: fraction)
+                            .progressViewStyle(.linear)
+                            .tint(Paper.accent)
+                            .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: fraction)
+                            .transition(.opacity)
+                            .accessibilityIdentifier("sharing.sync-progress")
+                    }
+                }
+            }
+        }
+        .onAppear { updateSyncProgress(sharing.sync) }
+        .onChange(of: sharing.sync) { _, status in updateSyncProgress(status) }
+        .onDisappear { syncFadeTask?.cancel() }
+    }
+
+    /// Tracks real multi-item sync progress (`docs/design/motion.md` §6.6):
+    /// advances smoothly as `pendingCount` drains, holds at 100 % for 1 s on
+    /// completion, then fades out with `Motion.fadeOut`.
+    private func updateSyncProgress(_ status: CloudSyncEngine.Status) {
+        let blocked = status.trouble != nil || status.storageFull || status.needsUpdate
+        let previous = syncProgress
+        var next = syncProgress
+        let transition = next.update(isSyncing: status.isSyncing, pendingCount: status.pendingCount, blocked: blocked)
+        if transition != .holdThenFadeOut {
+            syncFadeTask?.cancel()
+            syncFadeTask = nil
+        }
+        if previous.fraction == nil && next.fraction != nil {
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                syncProgress = next
+            }
+        } else if previous.fraction != nil && next.fraction == nil {
+            withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                syncProgress = next
+            }
+        } else {
+            syncProgress = next
+        }
+        if transition == .holdThenFadeOut {
+            syncFadeTask?.cancel()
+            syncFadeTask = Task {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                    syncProgress.finishFadeOut()
                 }
             }
         }
@@ -604,5 +657,69 @@ struct SharingPickerAnchor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         holder.view = nsView
+    }
+}
+
+/// Real progress of a multi-item sync pass (`pendingCount >= 2`): tracks the
+/// peak pending count for the active pass so the linear bar fills as items
+/// finish, holds at 1.0 when the pass drains to zero, and clears after the
+/// fade-out pause. Single-item syncs and idle states stay quiet (`fraction == nil`).
+struct SharingSyncBatchProgress: Equatable {
+    enum Transition: Equatable {
+        case none
+        case holdThenFadeOut
+    }
+
+    static let minimumBatchSize = 2
+
+    private(set) var batchTotal = 0
+    private(set) var remaining = 0
+    private(set) var showingCompletion = false
+
+    var fraction: Double? {
+        guard batchTotal >= Self.minimumBatchSize else { return nil }
+        if showingCompletion { return 1 }
+        let completed = max(0, batchTotal - remaining)
+        return min(1, max(0, Double(completed) / Double(batchTotal)))
+    }
+
+    mutating func update(isSyncing: Bool, pendingCount: Int, blocked: Bool) -> Transition {
+        guard !blocked else {
+            reset()
+            return .none
+        }
+        if isSyncing {
+            if pendingCount >= Self.minimumBatchSize {
+                showingCompletion = false
+                batchTotal = max(batchTotal, pendingCount)
+                remaining = pendingCount
+            } else if batchTotal >= Self.minimumBatchSize {
+                showingCompletion = false
+                remaining = max(0, pendingCount)
+            }
+            return .none
+        }
+        if pendingCount == 0, batchTotal >= Self.minimumBatchSize {
+            remaining = 0
+            if !showingCompletion {
+                showingCompletion = true
+                return .holdThenFadeOut
+            }
+            return .none
+        }
+        if batchTotal >= Self.minimumBatchSize {
+            remaining = max(0, pendingCount)
+        }
+        return .none
+    }
+
+    mutating func finishFadeOut() {
+        reset()
+    }
+
+    mutating func reset() {
+        batchTotal = 0
+        remaining = 0
+        showingCompletion = false
     }
 }
