@@ -21,6 +21,10 @@ The app's lab commands:
 
 - `ping`, `snapshot`, `shareTrip`, `unshareTrip`, `writeMemory`, `renameTrip`, `stopSharing` and `wipeCloud`.
 - `seed`: synthetic trips with real JPEG files.
+- `seedOwnZone`: synthetic own-zone-only records attached to a seeded photo (`photo`, `person`, `personName`, `group`, `groupName`, `knownPlace`, `knownPlaceName`): a `Person`, a confirmed `FaceObservation` with a synthetic gradient crop and rendered avatar in `PersonAvatarFiles`, a `PeopleGroup`, a partner relation, and a `KnownPlaceBook` entry near 0,0.
+- `fetchOwnPreview`: asks `SharingController.ownPreviewTransport` to fetch one photo's preview (`photo`) on demand from `moments-own-previews` and cache it in `SharedPreviewFiles`.
+- `setFavorite`: marks or clears a photo's favorite flag (`photo`, `favorite` `true`/`false`).
+- `deletePhoto`: removes a photo locally (`photo`), used to verify the iPhone write-back guard never deletes Mac photos in `moments-own`.
 - `invite`: adds the partner to the share by the email address or phone number of their Apple Account, as the sharing panel does.
 - `accept`: opens the link in code; CloudKit supports this "in-process" acceptance.
 - `sync`: what the Sharing page's Sync now button does, nothing more.
@@ -273,8 +277,17 @@ pair of iCloud regions (iCloud in China mainland is operated separately). If
 the lab's two accounts are in two different regions and a step fails only
 there, try two accounts in one region before reading it as a bug in Moments.
 
-## Later: iPhone
+## Same-account Mac + iPhone (`own-zone-mac-iphone`)
 
-When the iPhone app exists, an iPhone (or simulator) signed in to the owner
-side's account joins the same scenario as "his phone", through the same
-mailbox.
+`scripts/sharing_lab.py run --scenario own-zone-mac-iphone` (and `scenario --scenario own-zone-mac-iphone --iphone-mailbox <folder>`) runs the same-account own-zone flow alongside an optional partner side:
+
+1. Mac and iPhone signed in on the same Apple Account (development environment) with `ownZoneActive` true.
+2. Leftovers wiped across `moments-shared`, `moments-own` and `moments-own-previews`.
+3. Mac seeds an unshared private trip (`lab-own-private`), a shared trip (`lab-own-shared`), and own-zone-only records (`seedOwnZone`: person with synthetic face crop and avatar, people group, and known place near 0,0).
+4. Mac pushes encrypted records (`encryptedValues` + keyed HMAC `ok-*` record names) to `moments-own` and previews to `moments-own-previews`; iPhone pulls the unshared private trip, photos, person + avatar + face count, group and known place.
+5. iPhone verifies 0 previews were bulk-downloaded up front, then calls `fetchOwnPreview` for one photo and caches only that photo's preview.
+6. iPhone writes a personal memory and toggles a favorite on a private photo; both arrive back on Mac via `moments-own`.
+7. iPhone deletes a Mac photo locally (`deletePhoto`) and syncs; Mac keeps the photo and trip intact (`PhoneWriteRule.Zone.own` delete guard).
+8. With a partner side attached, Mac invites the partner to `lab-own-shared`; the partner receives only `lab-own-shared` with zero people, faces, people groups, known places or unshared private trips in `moments-shared`.
+
+`tests/test_sharing_lab.py` (`OwnZoneMacIPhoneScenarioTests`) tests all eight steps and fault-injects plaintext leaks, non-HMAC record names, bulk preview downloads, dropped write-backs, propagated deletions and `moments-shared` leaks on Linux.

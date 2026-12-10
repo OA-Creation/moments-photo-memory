@@ -11,6 +11,7 @@ struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
     @State private var showsAIModel = false
@@ -25,16 +26,42 @@ struct SettingsPage: View {
     var syncError: String? = nil
     var isSyncing: Bool = false
 
+    private var sharedChapterCount: Int {
+        shelf.cards.filter(\.isShared).count
+    }
+
+    private var effectivePartnerFace: Image? {
+        partnerFace ?? people?.partnerAvatarImage()
+    }
+
+    private var effectiveLastSync: Date? {
+        lastSync ?? status.combinedLastSync
+    }
+
+    private var effectiveStorageFull: Bool {
+        storageFull || status.combinedStorageFull
+    }
+
+    private var effectiveSyncError: String? {
+        syncError ?? status.combinedSyncError
+    }
+
+    private var effectiveIsSyncing: Bool {
+        isSyncing || status.combinedIsSyncing
+    }
+
     private var presentation: PhoneSettingsRule.Presentation {
         PhoneSettingsRule.presentation(
             PhoneSettingsRule.Inputs(
                 facts: status.facts,
-                sharedChapterCount: shelf.cards.count,
+                sharedChapterCount: sharedChapterCount,
                 partnerName: UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey),
-                lastSync: lastSync,
-                storageFull: storageFull,
-                syncError: syncError,
-                isSyncing: isSyncing,
+                lastSync: effectiveLastSync,
+                storageFull: effectiveStorageFull,
+                syncError: effectiveSyncError,
+                isSyncing: effectiveIsSyncing,
+                ownZoneActive: status.ownZoneActive,
+                totalChapterCount: shelf.cards.count,
                 appVersion: PhoneAppVersion.marketing,
                 buildNumber: PhoneAppVersion.build
             )
@@ -118,9 +145,10 @@ struct SettingsPage: View {
     }
 
     private var partnerAvatar: some View {
-        PhoneAvatar(face: partnerFace, size: .row)
+        let face = effectivePartnerFace
+        return PhoneAvatar(face: face, size: .row)
             .overlay {
-                if partnerFace == nil {
+                if face == nil {
                     Image(systemName: "person.fill")
                         .font(.subheadline)
                         .foregroundStyle(Paper.partner.opacity(0.75))
@@ -428,8 +456,8 @@ struct SettingsPage: View {
         let report: DiagnosticsReport = PhoneDiagnosticsReportBuilder.build(
             facts: status.facts,
             cards: shelf.cards,
-            lastSync: lastSync,
-            isSyncing: isSyncing
+            lastSync: effectiveLastSync,
+            isSyncing: effectiveIsSyncing
         )
         shownDiagnostics = ShownDiagnosticsReport(report: report)
     }

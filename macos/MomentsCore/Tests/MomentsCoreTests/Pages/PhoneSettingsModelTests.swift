@@ -234,4 +234,31 @@ final class PhoneSettingsModelTests: XCTestCase {
         XCTAssertEqual(joining.state, .sharedPartner)
         XCTAssertFalse(joining.partnerJoined)
     }
+
+    func testOwnZoneActiveShowsSyncRowEvenWhenNotSharedAndKeepsSharedCountSeparate() {
+        let syncTime = Date(timeIntervalSince1970: 1_700_000_200)
+        let notSharedOwnZone = PhoneSettingsRule.presentation(.init(
+            facts: SyncStatusFacts(account: .signedIn, sharing: .none),
+            sharedChapterCount: 0,
+            lastSync: syncTime,
+            ownZoneActive: true,
+            totalChapterCount: 5
+        ))
+        XCTAssertEqual(notSharedOwnZone.partnerHeading, .noSharedChapters)
+        XCTAssertEqual(notSharedOwnZone.partnerSubtitle, .none)
+        XCTAssertTrue(notSharedOwnZone.showsSyncRow)
+        XCTAssertEqual(notSharedOwnZone.syncStatus, .upToDate(syncTime))
+        XCTAssertFalse(notSharedOwnZone.syncIsProblem)
+
+        let ownZoneAndShared = PhoneSettingsRule.presentation(.init(
+            facts: SyncStatusFacts(account: .signedIn, sharing: .joined),
+            sharedChapterCount: 2,
+            partnerName: "Sam",
+            ownZoneActive: true,
+            totalChapterCount: 9
+        ))
+        XCTAssertEqual(ownZoneAndShared.partnerSubtitle, .sharedChapters(2))
+        XCTAssertTrue(ownZoneAndShared.showsSyncRow)
+        XCTAssertEqual(ownZoneAndShared.syncStatus, .upToDate(nil))
+    }
 }

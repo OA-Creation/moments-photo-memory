@@ -50,6 +50,21 @@ final class SharingController {
     /// Sharing page starts with it chosen.
     private(set) var preselectedTripIDs: Set<String> = []
     private(set) var sharedTripIDs: Set<String> = []
+    /// Trips currently present in `moments-shared`, observed from the active
+    /// shared-zone engine (covers both the owner's and the partner's devices).
+    private(set) var syncedSharedTripIDs: Set<String> = []
+    /// All chapter IDs currently shared with the partner (never includes
+    /// private own-zone chapters).
+    var effectiveSharedTripIDs: Set<String> {
+        switch phase {
+        case .invited, .shared(isOwner: true):
+            return sharedTripIDs.union(syncedSharedTripIDs)
+        case .shared(isOwner: false):
+            return syncedSharedTripIDs
+        case .unavailable, .checking, .signedOut, .notShared:
+            return []
+        }
+    }
     private(set) var sync = CloudSyncEngine.Status()
     private(set) var ownSync = CloudSyncEngine.Status()
     private(set) var ownPreviewTransport: OwnPreviewTransport?
@@ -829,6 +844,7 @@ final class SharingController {
         ownZoneKey = nil
         ownPreviewTransport = nil
         sharedTripIDs = []
+        syncedSharedTripIDs = []
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()
@@ -1132,6 +1148,7 @@ final class SharingController {
             accounts = SyncAccountMap(currentAccountID: currentID, partnerAccountID: nil)
         }
         sharedTripIDs = []
+        syncedSharedTripIDs = []
         partnerJoinedAt = nil
         phase = .notShared
         if let store = settingsStore, accounts != nil {
@@ -1440,12 +1457,14 @@ final class SharingController {
         await forgetSyncing(removingReceived: settings.role == .participant)
     }
 
-    /// Photos that came from the other Mac, and the trips that held only them.
+    /// Photos that came from the other person's share, and the trips that held
+    /// only them. Own-zone synced photos (`isOwnPhoto == true`) are preserved.
     private func removeReceivedRecords() throws {
         guard let modelContainer else { return }
         let context = ModelContext(modelContainer)
         let shared = SyncModelCoding.sharedSourceRaw
         let items = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == shared }))
+            .filter { !SyncModelCoding.isOwnPhoto($0) }
         var tripIDs = Set<String>()
         let previews = SharedPreviewFiles.standard
         for item in items {
@@ -1453,7 +1472,8 @@ final class SharingController {
             previews?.remove(mediaID: item.id)
             context.delete(item)
         }
-        for trip in try context.fetch(FetchDescriptor<Trip>()) where tripIDs.contains(trip.id) && trip.items.allSatisfy({ $0.sourceRaw == shared }) {
+        for trip in try context.fetch(FetchDescriptor<Trip>())
+        where tripIDs.contains(trip.id) && trip.items.allSatisfy({ $0.sourceRaw == shared && !SyncModelCoding.isOwnPhoto($0) }) {
             context.delete(trip)
         }
         try context.save()
@@ -1567,6 +1587,13 @@ final class SharingController {
             }
         }
         let previews = SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
+        let avatars = PersonAvatarFiles(folder: PersonAvatarFiles.defaultFolder ?? folder.appending(path: "avatars"))
+        let ownExtraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?) = extraAssetFile ?? { record, asset in
+            avatars.assetFileURL(for: record, asset: asset)
+        }
+        let ownStoreExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?) = storeExtraAsset ?? { url, type, recordID in
+            avatars.storeAsset(at: url, type: type, recordID: recordID)
+        }
         if let key = ownZoneKey {
             ownPreviewTransport = OwnPreviewTransport(
                 database: cloud.privateCloudDatabase,
@@ -1634,9 +1661,10 @@ final class SharingController {
             excludedZoneIDs: [ownPreviewsZoneID],
             accounts: accounts,
             previews: previews,
+            avatars: avatars,
             deviceID: deviceID,
-            extraAssetFile: extraAssetFile,
-            storeExtraAsset: storeExtraAsset
+            extraAssetFile: ownExtraAssetFile,
+            storeExtraAsset: ownStoreExtraAsset
         )
         let newShared: CloudSyncEngine? = sharedZones.isEmpty ? nil : try CloudSyncEngine(
             container: modelContainer,
@@ -1664,8 +1692,15 @@ final class SharingController {
                 map.contains { otherSpace, keys in otherSpace != space && keys.contains(key) }
             }
         }
-        let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { space, keys in
+        let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self] space, keys in
             membership.withLock { $0[space] = keys }
+            if space == .shared {
+                let tripIDs = Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
+                Task { @MainActor [weak self] in
+                    guard let self, self.syncedSharedTripIDs != tripIDs else { return }
+                    self.syncedSharedTripIDs = tripIDs
+                }
+            }
         }
         let ended: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in await self?.shareEnded() }
@@ -1722,6 +1757,13 @@ final class SharingController {
                 await eng.setStorageRetryHandler(settled)
                 await eng.setTroubleRetryHandler(retry)
                 await eng.start()
+                let initialSharedTrips = await eng.sharedZoneTripIDs()
+                if !initialSharedTrips.isEmpty {
+                    await MainActor.run { [weak self, weak eng] in
+                        guard let self, let eng, self.privateEngine === eng || self.sharedEngine === eng else { return }
+                        self.syncedSharedTripIDs = initialSharedTrips
+                    }
+                }
             }
         }
         observeSaves()
@@ -1735,7 +1777,7 @@ final class SharingController {
     /// together.
     private func observeSaves() {
         guard saveObserver == nil else { return }
-        saveObserver = SyncSaveFilter.observeSaves { [weak self] changes, source in
+        saveObserver = SyncSaveFilter.observeSaves(spaces: [.shared, .own]) { [weak self] changes, source in
             guard let self else { return }
             if let source, self.engineContextIDs.contains(source) { return }
             self.unsyncedChanges.merge(changes)
@@ -2046,8 +2088,10 @@ extension SharingController {
     /// `pressingSyncNow` false is the pass any edit or arrival starts, which
     /// does not try at once while a full iCloud holds sending back.
     func labSyncNow(pressingSyncNow: Bool = true) async {
-        if pressingSyncNow, settings.role == .owner, let shareEngine = activeShareEngine {
-            await shareEngine.tryNow()
+        if pressingSyncNow {
+            for active in activeEngines {
+                await active.tryNow()
+            }
         }
         await syncAndWait(readZone: pressingSyncNow)
     }
@@ -2158,6 +2202,7 @@ extension SharingController {
         ownZoneKey = nil
         ownPreviewTransport = nil
         sharedTripIDs = []
+        syncedSharedTripIDs = []
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
         ownSync = CloudSyncEngine.Status()

@@ -13,23 +13,28 @@ struct ChapterReadFilterSheet: View {
 
     let initialFilter: ChapterReadFilter
     let photos: [ChapterReadPhotoInput]
+    let people: [PhonePeople.Entry]
     let dayOptions: [DayOption]
     let placeOptions: [String]
     let onApply: (ChapterReadFilter) -> Void
 
+    @Environment(PhonePeople.self) private var phonePeople: PhonePeople?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draft: ChapterReadFilter
 
     init(
         initialFilter: ChapterReadFilter,
         photos: [ChapterReadPhotoInput],
+        people: [PhonePeople.Entry] = [],
         dayOptions: [DayOption],
         placeOptions: [String],
         onApply: @escaping (ChapterReadFilter) -> Void
     ) {
         self.initialFilter = initialFilter
         self.photos = photos
+        self.people = people
         self.dayOptions = dayOptions
         self.placeOptions = placeOptions
         self.onApply = onApply
@@ -43,6 +48,9 @@ struct ChapterReadFilterSheet: View {
     var body: some View {
         PhoneSheet("Filter") {
             VStack(alignment: .leading, spacing: 20) {
+                if !people.isEmpty {
+                    peopleSection
+                }
                 memorySection
                 otherSection
                 PhoneActionButton(String(localized: "Show \(matchingCount) photos")) {
@@ -65,6 +73,64 @@ struct ChapterReadFilterSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapter.filterSheet")
+    }
+
+    private var peopleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("People")
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .padding(.horizontal, 4)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(people) { (person: PhonePeople.Entry) in
+                        let selected: Bool = draft.personIDs.contains(person.id)
+                        Button {
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                if selected {
+                                    draft.personIDs.remove(person.id)
+                                } else {
+                                    draft.personIDs.insert(person.id)
+                                }
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                PhoneAvatar(
+                                    face: phonePeople?.avatarSwiftUIImage(for: person.id),
+                                    size: .row,
+                                    selected: selected
+                                )
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Paper.accent)
+                                            .background(Circle().fill(Paper.raised))
+                                            .offset(x: 2, y: 2)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                Text(person.name)
+                                    .font(.caption)
+                                    .foregroundStyle(selected ? Paper.accent : Paper.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .frame(width: 56)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(person.name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("chapter.filter.person.\(person.id)")
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("chapter.filter.people")
+        }
     }
 
     private var memorySection: some View {

@@ -182,4 +182,36 @@ final class ChapterFilterTests: XCTestCase {
         XCTAssertNotEqual(three[0].rotationDegrees, three[1].rotationDegrees)
         XCTAssertEqual(three.last?.coverIndex, 0)
     }
+
+    func testMultiPersonFilterMatchesOnlyPhotosContainingAllSelectedPeople() {
+        let entries = [
+            ChapterFilterEntry(
+                id: "ch-1",
+                photos: [
+                    ChapterPhotoFilterFact(id: "p1", personIDs: ["alex"]),
+                    ChapterPhotoFilterFact(id: "p2", personIDs: ["alex", "sam"]),
+                    ChapterPhotoFilterFact(id: "p3", personIDs: ["sam"]),
+                ]
+            ),
+            ChapterFilterEntry(
+                id: "ch-2",
+                photos: [
+                    ChapterPhotoFilterFact(id: "p4", personIDs: []),
+                ]
+            ),
+        ]
+
+        let single = ChapterFilter(personIDs: ["alex"])
+        XCTAssertEqual(single.activeCount, 1)
+        let singleResult = single.evaluate(entries: entries, calendar: utcCalendar)
+        XCTAssertEqual(singleResult.matchingChapterIDs, ["ch-1"])
+        XCTAssertEqual(singleResult.matchingPhotoCount, 2)
+
+        let both = ChapterFilter(personIDs: ["alex", "sam"])
+        XCTAssertEqual(both.activeCount, 1)
+        let bothResult = both.evaluate(entries: entries, calendar: utcCalendar)
+        XCTAssertEqual(bothResult.matchingChapterIDs, ["ch-1"])
+        XCTAssertEqual(bothResult.matchingPhotoCountByChapterID["ch-1"], 1)
+        XCTAssertEqual(bothResult.matchingPhotoCount, 1)
+    }
 }

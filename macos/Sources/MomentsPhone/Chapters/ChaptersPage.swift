@@ -8,6 +8,7 @@ struct ChaptersPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -60,6 +61,7 @@ struct ChaptersPage: View {
         .sheet(isPresented: $isShowingFilter) {
             ChaptersFilterSheet(
                 entries: makeFilterEntries(includeFavorites: true),
+                people: people?.people ?? [],
                 initialFilter: filter,
                 onApply: { (next: ChapterFilter) in
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
@@ -216,12 +218,14 @@ struct ChaptersPage: View {
                             !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }
                         let isFav: Bool = includeFavorites ? actions.isFavorite(photoID: item.id) : false
+                        let itemPeople: Set<String> = people?.personIDs(forPhoto: item.id) ?? []
                         facts.append(ChapterPhotoFilterFact(
                             id: item.id,
                             date: item.date,
                             places: photoPlaces,
                             hasWrittenMemory: hasWritten,
-                            isFavorite: isFav
+                            isFavorite: isFav,
+                            personIDs: itemPeople
                         ))
                     }
                 }

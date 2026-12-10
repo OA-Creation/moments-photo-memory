@@ -51,21 +51,75 @@ final class PhoneStatus {
     var accountHint: SyncStatusFacts.Account = .signedIn
     /// Invitation-acceptance state tracked by `PhoneSession`.
     var invitationState: InvitationState = .idle
-    /// This person's memories not sent yet, for the marks on them.
+    /// This person's memories not sent yet across shared and own zones, for the
+    /// unsent marks on them.
     var unsentMemoryIDs: Set<String> {
         if fixed != nil { return fixedUnsentMemoryIDs }
-        return sharing?.sync.pendingMemoryIDs ?? []
+        guard let sharing else { return [] }
+        return sharing.sync.pendingMemoryIDs.union(sharing.ownSync.pendingMemoryIDs)
+    }
+
+    /// True when the account's own private zone (`moments-own`) is active.
+    var ownZoneActive: Bool {
+        if fixed != nil { return fixedOwnZoneActive }
+        return sharing?.isOwnZoneActive ?? false
+    }
+
+    /// Latest completed sync timestamp across shared and own zones.
+    var combinedLastSync: Date? {
+        guard let sharing else { return nil }
+        switch (sharing.sync.lastSync, sharing.ownSync.lastSync) {
+        case let (a?, b?): return max(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    /// True when either shared or own zone reports iCloud storage full.
+    var combinedStorageFull: Bool {
+        guard let sharing else { return false }
+        return sharing.sync.storageFull || sharing.ownSync.storageFull
+    }
+
+    /// True when either shared or own zone is actively syncing.
+    var combinedIsSyncing: Bool {
+        guard let sharing else { return false }
+        return sharing.sync.isSyncing || sharing.ownSync.isSyncing
+    }
+
+    /// Non-offline sync error surfaced by either zone, if any.
+    var combinedSyncError: String? {
+        guard let sharing else { return nil }
+        let trouble = sharing.sync.trouble ?? sharing.ownSync.trouble
+        guard let trouble else { return nil }
+        switch trouble {
+        case .offline:
+            return nil
+        case .busy:
+            return String(localized: "iCloud is busy right now. Moments tries again later.")
+        case .signedOut:
+            return String(localized: "Sign in to iCloud first")
+        case .notSavedHere, .other:
+            return String(localized: "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found.")
+        }
     }
 
     @ObservationIgnored private let fixed: SyncStatusFacts?
     @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>
+    @ObservationIgnored private let fixedOwnZoneActive: Bool
     @ObservationIgnored private let sharing: SharingController?
     @ObservationIgnored private let network: NetworkWatch?
 
     /// A demo state's or a test's fixed facts.
-    init(fixed facts: SyncStatusFacts, unsentMemoryIDs: Set<String> = []) {
+    init(
+        fixed facts: SyncStatusFacts,
+        unsentMemoryIDs: Set<String> = [],
+        ownZoneActive: Bool = false
+    ) {
         fixed = facts
         fixedUnsentMemoryIDs = unsentMemoryIDs
+        fixedOwnZoneActive = ownZoneActive
         sharing = nil
         network = nil
     }
@@ -74,6 +128,7 @@ final class PhoneStatus {
     init(sharing: SharingController, network: NetworkWatch) {
         fixed = nil
         fixedUnsentMemoryIDs = []
+        fixedOwnZoneActive = false
         self.sharing = sharing
         self.network = network
     }
@@ -87,6 +142,7 @@ final class PhoneStatus {
             phase: sharing.phase,
             joining: sharing.joining,
             sync: sharing.sync,
+            ownSync: sharing.ownSync,
             isOnline: network.isOnline,
             invitationState: invitationState
         )
@@ -122,6 +178,7 @@ final class PhoneStatus {
         phase: SharingController.Phase,
         joining: SharingController.Joining?,
         sync: CloudSyncEngine.Status,
+        ownSync: CloudSyncEngine.Status = CloudSyncEngine.Status(),
         isOnline: Bool,
         invitationState: InvitationState = .idle
     ) -> SyncStatusFacts {
@@ -135,8 +192,8 @@ final class PhoneStatus {
         case .connected:
             break
         }
-        let unsent: Int = sync.pendingCount
-        let needsUpdate: Bool = sync.needsUpdate
+        let unsent: Int = sync.pendingCount + ownSync.pendingCount
+        let needsUpdate: Bool = sync.needsUpdate || ownSync.needsUpdate
         switch phase {
         case .unavailable:
             return SyncStatusFacts(account: .unavailableInThisBuild, isOnline: isOnline)

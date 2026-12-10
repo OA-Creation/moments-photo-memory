@@ -482,7 +482,16 @@ private struct RecentPersonAvatarButton: View {
         .accessibilityLabel(person.name)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("recent.people.avatar.\(person.id)")
-        .task(id: "\(person.id)|\(person.avatarPhotoID ?? "")|\(person.avatarLocalAssetID ?? "")") {
+        .task(id: "\(person.id)|\(person.avatarFileURL?.path ?? "")|\(person.avatarPhotoID ?? "")|\(person.avatarLocalAssetID ?? "")") {
+            if let fileURL = person.avatarFileURL {
+                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                    ImageDecoding.thumbnail(at: fileURL, maxPixelSize: PersonAvatarFiles.maxPixelSize)
+                }.value
+                if !Task.isCancelled, let cgImage {
+                    loadedFace = Image(uiImage: UIImage(cgImage: cgImage))
+                    return
+                }
+            }
             let side: CGFloat = PhoneAvatar.Size.strip.side
             let size = CGSize(width: side, height: side)
             if let photoID = person.avatarPhotoID,

@@ -20,6 +20,7 @@ final class PhoneSession {
     let status: PhoneStatus
     let thumbnails: PhoneThumbnails
     let actions: PhoneActions
+    let people: PhonePeople
     /// Sharing and sync; nil for an in-memory library, which never reaches
     /// iCloud.
     let sharing: SharingController?
@@ -67,6 +68,7 @@ final class PhoneSession {
         status: PhoneStatus,
         sharing: SharingController?,
         thumbnailCache: ThumbnailCache,
+        avatars: PersonAvatarFiles? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
         demo: DemoSeeder.SharedChapters?
@@ -78,7 +80,19 @@ final class PhoneSession {
         self.sharing = sharing
         self.demo = demo
         shelf = ChapterShelf(store: store)
-        thumbnails = PhoneThumbnails(store: store, context: container.mainContext, cache: thumbnailCache)
+        people = PhonePeople(store: store, context: container.mainContext, avatars: avatars)
+        let ownPreviewFetcher: (@Sendable (String) async -> URL?)? = sharing.map { controller in
+            { @Sendable mediaID in
+                let transport = await MainActor.run { controller.ownPreviewTransport }
+                return await transport?.fetchPreview(mediaID: mediaID)
+            }
+        }
+        thumbnails = PhoneThumbnails(
+            store: store,
+            context: container.mainContext,
+            cache: thumbnailCache,
+            fetchOwnPreview: ownPreviewFetcher
+        )
         let reportSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = onLocalSave ?? { [weak sharing] (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) in
             sharing?.notePhoneSave(saved: saved, deleted: deleted)
         }
@@ -92,6 +106,7 @@ final class PhoneSession {
         status: PhoneStatus,
         sharing: SharingController?,
         thumbnailCache: ThumbnailCache,
+        avatars: PersonAvatarFiles? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
     ) {
         self.container = container
@@ -100,7 +115,19 @@ final class PhoneSession {
         self.status = status
         self.sharing = sharing
         shelf = ChapterShelf(store: store)
-        thumbnails = PhoneThumbnails(store: store, context: container.mainContext, cache: thumbnailCache)
+        people = PhonePeople(store: store, context: container.mainContext, avatars: avatars)
+        let ownPreviewFetcher: (@Sendable (String) async -> URL?)? = sharing.map { controller in
+            { @Sendable mediaID in
+                let transport = await MainActor.run { controller.ownPreviewTransport }
+                return await transport?.fetchPreview(mediaID: mediaID)
+            }
+        }
+        thumbnails = PhoneThumbnails(
+            store: store,
+            context: container.mainContext,
+            cache: thumbnailCache,
+            fetchOwnPreview: ownPreviewFetcher
+        )
         actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay) { [weak sharing] (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) in
             sharing?.notePhoneSave(saved: saved, deleted: deleted)
         }
@@ -168,10 +195,11 @@ final class PhoneSession {
         network.start()
         let status = PhoneStatus(sharing: sharing, network: network)
         status.accountHint = PhoneSession.hint(answer)
+        let avatarFiles = PersonAvatarFiles(folder: library.folder.appending(path: "PersonAvatars", directoryHint: .isDirectory))
         #if DEBUG
-        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, thumbnailCache: .shared, demo: nil)
+        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, thumbnailCache: .shared, avatars: avatarFiles, demo: nil)
         #else
-        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, thumbnailCache: .shared)
+        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, thumbnailCache: .shared, avatars: avatarFiles)
         #endif
         session.library = library
         session.network = network
@@ -180,6 +208,8 @@ final class PhoneSession {
             session.acceptShare = acceptShare
             session.usesCustomAcceptor = true
         }
+        session.syncSharedChapterIDs()
+        session.people.refresh()
         session.connectSharing(after: lookup)
         return session
     }
@@ -303,6 +333,18 @@ final class PhoneSession {
         }
     }
 
+    /// Keeps `ChapterShelf.sharedChapterIDs` aligned with `moments-shared` so
+    /// personal own-zone chapters stay unbadged while genuinely shared chapters
+    /// keep the "Shared" glass mark. Demo sessions (`sharing == nil`) keep
+    /// `sharedChapterIDs == nil` so every demo chapter shows as shared.
+    func syncSharedChapterIDs() {
+        guard let sharing else { return }
+        let sharedIDs = sharing.effectiveSharedTripIDs
+        if shelf.sharedChapterIDs != sharedIDs {
+            shelf.sharedChapterIDs = sharedIDs
+        }
+    }
+
     /// Clears the post-accept joining state once shared chapters have
     /// arrived and no sync pass is currently running.
     func noteChaptersLoaded() {
@@ -420,7 +462,9 @@ final class PhoneSession {
         guard status.connection == .connected, clock.now < deadline else { return false }
         switch sharing.phase {
         case .shared, .invited: break
-        case .unavailable, .checking, .signedOut, .notShared: return false
+        case .notShared:
+            guard sharing.isOwnZoneActive else { return false }
+        case .unavailable, .checking, .signedOut: return false
         }
         return await Self.runSyncPass(
             within: deadline - clock.now,

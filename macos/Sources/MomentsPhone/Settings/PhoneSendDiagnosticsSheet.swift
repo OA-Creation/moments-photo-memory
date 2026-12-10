@@ -260,7 +260,7 @@ enum PhoneDiagnosticsReportBuilder {
         #endif
         let sync: SyncDiagnostics = PhoneSettingsRule.syncDiagnostics(
             facts: facts,
-            sharedChapterCount: cards.count,
+            sharedChapterCount: cards.filter(\.isShared).count,
             lastSync: lastSync,
             isSyncing: isSyncing,
             lastSyncError: lastSyncError,

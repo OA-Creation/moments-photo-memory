@@ -296,6 +296,30 @@ def wrote(snapshot: dict, photo: str, text: str, *, mine: bool) -> bool:
                for m in memories(snapshot))
 
 
+def people(snapshot: dict) -> list[dict]:
+    return list(snapshot.get("people") or [])
+
+
+def people_groups(snapshot: dict) -> list[dict]:
+    return list(snapshot.get("peopleGroups") or [])
+
+
+def known_places(snapshot: dict) -> list[dict]:
+    return list(snapshot.get("knownPlaces") or [])
+
+
+def favorites(snapshot: dict) -> set[str]:
+    return set(snapshot.get("favorites") or [])
+
+
+def own_previews_cached(snapshot: dict) -> set[str]:
+    return set(snapshot.get("ownPreviewsCached") or [])
+
+
+def own_zone_active(snapshot: dict) -> bool:
+    return bool(snapshot.get("ownZoneActive"))
+
+
 # MARK: Scenario
 
 
@@ -1181,6 +1205,232 @@ class Scenario:
         return f"offline and refused: stayed {before}, then sent his next memory"
 
 
+OWN_ZONE_MAC_TRIPS = [
+    {"id": "lab-own-private", "name": "Lab Own Private", "photos": 3, "index": 0},
+    {"id": "lab-own-shared", "name": "Lab Own Shared", "photos": 2, "index": 1},
+]
+
+
+class OwnZoneMacIPhoneScenario:
+    """Same-account Mac + iPhone own-zone scenario (`own-zone-mac-iphone`):
+    verifies encrypted `moments-own` + on-demand `moments-own-previews`,
+    people/avatars/groups/known-places sync, iPhone write-back and delete
+    protection, and zero leakage into `moments-shared` when a partner joins."""
+
+    name = "own-zone-mac-iphone"
+
+    def __init__(self, mac: Device, iphone: Device, *, partner: Device | None = None,
+                 partner_account: str | None = None, run_id: str | None = None,
+                 wait_timeout: float = 300.0, poll: float = 3.0,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.mac = mac
+        self.iphone = iphone
+        self.partner = partner
+        self.partner_account = partner_account
+        self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.wait_timeout = wait_timeout
+        self.poll = poll
+        self.clock = clock
+        self.sleep = sleep
+        self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
+
+    def wait_for(self, device: Device, what: str, check: Callable[[dict], bool], *,
+                 sync_devices: Iterable[Device] = (), timeout: float | None = None) -> dict:
+        limit = self.wait_timeout if timeout is None else timeout
+        deadline = self.clock() + limit
+        last: dict = {}
+        while True:
+            for other in sync_devices:
+                other.send("sync")
+            device.send("sync")
+            last = device.send("snapshot")
+            if check(last):
+                return last
+            if self.clock() >= deadline:
+                raise LabError(f"{device.name}: still not {what} after {limit:.0f} s "
+                               f"(phase {last.get('phase')}, ownSync {json.dumps(last.get('ownSync'))}, "
+                               f"error {last.get('lastError')})")
+            self.sleep(min(self.poll, max(deadline - self.clock(), 0.0)))
+
+    def run(self) -> Report:
+        steps: list[tuple[str, str, Callable[[], str]]] = [
+            ("ready", "Mac and iPhone signed in on same account with own-zone active / 同账号双设备已登录且我的区已启用",
+             self.step_ready),
+            ("clean", "Leftovers removed on all devices / 清掉上次留下的云端数据",
+             self.step_clean),
+            ("seed-own", "Mac seeds private trip, people, avatar, group and known place / Mac 写入未共享个人篇章、人物、头像、分组与私人地点",
+             self.step_seed_own),
+            ("own-push-pull", "Mac pushes encrypted own-zone and iPhone pulls full personal library / Mac 加密推送我的区，iPhone 拉取个人全库",
+             self.step_own_push_pull),
+            ("own-preview-on-demand", "iPhone fetches one own preview on demand without bulk download / iPhone 按需单张拉取个人预览图，无全量预下载",
+             self.step_own_preview_on_demand),
+            ("iphone-writeback", "iPhone writes memory and toggles favorite back to Mac / iPhone 写回忆和改收藏安全写回 Mac",
+             self.step_iphone_writeback),
+            ("iphone-delete-guard", "iPhone local photo delete never deletes Mac photo or trip / 手机端删图严格拦截，Mac 原图与篇章完好",
+             self.step_iphone_delete_guard),
+            ("shared-isolation", "Partner shared zone has zero leakage of people, faces, known places or private photos / 伴侣共享区 0 条人物、人脸、私人地点或未共享照片泄露",
+             self.step_shared_isolation),
+        ]
+        failed = False
+        for name, title, action in steps:
+            step = Step(name=name, title=title)
+            self.report.steps.append(step)
+            if failed:
+                step.status = "skipped"
+                continue
+            started = self.clock()
+            try:
+                step.detail = action() or ""
+                step.status = "passed"
+            except (LabError, OSError) as error:
+                step.status = "failed"
+                step.detail = str(error)
+                failed = True
+            step.seconds = self.clock() - started
+        self.cleanup()
+        return self.report
+
+    def cleanup(self) -> None:
+        devices = [self.mac, self.iphone] + ([self.partner] if self.partner else [])
+        for device in devices:
+            try:
+                device.send("wipeCloud")
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"cleanup on {device.name}: {error}")
+
+    def step_ready(self) -> str:
+        devices = [self.mac, self.iphone] + ([self.partner] if self.partner else [])
+        out = []
+        for device in devices:
+            deadline = self.clock() + min(120.0, self.wait_timeout)
+            status = device.send("ping")
+            while status.get("phase") in {"checking", None} and self.clock() < deadline:
+                self.sleep(self.poll)
+                status = device.send("ping")
+            if status.get("environment") != "development":
+                raise LabError(f"{device.name}: environment is {status.get('environment')!r}, not development")
+            if status.get("phase") in {"unavailable", "signedOut", "checking", None}:
+                raise LabError(f"{device.name}: not signed in (phase {status.get('phase')})")
+            if device in (self.mac, self.iphone) and not own_zone_active(status):
+                raise LabError(f"{device.name}: ownZoneActive is false")
+            out.append(f"{device.name} {status.get('phase')}")
+        return ", ".join(out)
+
+    def step_clean(self) -> str:
+        devices = [self.mac, self.iphone] + ([self.partner] if self.partner else [])
+        for device in devices:
+            device.send("wipeCloud")
+        return "cleaned"
+
+    def step_seed_own(self) -> str:
+        self.mac.send("seed", trips=json.dumps(OWN_ZONE_MAC_TRIPS))
+        snap = self.mac.send(
+            "seedOwnZone",
+            photo="lab-own-private-p0",
+            person="lab-person-1",
+            personName="Lab Person 1",
+            group="lab-group-1",
+            groupName="Lab Family",
+            knownPlace="lab-home",
+            knownPlaceName="Lab Home",
+        )
+        if not people(snap) or not people_groups(snap) or not known_places(snap):
+            raise LabError("mac: seedOwnZone did not persist person, group and known place")
+        return "2 trips (private + shared), 1 person with avatar, 1 group, 1 known place"
+
+    def step_own_push_pull(self) -> str:
+        snap = self.wait_for(
+            self.iphone,
+            "receiving Mac's unshared private trip, person with avatar, group and known place",
+            lambda s: (
+                trip(s, "lab-own-private") is not None
+                and len(trip(s, "lab-own-private")["photos"]) == 3
+                and not trip(s, "lab-own-private").get("shared")
+                and any(p.get("id") == "lab-person-1" and p.get("hasAvatar") and p.get("faceCount", 0) >= 1
+                        for p in people(s))
+                and any(g.get("id") == "lab-group-1" and "lab-person-1" in (g.get("members") or [])
+                        for g in people_groups(s))
+                and any(kp.get("id") == "lab-home" for kp in known_places(s))
+            ),
+            sync_devices=(self.mac,),
+        )
+        # If the device/lab backend exposes wire inspection metadata, verify
+        # every own-zone record used encrypted values and keyed HMAC names.
+        wire = snap.get("ownZoneWire")
+        if isinstance(wire, dict):
+            if wire.get("plaintextFields"):
+                raise LabError(f"moments-own leaked plaintext fields: {wire['plaintextFields']}")
+            if wire.get("nonKeyedRecordNames"):
+                raise LabError(f"moments-own used non-HMAC record names: {wire['nonKeyedRecordNames']}")
+        return "private trip (3 photos), person + avatar + face, group, known place arrived on iPhone"
+
+    def step_own_preview_on_demand(self) -> str:
+        before = self.iphone.send("snapshot")
+        pre_cached = own_previews_cached(before)
+        if pre_cached:
+            raise LabError(f"iphone: bulk-downloaded own previews before demand: {sorted(pre_cached)}")
+        fetched = self.iphone.send("fetchOwnPreview", photo="lab-own-private-p0")
+        if not fetched.get("fetched"):
+            raise LabError("iphone: on-demand fetchOwnPreview returned fetched=false for lab-own-private-p0")
+        cached = own_previews_cached(fetched)
+        if cached != {"lab-own-private-p0"}:
+            raise LabError(f"iphone: expected only lab-own-private-p0 cached after single fetch, got {sorted(cached)}")
+        return "0 bulk-downloaded; fetched and cached lab-own-private-p0 on demand"
+
+    def step_iphone_writeback(self) -> str:
+        note = f"Own-zone memory from iPhone {self.run_id}"
+        self.iphone.send("writeMemory", photo="lab-own-private-p0", text=note)
+        self.iphone.send("setFavorite", photo="lab-own-private-p1", favorite="true")
+        self.wait_for(
+            self.mac,
+            "receiving iPhone's personal memory and favorite via moments-own",
+            lambda s: wrote(s, "lab-own-private-p0", note, mine=True) and "lab-own-private-p1" in favorites(s),
+            sync_devices=(self.iphone,),
+        )
+        return "memory and favorite written back to Mac"
+
+    def step_iphone_delete_guard(self) -> str:
+        self.iphone.send("deletePhoto", photo="lab-own-private-p2")
+        self.iphone.send("sync")
+        self.mac.send("sync")
+        mac_snap = self.mac.send("snapshot")
+        private_trip = trip(mac_snap, "lab-own-private")
+        if private_trip is None or "lab-own-private-p2" not in (private_trip.get("photos") or []):
+            raise LabError("mac: iPhone local photo deletion propagated to moments-own and deleted Mac photo")
+        return "Mac still keeps lab-own-private-p2 and trip intact"
+
+    def step_shared_isolation(self) -> str:
+        if self.partner is None or not self.partner_account:
+            return "skipped partner leg (no partner device attached)"
+        invited = self.mac.send("invite", account=self.partner_account, trips="lab-own-shared")
+        url = invited.get("url")
+        if not url:
+            raise LabError("mac: invite returned no share url")
+        self.partner.send("accept", url=url)
+        partner_snap = self.wait_for(
+            self.partner,
+            "receiving shared trip lab-own-shared without any own-zone leakage",
+            lambda s: trip(s, "lab-own-shared") is not None,
+            sync_devices=(self.mac, self.iphone),
+        )
+        leaks = []
+        if trip(partner_snap, "lab-own-private") is not None:
+            leaks.append("unshared private trip")
+        if people(partner_snap):
+            leaks.append(f"people ({len(people(partner_snap))})")
+        if people_groups(partner_snap):
+            leaks.append(f"peopleGroups ({len(people_groups(partner_snap))})")
+        if known_places(partner_snap):
+            leaks.append(f"knownPlaces ({len(known_places(partner_snap))})")
+        wire = partner_snap.get("sharedZoneWire")
+        if isinstance(wire, dict) and wire.get("forbiddenTypes"):
+            leaks.append(f"shared wire types {wire['forbiddenTypes']}")
+        if leaks:
+            raise LabError(f"moments-shared privacy leak to partner: {', '.join(leaks)}")
+        return "partner received lab-own-shared with 0 people, 0 faces, 0 groups, 0 known places, 0 private photos"
+
+
 # MARK: The test users
 
 
@@ -1899,8 +2149,20 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
         device.transcript.append({"op": "reopen", "args": {}, "ok": True, "error": None,
                                   "seconds": round(time.monotonic() - began, 1)})
 
-    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
-                        push_wait=args.push_wait, reopen=reopen)
+    if getattr(args, "scenario", "two-person") == OwnZoneMacIPhoneScenario.name:
+        iphone_mailbox = Path(getattr(args, "iphone_mailbox", None) or (Path(lab.config["shared"]) / "iphone"))
+        iphone = Device("iphone", iphone_mailbox, poll=poll)
+        scenario = OwnZoneMacIPhoneScenario(
+            devices["owner"],
+            iphone,
+            partner=devices["partner"],
+            partner_account=account,
+            wait_timeout=args.wait,
+            poll=step_poll,
+        )
+    else:
+        scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
+                            push_wait=args.push_wait, reopen=reopen)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
@@ -1958,6 +2220,10 @@ def main(argv: list[str] | None = None) -> int:
                             "fetch at launch (12-06)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
+        p.add_argument("--scenario", choices=("two-person", OwnZoneMacIPhoneScenario.name), default="two-person",
+                       help="which lab scenario to run (default: two-person)")
+        p.add_argument("--iphone-mailbox", default=None,
+                       help="mailbox folder for the same-account iPhone device in own-zone-mac-iphone")
         p.set_defaults(func=func)
     sub.add_parser("stop", help="quit Moments in both test users").set_defaults(func=cmd_stop)
     p = sub.add_parser("crashes", help="fetch Moments' crash reports from both test users")

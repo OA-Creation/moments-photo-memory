@@ -2578,5 +2578,388 @@ class HelperScriptTests(unittest.TestCase):
         self.assertEqual(self.served.wait(timeout=20), 0)
 
 
+class FakeOwnZoneCloud:
+    """Fake multi-zone CloudKit backend modeling `moments-own` (encrypted
+    fields + HMAC `ok-*` record names), `moments-own-previews` (on-demand
+    previews excluded from bulk fetch), and `moments-shared` (partner share)."""
+
+    FORBIDDEN_SHARED_TYPES = frozenset({'Person', 'FaceObservation', 'PeopleGroup', 'KnownPlaceBook'})
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        # moments-own: keyed HMAC recordName -> {"type", "encrypted": dict, "plaintext": dict, "asset": bool}
+        self.own_records = {}
+        # moments-own-previews: photo_id -> {"recordName": "ok-...", "bytes": b"..."}
+        self.own_previews = {}
+        # moments-shared: plain record dicts + share state
+        self.shared_trips = {}
+        self.shared_types = set()
+        self.invited = None
+        self.accepted = False
+
+    @staticmethod
+    def keyed_name(prefix: str, ident: str) -> str:
+        import hashlib
+        digest = hashlib.sha256(f'fake-hmac-key:{prefix}:{ident}'.encode()).hexdigest()[:32]
+        return f'ok-{digest}'
+
+
+class FakeOwnZoneApp(threading.Thread):
+    """Fake Mac / iPhone / partner app behind the Sharing Lab mailbox for
+    testing `OwnZoneMacIPhoneScenario` headlessly on Linux."""
+
+    def __init__(self, folder, role, cloud: FakeOwnZoneCloud, account: str, faults=()):
+        super().__init__(daemon=True)
+        self.mailbox = Path(folder)
+        self.role = role  # 'mac', 'iphone', 'partner'
+        self.cloud = cloud
+        self.account = account
+        self.faults = set(faults)
+        self.stopped = threading.Event()
+        self.trips = {}
+        self.memories = {}
+        self.people = {}
+        self.people_groups = {}
+        self.known_places = {}
+        self.favorites = set()
+        self.cached_previews = set()
+        self.shared = set()
+        self.phase = 'notShared'
+        self.counter = 0
+
+    def run(self):
+        (self.mailbox / 'inbox').mkdir(parents=True, exist_ok=True)
+        (self.mailbox / 'outbox').mkdir(parents=True, exist_ok=True)
+        (self.mailbox / 'hello.json').write_text(json.dumps(self.status()))
+        while not self.stopped.is_set():
+            for path in sorted((self.mailbox / 'inbox').glob('*.json')):
+                try:
+                    command = json.loads(path.read_text())
+                except FileNotFoundError:
+                    continue
+                try:
+                    result, ok, error = self.perform(command['op'], command['args']), True, None
+                except Exception as exc:  # noqa: BLE001
+                    result, ok, error = {}, False, str(exc)
+                answer = {'id': command['id'], 'op': command['op'], 'ok': ok, 'error': error,
+                          'seconds': 0.0, 'result': result}
+                (self.mailbox / 'outbox' / path.name).write_text(json.dumps(answer))
+                path.unlink(missing_ok=True)
+            time.sleep(0.005)
+
+    def status(self):
+        return {
+            'phase': self.phase,
+            'environment': 'development',
+            'sharedTrips': sorted(self.shared),
+            'ownZoneActive': self.role in ('mac', 'iphone'),
+            'sync': {'pending': 0, 'syncing': False},
+            'ownSync': {'pending': 0, 'syncing': False},
+            'pid': 5000 + {'mac': 1, 'iphone': 2, 'partner': 3}[self.role],
+            'lastError': None,
+        }
+
+    def snapshot(self):
+        res = self.status()
+        res['trips'] = [
+            {'id': tid, 'name': t['name'], 'photos': sorted(t['photos']), 'shared': tid in self.shared}
+            for tid, t in sorted(self.trips.items())
+        ]
+        res['memories'] = [
+            {'id': mid, 'photo': m['photo'], 'text': m['text'], 'mine': m['mine']}
+            for mid, m in sorted(self.memories.items())
+        ]
+        res['people'] = [dict(p) for _, p in sorted(self.people.items())]
+        res['peopleGroups'] = [dict(g) for _, g in sorted(self.people_groups.items())]
+        res['knownPlaces'] = [dict(kp) for _, kp in sorted(self.known_places.items())]
+        res['favorites'] = sorted(self.favorites)
+        res['ownPreviewsCached'] = sorted(self.cached_previews)
+        with self.cloud.lock:
+            plaintext = [
+                f"{rec['type']}.{k}"
+                for rec in self.cloud.own_records.values()
+                for k in rec.get('plaintext', {})
+            ]
+            non_keyed = [name for name in self.cloud.own_records if not name.startswith('ok-')]
+            forbidden_shared = sorted(self.cloud.shared_types & self.cloud.FORBIDDEN_SHARED_TYPES)
+        res['ownZoneWire'] = {'plaintextFields': sorted(plaintext), 'nonKeyedRecordNames': sorted(non_keyed)}
+        res['sharedZoneWire'] = {'forbiddenTypes': forbidden_shared}
+        return res
+
+    def perform(self, op, args):
+        c = self.cloud
+        if op == 'ping':
+            return self.status()
+        if op == 'snapshot':
+            return self.snapshot()
+        if op == 'wipeCloud':
+            with c.lock:
+                c.own_records.clear()
+                c.own_previews.clear()
+                c.shared_trips.clear()
+                c.shared_types.clear()
+                c.invited = None
+                c.accepted = False
+            self.trips.clear()
+            self.memories.clear()
+            self.people.clear()
+            self.people_groups.clear()
+            self.known_places.clear()
+            self.favorites.clear()
+            self.cached_previews.clear()
+            self.shared.clear()
+            self.phase = 'notShared'
+            return self.status()
+        if op == 'seed':
+            for spec in json.loads(args['trips']):
+                self.trips[spec['id']] = {
+                    'name': spec['name'],
+                    'photos': [f"{spec['id']}-p{i}" for i in range(spec['photos'])],
+                }
+            return self.snapshot()
+        if op == 'seedOwnZone':
+            pid = args.get('person', 'lab-person-1')
+            self.people[pid] = {
+                'id': pid,
+                'name': args.get('personName', 'Lab Person 1'),
+                'relation': 'partner',
+                'hasAvatar': True,
+                'faceCount': 1,
+                'photo': args['photo'],
+            }
+            gid = args.get('group', 'lab-group-1')
+            self.people_groups[gid] = {
+                'id': gid,
+                'name': args.get('groupName', 'Lab Family'),
+                'members': [pid],
+            }
+            kpid = args.get('knownPlace', 'lab-home')
+            self.known_places[kpid] = {
+                'id': kpid,
+                'name': args.get('knownPlaceName', 'Lab Home'),
+                'role': 'home',
+            }
+            return self.snapshot()
+        if op == 'fetchOwnPreview':
+            photo = args['photo']
+            with c.lock:
+                found = photo in c.own_previews
+            if found:
+                self.cached_previews.add(photo)
+            snap = self.snapshot()
+            snap['fetched'] = found
+            snap['photo'] = photo
+            return snap
+        if op == 'writeMemory':
+            self.counter += 1
+            mid = f'{self.role}-m{self.counter}'
+            self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'mine': True}
+            return self.snapshot()
+        if op == 'setFavorite':
+            if args['favorite'] == 'true':
+                self.favorites.add(args['photo'])
+            else:
+                self.favorites.discard(args['photo'])
+            return self.snapshot()
+        if op == 'deletePhoto':
+            photo = args['photo']
+            for t in self.trips.values():
+                if photo in t['photos']:
+                    t['photos'].remove(photo)
+            if self.role == 'iphone' and 'iphone-deletes-mac-photo' in self.faults:
+                with c.lock:
+                    for rec in c.own_records.values():
+                        if rec['type'] == 'OwnTrip' and photo in rec['encrypted']['photos']:
+                            rec['encrypted']['photos'].remove(photo)
+            return self.snapshot()
+        if op == 'invite':
+            self.shared |= set(args['trips'].split(','))
+            self.phase = 'invited'
+            with c.lock:
+                c.invited = args['account']
+            res = self.status()
+            res['url'] = 'https://www.icloud.com/share/fake-own-zone'
+            return res
+        if op == 'accept':
+            with c.lock:
+                if c.invited != self.account:
+                    raise RuntimeError('refused: not invited')
+                c.accepted = True
+            self.phase = 'sharedPartner'
+            return self.status()
+        if op == 'sync':
+            self.sync()
+            return self.status()
+        raise RuntimeError(f"unknown operation '{op}'")
+
+    def sync(self):
+        c = self.cloud
+        with c.lock:
+            if self.role == 'mac':
+                if c.accepted and self.shared:
+                    self.phase = 'sharedOwner'
+                # Pull iPhone write-backs from moments-own (memories + favorites, plus faulted deletions)
+                for rec in c.own_records.values():
+                    if rec['type'] == 'OwnMemory':
+                        self.memories[rec['encrypted']['id']] = dict(rec['encrypted'])
+                    elif rec['type'] == 'OwnFavorite':
+                        self.favorites.add(rec['encrypted']['photo'])
+                    elif rec['type'] == 'OwnTrip' and 'iphone-deletes-mac-photo' in self.faults:
+                        tid = rec['encrypted']['id']
+                        if tid in self.trips:
+                            self.trips[tid]['photos'] = list(rec['encrypted']['photos'])
+                for tid, t in self.trips.items():
+                    rname = f'Trip:{tid}' if 'non-keyed-own-name' in self.faults else c.keyed_name('Trip', tid)
+                    rec = {'type': 'OwnTrip', 'encrypted': {'id': tid, 'name': t['name'], 'photos': list(t['photos'])},
+                           'plaintext': {'name': t['name']} if 'plaintext-own-field' in self.faults else {}}
+                    c.own_records[rname] = rec
+                    for pid in t['photos']:
+                        c.own_previews[pid] = {'recordName': c.keyed_name('PreviewAsset', f'preview:{pid}'), 'bytes': b'jpg'}
+                for pid, p in self.people.items():
+                    c.own_records[c.keyed_name('Person', pid)] = {'type': 'OwnPerson', 'encrypted': dict(p), 'plaintext': {}}
+                for gid, g in self.people_groups.items():
+                    c.own_records[c.keyed_name('PeopleGroup', gid)] = {'type': 'OwnPeopleGroup', 'encrypted': dict(g), 'plaintext': {}}
+                for kpid, kp in self.known_places.items():
+                    c.own_records[c.keyed_name('KnownPlaceBook', kpid)] = {'type': 'OwnKnownPlaceBook', 'encrypted': dict(kp), 'plaintext': {}}
+                # Push shared trips ONLY to moments-shared
+                c.shared_trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
+                                  for tid in self.shared if tid in self.trips}
+                c.shared_types.add('Trip')
+                if 'leak-person-to-shared' in self.faults:
+                    c.shared_types.add('Person')
+            elif self.role == 'iphone':
+                # Pull moments-own (metadata + avatars, NEVER bulk previews unless faulted)
+                for rec in c.own_records.values():
+                    enc = rec['encrypted']
+                    if rec['type'] == 'OwnTrip':
+                        self.trips.setdefault(enc['id'], {'name': enc['name'], 'photos': list(enc['photos'])})
+                    elif rec['type'] == 'OwnPerson':
+                        self.people[enc['id']] = dict(enc)
+                    elif rec['type'] == 'OwnPeopleGroup':
+                        self.people_groups[enc['id']] = dict(enc)
+                    elif rec['type'] == 'OwnKnownPlaceBook':
+                        self.known_places[enc['id']] = dict(enc)
+                if 'bulk-download-previews' in self.faults:
+                    self.cached_previews.update(c.own_previews.keys())
+                # Push iPhone own words & favorites back to moments-own (never photo deletions)
+                if 'drop-iphone-writeback' not in self.faults:
+                    for mid, m in self.memories.items():
+                        c.own_records[c.keyed_name('Memory', mid)] = {
+                            'type': 'OwnMemory',
+                            'encrypted': {'id': mid, 'photo': m['photo'], 'text': m['text'], 'mine': True},
+                            'plaintext': {},
+                        }
+                    for fav in self.favorites:
+                        c.own_records[c.keyed_name('Favorite', fav)] = {
+                            'type': 'OwnFavorite',
+                            'encrypted': {'photo': fav},
+                            'plaintext': {},
+                        }
+            elif self.role == 'partner' and self.phase == 'sharedPartner' and c.accepted:
+                self.trips = {tid: {'name': t['name'], 'photos': list(t['photos'])} for tid, t in c.shared_trips.items()}
+                if 'leak-private-trip-to-partner' in self.faults:
+                    for rec in c.own_records.values():
+                        if rec['type'] == 'OwnTrip':
+                            self.trips[rec['encrypted']['id']] = {
+                                'name': rec['encrypted']['name'],
+                                'photos': list(rec['encrypted']['photos']),
+                            }
+                if 'leak-person-to-shared' in self.faults:
+                    for rec in c.own_records.values():
+                        if rec['type'] == 'OwnPerson':
+                            self.people[rec['encrypted']['id']] = dict(rec['encrypted'])
+
+
+class OwnZoneMacIPhoneScenarioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.apps = []
+
+    def tearDown(self):
+        for app in self.apps:
+            app.stopped.set()
+            app.join(timeout=2)
+        self.temp.cleanup()
+
+    def start(self, *, mac_faults=(), iphone_faults=(), partner_faults=()):
+        run_dir = self.root / f'run-{len(self.apps)}'
+        cloud = FakeOwnZoneCloud()
+        devices = {}
+        for role, faults in (('mac', mac_faults), ('iphone', iphone_faults), ('partner', partner_faults)):
+            device = lab.Device(role, run_dir / role, answer_timeout=5, poll=0.005)
+            device.reset()
+            app = FakeOwnZoneApp(run_dir / role, role, cloud, account='partner@example.invalid', faults=faults)
+            app.start()
+            self.apps.append(app)
+            device.wait_hello(timeout=5)
+            devices[role] = device
+        return devices['mac'], devices['iphone'], devices['partner']
+
+    def scenario(self, mac, iphone, partner):
+        return lab.OwnZoneMacIPhoneScenario(
+            mac, iphone, partner=partner, partner_account='partner@example.invalid',
+            run_id='test-own-zone', wait_timeout=2, poll=0.01,
+        )
+
+    def test_own_zone_mac_iphone_full_flow_passes_with_zero_shared_leakage(self):
+        mac, iphone, partner = self.start()
+        report = self.scenario(mac, iphone, partner).run()
+        failed = [(s.name, s.detail) for s in report.steps if s.status != 'passed']
+        self.assertEqual(failed, [])
+        self.assertTrue(report.passed)
+        self.assertEqual(
+            [s.name for s in report.steps],
+            ['ready', 'clean', 'seed-own', 'own-push-pull', 'own-preview-on-demand',
+             'iphone-writeback', 'iphone-delete-guard', 'shared-isolation'],
+        )
+
+    def test_own_zone_catches_plaintext_fields_and_non_keyed_record_names(self):
+        for fault, expected in (('plaintext-own-field', 'plaintext fields'),
+                                ('non-keyed-own-name', 'non-HMAC record names')):
+            with self.subTest(fault=fault):
+                mac, iphone, partner = self.start(mac_faults={fault})
+                report = self.scenario(mac, iphone, partner).run()
+                step = next(s for s in report.steps if s.name == 'own-push-pull')
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
+
+    def test_own_zone_catches_bulk_preview_download(self):
+        mac, iphone, partner = self.start(iphone_faults={'bulk-download-previews'})
+        report = self.scenario(mac, iphone, partner).run()
+        step = next(s for s in report.steps if s.name == 'own-preview-on-demand')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('bulk-downloaded', step.detail)
+
+    def test_own_zone_catches_lost_iphone_writeback(self):
+        mac, iphone, partner = self.start(iphone_faults={'drop-iphone-writeback'})
+        report = self.scenario(mac, iphone, partner).run()
+        step = next(s for s in report.steps if s.name == 'iphone-writeback')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('personal memory and favorite', step.detail)
+
+    def test_own_zone_catches_iphone_delete_propagating_to_mac(self):
+        mac, iphone, partner = self.start(
+            mac_faults={'iphone-deletes-mac-photo'},
+            iphone_faults={'iphone-deletes-mac-photo'},
+        )
+        report = self.scenario(mac, iphone, partner).run()
+        step = next(s for s in report.steps if s.name == 'iphone-delete-guard')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('deleted Mac photo', step.detail)
+
+    def test_own_zone_catches_shared_zone_privacy_leakage(self):
+        for mac_faults, partner_faults, expected in (
+            ({'leak-person-to-shared'}, {'leak-person-to-shared'}, 'people'),
+            (set(), {'leak-private-trip-to-partner'}, 'unshared private trip'),
+        ):
+            with self.subTest(expected=expected):
+                mac, iphone, partner = self.start(mac_faults=mac_faults, partner_faults=partner_faults)
+                report = self.scenario(mac, iphone, partner).run()
+                step = next(s for s in report.steps if s.name == 'shared-isolation')
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
+
+
 if __name__ == '__main__':
     unittest.main()
