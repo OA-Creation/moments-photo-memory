@@ -515,6 +515,8 @@ class Scenario:
             ("busy", "iCloud busy while she writes: her page says so, then it clears by itself / 她写时 iCloud 忙：页面说稍后重试，之后自己消失",
              self.step_busy),
             ("restore", "Owner restores a backup; sharing goes on / 你从备份恢复，共享照常", self.step_restore),
+            ("account", "Owner signs out of iCloud and back in; sharing reconnects by itself / 你退出 iCloud 再登回来，共享自己接上",
+             self.step_account),
             ("offline-leave", "Offline, she writes, then tries to leave: asked first, stays, nothing lost; refused, syncing goes on / 她断网写一条再退出：先提示、退不出、不丢；被拒后照常同步",
              self.step_offline_leave),
             ("leave", "Partner syncs first, then leaves; owner keeps her words / 对方先同步再退出，她写的话留在你这边", self.step_leave),
@@ -904,6 +906,54 @@ class Scenario:
         self.wait_for(self.partner, "showing the owner's memory written after the restore",
                       lambda s: wrote(s, "lab-trip-1-p0", his, mine=False), reopen=True)
         return f"catching up shown: {'yes' if seen else 'no (done before the first look)'}"
+
+    def step_account(self) -> str:
+        """Review item 10: his Mac pretends to sign out of iCloud (the sync
+        engine takes its real `.accountChange(.signOut)` path and every
+        account check answers signedOut) and then back in (the switch ends
+        and a full check runs as on `CKAccountChanged`). Without pressing
+        Sync now, his page comes back to sharing with no trouble, and a new
+        engine fetches the zone from scratch and exchanges memories both ways."""
+        self.owner.send("sync")
+        self.partner.send("sync")
+        switched = False
+        try:
+            signed_out = self.owner.send("pretendAccount", state="signedOut")
+            switched = True
+            account = signed_out.get("account") or {}
+            if signed_out.get("phase") != "signedOut" or account.get("phase") != "signedOut":
+                raise LabError(f"owner: signing out went to phase {signed_out.get('phase')} "
+                               f"(account {json.dumps(account)}), not signedOut")
+            if account.get("engineRunning") is not False:
+                raise LabError(f"owner: sync engine is still running while signed out (account {json.dumps(account)})")
+        finally:
+            if switched:
+                try:
+                    self.owner.send("pretendAccount", state="real")
+                except (LabError, OSError) as error:
+                    self.report.notes.append(f"owner: could not end the pretended sign-out: {error}")
+                    raise LabError(f"owner: could not end the pretended sign-out: {error}") from error
+
+        # Nobody presses Sync now on his Mac: the account check reconnects on
+        # its own, builds a fresh engine, and returns to sharedOwner with no trouble.
+        def reconnected(s: dict) -> bool:
+            account = s.get("account") or {}
+            return (s.get("phase") == "sharedOwner"
+                    and trouble(s) is None
+                    and account.get("accountProblem") is None
+                    and account.get("engineRunning") is not False)
+        self.wait_for(self.owner, "back to sharing with no trouble after signing in again",
+                      reconnected, read_only=True, timeout=min(120.0, self.wait_timeout))
+
+        hers = f"Lab memory from the partner after owner signed back in {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p1", text=hers)
+        self.wait_for(self.owner, "showing the partner's memory after signing back in",
+                      lambda s: wrote(s, "lab-trip-1-p1", hers, mine=False), reopen=True)
+        his = f"Lab memory from the owner after signing back in {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p1", text=his)
+        self.wait_for(self.partner, "showing the owner's memory after he signed back in",
+                      lambda s: wrote(s, "lab-trip-1-p1", his, mine=False), reopen=True)
+        return "signed out, reconnected without Sync now, and exchanged memories both ways"
 
     def pretend_offline(self, device: Device, offline: bool) -> None:
         """The lab's "no connection" switch on one Mac (both lab users share

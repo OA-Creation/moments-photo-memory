@@ -1222,7 +1222,34 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("10", "同步：出了别的问题", "设置里没有同步出错的那一行")
         }
+        app.terminate()
+
+        // Review item 10: signed out (updated explanation + Check Again), and
+        // couldn't check the iCloud account offline (says why, no spinner).
+        if let settings = settingsWithAccountProblem("signedOut") {
+            shot("11", "共享：先登录 iCloud", base: settings)
+        } else {
+            missing("11", "共享：先登录 iCloud", "设置里没有没登录 iCloud 的那一行")
+        }
+        app.terminate()
+        if let settings = settingsWithAccountProblem("offline") {
+            shot("12", "共享：没能确认 iCloud 账号·没联网", base: settings)
+        } else {
+            missing("12", "共享：没能确认 iCloud 账号·没联网", "设置里没有没能确认 iCloud 账号的那一行")
+        }
         finish()
+    }
+
+    /// Starts Moments with the Sharing page as if checking the iCloud account
+    /// gave `problem` (`-MomentsUITestAccountProblem`), and opens Settings on
+    /// it; nil when Settings did not open or the account row did not appear.
+    private func settingsWithAccountProblem(_ problem: String) -> XCUIElement? {
+        launch(["-MomentsUITestAccountProblem", problem])
+        guard find("sidebar.library", timeout: 20) != nil else { return nil }
+        app.openSettings()
+        guard find("settings.page", timeout: 20) != nil, find("settings.sharing-account", timeout: 10) != nil else { return nil }
+        settle(1.5)
+        return app.windows.containing(.any, identifier: "settings.page").firstMatch
     }
 
     /// Starts Moments with the Sharing page as if syncing had run into

@@ -83,6 +83,40 @@ final class MomentsSharingUITests: XCTestCase {
         full.terminate()
     }
 
+    /// Review item 10: signed out shows the updated explanation (updates by
+    /// itself when coming back) with "Check Again" and keeps "Open System
+    /// Settings"; when checking the account fails offline, it says why with
+    /// "Check Again" instead of spinning forever.
+    func testAccountStatesShowReasonAndCheckAgainWithoutSpinning() {
+        let signedOut = launch(as: ["-MomentsUITestAccountProblem", "signedOut"])
+        let signedOutPage = signedOut.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+        XCTAssertTrue(signedOutPage.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        assertLine("settings.sharing-account", says: "先登录 iCloud", in: signedOut,
+                   "Signed out does not show Sign in to iCloud first")
+        assertLine("settings.sharing-account-detail",
+                   says: "共享的回忆存在你自己的 iCloud 里，只有你们两个人能看到。请在「系统设置 › Apple 账户」里登录，回到这里会自动刷新。",
+                   in: signedOut, "Signed out does not show the updated explanation")
+        assertLine("settings.sharing-check-again", says: "再查一次", in: signedOut,
+                   "Signed out does not offer Check Again")
+        XCTAssertTrue(signedOut.buttons["打开系统设置"].exists, "Signed out should keep Open System Settings")
+        capture(signedOut, named: "account-signed-out-evidence")
+        signedOut.terminate()
+
+        let offline = launch(as: ["-MomentsUITestAccountProblem", "offline"])
+        let offlinePage = offline.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+        XCTAssertTrue(offlinePage.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        assertLine("settings.sharing-account", says: "没能确认 iCloud 账号", in: offline,
+                   "Offline account check does not show couldn't check title")
+        assertLine("settings.sharing-account-detail", says: "没联网。联网后会自动再查。", in: offline,
+                   "Offline account check does not say no internet connection")
+        assertLine("settings.sharing-check-again", says: "再查一次", in: offline,
+                   "Offline account check does not offer Check Again")
+        XCTAssertFalse(offlinePage.progressIndicators.firstMatch.exists,
+                       "Offline account check should not spin")
+        capture(offline, named: "account-offline-evidence")
+        offline.terminate()
+    }
+
     /// Review item 9: Leave names the changes not sent yet and offers to
     /// sync first. Offline, neither way leaves; each says a connection is
     /// needed, and the changes still wait.

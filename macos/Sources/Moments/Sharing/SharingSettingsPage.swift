@@ -16,7 +16,10 @@ struct SharingSettingsSections: View {
 
     var body: some View {
         if hasStore {
-            phaseSections
+            Group {
+                phaseSections
+            }
+            .onAppear { sharing.settingsOpened() }
         } else {
             // The library could not be opened: that, not iCloud, is why.
             Section(String(localized: "Sharing")) {
@@ -38,25 +41,64 @@ struct SharingSettingsSections: View {
             }
         case .checking:
             Section(String(localized: "Sharing")) {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                if let problem = sharing.accountProblem, problem != .restricted {
+                    SharingMessageRow(
+                        symbol: "icloud.slash",
+                        title: String(localized: "Couldn't check your iCloud account"),
+                        detail: accountProblemDetail(problem),
+                        linkAction: (String(localized: "Check Again"), { sharing.checkAccountNow() }),
+                        identifier: "settings.sharing-account",
+                        detailIdentifier: "settings.sharing-account-detail",
+                        linkIdentifier: "settings.sharing-check-again"
+                    )
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                }
             }
         case .signedOut:
             Section(String(localized: "Sharing")) {
-                SharingMessageRow(
-                    symbol: "icloud",
-                    title: String(localized: "Sign in to iCloud first"),
-                    detail: String(localized: "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, then come back here."),
-                    action: (String(localized: "Open System Settings"), {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    })
-                )
+                if sharing.accountProblem == .restricted {
+                    SharingMessageRow(
+                        symbol: "icloud.slash",
+                        title: String(localized: "iCloud is restricted on this Mac"),
+                        detail: String(localized: "Screen Time or this Mac's management settings keep Moments from using iCloud, so sharing can't work here."),
+                        linkAction: (String(localized: "Check Again"), { sharing.checkAccountNow() }),
+                        identifier: "settings.sharing-account",
+                        detailIdentifier: "settings.sharing-account-detail",
+                        linkIdentifier: "settings.sharing-check-again"
+                    )
+                } else {
+                    SharingMessageRow(
+                        symbol: "icloud",
+                        title: String(localized: "Sign in to iCloud first"),
+                        detail: String(localized: "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, and this updates by itself when you come back here."),
+                        action: (String(localized: "Open System Settings"), {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }),
+                        linkAction: (String(localized: "Check Again"), { sharing.checkAccountNow() }),
+                        identifier: "settings.sharing-account",
+                        detailIdentifier: "settings.sharing-account-detail",
+                        linkIdentifier: "settings.sharing-check-again"
+                    )
+                }
             }
         case .notShared, .invited, .shared:
             // Only reached with a store: the controller is configured with
             // the app's model container.
             SharingLibrarySections()
+        }
+    }
+
+    private func accountProblemDetail(_ problem: SharingAccountProblem) -> String {
+        switch problem {
+        case .offline:
+            return String(localized: "No internet connection. Moments checks again by itself once this Mac is online.")
+        case .busy:
+            return String(localized: "iCloud is busy right now. Check again in a moment.")
+        case .other, .restricted:
+            return String(localized: "iCloud didn't answer. Check again in a moment.")
         }
     }
 }
@@ -67,8 +109,11 @@ private struct SharingMessageRow: View {
     let title: String
     var detail: String?
     var action: (String, () -> Void)?
+    var linkAction: (String, () -> Void)?
     /// For UI tests: on the title, which is always its own element.
     var identifier: String?
+    var detailIdentifier: String?
+    var linkIdentifier: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -85,9 +130,21 @@ private struct SharingMessageRow: View {
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(detailIdentifier ?? "")
                 }
-                if let action {
-                    Button(action.0, action: action.1).padding(.top, 4)
+                if action != nil || linkAction != nil {
+                    HStack(spacing: 14) {
+                        if let action {
+                            Button(action.0, action: action.1)
+                        }
+                        if let linkAction {
+                            Button(linkAction.0, action: linkAction.1)
+                                .buttonStyle(.link)
+                                .foregroundStyle(Paper.accent)
+                                .accessibilityIdentifier(linkIdentifier ?? "")
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             }
         }

@@ -7644,6 +7644,28 @@
         }
       }
     },
+    "Check Again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut prüfen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Again"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再查一次"
+          }
+        }
+      }
+    },
     "Choose a folder and Moments will arrange your library by trips and places." : {
       "localizations" : {
         "en" : {
@@ -8968,6 +8990,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没能备份：%@"
+          }
+        }
+      }
+    },
+    "Couldn't check your iCloud account" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud-Account konnte nicht geprüft werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't check your iCloud account"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能确认 iCloud 账号"
           }
         }
       }
@@ -12952,6 +12996,50 @@
         }
       }
     },
+    "iCloud is busy right now. Check again in a moment." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud ist gerade ausgelastet. Prüfe es gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is busy right now. Check again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 现在太忙，过一会儿再查一次。"
+          }
+        }
+      }
+    },
+    "iCloud didn't answer. Check again in a moment." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud hat nicht geantwortet. Prüfe es gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud didn't answer. Check again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 没有回应，过一会儿再查一次。"
+          }
+        }
+      }
+    },
     "iCloud is busy right now. Moments tries again later." : {
       "localizations" : {
         "de" : {
@@ -12970,6 +13058,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iCloud 现在太忙，稍后自动重试。"
+          }
+        }
+      }
+    },
+    "iCloud is restricted on this Mac" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud ist auf diesem Mac eingeschränkt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is restricted on this Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 上的 iCloud 受到限制"
           }
         }
       }
@@ -17710,6 +17820,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没联网。改动先存在这台 Mac 上，联网后自动同步。"
+          }
+        }
+      }
+    },
+    "No internet connection. Moments checks again by itself once this Mac is online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Internetverbindung. Moments prüft von selbst erneut, sobald dieser Mac online ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No internet connection. Moments checks again by itself once this Mac is online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网。联网后会自动再查。"
           }
         }
       }
@@ -24390,6 +24522,28 @@
         }
       }
     },
+    "Screen Time or this Mac's management settings keep Moments from using iCloud, so sharing can't work here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildschirmzeit oder die Verwaltung dieses Macs erlaubt Moments kein iCloud, darum funktioniert Teilen hier nicht."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen Time or this Mac's management settings keep Moments from using iCloud, so sharing can't work here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕使用时间或这台 Mac 的管理设置不让 Moments 用 iCloud，所以这里用不了共享。"
+          }
+        }
+      }
+    },
     "Screenshot filter" : {
       "localizations" : {
         "de" : {
@@ -25316,24 +25470,24 @@
         }
       }
     },
-    "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, then come back here." : {
+    "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, and this updates by itself when you come back here." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Geteilte Erinnerungen liegen in deiner eigenen iCloud, und nur ihr beide könnt sie sehen. Melde dich unter Systemeinstellungen > Apple Account an und komm dann hierher zurück."
+            "value" : "Geteilte Erinnerungen liegen in deiner eigenen iCloud, und nur ihr beide könnt sie sehen. Melde dich unter Systemeinstellungen > Apple Account an. Wenn du hierher zurückkommst, aktualisiert sich das von selbst."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, then come back here."
+            "value" : "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, and this updates by itself when you come back here."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共享的回忆存在你自己的 iCloud 里，只有你们两个人能看到。请在「系统设置 › Apple 账户」里登录，然后回到这里。"
+            "value" : "共享的回忆存在你自己的 iCloud 里，只有你们两个人能看到。请在「系统设置 › Apple 账户」里登录，回到这里会自动刷新。"
           }
         }
       }

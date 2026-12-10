@@ -295,6 +295,14 @@ final class SharingLabRemote {
             }
             try await sharing.labPretendBusy(busy == "true")
             return status()
+        case "pretendAccount":
+            try requireDevelopment()
+            let state = try command.argument("state")
+            guard state == "signedOut" || state == "real" else {
+                throw SharingLabError.refused("state is signedOut or real, not \(state)")
+            }
+            await sharing.labPretendAccount(signedOut: state == "signedOut")
+            return status()
         case "pretendNewerFormat":
             try requireDevelopment()
             let formatText = (try? command.argument("format")) ?? "2"
@@ -445,6 +453,11 @@ final class SharingLabRemote {
                 "storageFull": .bool(sync.storageFull),
                 "catchingUp": .bool(sync.catchingUp),
                 "needsUpdate": .bool(sync.needsUpdate),
+            ]),
+            "account": .object([
+                "phase": .string(Self.phaseName(sharing.phase)),
+                "accountProblem": .optional(sharing.accountProblem?.rawValue),
+                "engineRunning": .bool(sharing.labEngineRunning),
             ]),
             "restore": Self.restoreValue(BackupRestoreNotice.read(.standard)),
         ]
