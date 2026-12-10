@@ -106,7 +106,7 @@ extension DemoSeeder {
         for (index, line) in lines.enumerated() {
             guard let photo = photos[line.photo], let taken = photo.captureDate else { continue }
             let written: Date = taken.addingTimeInterval(86_400 + Double(index) * 60)
-            context.insert(Memory(
+            let memory = Memory(
                 id: "demo-memory-\(line.photo)-\(line.own ? "me" : "partner")",
                 text: line.text,
                 author: line.own ? .me : .partner,
@@ -114,7 +114,72 @@ extension DemoSeeder {
                 createdAt: written,
                 updatedAt: written,
                 mediaItem: photo
+            )
+            context.insert(memory)
+            // Synthetic conflict revision on D0003 for C10 ("Earlier versions")
+            // tests and the release tour.
+            if line.photo == "D0003", line.own {
+                context.insert(MemoryRevision(
+                    id: "demo-revision-D0003-me-1",
+                    text: "Synthetic memory: the first morning from another device.",
+                    editedBy: MomentsAccount.localID,
+                    editedAt: written.addingTimeInterval(-240),
+                    baseRevision: 1,
+                    reason: "conflict",
+                    memory: memory
+                ))
+            }
+        }
+        // Synthetic settled AI place fix and "About this place" description on
+        // D0024 for B3 tests and the release tour.
+        if let photo = photos["D0024"], let taken = photo.captureDate {
+            let noteID = "demo-note-D0024-ai"
+            let placeNoteID = "demo-place-note-D0024"
+            let correctedPlace = "Demo riverside"
+            let descriptionText = "Synthetic place description: a quiet riverside walk after dusk."
+            let written: Date = taken.addingTimeInterval(86_400 + 600)
+            context.insert(PlaceOverride(
+                mediaID: photo.id,
+                nameOverride: correctedPlace,
+                updatedAt: written,
+                updatedBy: MomentsAccount.localID,
+                mediaItem: photo
             ))
+            context.insert(PlaceNote(
+                id: placeNoteID,
+                placeName: correctedPlace,
+                text: descriptionText,
+                authorAccountID: MomentsAccount.localID,
+                updatedAt: written,
+                sourceNoteID: noteID
+            ))
+            let aiNote = PhotoNote(
+                id: noteID,
+                mediaID: photo.id,
+                authorAccountID: MomentsAccount.localID,
+                text: "Synthetic memory: the last evening.",
+                createdAt: written,
+                status: .done
+            )
+            var undoRecord = PhotoNoteUndoRecord()
+            undoRecord.overrides = [
+                PhotoNoteUndoRecord.OverrideChange(
+                    mediaID: photo.id,
+                    previousName: nil,
+                    created: true,
+                    writtenName: correctedPlace
+                )
+            ]
+            undoRecord.placeNotes = [
+                PhotoNoteUndoRecord.TextChange(
+                    recordID: placeNoteID,
+                    previousText: nil,
+                    created: true,
+                    writtenText: descriptionText
+                )
+            ]
+            aiNote.undoRecord = undoRecord
+            context.insert(aiNote)
         }
         let comments: [(id: String, memory: String, parent: String?, own: Bool, text: String)] = [
             ("demo-comment-1", "demo-memory-D0017-me", nil, false, "Synthetic comment: and then the sun came out."),
