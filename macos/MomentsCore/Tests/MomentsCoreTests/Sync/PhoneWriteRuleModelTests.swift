@@ -417,7 +417,9 @@ final class PhoneWriteRuleModelTests: XCTestCase {
     }
 
     /// A phone store older than its sync state (restored apart from it)
-    /// holds older words than the zone: catching up leaves the newer ones.
+    /// holds older words than the zone: catching up treats it as a conflict
+    /// where the zone's newer words win on every device and the phone's older
+    /// words are kept as an earlier version.
     func testCatchingUpNeverSendsOlderWordsOverNewerOnes() {
         var newer: SyncRecord = hisMac.record(.memory, "mem1")!
         newer["text"] = .string("newer words")
@@ -430,9 +432,13 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         older["updatedAt"] = .date(SyncFixtures.at(0))
         hisPhone.local.write(older)
         settle()
-        XCTAssertEqual(hisMac.text(of: "mem1"), "newer words")
-        XCTAssertEqual(herPhone.text(of: "mem1"), "newer words")
-        XCTAssertEqual(hisPhone.text(of: "mem1"), "his words", "known gap: the phone keeps the older words until part 2")
+        for device in devices {
+            XCTAssertEqual(device.text(of: "mem1"), "newer words")
+            let kept: [SyncRecord] = device.local.records.values.filter {
+                $0.type == .memoryRevision && $0.id != "r1" && $0["reason"] == .string(SyncMerger.conflictReason)
+            }
+            XCTAssertEqual(kept.map { $0["text"] }, [.string("his words")], "the older words are kept as a conflict revision")
+        }
     }
 
     /// Written while sync was off, so the app never handed them over: the
@@ -447,15 +453,13 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         XCTAssertTrue(herMac.has(.memoryRevision, "plr"))
     }
 
-    // MARK: Known gaps
+    // MARK: Phone guard (S3 part 2)
 
     /// Her memory on his photo, deleted by hand on her phone while his photo
-    /// is missing there (cleared to save space). The rule sends the
-    /// deletion, but the coordinator's own deletion path, written for the
-    /// Mac, takes the missing photo for one the other person took out and
-    /// lets the memory go without sending. Part 2 of S3 (the coordinator's
-    /// phone guard, after #341) turns these assertions round.
-    func testKnownGapAHandDeletionWhileThePhotoIsMissingOnThePhoneIsNotSent() {
+    /// is missing there (cleared to save space). The coordinator's phone guard
+    /// skips `letGo` on hand deletions, so the deletion goes out to the zone
+    /// and removes the memory from every device while keeping his photo.
+    func testAHandDeletionWhileThePhotoIsMissingOnThePhoneIsSent() {
         herPhone.phoneSave(writing: [SyncFixtures.memory("her-mem", media: "m1", text: "her words", at: 60)])
         settle()
         herPhone.local.remove(SyncRecordKey(.mediaItem, "m1"))
@@ -463,17 +467,15 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         XCTAssertEqual(rule.deletionsToSend([SyncRecordKey(.memory, "her-mem")], in: herPhone.coordinator), [SyncRecordKey(.memory, "her-mem")])
         herPhone.phoneSave(deleting: [SyncRecordKey(.memory, "her-mem")])
         settle()
-        XCTAssertTrue(inZone(.memory, "her-mem"), "known gap: the deletion did not go out")
-        XCTAssertEqual(hisMac.text(of: "her-mem"), "her words", "known gap")
+        XCTAssertFalse(inZone(.memory, "her-mem"), "the hand deletion went out")
+        XCTAssertNil(hisMac.text(of: "her-mem"))
+        XCTAssertTrue(hisMac.has(.mediaItem, "m1"), "his photo stays")
     }
 
     /// Her comment is on its way up (the engine took the batch) when she
-    /// deletes it by hand. The phone forgets the unsent save, the save
-    /// then lands, and nothing on the phone ever sends the deletion (on a
-    /// Mac a reconcile would). Part 2's coordinator guard turns a deletion
-    /// of words on their way up into one sent after the save; then these
-    /// assertions turn round.
-    func testKnownGapADeletionWhileTheFirstSaveIsOnItsWayIsNotSent() {
+    /// deletes it by hand. The coordinator's phone guard leaves a delete
+    /// tombstone so once the first save lands, the deletion goes out next.
+    func testADeletionWhileTheFirstSaveIsOnItsWayIsSentAfterTheSaveLands() {
         herPhone.phoneSave(writing: [SyncFixtures.comment("typo", memory: "mem1", text: "typo", at: 70)])
         let batch: [SyncOutgoing] = herPhone.coordinator.outgoingBatch()
         XCTAssertEqual(batch.count, 1)
@@ -485,18 +487,15 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         herPhone.coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
         settle()
         XCTAssertFalse(herPhone.has(.comment, "typo"))
-        XCTAssertTrue(inZone(.comment, "typo"), "known gap: the deletion did not go out")
-        XCTAssertTrue(hisMac.has(.comment, "typo"), "known gap")
+        XCTAssertFalse(inZone(.comment, "typo"), "the delete tombstone went out after the save landed")
+        XCTAssertFalse(hisMac.has(.comment, "typo"))
     }
 
     /// His phone, offline, writes a memory on a photo of a chapter his Mac
     /// shares; his Mac stops sharing that chapter before the phone is back.
-    /// The phone checked the rule when it queued the memory, so it still
-    /// sends it, and his Mac leaves his own words it did not place. Part 2
-    /// checks the rule again when a batch leaves and fetches before it
-    /// sends, and must keep held-back words when their photo leaves the
-    /// phone (next test); then these assertions turn round.
-    func testKnownGapWordsQueuedBeforeHisMacStopsSharingTheChapterStillGoUp() {
+    /// The coordinator's phone guard re-checks the write rule when a batch
+    /// leaves, so the words stay on his phone and never enter the shared zone.
+    func testWordsQueuedBeforeHisMacStopsSharingTheChapterAreHeldBack() {
         hisMac.sharedTrips = ["t1", "t2"]
         settle()
         XCTAssertTrue(hisPhone.has(.mediaItem, "m2"))
@@ -507,17 +506,19 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         hisMac.macSync()
         XCTAssertFalse(inZone(.mediaItem, "m2"))
         settle()
-        XCTAssertTrue(inZone(.memory, "late"), "known gap: it reached the shared zone after the chapter left it")
-        XCTAssertTrue(herMac.has(.memory, "late"), "known gap")
+        XCTAssertEqual(hisPhone.text(of: "late"), "written while t2 was shared", "words stay safely on his phone")
+        XCTAssertFalse(inZone(.memory, "late"), "held back when the chapter left the share")
+        XCTAssertFalse(herMac.has(.memory, "late"))
     }
 
-    /// The same, when the phone fetches before it sends, as the app will:
-    /// the photo leaves the phone, and SwiftData deletes the memory with it
-    /// (`MediaItem.memories` cascades; the model store does not, so the
-    /// test does it). That deletion came from sync, so it is never handed
-    /// over, and the queued save finds nothing to send: his words are
-    /// gone from every device. Part 2 keeps them; then this turns round.
-    func testKnownGapWordsQueuedOnAPhotoTheMacTakesOutAreLostWhenTheFetchComesFirst() {
+    /// The same, when the phone fetches before it sends, as the app does:
+    /// the photo leaves the phone, and SwiftData cascades deleting the photo
+    /// to its memories (`deletesAlongAsTheAppDoes = true`). The coordinator's
+    /// phone guard rescues queued local words so they stay on his phone (held
+    /// back from the shared zone while unshared) and upload once the chapter
+    /// is shared again.
+    func testWordsQueuedOnAPhotoTheMacTakesOutSurviveCascadeDeletionWhenTheFetchComesFirst() {
+        hisPhone.local.deletesAlongAsTheAppDoes = true
         hisMac.sharedTrips = ["t1", "t2"]
         settle()
         hisPhone.driver.server.isReachable = false
@@ -527,20 +528,23 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         hisMac.macSync()
         hisPhone.driver.fetch()
         XCTAssertFalse(hisPhone.has(.mediaItem, "m2"))
-        hisPhone.local.remove(SyncRecordKey(.memory, "late"))
+        XCTAssertEqual(hisPhone.text(of: "late"), "written while t2 was shared", "rescued from SwiftData cascade")
         settle()
-        XCTAssertFalse(hisPhone.has(.memory, "late"), "known gap: lost on the phone")
-        XCTAssertFalse(inZone(.memory, "late"), "known gap: never sent")
-        XCTAssertFalse(hisMac.has(.memory, "late"), "known gap: never reached his Mac")
+        XCTAssertEqual(hisPhone.text(of: "late"), "written while t2 was shared", "kept on the phone")
+        XCTAssertFalse(inZone(.memory, "late"), "held back while the chapter is not shared")
+        XCTAssertFalse(herMac.has(.memory, "late"))
+        hisMac.sharedTrips = ["t1", "t2"]
+        settle()
+        XCTAssertTrue(inZone(.memory, "late"), "uploaded once the chapter is shared again")
+        XCTAssertEqual(hisMac.text(of: "late"), "written while t2 was shared")
     }
 
     /// His phone's clock runs behind his Mac's. An edit on the phone made
     /// after it fetched his Mac's newer words, whose save the app never
-    /// handed over (killed first), carries an earlier stamp; catch-up takes
-    /// it for an older copy and holds it back, and the two stay apart.
-    /// Part 2 treats an older copy as a conflict: the zone's words win on
-    /// the phone and the phone's are kept as an earlier version.
-    func testKnownGapAPhoneEditStampedBeforeTheZonesWordsStaysOnThePhone() {
+    /// handed over (killed first), carries an earlier stamp; catch-up treats
+    /// it as a conflict: the zone's words win on every device and the phone's
+    /// words are kept as an earlier version.
+    func testAPhoneEditStampedBeforeTheZonesWordsResolvesAsConflict() {
         var newer: SyncRecord = hisMac.record(.memory, "mem1")!
         newer["text"] = .string("mac words")
         newer["updatedAt"] = .date(SyncFixtures.at(300))
@@ -551,7 +555,12 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         onPhone["updatedAt"] = .date(SyncFixtures.at(290))
         hisPhone.local.write(onPhone)
         settle()
-        XCTAssertEqual(hisMac.text(of: "mem1"), "mac words", "known gap: the phone's later words never went out")
-        XCTAssertEqual(hisPhone.text(of: "mem1"), "phone words, written later", "known gap: the phone stays apart")
+        for device in devices {
+            XCTAssertEqual(device.text(of: "mem1"), "mac words", "the zone's words win everywhere")
+            let kept: [SyncRecord] = device.local.records.values.filter {
+                $0.type == .memoryRevision && $0.id != "r1" && $0["reason"] == .string(SyncMerger.conflictReason)
+            }
+            XCTAssertEqual(kept.map { $0["text"] }, [.string("phone words, written later")], "the phone's words are kept as a conflict revision")
+        }
     }
 }

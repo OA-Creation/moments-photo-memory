@@ -745,16 +745,18 @@ final class FourDeviceSyncModelTests: XCTestCase {
         )
     }
 
-    /// Why the phone must never reconcile: on a library that is missing
-    /// records, today's reconcile reads every gap as a deletion.
-    func testReconcileOnAPhoneMissingPartOfItsLibraryWouldQueueDeletions() {
+    /// With ``PhoneSyncWriter`` installed, the coordinator's phone guard
+    /// refuses ``SyncCoordinator/reconcile(localRecords:)``, so missing
+    /// records on a phone never queue saves or deletions.
+    func testReconcileOnAPhoneMissingPartOfItsLibraryIsRefusedByThePhoneGuard() {
         hisPhone.local.remove(SyncRecordKey(.trip, "t1"))
         hisPhone.local.remove(SyncRecordKey(.mediaItem, "m1"))
         hisPhone.shared.coordinator.reconcile(localRecords: Array(hisPhone.local.records.values))
-        let deletes: [SyncRecordKey] = hisPhone.shared.coordinator.pending.nextBatch()
-            .filter { $0.operation == .delete }.map(\.key)
-        XCTAssertTrue(deletes.contains(SyncRecordKey(.mediaItem, "m1")))
-        XCTAssertTrue(deletes.contains(SyncRecordKey(.trip, "t1")))
+        XCTAssertTrue(
+            hisPhone.shared.coordinator.pending.isEmpty,
+            "phone guard refuses reconcile: 0 pending saves and 0 pending deletions"
+        )
+        XCTAssertTrue(hisPhone.nothingQueued)
     }
 
     func testThePhoneNeverSendsPhotosTripsOrTheOtherPersonsWords() {
