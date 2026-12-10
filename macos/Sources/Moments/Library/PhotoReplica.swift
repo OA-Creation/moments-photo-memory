@@ -384,16 +384,15 @@ final class PhotoReplica {
     /// The setting `isEnabled` reads (and the iPhone app registers as on).
     nonisolated static let defaultsKey = "MomentsPhotoReplica"
 
-    /// On in Debug builds (the probe's), off in Release until the
-    /// checkpoint in the plan; `-MomentsPhotoReplica NO` or `YES` switches
-    /// it, so one build can measure both ways. Unit tests turn it on where
-    /// they test it.
+    /// On by default in both Debug and Release builds (except the unit-test
+    /// host, where tests opt in); `-MomentsPhotoReplica NO` or `YES` switches
+    /// it, so one build can measure both ways.
     static var isEnabled: Bool = {
         #if DEBUG
         if UnitTestHostDelegate.isUnitTestHost { return false }
         let byDefault: Bool = true
         #else
-        let byDefault: Bool = false
+        let byDefault: Bool = true
         #endif
         // A launch argument arrives as the string "NO"; `bool(forKey:)` reads it.
         let defaults: UserDefaults = UserDefaults.standard

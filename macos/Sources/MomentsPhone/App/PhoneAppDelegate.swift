@@ -89,9 +89,9 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     private var launchWork: Task<Void, Never>?
 
     override init() {
-        // The photo replica answers the pages on the iPhone from its first
-        // release, where the Mac's Release builds keep it off until its own
-        // rollout is done (a launch argument still overrides it).
+        // The photo replica is on by default on both the Mac and the iPhone
+        // (registered here too so iPhone launch tests observe it directly; a
+        // launch argument still overrides it).
         UserDefaults.standard.register(defaults: [PhotoReplica.defaultsKey: true])
         let launch: PhoneLaunch = .current
         let app = PhoneApp(launch: launch)

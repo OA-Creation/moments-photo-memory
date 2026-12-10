@@ -85,7 +85,7 @@ on:
         required: false
         default: '2000'
       daily_check:
-        description: 'Smoke suite: main''s daily check (main-batch.yml starts it with runner macos-15): the core list (scripts/ui_core_tests.txt), with the app keeping the Release build''s defaults (the photo replica off) instead of Debug''s; to tell which of the two a failure comes from, run it again with runner "hosted" (newest macOS, Release defaults), or with only_testing on macos-15 (Debug defaults)'
+        description: 'Smoke suite: main''s daily check (main-batch.yml starts it with runner macos-15): the core list (scripts/ui_core_tests.txt) on GitHub''s macOS 15 image, with the Release build''s defaults (the photo replica is now on in both Debug and Release)'
         type: boolean
         default: false
 
@@ -370,18 +370,6 @@ jobs:
         run: python3 -u scripts/stop_stale_app.py
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
-      # Debug and Release builds differ in one default: the photo replica is
-      # on in Debug and off in Release (PhotoReplica.isEnabled) until the
-      # performance plan's checkpoint. The daily check runs the app the way
-      # a Release build does: the app reads this stored default as it would
-      # the launch argument -MomentsPhotoReplica NO, and it is taken out
-      # again after the tests. tests/test_main_batch.py fails when the
-      # Release default changes and this step does not.
-      - name: Keep the Release build's defaults (daily check)
-        if: inputs.daily_check
-        run: |
-          defaults write com.momentsphotomemory.Moments MomentsPhotoReplica -bool NO
-          echo "the app runs with the photo replica off, as a Release build does"
       - name: Show the runner account's login session
         # The runner account is not the owner's: its session sits in the
         # background, and UI tests only run in a session that is logged in
@@ -480,9 +468,6 @@ jobs:
             exit 1
           fi
           echo "no sign of a silent screen"
-      - name: Put the app's defaults back (daily check)
-        if: always() && inputs.daily_check
-        run: defaults delete com.momentsphotomemory.Moments MomentsPhotoReplica 2>/dev/null || true
       - name: Print hang stacks
         if: always()
         run: |
