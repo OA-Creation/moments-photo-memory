@@ -2424,6 +2424,7 @@ private struct TripShelfView: View {
                             LongStayCard(
                                 stay: stay,
                                 covers: covers(for: trip),
+                                outingCover: { outing in outingCover(for: outing, in: stay) },
                                 companions: companions[trip.id] ?? [],
                                 asksAboutTravel: asksAboutTravel,
                                 onOpen: { onOpen(trip) },
@@ -2540,6 +2541,17 @@ private struct TripShelfView: View {
     /// picks behind it; the usual three otherwise.
     private func covers(for trip: TimelineTrip) -> [MediaItem] {
         Self.coverItems(for: trip, chosen: covers, itemByID: itemByID)
+    }
+
+    /// The chosen cover of an outing on a long stay's card, falling back to
+    /// its automatic first cover.
+    private func outingCover(for outing: LongStayOuting, in stay: LongStayChapter) -> MediaItem? {
+        if let chosenID = covers[outing.id],
+           stay.outingPhotoIDs.contains(chosenID),
+           let chosen = itemByID[chosenID] {
+            return chosen
+        }
+        return outing.coverItemID.flatMap { itemByID[$0] }
     }
 
     /// The card's prints, front first; the chapter's page opens with the
@@ -2723,7 +2735,8 @@ private struct TripCoverCard: View {
                         .lineLimit(2)
                 }
                 Text(TripText.counts(trip))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(trip.itemCount)
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                     .accessibilityIdentifier("trips.card.counts.\(trip.id)")
@@ -3274,7 +3287,8 @@ private struct TripDetailView: View {
                         // On the cover when there is one.
                         if cover == nil {
                             Text(TripText.summaryLine(trip, visits: frequent?.visitDays))
-                                .font(.caption.monospacedDigit())
+                                .font(.caption)
+                                .rollingDigits(trip.itemCount)
                                 .foregroundStyle(Paper.muted)
                                 .accessibilityIdentifier("trips.summary")
                         }
@@ -3658,7 +3672,8 @@ struct TripDaySection: View {
                 }
                 Spacer()
                 Text(TripText.counts(day.media))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(day.media.photos + day.media.videos)
                     .foregroundStyle(Paper.muted)
                 if let dayActions {
                     Menu {

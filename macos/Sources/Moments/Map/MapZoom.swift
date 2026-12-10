@@ -20,7 +20,11 @@ final class MapZoom {
     func open(from rect: CGRect?, reduceMotion: Bool, covered: Bool = false, show: @escaping @MainActor () -> Void) {
         guard opening == nil else { return }
         guard !reduceMotion, !covered, let rect, rect.width >= 1, rect.height >= 1 else {
-            show()
+            if reduceMotion, !covered {
+                withAnimation(Motion.fadeIn) { show() }
+            } else {
+                show()
+            }
             return
         }
         let shot = MapZoomShot(from: rect)
@@ -41,12 +45,13 @@ final class MapZoom {
         shot = nil
     }
 
-    /// The large map coming in: with Reduce Motion it fades in, as
-    /// everything else that grows; otherwise it appears under the sheet.
+    /// The large map coming in: with Reduce Motion it fades in (driven by
+    /// `open`'s `withAnimation`, never attached to the transition itself);
+    /// otherwise it appears under the sheet.
     static func mapTransition(reduceMotion: Bool) -> AnyTransition {
         // Leaving, it goes at once, so it never shares the column with the page.
         reduceMotion
-            ? .asymmetric(insertion: AnyTransition.opacity.animation(Motion.fadeIn), removal: .identity)
+            ? .asymmetric(insertion: .opacity, removal: .identity)
             : .identity
     }
 }

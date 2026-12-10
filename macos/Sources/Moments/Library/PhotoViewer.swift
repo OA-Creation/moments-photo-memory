@@ -270,7 +270,8 @@ struct PhotoViewer: View {
             Spacer(minLength: 8)
             if let index {
                 Text("\(index + 1) / \(paging.pages.count)")
-                    .font(.callout.monospacedDigit())
+                    .font(.callout)
+                    .rollingDigits(index + 1)
                     .foregroundStyle(LibraryPalette.muted)
                     .accessibilityIdentifier("viewer.counter")
                     .accessibilityValue("\(index + 1)")

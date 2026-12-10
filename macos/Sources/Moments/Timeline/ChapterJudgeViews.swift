@@ -278,7 +278,7 @@ struct ChapterAskSheet: View {
             if let question {
                 Text(verbatim: "\(progress.index + 1) / \(questions.count)")
                     .foregroundStyle(Paper.muted)
-                    .monospacedDigit()
+                    .rollingDigits(progress.index + 1)
                     .accessibilityIdentifier("chapters.ask.counter")
                 Button(String(localized: "Not now")) {
                     onLater(question)
