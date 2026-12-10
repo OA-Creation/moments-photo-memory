@@ -34180,6 +34180,28 @@
           }
         }
       }
+    },
+    "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der iCloud-Speicher ist voll. Änderungen bleiben auf diesem iPhone und werden von selbst hochgeladen, sobald wieder Platz ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 空间已满。改动先存在这台 iPhone 上，有空间后会自动补传。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
