@@ -60,10 +60,7 @@ struct BackupSettingsRow: View {
     @ViewBuilder
     private var status: some View {
         if backups.isRunning {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text(String(localized: "Backing up…")).foregroundStyle(Paper.muted)
-            }
+            WaitingLine(text: String(localized: "Backing up…"))
         } else if let failure = backups.failure {
             Text(String(format: String(localized: "Couldn't back up: %@"), failure))
                 .foregroundStyle(Paper.accent)
@@ -175,7 +172,7 @@ struct RestoreBackupSheet: View {
                     .foregroundStyle(Paper.muted)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Paper.well, in: RoundedRectangle(cornerRadius: 4))
+                    .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
             }
             Spacer(minLength: 8)
             Text(counts(entry.manifest))

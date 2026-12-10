@@ -4,8 +4,6 @@ import SwiftData
 import MapKit
 import UniformTypeIdentifiers
 
-private typealias MomentsPalette = Paper
-
 struct ContentView: View {
     @State private var selection: SidebarDestination? = .library
     /// Owned by the app so Library filters and scroll survive sidebar switches.
@@ -74,7 +72,7 @@ struct ContentView: View {
                                     if !deletedItems.isEmpty {
                                         Text("\(deletedItems.count)")
                                             .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(MomentsPalette.muted)
+                                            .foregroundStyle(Paper.muted)
                                     }
                                 }
                             } icon: {
@@ -87,7 +85,7 @@ struct ContentView: View {
                 }
                 .listStyle(.sidebar)
                 .scrollContentBackground(.hidden)
-                .tint(MomentsPalette.accent)
+                .tint(Paper.accent)
 
                 // Importing lives in the toolbar's + and the File menu; the
                 // sidebar foot keeps the way into Settings.
@@ -95,7 +93,7 @@ struct ContentView: View {
                     SettingsLink {
                         Image(systemName: "gearshape")
                             .font(.callout)
-                            .foregroundStyle(MomentsPalette.muted)
+                            .foregroundStyle(Paper.muted)
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
                     }
@@ -108,7 +106,7 @@ struct ContentView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             }
-            .background(MomentsPalette.sidebar)
+            .background(Paper.sidebar)
             .navigationTitle("Moments")
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
         } detail: {
@@ -181,7 +179,7 @@ struct ContentView: View {
             // The title bar continues the page's paper instead of a white strip;
             // over a chapter's cover it is see-through and its buttons float on
             // the photo.
-            .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
+            .toolbarBackground(Paper.content, for: .windowToolbar)
             .toolbarBackground(
                 chapterFlight.coverUnderTitleBar != nil && shared.mapScope == nil ? .hidden : .visible,
                 for: .windowToolbar
@@ -246,7 +244,7 @@ struct ContentView: View {
             ManualLocationSheet(itemIDs: shared.locationItemIDs ?? [])
         }
         // One accent everywhere, sheets included: no system blue controls.
-        .tint(MomentsPalette.accent)
+        .tint(Paper.accent)
         .environment(viewerFlight)
         .environment(mapZoom)
         .environment(chapterFlight)
