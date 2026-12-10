@@ -408,6 +408,9 @@ struct LibraryView: View {
     @State private var cachedStackCounts: [String: Int] = [:]
     @State private var cachedItemByID: [String: MediaItem] = [:]
     @State private var cachedVisibleCount = 0
+    /// Whether `cachedSections` was built for a narrowed person/place scope, so
+    /// the people strip waits until the unscoped sections finish regrouping.
+    @State private var cachedHasScope = false
     @State private var hasGrouped = false
     @State private var cachedPersonIndex: [String: Set<String>] = [:]
     /// Each section's day-memory keys, built once with the sections.
@@ -796,6 +799,7 @@ struct LibraryView: View {
             for part in parts { LibraryRegroupProbe.lastStarted[part.0] = part.1 }
             PageProbe.event("library: regroup starts (" + movedSinceStart.joined(separator: " + ") + ")")
             #endif
+            let wasScoped: Bool = cachedHasScope
             let gridBefore: Int = Self.gridGeneration
             let isFirstGrid: Bool = !hasGrouped
             await regroup()
@@ -807,7 +811,7 @@ struct LibraryView: View {
             }
             // Only once the new sections are on screen: a pass overtaken
             // before it showed anything leaves the way back to the next one.
-            if Self.gridGeneration != gridBefore { restoreScrollAfterLeavingScope() }
+            if Self.gridGeneration != gridBefore { restoreScrollAfterLeavingScope(leftScope: wasScoped) }
             #if DEBUG
             PageProbe.contentReady(token: probeToken)
             PageProbe.event(String(format: "library: regroup shown (%.0f ms)", (CACurrentMediaTime() - started) * 1000))
@@ -901,9 +905,12 @@ struct LibraryView: View {
                 // Headings and section grids space themselves (LibrarySectionView).
                 LazyVStack(alignment: .leading, spacing: 0) {
                     // The people in these photos, before the photos: it
-                    // scrolls away with them. Not while only some photos show.
-                    if selection.libraryScope == nil && !criteria.isFiltered {
+                    // scrolls away with them. Not while only some photos show,
+                    // nor on the brief frame after leaving a scope before the
+                    // unscoped sections have replaced the scoped ones.
+                    if selection.libraryScope == nil && !cachedHasScope && !criteria.isFiltered {
                         LibraryPeopleStrip(entries: state.peopleEntries)
+                            .id("library.people.top")
                     }
                     ForEach(cachedSections) { section in
                         LibrarySectionView(
@@ -950,8 +957,10 @@ struct LibraryView: View {
                     guard let id, !state.marquee.isDragging, state.topSectionScrollID != id else { return }
                     state.topSectionScrollID = id
                     // Where all photos were left, for the way back from a
-                    // person's or a place's photos.
-                    if selection.libraryScope == nil, state.pendingScopeReturnScrollID == nil {
+                    // person's or a place's photos. Ignore the stale frame
+                    // right after leaving a scope before regroup() replaces
+                    // the scoped sections.
+                    if selection.libraryScope == nil, !cachedHasScope, state.pendingScopeReturnScrollID == nil {
                         state.unscopedTopSectionScrollID = id
                     }
                 }),
@@ -1037,11 +1046,21 @@ struct LibraryView: View {
     /// Runs after each regroup: once all photos are back on screen, the
     /// Library scrolls to where they were left. Set with the new sections,
     /// in the same update, so the scroll view finds that section.
-    private func restoreScrollAfterLeavingScope() {
-        guard let id = state.pendingScopeReturnScrollID else { return }
+    private func restoreScrollAfterLeavingScope(leftScope: Bool = false) {
         guard selection.libraryScope == nil else {
             // Another scope was opened before the way back finished.
             state.pendingScopeReturnScrollID = nil
+            return
+        }
+        let showsPeopleStrip: Bool = !state.peopleEntries.isEmpty && !criteria.isFiltered
+        guard let id = state.pendingScopeReturnScrollID else {
+            // Returning to All Photos from the top: clear the scoped section id
+            // so `.scrollPosition` does not keep the first section pinned above
+            // the newly restored row of faces.
+            if leftScope, showsPeopleStrip {
+                state.topSectionScrollID = nil
+                state.scopeReturnScrollTarget = "library.people.top"
+            }
             return
         }
         state.pendingScopeReturnScrollID = nil
@@ -1052,10 +1071,18 @@ struct LibraryView: View {
         let itemPrefix: String = LibraryScrollTarget.item("")
         let isPhoto: Bool = id.hasPrefix(itemPrefix) && cachedItemByID[String(id.dropFirst(itemPrefix.count))] != nil
         guard isSection || isPhoto else { return }
-        state.topSectionScrollID = id
-        // The scroll view may already hold this id (a place's section is
-        // often the one that was at the top), so it is told to scroll too.
-        state.scopeReturnScrollTarget = id
+        // If the user left from the very top and the row of faces sits above
+        // the first section, scroll to the row of faces so it stays in view.
+        let isFirstSection: Bool = cachedSections.first.map { LibraryScrollTarget.section($0.id) == id } ?? false
+        if isFirstSection && showsPeopleStrip {
+            state.topSectionScrollID = nil
+            state.scopeReturnScrollTarget = "library.people.top"
+        } else {
+            state.topSectionScrollID = id
+            // The scroll view may already hold this id (a place's section is
+            // often the one that was at the top), so it is told to scroll too.
+            state.scopeReturnScrollTarget = id
+        }
     }
 
     private func regroup() async {
@@ -1160,6 +1187,7 @@ struct LibraryView: View {
         }
         cachedUnfoldedSectionItems = result.unfoldedSectionItems
         cachedVisibleCount = result.visibleCount
+        cachedHasScope = selection.libraryScope != nil
         state.setGridSections(result.gridSections, orderedItemIDs: result.orderedItemIDs, viewerItemIDs: result.viewerItemIDs)
         hasGrouped = true
         Self.gridGeneration &+= 1
@@ -1600,6 +1628,7 @@ struct LibraryView: View {
         }
         cachedUnfoldedSectionItems = Dictionary(unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first })
         cachedVisibleCount = visible.count
+        cachedHasScope = selection.libraryScope != nil
         let gridSections: [[String]] = cachedSections.map(\.itemIDs)
         let orderedItemIDs: [String] = gridSections.flatMap { $0 }
         let viewerItemIDs: [String] = unfolded.flatMap(\.itemIDs)
@@ -1752,6 +1781,7 @@ struct LibraryView: View {
         cachedUnfoldedSectionItems = unfoldedItems
         withSlide(slide) { cachedStackCounts = folded.stackCounts }
         cachedVisibleCount = old.visibleCount
+        cachedHasScope = false
         let gridSections: [[String]] = folded.sections.map(\.itemIDs)
         let orderedItemIDs: [String] = gridSections.flatMap { $0 }
         let viewerItemIDs: [String] = patch.sections.flatMap(\.itemIDs)

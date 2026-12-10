@@ -399,10 +399,22 @@ struct LibraryPeopleStrip: View {
     let entries: [PeopleStripEntry]
     @Environment(SelectionModel.self) private var selection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The row's own frame in the strip's visible area: `minX` is 0 at the
-    /// start and negative once scrolled.
-    @State private var rowFrame: CGRect = .zero
-    @State private var visibleWidth: CGFloat = 0
+    /// Measured geometry lives outside SwiftUI `@State` so scrollbar-width
+    /// passes inside the outer `ScrollView` never write `@State` synchronously
+    /// during `NSDisplayCycle` (which can loop `updateConstraints` and crash
+    /// AppKit on macOS). Edge flags coalesce onto the next runloop turn after
+    /// layout settles.
+    @State private var metrics = StripMetrics()
+    @State private var hasEarlier = false
+    @State private var hasLater = false
+
+    private final class StripMetrics {
+        /// The row's own frame in the strip's visible area: `minX` is 0 at the
+        /// start and negative once scrolled.
+        var rowFrame: CGRect = .zero
+        var visibleWidth: CGFloat = 0
+        var syncScheduled = false
+    }
 
     private static let space = "library.people.viewport"
     /// The row itself, padding included: paging back to the first face
@@ -414,8 +426,6 @@ struct LibraryPeopleStrip: View {
     private static let fadeWidth: CGFloat = 36
 
     private var step: CGFloat { Self.itemWidth + Self.spacing }
-    private var hasEarlier: Bool { rowFrame.minX < -1 }
-    private var hasLater: Bool { rowFrame.maxX > visibleWidth + 1 }
     /// The first unnamed group after the named people, which a hairline
     /// sets apart; `nil` when the row is all one kind.
     private var firstUnnamedID: String? {
@@ -450,13 +460,15 @@ struct LibraryPeopleStrip: View {
                     .padding(.horizontal, 2)
                     .id(Self.startID)
                     .onGeometryChange(for: CGRect.self, of: { (geometry: GeometryProxy) -> CGRect in geometry.frame(in: .named(Self.space)) }) { (frame: CGRect) in
-                        rowFrame = frame
+                        metrics.rowFrame = frame
+                        scheduleEdgeSync()
                     }
                 }
                 .scrollIndicators(.never)
                 .coordinateSpace(.named(Self.space))
                 .onGeometryChange(for: CGFloat.self, of: { (geometry: GeometryProxy) -> CGFloat in geometry.size.width }) { (width: CGFloat) in
-                    visibleWidth = width
+                    metrics.visibleWidth = width
+                    scheduleEdgeSync()
                 }
                 .mask { edgeFade }
                 .overlay(alignment: .topLeading) {
@@ -508,11 +520,27 @@ struct LibraryPeopleStrip: View {
         .transition(.opacity)
     }
 
+    /// Updates the edge-fade and paging-arrow flags after the current layout
+    /// pass finishes, so two alternating widths in one display cycle never
+    /// schedule another `updateConstraints` pass.
+    private func scheduleEdgeSync() {
+        guard !metrics.syncScheduled else { return }
+        metrics.syncScheduled = true
+        DispatchQueue.main.async {
+            metrics.syncScheduled = false
+            guard metrics.visibleWidth > 0 else { return }
+            let earlier: Bool = metrics.rowFrame.minX < -1
+            let later: Bool = metrics.rowFrame.maxX > metrics.visibleWidth + 1
+            if hasEarlier != earlier { hasEarlier = earlier }
+            if hasLater != later { hasLater = later }
+        }
+    }
+
     /// Moves the row by about one width of faces, keeping one face of the
     /// last view in sight so the eye can follow.
     private func page(forward: Bool, proxy: ScrollViewProxy) {
-        let perPage: Int = max(1, Int((visibleWidth / step).rounded(.down)) - 1)
-        let first: Int = max(0, Int((-rowFrame.minX / step).rounded()))
+        let perPage: Int = max(1, Int((metrics.visibleWidth / step).rounded(.down)) - 1)
+        let first: Int = max(0, Int((-metrics.rowFrame.minX / step).rounded()))
         let target: Int = forward
             ? min(entries.count - 1, first + perPage)
             : max(0, first - perPage)
