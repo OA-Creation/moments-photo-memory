@@ -431,8 +431,8 @@ final class ImportController {
             // suggests events too: the two never read the same days at once.
             // The library may be closed by then: nothing to suggest.
             if count > 0, let container = modelContainer {
-                BackgroundTripEdits.whenIdle { [weak container] in
-                    if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
+                BackgroundTripEdits.perform(container: container) { (worker: ModelContext) -> Void in
+                    EventSuggestions.suggest(in: worker)
                 }
                 NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
             }

@@ -7,6 +7,11 @@ import SwiftUI
 /// grid's context menu and the viewer's trash button.
 @MainActor
 enum PhotoDeletion {
+    /// Deletions and recoveries of more photos than this run on the edit worker
+    /// off the main thread so bulk deletes (e.g. 200 photos) never stall the UI
+    /// with an unindexed full-table scan and multi-hundred-row SQLite write.
+    static let backgroundThreshold = 20
+
     /// Asks to delete `ids`. Delete asks first, like Photos; ⌘⌫ (`confirm:
     /// false`) deletes straight away, with Undo right after either way.
     static func request(_ ids: [String], confirm: Bool, selection: SelectionModel, context: ModelContext, undoManager: UndoManager?) {
@@ -19,6 +24,8 @@ enum PhotoDeletion {
         }
         if confirm {
             selection.pendingDeletion = PendingDeletion(itemIDs: own.map(\.id), othersCount: items.count - own.count)
+        } else if own.count <= backgroundThreshold {
+            performFetched(own, selection: selection, context: context, undoManager: undoManager)
         } else {
             perform(own.map(\.id), selection: selection, context: context, undoManager: undoManager)
         }
@@ -26,7 +33,36 @@ enum PhotoDeletion {
 
     /// Moves the photos to Recently Deleted, registers ⌘Z and shows the bar.
     static func perform(_ ids: [String], selection: SelectionModel, context: ModelContext, undoManager: UndoManager?) {
-        let moved = RecentlyDeleted.moveToTrash(fetch(ids, context: context), context: context)
+        guard !ids.isEmpty else { return }
+        if ids.count <= backgroundThreshold {
+            performFetched(fetch(ids, context: context), selection: selection, context: context, undoManager: undoManager)
+            return
+        }
+        if context.hasChanges { context.saveOrReport() }
+        let container = context.container
+        selection.forget(deleted: Set(ids))
+        LibraryRemoval.expect(ids)
+        let target = DeletionUndoTarget()
+        registerUndo(ids, target: target, selection: selection, context: context, undoManager: undoManager)
+        selection.lastDeletion = DeletionNotice(itemIDs: ids, undoTarget: target)
+        // One Undo bar at a time: the newest action's.
+        selection.lastCorrection = nil
+        let targetIDs = ids
+        Task { @MainActor in
+            let moved: [String] = await BackgroundTripEdits.run(container: container) { (worker: ModelContext) -> [String] in
+                RecentlyDeleted.moveToTrash(ChunkedFetch.items(withIDs: targetIDs, context: worker), context: worker)
+            }
+            guard selection.lastDeletion?.undoTarget === target else { return }
+            if moved.isEmpty {
+                selection.lastDeletion = nil
+            } else if moved.count != targetIDs.count {
+                selection.lastDeletion = DeletionNotice(itemIDs: moved, undoTarget: target)
+            }
+        }
+    }
+
+    private static func performFetched(_ items: [MediaItem], selection: SelectionModel, context: ModelContext, undoManager: UndoManager?) {
+        let moved = RecentlyDeleted.moveToTrash(items, context: context)
         guard !moved.isEmpty else { return }
         selection.forget(deleted: Set(moved))
         LibraryRemoval.expect(moved)
@@ -42,13 +78,22 @@ enum PhotoDeletion {
     private static func registerUndo(_ ids: [String], target: DeletionUndoTarget, selection: SelectionModel, context: ModelContext, undoManager: UndoManager?) {
         undoManager?.registerUndo(withTarget: target) { [target] _ in
             MainActor.assumeIsolated {
-                RecentlyDeleted.recover(fetch(ids, context: context), context: context)
+                recover(ids, context: context)
                 // Undone: the bar has nothing left to offer.
                 if selection.lastDeletion?.undoTarget === target { selection.lastDeletion = nil }
                 undoManager?.registerUndo(withTarget: target) { [target] _ in
                     MainActor.assumeIsolated {
-                        let moved = RecentlyDeleted.moveToTrash(fetch(ids, context: context), context: context)
-                        selection.forget(deleted: Set(moved))
+                        if ids.count <= backgroundThreshold {
+                            let moved = RecentlyDeleted.moveToTrash(fetch(ids, context: context), context: context)
+                            selection.forget(deleted: Set(moved))
+                        } else {
+                            if context.hasChanges { context.saveOrReport() }
+                            selection.forget(deleted: Set(ids))
+                            let targetIDs = ids
+                            BackgroundTripEdits.perform(container: context.container) { (worker: ModelContext) -> Void in
+                                RecentlyDeleted.moveToTrash(ChunkedFetch.items(withIDs: targetIDs, context: worker), context: worker)
+                            }
+                        }
                         registerUndo(ids, target: target, selection: selection, context: context, undoManager: undoManager)
                     }
                 }
@@ -61,13 +106,26 @@ enum PhotoDeletion {
     /// The bar's Undo: the same as ⌘Z, which then has nothing left to undo.
     static func undo(_ notice: DeletionNotice, selection: SelectionModel, context: ModelContext, undoManager: UndoManager?) {
         undoManager?.removeAllActions(withTarget: notice.undoTarget)
-        RecentlyDeleted.recover(fetch(notice.itemIDs, context: context), context: context)
+        recover(notice.itemIDs, context: context)
         if selection.lastDeletion == notice { selection.lastDeletion = nil }
+    }
+
+    private static func recover(_ ids: [String], context: ModelContext) {
+        guard !ids.isEmpty else { return }
+        if ids.count <= backgroundThreshold {
+            RecentlyDeleted.recover(fetch(ids, context: context), context: context)
+            return
+        }
+        if context.hasChanges { context.saveOrReport() }
+        let targetIDs = ids
+        BackgroundTripEdits.perform(container: context.container) { (worker: ModelContext) -> Void in
+            RecentlyDeleted.recover(ChunkedFetch.items(withIDs: targetIDs, context: worker), context: worker)
+        }
     }
 
     static func fetch(_ ids: [String], context: ModelContext) -> [MediaItem] {
         guard !ids.isEmpty else { return [] }
-        return (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+        return ChunkedFetch.items(withIDs: ids, context: context)
     }
 }
 

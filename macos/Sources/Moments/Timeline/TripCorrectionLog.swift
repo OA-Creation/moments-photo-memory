@@ -219,6 +219,52 @@ struct TripCorrectionSnapshot: Codable, Sendable, Equatable {
     let days: [Day]
 }
 
+/// Plain values captured from one trip or chapter on the editing context, so
+/// the expensive `home` query across daily-life photos and the JSONL entry
+/// assembly run asynchronously in `TripCorrectionRecorder` without blocking
+/// the edit or undo itself.
+struct TripCorrectionDraft: Sendable {
+    struct Item: Sendable {
+        let id: String
+        let effectiveCaptureDate: Date?
+        let isVideo: Bool
+        let isScreenshot: Bool
+        let latitude: Double?
+        let longitude: Double?
+        let cityName: String?
+        let cityCoordinate: GeoPoint?
+    }
+
+    let id: String
+    let kind: String
+    let chapterType: String?
+    let name: String
+    let overrideName: String?
+    let status: String?
+    let confirmed: Bool
+    let start: Date?
+    let end: Date?
+    let items: [Item]
+}
+
+/// Daily-life (`trip == nil`) membership changes made by one edit, so a
+/// deferred `before` snapshot computes the exact same `home` coordinate it
+/// would have computed before the save.
+struct OutsideTripDelta: Sendable {
+    struct Entry: Sendable {
+        let id: String
+        let date: Date
+        let cityCentre: (Double, Double)
+    }
+
+    /// Photos that were outside trips before the edit and joined a trip.
+    var leftDailyLife: [Entry] = []
+    /// Photo IDs that were in a trip before the edit and moved to daily life.
+    var enteredDailyLifeIDs: Set<String> = []
+
+    var isEmpty: Bool { leftDailyLife.isEmpty && enteredDailyLifeIDs.isEmpty }
+}
+
 // MARK: - Building snapshots from the store
 
 /// Builds snapshots from the store as it stands at that moment. One builder
@@ -229,13 +275,279 @@ struct TripCorrectionSnapshot: Codable, Sendable, Equatable {
 final class TripCorrectionSnapshotBuilder {
     private let context: ModelContext
     private let calendar: Calendar
-    /// Photos outside trips, by date window (`itemsOutsideTrips`).
-    private var outsideTrips: [String: [MediaItem]] = [:]
+    /// Cached outside-trip photo entries for a fetched date window so adjacent
+    /// before/after windows reuse one SQLite scan.
+    private var fetchedWindow: (from: Date, to: Date, entries: [(id: String, date: Date, cityCentre: (Double, Double))])?
     private var tripIDs: Set<String>?
+    private var placesPreloaded = false
+    /// City name and coordinate per `Place` row, walked once per builder.
+    private var cityInfoByPlace: [PersistentIdentifier: (name: String, coordinate: GeoPoint?)?] = [:]
 
     init(context: ModelContext, calendar: Calendar = .current) {
         self.context = context
         self.calendar = calendar
+    }
+
+    private func ensurePlacesPreloaded() {
+        guard !placesPreloaded else { return }
+        placesPreloaded = true
+        _ = try? context.fetch(FetchDescriptor<Place>())
+    }
+
+    private func cityInfo(of item: MediaItem) -> (name: String, coordinate: GeoPoint?)? {
+        guard let firstPlace = item.place else { return nil }
+        let pid = firstPlace.persistentModelID
+        if let cached = cityInfoByPlace[pid] { return cached }
+        var current: Place? = firstPlace
+        var depth = 0
+        while let place = current, place.kind != .city, depth < 4 {
+            current = place.parent
+            depth += 1
+        }
+        let info: (name: String, coordinate: GeoPoint?)?
+        if let city = current, city.kind == .city {
+            let trimmed = city.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                info = nil
+            } else {
+                let coordinate: GeoPoint? = (city.latitude != nil && city.longitude != nil)
+                    ? GeoPoint(latitude: city.latitude!, longitude: city.longitude!)
+                    : nil
+                info = (name: trimmed, coordinate: coordinate)
+            }
+        } else {
+            info = nil
+        }
+        cityInfoByPlace[pid] = info
+        return info
+    }
+
+    /// Captures a lightweight draft of `trip` (its own items only, no home
+    /// query across the rest of the library).
+    func draft(trip: Trip) -> TripCorrectionDraft {
+        let items: [MediaItem] = trip.items.filter { (item: MediaItem) -> Bool in item.deletedAt == nil }
+        return makeDraft(
+            id: trip.id,
+            kind: "trip",
+            chapterType: nil,
+            name: trip.effectiveName,
+            overrideName: trip.overrideName,
+            status: trip.suggestionStatusRaw,
+            confirmed: trip.confirmedAt != nil,
+            start: trip.startDate,
+            end: trip.endDate,
+            items: items
+        )
+    }
+
+    func draft(chapter group: UserGroup) -> TripCorrectionDraft {
+        let rows: [UserGroupItem] = TripEdits.memberships(of: group, context: context)
+        let inside: Set<String> = Set(rows.filter { (row: UserGroupItem) -> Bool in !row.excluded }.map(\.mediaID))
+        let items: [MediaItem] = ChunkedFetch.items(withIDs: inside, context: context).filter { (item: MediaItem) -> Bool in
+            item.deletedAt == nil
+        }
+        let info: ChapterInfo = group.chapterInfo
+        return makeDraft(
+            id: group.id,
+            kind: "chapter",
+            chapterType: group.chapterType.raw,
+            name: group.name,
+            overrideName: nil,
+            status: nil,
+            confirmed: false,
+            start: info.startDate,
+            end: info.endDate,
+            items: items
+        )
+    }
+
+    func draft(tripID: String) -> TripCorrectionDraft? {
+        let descriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })
+        guard let trip = (try? context.fetch(descriptor))?.first else { return nil }
+        return draft(trip: trip)
+    }
+
+    func draft(chapterID: String) -> TripCorrectionDraft? {
+        let descriptor = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == chapterID })
+        guard let group = (try? context.fetch(descriptor))?.first else { return nil }
+        return draft(chapter: group)
+    }
+
+    private func makeDraft(
+        id: String,
+        kind: String,
+        chapterType: String?,
+        name: String,
+        overrideName: String?,
+        status: String?,
+        confirmed: Bool,
+        start: Date?,
+        end: Date?,
+        items: [MediaItem]
+    ) -> TripCorrectionDraft {
+        let draftItems: [TripCorrectionDraft.Item] = items.map { item in
+            let coord = item.effectiveCoordinate
+            let city = cityInfo(of: item)
+            return TripCorrectionDraft.Item(
+                id: item.id,
+                effectiveCaptureDate: item.effectiveCaptureDate,
+                isVideo: item.kind == .video,
+                isScreenshot: item.isScreenshot,
+                latitude: coord?.0,
+                longitude: coord?.1,
+                cityName: city?.name,
+                cityCoordinate: city?.coordinate
+            )
+        }
+        return TripCorrectionDraft(
+            id: id,
+            kind: kind,
+            chapterType: chapterType,
+            name: name,
+            overrideName: overrideName,
+            status: status,
+            confirmed: confirmed,
+            start: start,
+            end: end,
+            items: draftItems
+        )
+    }
+
+    /// Captures daily-life coordinates for photos leaving daily life (used when
+    /// computing a deferred `before` snapshot after the save).
+    func outsideEntry(for item: MediaItem) -> OutsideTripDelta.Entry? {
+        guard item.deletedAt == nil,
+              let date = item.effectiveCaptureDate,
+              let centre = cityCentre(of: item) else { return nil }
+        return OutsideTripDelta.Entry(id: item.id, date: date, cityCentre: centre)
+    }
+
+    /// Turns a captured draft into a full `TripCorrectionSnapshot`, resolving
+    /// `home` against the store on this builder's context.
+    func snapshot(
+        from draft: TripCorrectionDraft,
+        outsideDelta: OutsideTripDelta? = nil,
+        countryLookup: ((GeoPoint) -> String?)? = nil
+    ) -> TripCorrectionSnapshot {
+        let sorted: [TripCorrectionDraft.Item] = draft.items.sorted { lhs, rhs in
+            let firstDate: Date = lhs.effectiveCaptureDate ?? .distantPast
+            let secondDate: Date = rhs.effectiveCaptureDate ?? .distantPast
+            return (firstDate, lhs.id) < (secondDate, rhs.id)
+        }
+        var seenCities = Set<String>()
+        var nameCities: [(name: String, coordinate: GeoPoint?)] = []
+        for item in sorted {
+            guard let cityName = item.cityName, seenCities.insert(cityName).inserted else { continue }
+            nameCities.append((name: cityName, coordinate: item.cityCoordinate))
+        }
+        let startDay: Date? = draft.start.map { self.calendar.startOfDay(for: $0) }
+            ?? sorted.compactMap(\.effectiveCaptureDate).min().map { self.calendar.startOfDay(for: $0) }
+        let endDay: Date? = draft.end.map { self.calendar.startOfDay(for: $0) }
+            ?? sorted.compactMap(\.effectiveCaptureDate).max().map { self.calendar.startOfDay(for: $0) }
+        let homeCity: (Double, Double)? = self.home(start: startDay, end: endDay, outsideDelta: outsideDelta)
+
+        let photoCount: Int = sorted.count
+        var videoCount = 0
+        var screenshotCount = 0
+        var locatedCoords: [(Double, Double)] = []
+        locatedCoords.reserveCapacity(sorted.count)
+        var byDay: [String: [TripCorrectionDraft.Item]] = [:]
+        for item in sorted {
+            if item.isVideo { videoCount += 1 }
+            if item.isScreenshot { screenshotCount += 1 }
+            if let lat = item.latitude, let lon = item.longitude {
+                locatedCoords.append((lat, lon))
+            }
+            let key: String = item.effectiveCaptureDate.map { PhotoNoteDay.key(for: $0, calendar: self.calendar) } ?? ""
+            byDay[key, default: []].append(item)
+        }
+        let photoDays: [String] = byDay.keys.filter { !$0.isEmpty }.sorted()
+        let allDistances: [Double] = homeCity.map { home in
+            locatedCoords.map { Self.kilometres(from: home, to: $0) }
+        } ?? []
+
+        var rows: [TripCorrectionSnapshot.Day] = []
+        if let startDay, let endDay {
+            var cursor: Date = startDay
+            while cursor.isOnOrBefore(endDay), rows.count < 3_660 {
+                let key: String = Self.dayKey(cursor, calendar: calendar)
+                let dayItems: [TripCorrectionDraft.Item] = byDay[key] ?? []
+                let weekday: Int = calendar.component(.weekday, from: cursor)
+                var located = 0
+                var screenshots = 0
+                var dayDistances: [Double] = []
+                var firstCity: String?
+                for item in dayItems {
+                    if let lat = item.latitude, let lon = item.longitude {
+                        located += 1
+                        if let homeCity { dayDistances.append(Self.kilometres(from: homeCity, to: (lat, lon))) }
+                    }
+                    if item.isScreenshot { screenshots += 1 }
+                    if firstCity == nil, let city = item.cityName { firstCity = city }
+                }
+                rows.append(
+                    TripCorrectionSnapshot.Day(
+                        date: key,
+                        weekday: Self.weekdayName(weekday),
+                        photos: dayItems.count,
+                        located: located,
+                        screenshots: screenshots,
+                        city: firstCity,
+                        distanceFromHomeKm: Self.rounded(Self.median(dayDistances))
+                    )
+                )
+                guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
+                cursor = next
+            }
+        }
+
+        let weekdayDays: Int = photoDays.filter { (key: String) -> Bool in
+            guard let date = TripEdits.dayStart(key, calendar: self.calendar) else { return false }
+            let weekday: Int = self.calendar.component(.weekday, from: date)
+            return weekday != 1 && weekday != 7
+        }.count
+        let weekendDays: Int = photoDays.count - weekdayDays
+        let counts: [Double] = photoDays.map { Double(byDay[$0]?.count ?? 0) }
+
+        let centreLatitude: Double? = locatedCoords.isEmpty ? nil : locatedCoords.reduce(0.0) { $0 + $1.0 } / Double(locatedCoords.count)
+        let centreLongitude: Double? = locatedCoords.isEmpty ? nil : locatedCoords.reduce(0.0) { $0 + $1.1 } / Double(locatedCoords.count)
+        let cities: [String] = nameCities.map(\.name)
+        var countries: [String] = []
+        let lookup = countryLookup ?? TripCorrectionRecorder.countryLookup
+        for city in nameCities {
+            guard let coordinate = city.coordinate, let name = lookup(coordinate) else { continue }
+            if !countries.contains(name) { countries.append(name) }
+        }
+
+        return TripCorrectionSnapshot(
+            id: draft.id,
+            kind: draft.kind,
+            chapterType: draft.chapterType,
+            name: draft.name,
+            overrideName: draft.overrideName,
+            status: draft.status,
+            confirmed: draft.confirmed,
+            start: startDay.map { Self.dayKey($0, calendar: self.calendar) },
+            end: endDay.map { Self.dayKey($0, calendar: self.calendar) },
+            dayCount: rows.count,
+            photoCount: photoCount,
+            videoCount: videoCount,
+            cities: cities,
+            countries: countries,
+            centreLatitude: Self.rounded(centreLatitude),
+            centreLongitude: Self.rounded(centreLongitude),
+            homeLatitude: homeCity.map { Self.rounded($0.0) ?? 0 },
+            homeLongitude: homeCity.map { Self.rounded($0.1) ?? 0 },
+            distanceFromHomeKmMedian: Self.rounded(Self.median(allDistances)),
+            distanceFromHomeKmMax: Self.rounded(allDistances.max()),
+            photoDayShare: Self.share(photoDays.count, of: rows.count),
+            medianPhotosPerPhotoDay: Self.median(counts) ?? 0,
+            screenshotShare: Self.share(screenshotCount, of: photoCount),
+            noLocationShare: Self.share(photoCount - locatedCoords.count, of: photoCount),
+            weekdayPhotoDayShare: Self.share(weekdayDays, of: photoDays.count),
+            weekendPhotoDayShare: Self.share(weekendDays, of: photoDays.count),
+            days: rows
+        )
     }
 
     /// A trip, or nil when it is no longer in the store (deleted, merged away).
@@ -425,25 +737,34 @@ final class TripCorrectionSnapshotBuilder {
 
     /// The busiest city centre among photos in no trip in the ±180 days around
     /// the trip, rounded to 2 decimals; nil when there are none.
-    private func home(start: Date?, end: Date?) -> (Double, Double)? {
+    private func home(start: Date?, end: Date?, outsideDelta: OutsideTripDelta? = nil) -> (Double, Double)? {
         guard let start, let end else { return nil }
         let from: Date = calendar.date(byAdding: .day, value: -180, to: start) ?? start
         let to: Date = calendar.date(byAdding: .day, value: 180, to: end) ?? end
-        let candidates: [MediaItem] = self.itemsOutsideTrips(from: from, to: to).filter { (item: MediaItem) -> Bool in
-            guard let date = item.effectiveCaptureDate else { return false }
-            return date.isOnOrAfter(from) && date.isOnOrBefore(to)
-        }
+        let entries = self.outsideEntries(from: from, to: to)
+        let excludedIDs = outsideDelta?.enteredDailyLifeIDs ?? []
         var counts: [String: Int] = [:]
         var centres: [String: (Double, Double)] = [:]
         var order: [String] = []
-        for item in candidates {
-            guard let coordinate: (Double, Double) = cityCentre(of: item) else { continue }
-            let key: String = Self.coordinateKey(coordinate)
+        for entry in entries {
+            guard entry.date.isOnOrAfter(from) && entry.date.isOnOrBefore(to) else { continue }
+            if !excludedIDs.isEmpty && excludedIDs.contains(entry.id) { continue }
+            let key: String = Self.coordinateKey(entry.cityCentre)
             if counts[key] == nil {
-                centres[key] = coordinate
+                centres[key] = entry.cityCentre
                 order.append(key)
             }
             counts[key, default: 0] += 1
+        }
+        if let added = outsideDelta?.leftDailyLife {
+            for entry in added where entry.date.isOnOrAfter(from) && entry.date.isOnOrBefore(to) {
+                let key: String = Self.coordinateKey(entry.cityCentre)
+                if counts[key] == nil {
+                    centres[key] = entry.cityCentre
+                    order.append(key)
+                }
+                counts[key, default: 0] += 1
+            }
         }
         var best: String?
         for key in order {
@@ -457,37 +778,42 @@ final class TripCorrectionSnapshotBuilder {
     /// Photos in no trip taken from `from` to `to`: only that window is
     /// read, not every photo outside trips (most of a big library). A photo
     /// pointing at a trip that no longer exists counts as in no trip, as it
-    /// shows on the Trips page.
-    private func itemsOutsideTrips(from: Date, to: Date) -> [MediaItem] {
-        let key = "\(from.timeIntervalSinceReferenceDate)-\(to.timeIntervalSinceReferenceDate)"
-        if let cached = outsideTrips[key] { return cached }
+    /// shows on the Trips page. Reuses an already-fetched covering window so
+    /// before/after snapshots of the same edit do not scan SQLite twice.
+    private func outsideEntries(from: Date, to: Date) -> [(id: String, date: Date, cityCentre: (Double, Double))] {
+        if let cached = fetchedWindow, from.isOnOrAfter(cached.from), to.isOnOrBefore(cached.to) {
+            return cached.entries
+        }
+        ensurePlacesPreloaded()
         // A photo whose trip relation is set is in that trip, so only photos
         // without one are read; of those, a trip id that still names a trip
         // keeps a photo in it, as before. The date is the corrected one when
         // there is one.
         let far: Date = .distantPast
-        // Two reads, each a simple condition (one long one is too much for
-        // the type checker): camera dates where nothing was corrected, and
-        // corrected dates.
         let byCamera: Predicate<MediaItem> = #Predicate<MediaItem> { (item: MediaItem) -> Bool in
             item.deletedAt == nil && item.trip == nil && item.userCorrectedCaptureDateUTC == nil
                 && !((item.captureDate ?? far) < from) && !(to < (item.captureDate ?? far))
         }
         let byCorrection: Predicate<MediaItem> = #Predicate<MediaItem> { (item: MediaItem) -> Bool in
-            item.deletedAt == nil && item.trip == nil
+            item.deletedAt == nil && item.trip == nil && item.userCorrectedCaptureDateUTC != nil
                 && !((item.userCorrectedCaptureDateUTC ?? far) < from) && !(to < (item.userCorrectedCaptureDateUTC ?? far))
         }
         let camera: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: byCamera))) ?? []
         let corrected: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: byCorrection))) ?? []
-        let window: [MediaItem] = camera + corrected
         let known: Set<String> = knownTripIDs()
-        let outside: [MediaItem] = window.filter { (item: MediaItem) -> Bool in
-            guard item.deletedAt == nil else { return false }
-            guard let tripID: String = item.trip?.id ?? item.tripID else { return true }
-            return !known.contains(tripID)
+        var entries: [(id: String, date: Date, cityCentre: (Double, Double))] = []
+        entries.reserveCapacity(camera.count + corrected.count)
+        for item in camera + corrected {
+            guard item.deletedAt == nil else { continue }
+            // The predicate already required `item.trip == nil`, so reading
+            // `item.tripID` avoids faulting the relationship on thousands of rows.
+            if let tripID: String = item.tripID, known.contains(tripID) { continue }
+            guard let date = item.effectiveCaptureDate,
+                  let centre = cityCentre(of: item) else { continue }
+            entries.append((id: item.id, date: date, cityCentre: centre))
         }
-        outsideTrips[key] = outside
-        return outside
+        fetchedWindow = (from: from, to: to, entries: entries)
+        return entries
     }
 
     private func knownTripIDs() -> Set<String> {
@@ -634,6 +960,63 @@ enum TripCorrectionRecorder {
         inFlight.append(task)
         if inFlight.count > 64 { inFlight.removeFirst(inFlight.count - 64) }
         inFlightLock.unlock()
+    }
+
+    /// Builds the full `TripCorrectionSnapshot`s (including the ±180-day `home`
+    /// lookup) asynchronously on a background context in the recorder's serial
+    /// queue, so edits and undos never wait for a whole-library scan before
+    /// returning. `flush()` awaits every pending deferred build and write.
+    @discardableResult
+    static func recordDeferred(
+        _ action: TripCorrectionLog.Entry.Action,
+        before: [TripCorrectionDraft],
+        after: [TripCorrectionDraft],
+        movedPhotoIDs: [String] = [],
+        note: String? = nil,
+        reverses: UUID? = nil,
+        outsideDelta: OutsideTripDelta = OutsideTripDelta(),
+        container: ModelContainer,
+        calendar: Calendar = .current,
+        now: Date = .now
+    ) -> UUID {
+        let entryID = UUID()
+        let log = self.log
+        let editor = TripCorrectionLog.editorName(defaults: defaults)
+        let lookup = self.countryLookup
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = .current
+        let atString = formatter.string(from: now)
+        let appVersion = TripCorrectionLog.appVersion
+        let rulesVersion = TripSegmenter.rulesVersion
+
+        inFlightLock.lock()
+        let previous: Task<Void, Never>? = inFlight.last
+        let task = Task.detached(priority: .utility) {
+            await previous?.value
+            let bg = ModelContext(container)
+            let builder = TripCorrectionSnapshotBuilder(context: bg, calendar: calendar)
+            let beforeSnapshots = before.map { builder.snapshot(from: $0, outsideDelta: outsideDelta, countryLookup: lookup) }
+            let afterSnapshots = after.map { builder.snapshot(from: $0, outsideDelta: nil, countryLookup: lookup) }
+            let entry = TripCorrectionLog.Entry(
+                id: entryID,
+                at: atString,
+                editor: editor,
+                appVersion: appVersion,
+                rulesVersion: rulesVersion,
+                action: action,
+                before: beforeSnapshots,
+                after: afterSnapshots,
+                movedPhotoIDs: movedPhotoIDs,
+                note: note,
+                reverses: reverses
+            )
+            await log.append(entry)
+        }
+        inFlight.append(task)
+        if inFlight.count > 64 { inFlight.removeFirst(inFlight.count - 64) }
+        inFlightLock.unlock()
+        return entryID
     }
 
     /// Waits for the writes started so far; tests call it so the file is whole.

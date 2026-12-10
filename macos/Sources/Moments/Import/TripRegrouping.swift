@@ -41,6 +41,13 @@ enum TripRegrouping {
         var leftTrips = 0
     }
 
+    /// `regroup` result paired with the daily-life photos already read in memory,
+    /// so `EventSuggestions.suggest` right after regroup needs no second fetch.
+    struct RegroupPass {
+        var outcome = Outcome()
+        var dailyPhotos: [EventSuggestions.DailyPhoto] = []
+    }
+
     /// Regroups once per rules version; later calls with the same version do nothing.
     @MainActor
     @discardableResult
@@ -115,86 +122,250 @@ enum TripRegrouping {
         configuration: ImportConfiguration = ImportConfiguration(),
         calendar: Calendar = .current
     ) throws -> Outcome {
-        let items = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil }))
+        try regroupCollectingDaily(
+            context: context,
+            locked: locked,
+            covered: covered,
+            sharing: sharing,
+            configuration: configuration,
+            calendar: calendar,
+            collectDaily: false
+        ).outcome
+    }
+
+    static func regroupCollectingDaily(
+        context: ModelContext,
+        locked: Set<String>,
+        covered: Set<String> = [],
+        sharing: Sharing = Sharing(),
+        configuration: ImportConfiguration = ImportConfiguration(),
+        calendar: Calendar = .current,
+        collectDaily: Bool = true
+    ) throws -> RegroupPass {
+        let liveDescriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil })
+        let deletedInTripDescriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt != nil && $0.tripID != nil })
+
+        let items: [MediaItem] = try TripEditTimings.step("regroup: fetch items") {
+            try context.fetch(liveDescriptor)
+        }
+        let deletedInTrip: [MediaItem] = try context.fetch(deletedInTripDescriptor)
         let trips = try context.fetch(FetchDescriptor<Trip>())
         let tripScope = NoteMemoryScope.trip.rawValue
         let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
             predicate: #Predicate { $0.scopeRaw == tripScope }
         )).map(\.scopeKey))
-        let kept = Set(trips.filter { isTouched($0, remembered: remembered, covered: covered, locked: locked, sharing: sharing) }.map(\.id))
+
+        // Group items by tripID once so `isTouched` never faults `trip.items`
+        // for every trip in a 50,000-photo library.
+        var itemsByTripID: [String: [MediaItem]] = [:]
+        itemsByTripID.reserveCapacity(trips.count)
+        var liveCountByTripID: [String: Int] = [:]
+        liveCountByTripID.reserveCapacity(trips.count)
+        for item in items {
+            guard let tripID = item.tripID else { continue }
+            itemsByTripID[tripID, default: []].append(item)
+            liveCountByTripID[tripID, default: 0] += 1
+        }
+        for item in deletedInTrip {
+            guard let tripID = item.tripID else { continue }
+            itemsByTripID[tripID, default: []].append(item)
+        }
+        let kept = Set(trips.filter { trip in
+            isTouched(trip, items: itemsByTripID[trip.id] ?? [], remembered: remembered, covered: covered, locked: locked, sharing: sharing)
+        }.map(\.id))
 
         let tripIDs = Set(trips.map(\.id))
         let undated = ImportCaptureDateSource.fileDateFallback.rawValue
         let received = SyncModelCoding.sharedSourceRaw
-        let free = items.filter { item in
+
+        var stops: [PhotoStop] = []
+        var library: [PhotoStop] = []
+        var byID: [String: MediaItem] = [:]
+        var oldTripIDs: [String: String] = [:]
+        var oldFreeCountByTripID: [String: Int] = [:]
+        var freeDatesByID: [String: Date] = [:]
+        var dailyPhotos: [EventSuggestions.DailyPhoto] = []
+        stops.reserveCapacity(items.count / 2)
+        library.reserveCapacity(items.count / 2)
+        if collectDaily { dailyPhotos.reserveCapacity(items.count / 2) }
+
+        for item in items {
+            let itemID = item.id
+            let tripID = item.tripID
+            let latitude = item.latitude
+            let longitude = item.longitude
+            let coord: GeoPoint? = (latitude != nil && longitude != nil) ? GeoPoint(latitude: latitude!, longitude: longitude!) : nil
+            let effectiveDate = item.effectiveCaptureDate
+
             // The other person's photos stay in the trips they shared.
-            guard !locked.contains(item.id), item.effectiveCaptureDate != nil,
-                  item.captureDateSourceRaw != undated, item.sourceRaw != received else { return false }
-            guard let tripID = item.trip?.id ?? item.tripID else { return false }
-            return !kept.contains(tripID) && tripIDs.contains(tripID)
+            let isFree: Bool
+            if let tripID,
+               !kept.contains(tripID),
+               tripIDs.contains(tripID),
+               !locked.contains(itemID),
+               effectiveDate != nil,
+               item.captureDateSourceRaw != undated,
+               item.sourceRaw != received {
+                isFree = true
+            } else {
+                isFree = false
+            }
+
+            if isFree, let tripID, let effectiveDate {
+                stops.append(PhotoStop(id: itemID, date: effectiveDate, coordinate: coord))
+                if byID[itemID] == nil {
+                    byID[itemID] = item
+                    oldTripIDs[itemID] = tripID
+                }
+                oldFreeCountByTripID[tripID, default: 0] += 1
+                freeDatesByID[itemID] = effectiveDate
+            } else {
+                if let date = item.captureDate, let coord {
+                    library.append(PhotoStop(id: itemID, date: date, coordinate: coord))
+                }
+                if collectDaily, tripID == nil, !item.isScreenshot,
+                   let key = item.localDayKey, let effectiveDate {
+                    dailyPhotos.append(EventSuggestions.DailyPhoto(id: itemID, dayKey: key, date: effectiveDate))
+                }
+            }
         }
-        guard !free.isEmpty else {
+
+        guard !stops.isEmpty else {
             // Nothing moves, but a trip left without photos still goes away.
             var outcome = Outcome()
-            outcome.removed = removeTripsWithoutPhotos(trips, remembered: remembered, covered: covered, locked: locked, sharing: sharing, context: context)
-            try context.save()
-            return outcome
+            outcome.removed = removeTripsWithoutPhotos(
+                trips,
+                itemsByTripID: itemsByTripID,
+                liveCountByTripID: liveCountByTripID,
+                remembered: remembered,
+                covered: covered,
+                locked: locked,
+                sharing: sharing,
+                context: context
+            )
+            if context.hasChanges { try context.save() }
+            return RegroupPass(outcome: outcome, dailyPhotos: dailyPhotos)
         }
-        let freeIDs = Set(free.map(\.id))
 
         var segmenter = TripSegmenter()
         segmenter.maximumTimeGap = configuration.maximumTimeGap
         segmenter.maximumTripDistanceMeters = configuration.maximumTripDistanceMeters
         segmenter.fixedUsualPlace = configuration.homeCoordinate
         (configuration.knownPlaces ?? KnownPlaceStore.book()).apply(to: &segmenter)
-        let stops = free.map { item in
-            PhotoStop(id: item.id, date: item.effectiveCaptureDate ?? .distantPast, coordinate: coordinate(of: item))
+        let result = TripEditTimings.step("regroup: segment") {
+            segmenter.segment(stops, context: library)
         }
-        let library = ImportOrganizer.libraryStops(items.filter { !freeIDs.contains($0.id) })
-        let result = segmenter.segment(stops, context: library)
 
-        let byID = Dictionary(free.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let oldTripIDs = Dictionary(free.compactMap { item in (item.trip?.id ?? item.tripID).map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
         let replaceable = Dictionary(trips.filter { !kept.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var reused = Set<String>()
         var outcome = Outcome()
+        let now = Date.now
 
-        for (index, ids) in result.trips.enumerated() {
-            let members = ids.compactMap { byID[$0] }
-            guard !members.isEmpty else { continue }
-            // The old trip holding most of these photos carries on.
-            let counts = Dictionary(ids.compactMap { oldTripIDs[$0] }.filter { replaceable[$0] != nil && !reused.contains($0) }.map { ($0, 1) }, uniquingKeysWith: +)
-            let previous = counts.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }
-                .flatMap { replaceable[$0.key] }
-            let dates = members.compactMap(\.effectiveCaptureDate)
-            let trip: Trip
-            if let previous {
-                trip = previous
-                reused.insert(previous.id)
-            } else {
-                trip = Trip(id: stableID(ids), name: "", suggestionStatusRaw: "suggestion")
-                context.insert(trip)
+        TripEditTimings.step("regroup: apply") {
+            // Pre-load places once when any trip needs naming, avoiding per-photo place faults.
+            var placesPreloaded = false
+            func ensurePlacesPreloaded() {
+                guard !placesPreloaded else { return }
+                placesPreloaded = true
+                _ = try? context.fetch(FetchDescriptor<Place>())
             }
-            trip.startDate = dates.min()
-            trip.endDate = dates.max()
-            for item in members where item.trip?.id != trip.id {
-                item.trip = trip
-                item.tripID = trip.id
-                item.updatedAt = .now
+
+            for (index, ids) in result.trips.enumerated() {
+                let members = ids.compactMap { byID[$0] }
+                guard !members.isEmpty else { continue }
+                // The old trip holding most of these photos carries on.
+                var counts: [String: Int] = [:]
+                for id in ids {
+                    if let oldID = oldTripIDs[id], replaceable[oldID] != nil, !reused.contains(oldID) {
+                        counts[oldID, default: 0] += 1
+                    }
+                }
+                let previous = counts.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }
+                    .flatMap { replaceable[$0.key] }
+                var minDate: Date?
+                var maxDate: Date?
+                for id in ids {
+                    guard let date = freeDatesByID[id] else { continue }
+                    if minDate == nil || date < minDate! { minDate = date }
+                    if maxDate == nil || date > maxDate! { maxDate = date }
+                }
+                let trip: Trip
+                let isReused: Bool
+                if let previous {
+                    trip = previous
+                    reused.insert(previous.id)
+                    isReused = true
+                } else {
+                    trip = Trip(id: stableID(ids), name: "", suggestionStatusRaw: "suggestion")
+                    context.insert(trip)
+                    isReused = false
+                }
+
+                // Diff-only: relink only photos whose trip actually changed, in one batch.
+                let moving: [MediaItem]
+                if isReused {
+                    moving = members.filter { oldTripIDs[$0.id] != trip.id }
+                } else {
+                    moving = members
+                }
+                if !moving.isEmpty {
+                    TripEdits.relink(moving, to: trip)
+                    for item in moving {
+                        item.tripID = trip.id
+                        item.updatedAt = now
+                    }
+                }
+
+                let membershipUnchanged = isReused
+                    && moving.isEmpty
+                    && oldFreeCountByTripID[trip.id] == members.count
+                let startMonthChanged: Bool = {
+                    guard let oldStart = trip.startDate, let newStart = minDate else { return trip.startDate != minDate }
+                    return calendar.component(.year, from: oldStart) != calendar.component(.year, from: newStart)
+                        || calendar.component(.month, from: oldStart) != calendar.component(.month, from: newStart)
+                }()
+                let needsRename = !membershipUnchanged
+                    || startMonthChanged
+                    || trip.name.isEmpty
+                    || TripNaming.isPlacelessDefaultName(trip.name)
+
+                var tripChanged = !isReused || !moving.isEmpty || !membershipUnchanged
+                if trip.startDate != minDate { trip.startDate = minDate; tripChanged = true }
+                if trip.endDate != maxDate { trip.endDate = maxDate; tripChanged = true }
+                if needsRename {
+                    ensurePlacesPreloaded()
+                    let newName = name(for: members, start: minDate, index: index + 1, calendar: calendar)
+                    if trip.name != newName { trip.name = newName; tripChanged = true }
+                }
+                if tripChanged { trip.updatedAt = now }
+                outcome.trips += 1
             }
-            trip.name = name(for: members, start: trip.startDate, index: index + 1, calendar: calendar)
-            trip.updatedAt = .now
-            outcome.trips += 1
+
+            // Photos returning to daily life: drop from their old trips in one batch.
+            var leaving: [MediaItem] = []
+            leaving.reserveCapacity(result.atUsualPlaceIDs.count)
+            for id in result.atUsualPlaceIDs {
+                guard let item = byID[id], oldTripIDs[id] != nil else { continue }
+                leaving.append(item)
+                if collectDaily, !item.isScreenshot,
+                   let key = item.localDayKey, let date = freeDatesByID[id] {
+                    dailyPhotos.append(EventSuggestions.DailyPhoto(id: id, dayKey: key, date: date))
+                }
+            }
+            if !leaving.isEmpty {
+                TripEdits.relink(leaving, to: nil)
+                for item in leaving {
+                    item.tripID = nil
+                    item.updatedAt = now
+                }
+                outcome.leftTrips += leaving.count
+            }
         }
-        for id in result.atUsualPlaceIDs {
-            guard let item = byID[id], item.trip != nil || item.tripID != nil else { continue }
-            item.trip = nil
-            item.tripID = nil
-            item.updatedAt = .now
-            outcome.leftTrips += 1
-        }
+
         // Saved before the deletes, so they cannot take photos along.
-        try context.save()
+        if context.hasChanges {
+            try TripEditTimings.step("regroup: save moves") { try context.save() }
+        }
         var replaced = Set<String>()
         for trip in replaceable.values where !reused.contains(trip.id) {
             replaced.insert(trip.id)
@@ -216,9 +387,20 @@ enum TripRegrouping {
         // A trip nothing is left in goes, unless a person touched it
         // (`removeTripsWithoutPhotos` keeps those, even when empty).
         let remaining = trips.filter { !replaced.contains($0.id) && !reused.contains($0.id) }
-        outcome.removed += removeTripsWithoutPhotos(remaining, remembered: remembered, covered: covered, locked: locked, sharing: sharing, context: context)
-        try context.save()
-        return outcome
+        outcome.removed += removeTripsWithoutPhotos(
+            remaining,
+            itemsByTripID: itemsByTripID,
+            liveCountByTripID: liveCountByTripID,
+            remembered: remembered,
+            covered: covered,
+            locked: locked,
+            sharing: sharing,
+            context: context
+        )
+        if context.hasChanges {
+            try TripEditTimings.step("regroup: save deletes") { try context.save() }
+        }
+        return RegroupPass(outcome: outcome, dailyPhotos: dailyPhotos)
     }
 
     /// Deletes a trip only when no person touched it and it has no photo left
@@ -233,6 +415,8 @@ enum TripRegrouping {
     /// leftover goes, its Recently Deleted photos lose the trip first.
     private static func removeTripsWithoutPhotos(
         _ trips: [Trip],
+        itemsByTripID: [String: [MediaItem]],
+        liveCountByTripID: [String: Int],
         remembered: Set<String>,
         covered: Set<String>,
         locked: Set<String>,
@@ -241,20 +425,23 @@ enum TripRegrouping {
     ) -> Int {
         var removed = 0
         for trip in trips where !trip.isDeleted {
+            // Skip trips known to hold live photos without faulting `trip.items`.
+            if (liveCountByTripID[trip.id] ?? 0) > 0 { continue }
             let status: String? = trip.suggestionStatusRaw
             let untouchedStatus: Bool = status == nil || status == "" || status == "suggestion"
-            let hasLockedPhoto: Bool = trip.items.contains { (item: MediaItem) -> Bool in locked.contains(item.id) }
-            let onlyDeletedPhotos: Bool = trip.items.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt != nil }
             guard untouchedStatus,
                   trip.updatedBy == nil,
                   trip.confirmedAt == nil,
                   trip.overrideName == nil,
                   !remembered.contains(trip.id),
-                  !covered.contains(trip.id),
-                  !isShared(trip, sharing: sharing),
+                  !covered.contains(trip.id) else { continue }
+            let tripItems: [MediaItem] = trip.items
+            let hasLockedPhoto: Bool = tripItems.contains { (item: MediaItem) -> Bool in locked.contains(item.id) }
+            let onlyDeletedPhotos: Bool = tripItems.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt != nil }
+            guard !isShared(trip, items: tripItems, sharing: sharing),
                   !hasLockedPhoto,
                   onlyDeletedPhotos else { continue }
-            for item in trip.items {
+            for item in tripItems {
                 item.trip = nil
                 item.tripID = nil
             }
