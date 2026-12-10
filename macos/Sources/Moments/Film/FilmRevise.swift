@@ -118,7 +118,7 @@ struct FilmReviseSheet: View {
                     HStack {
                         Text(String(localized: "Which shots")).font(.headline)
                         Spacer()
-                        Text(String(localized: "Optional, Claude finds them itself"))
+                        Text(String(localized: "Optional, AI finds them itself"))
                             .font(.caption)
                             .foregroundStyle(Paper.muted)
                     }
@@ -171,7 +171,7 @@ struct FilmReviseSheet: View {
 
     private var estimate: String {
         picked.isEmpty
-            ? String(localized: "Claude finds what to redraw, about 5 to 20 minutes")
+            ? String(localized: "AI finds what to redraw, about 5 to 20 minutes")
             : String(format: String(localized: "Only the %lld shots picked are redrawn, about 5 to 15 minutes"), picked.count)
     }
 
@@ -228,8 +228,8 @@ enum FilmShotStills {
 
 // MARK: - Change style
 
-/// "Change style": the same script, drawn again in another style. The film
-/// before stays.
+/// "Change style": the same script, drawn again in another style or with
+/// another model. The film before stays.
 struct FilmRestyleSheet: View {
     let trip: TimelineTrip
     let title: String
@@ -237,16 +237,26 @@ struct FilmRestyleSheet: View {
     var onStarted: () -> Void
     @Environment(\.modelContext) private var modelContext
     @State private var styleID = ""
+    @State private var modelID = ""
     private let director = FilmDirector.shared
 
     var body: some View {
-        let current: String = director.latestFilm(trip.id)?.version.style ?? director.records[trip.id]?.style ?? FilmStyle.defaultID
-        PaperSheet(String(localized: "Change Style"),
-                   subtitle: String(format: String(localized: "%@ · The same script, drawn again in another style"), title)) {
-            FilmStyleGrid(styleID: $styleID, current: current)
+        let currentVersion = director.latestFilm(trip.id)?.version
+        let current: String = currentVersion?.style ?? director.records[trip.id]?.style ?? FilmStyle.defaultID
+        let currentModel: String? = currentVersion?.model ?? director.records[trip.id]?.model
+        let styleChanged: Bool = !styleID.isEmpty && styleID != current
+        let modelChanged: Bool = director.studio.hasMultipleModels && !modelID.isEmpty && modelID != currentModel
+        let subtitleText: String = director.studio.hasMultipleModels
+            ? String(format: String(localized: "%@ · The same script, drawn again in another style or model"), title)
+            : String(format: String(localized: "%@ · The same script, drawn again in another style"), title)
+        PaperSheet(String(localized: "Change Style"), subtitle: subtitleText) {
+            VStack(alignment: .leading, spacing: 12) {
+                FilmStyleGrid(styleID: $styleID, current: current)
+                FilmModelRow(modelID: $modelID, accessibilityID: "film.restyle.model")
+            }
         } footer: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "Uses your Claude allowance · about 10 to 40 minutes"))
+                Text(String(localized: "Uses your relay's AI allowance · about 10 to 40 minutes"))
                 Text(String(localized: "The film before stays, so you can change back"))
             }
             .font(.callout)
@@ -254,16 +264,20 @@ struct FilmRestyleSheet: View {
             Spacer(minLength: 12)
             Button(String(localized: "Cancel"), action: onBack)
                 .keyboardShortcut(.cancelAction)
-            Button(String(localized: "Draw in This Style")) {
+            Button(!styleChanged && modelChanged ? String(localized: "Draw with This Model") : String(localized: "Draw in This Style")) {
                 let container = modelContext.container
-                let style = styleID
-                Task { await director.restyle(trip, style: style, container: container) }
+                let style = styleID.isEmpty ? current : styleID
+                let chosenModel: String? = modelID.isEmpty ? nil : modelID
+                Task { await director.restyle(trip, style: style, model: chosenModel, container: container) }
                 onStarted()
             }
             .keyboardShortcut(.defaultAction)
-            .disabled(styleID.isEmpty || styleID == current)
+            .disabled(!(styleChanged || modelChanged))
             .accessibilityIdentifier("film.restyle.go")
         }
         .frame(width: 820)
+        .onAppear {
+            if modelID.isEmpty { modelID = director.studio.effectiveModelID ?? "" }
+        }
     }
 }

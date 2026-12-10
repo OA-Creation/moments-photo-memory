@@ -218,6 +218,23 @@ final class FilmRelayTests: XCTestCase {
             XCTAssertThrowsError(try FilmRelayClient.pathPart(name), name)
         }
     }
+
+    func testCreateJobSendsModelAndParsesReturnedModel() async throws {
+        let recorder = Recorder()
+        recorder.answers = [
+            (#"{"id":"jmodel1","kind":"script","model":"gemini-4-neon","status":"new","outputs":[],"requests":[]}"#, 200),
+            (#"{"id":"jlegacy1","kind":"script","status":"new","outputs":[],"requests":[]}"#, 200),
+        ]
+        let relay = client(recorder)
+        let job = try await relay.createJob(.init(kind: .script, title: "雨城三日", style: "water", model: "gemini-4-neon"))
+        XCTAssertEqual(job.model, "gemini-4-neon")
+        let sentBody = try XCTUnwrap(recorder.requests.first?.httpBody)
+        let sentJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: sentBody) as? [String: Any])
+        XCTAssertEqual(sentJSON["model"] as? String, "gemini-4-neon")
+
+        let legacy = try await relay.job("jlegacy1")
+        XCTAssertNil(legacy.model)
+    }
 }
 
 /// The in-memory relay the UI tests use answers like the real one.
@@ -415,5 +432,28 @@ final class FilmRelayStandInTests: XCTestCase {
         try await owner.deleteJob(shared.id)
         let after = try await owner.jobs()
         XCTAssertFalse(after.contains { $0.id == shared.id })
+    }
+
+    func testStandInAdvertisesMultipleModelsAndRecordsPerJobModel() async throws {
+        let relay = FilmRelayStandIn()
+        relay.models = [
+            FilmRelayStatus.Model(id: "opus", label: "Opus 5.5"),
+            FilmRelayStatus.Model(id: "gemini-4-neon", label: "Gemini 4 Neon"),
+        ]
+        relay.defaultModel = "opus"
+        let device = relay.addDevice(name: "Mac", owner: true)
+        let client = FilmRelayClient(base: relay.address, signer: Key(deviceID: device.id), transport: relay.transport)
+
+        let status = try await client.status()
+        XCTAssertEqual(status.models, relay.models)
+        XCTAssertEqual(status.defaultModel, "opus")
+
+        let explicit = try await client.createJob(.init(kind: .draw, style: "water", model: "gemini-4-neon"))
+        XCTAssertEqual(explicit.model, "gemini-4-neon")
+        XCTAssertEqual(relay.model(of: explicit.id), "gemini-4-neon")
+
+        let defaulted = try await client.createJob(.init(kind: .draw, style: "water"))
+        XCTAssertEqual(defaulted.model, "opus")
+        XCTAssertEqual(relay.model(of: defaulted.id), "opus")
     }
 }

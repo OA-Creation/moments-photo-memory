@@ -37,7 +37,7 @@ struct FilmSettingsSection: View {
         } header: {
             Text(String(localized: "Chapter Films"))
         } footer: {
-            Text(String(localized: "To make a chapter's film, its memories, replies, places, route, who is in each photo and smaller copies of its photos go through your relay to Claude. Never the originals, file names or face data. This Mac's key stays in its keychain."))
+            Text(String(localized: "To make a chapter's film, its memories, replies, places, route, who is in each photo and smaller copies of its photos go through your relay to the AI model you choose. Never the originals, file names or face data. This Mac's key stays in its keychain."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
         }
@@ -106,6 +106,22 @@ struct FilmSettingsSection: View {
         )
         LabeledContent(String(localized: "Status")) { statusLine }
             .font(.callout)
+        if studio.hasMultipleModels {
+            LabeledContent(String(localized: "Default model")) {
+                Picker(String(localized: "Default model"), selection: Binding(
+                    get: { studio.effectiveModelID ?? "" },
+                    set: { studio.selectModel($0.isEmpty ? nil : $0) }
+                )) {
+                    ForEach(studio.availableModels) { model in
+                        Text(verbatim: model.label).tag(model.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+                .accessibilityIdentifier("settings.film.model")
+            }
+        }
         if link.isOwner {
             partnerRows
         }

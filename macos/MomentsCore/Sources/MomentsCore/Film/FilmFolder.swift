@@ -14,13 +14,33 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
         /// "Version 3": counts every film this chapter has had, also the
         /// ones no longer kept. Given when it is kept.
         public var number: Int?
+        /// The model ID used to draw this version (e.g. `opus`, `gemini-4-neon`).
+        public var model: String?
+        /// Display name of the model at the time it was drawn (e.g. `Opus 5.5`, `Gemini 4 Neon`).
+        public var modelLabel: String?
 
-        public init(id: String, style: String, madeAt: Date, seconds: Double? = nil, number: Int? = nil) {
+        public init(id: String, style: String, madeAt: Date, seconds: Double? = nil, number: Int? = nil,
+                    model: String? = nil, modelLabel: String? = nil) {
             self.id = id
             self.style = style
             self.madeAt = madeAt
             self.seconds = seconds
             self.number = number
+            self.model = model
+            self.modelLabel = modelLabel
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                id: try values.decode(String.self, forKey: .id),
+                style: try values.decode(String.self, forKey: .style),
+                madeAt: try values.decode(Date.self, forKey: .madeAt),
+                seconds: try values.decodeIfPresent(Double.self, forKey: .seconds),
+                number: try values.decodeIfPresent(Int.self, forKey: .number),
+                model: try values.decodeIfPresent(String.self, forKey: .model),
+                modelLabel: try values.decodeIfPresent(String.self, forKey: .modelLabel)
+            )
         }
     }
 
@@ -49,6 +69,10 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
     public var versions: [Version]
     /// The version picked to play ("change back"); nil plays the newest.
     public var shown: String?
+    /// The model ID used for the current or most recent run of this chapter.
+    public var model: String?
+    /// Display name of the model used for the current or most recent run.
+    public var modelLabel: String?
 
     /// The version that plays: the one picked, else the newest.
     public var shownVersion: Version? {
@@ -57,7 +81,9 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
 
     public init(chapterID: String, title: String, style: String, note: String? = nil, jobID: String? = nil,
                 jobKind: FilmJob.Kind? = nil, byPartner: Bool = false, scriptReady: Bool = false,
-                sampleReady: Bool = false, sampleWords: String? = nil, failed: FilmJob.Kind? = nil, photos: [String: String] = [:], versions: [Version] = [], shown: String? = nil) {
+                sampleReady: Bool = false, sampleWords: String? = nil, failed: FilmJob.Kind? = nil,
+                photos: [String: String] = [:], versions: [Version] = [], shown: String? = nil,
+                model: String? = nil, modelLabel: String? = nil) {
         self.chapterID = chapterID
         self.title = title
         self.style = style
@@ -72,6 +98,8 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
         self.photos = photos
         self.versions = versions
         self.shown = shown
+        self.model = model
+        self.modelLabel = modelLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,7 +118,9 @@ public struct FilmChapterRecord: Codable, Equatable, Sendable {
             failed: try? values.decodeIfPresent(FilmJob.Kind.self, forKey: .failed),
             photos: try values.decodeIfPresent([String: String].self, forKey: .photos) ?? [:],
             versions: try values.decodeIfPresent([Version].self, forKey: .versions) ?? [],
-            shown: try values.decodeIfPresent(String.self, forKey: .shown)
+            shown: try values.decodeIfPresent(String.self, forKey: .shown),
+            model: try values.decodeIfPresent(String.self, forKey: .model),
+            modelLabel: try values.decodeIfPresent(String.self, forKey: .modelLabel)
         )
     }
 }
@@ -125,14 +155,18 @@ public struct FilmCharacterRecord: Codable, Equatable, Sendable {
 ///     chapters/<chapter>/<job>/film.mp4, poster.jpg, source.zip
 public struct FilmFolder: Sendable {
     public static let keptVersions = 3
+    /// Expanded version retention used by the app so chapters can keep A/B runs across models.
+    public static let multiModelKeptVersions = 6
     /// The files a finished film hands back.
     public static let filmFiles = ["film.mp4", "poster.jpg", "source.zip"]
     public static let characterFiles = ["character.json", "poster.jpg"]
 
     public let root: URL
+    public let keptVersions: Int
 
-    public init(root: URL) {
+    public init(root: URL, keptVersions: Int = FilmFolder.keptVersions) {
         self.root = root
+        self.keptVersions = max(1, keptVersions)
     }
 
     // MARK: Chapters
@@ -211,10 +245,10 @@ public struct FilmFolder: Sendable {
         record.versions.removeAll { $0.id == version.id }
         record.versions.insert(version, at: 0)
         record.shown = nil
-        for old in record.versions.dropFirst(Self.keptVersions) {
+        for old in record.versions.dropFirst(keptVersions) {
             try? FileManager.default.removeItem(at: versionFolder(record.chapterID, version: old.id))
         }
-        record.versions = Array(record.versions.prefix(Self.keptVersions))
+        record.versions = Array(record.versions.prefix(keptVersions))
         try save(record)
         return record
     }

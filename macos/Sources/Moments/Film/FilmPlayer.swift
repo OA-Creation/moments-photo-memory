@@ -21,7 +21,7 @@ struct FilmPlayerSheet: View {
 
     var body: some View {
         let film = director.latestFilm(chapterID)
-        PaperSheet(title, subtitle: film.map { String(format: String(localized: "Film · %@"), FilmStyle.name($0.version.style)) }) {
+        PaperSheet(title, subtitle: film.map { subtitle(for: $0.version) }) {
             ZStack {
                 Paper.well
                 if let player {
@@ -79,13 +79,27 @@ struct FilmPlayerSheet: View {
                 Button {
                     director.show(version.id, of: chapterID)
                 } label: {
-                    let line: String = versionName(version) + " · " + FilmStyle.name(version.style)
+                    let line: String = versionMenuLine(version)
                     if version.id == shown { Label(line, systemImage: "checkmark") } else { Text(line) }
                 }
             }
         }
         .fixedSize()
         .accessibilityIdentifier("film.player.versions")
+    }
+
+    private func subtitle(for version: FilmChapterRecord.Version) -> String {
+        let style = FilmStyle.name(version.style)
+        if let model = version.modelLabel, !model.isEmpty {
+            return String(format: String(localized: "Film · %@"), "\(style) · \(model)")
+        }
+        return String(format: String(localized: "Film · %@"), style)
+    }
+
+    private func versionMenuLine(_ version: FilmChapterRecord.Version) -> String {
+        var parts: [String] = [versionName(version), FilmStyle.name(version.style)]
+        if let model = version.modelLabel, !model.isEmpty { parts.append(model) }
+        return parts.joined(separator: " · ")
     }
 
     private func versionName(_ version: FilmChapterRecord.Version?) -> String {
