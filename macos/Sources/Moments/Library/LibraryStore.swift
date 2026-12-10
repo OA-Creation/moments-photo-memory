@@ -702,6 +702,14 @@ final class LibraryStore {
     /// them from their models (`currentFaceRows`) loads them in one fetch
     /// first, instead of one store read each.
     @ObservationIgnored private var placeholderFaces: Set<PersistentIdentifier> = []
+    /// Lightweight face records preloaded off the main thread for a large
+    /// sliced apply when `PhotoReplica` is mid full-read or placeholder faces
+    /// are batch-updated (such as face clustering after import). Cleared when
+    /// the sliced apply finishes or is cancelled, and invalidated per-row if a
+    /// newer save touches those faces while slicing.
+    @ObservationIgnored private var preloadedFaceRecords: [PersistentIdentifier: FaceRecord] = [:]
+    /// Minimum face rows in a sliced batch to preload off the main thread.
+    static let facePreloadThreshold = 64
     /// Whether new photo and face rows are taken from the replica's records
     /// when it has them (on by default); `-MomentsHubRecords NO` turns it off, so
     /// one build can measure both ways.
@@ -1469,6 +1477,7 @@ final class LibraryStore {
         faceRejections = [:]
         settledPersonIDsByPhoto = [:]
         placeholderFaces = []
+        preloadedFaceRecords = [:]
         faceSum = 0
         faceFactsGeneration &+= 1
         // Every face is read below: nothing waits to be applied any more.
@@ -1569,12 +1578,27 @@ final class LibraryStore {
 
     private func mergePending(_ changes: SavedChanges) {
         noteUnappliedFaces(changes)
+        invalidatePreloadedFaces(for: changes)
         if var pending = pendingChanges {
             pending.merge(changes)
             pendingChanges = pending
         } else {
             pendingChanges = changes
         }
+    }
+
+    /// Drops any preloaded face records touched by a save that arrived while
+    /// a sliced apply was running, so stale values are never applied.
+    private func invalidatePreloadedFaces(for changes: SavedChanges) {
+        guard !preloadedFaceRecords.isEmpty else { return }
+        guard changes.isKnown else {
+            preloadedFaceRecords = [:]
+            return
+        }
+        let faceEntity: String = String(describing: FaceObservation.self)
+        for id in changes.inserted where id.entityName == faceEntity { preloadedFaceRecords[id] = nil }
+        for id in changes.updated where id.entityName == faceEntity { preloadedFaceRecords[id] = nil }
+        for id in changes.deleted where id.entityName == faceEntity { preloadedFaceRecords[id] = nil }
     }
 
     /// A person's edit (`own`) is applied on the next main-actor turn, so a
@@ -1653,6 +1677,38 @@ final class LibraryStore {
 
         sliceTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.preloadedFaceRecords = [:] }
+            // When a large sliced batch carries many new or placeholder faces
+            // (for example, face scanning or clustering after import while
+            // `PhotoReplica` is running a full read), read their lightweight
+            // scalar fields off the main thread once so `refreshedFaceModels`
+            // never stalls the main thread faulting tens of thousands of
+            // `FaceObservation` rows (and their crop/embedding blobs).
+            if Self.takesNewRowsFromRecords, let context = self.context, let container = self.container, !context.hasChanges {
+                let faceEntity: String = String(describing: FaceObservation.self)
+                let replica: PhotoReplica? = self.photoReplica.isReady ? self.photoReplica : nil
+                var faceRowsToPreload: [PersistentIdentifier] = []
+                var seenFaces = Set<PersistentIdentifier>()
+                for id in inserted + updated where id.entityName == faceEntity && seenFaces.insert(id).inserted {
+                    if self.faceIDs[id] != nil {
+                        if self.placeholderFaces.contains(id) {
+                            faceRowsToPreload.append(id)
+                        }
+                    } else if Self.isUnregisteredFace(id, in: context), replica?.currentFaceRecord(at: id) == nil {
+                        faceRowsToPreload.append(id)
+                    }
+                }
+                if faceRowsToPreload.count >= Self.facePreloadThreshold {
+                    let preloaded: [PersistentIdentifier: FaceRecord] = await Task.detached(priority: .utility) { () -> [PersistentIdentifier: FaceRecord] in
+                        Self.preloadFaceRecords(faceRowsToPreload, container: container)
+                    }.value
+                    if Task.isCancelled { return }
+                    self.preloadedFaceRecords = preloaded
+                    if let pending = self.pendingChanges {
+                        self.invalidatePreloadedFaces(for: pending)
+                    }
+                }
+            }
             var insertedAt = 0
             var updatedAt = 0
             var size: Int = Self.sliceSizer.first
@@ -2196,6 +2252,7 @@ final class LibraryStore {
         let rejected: Set<String> = Self.personIDSet(record.rejectedPersonIDs)
         #if DEBUG
         if Self.checksRecordReads {
+            placeholderFaces.remove(id)
             let facts: FaceFacts = Self.facts(of: model)
             let modelRejected: Set<String> = model.rejectedPersonIDSet
             if facts != record.facts || modelRejected != rejected {
@@ -2253,7 +2310,8 @@ final class LibraryStore {
     func faces(inPhoto photoID: String) -> [FaceObservation] {
         _ = faces
         let found: [FaceObservation] = (facePIDsByPhoto[photoID] ?? []).compactMap { (id: PersistentIdentifier) -> FaceObservation? in
-            faceByPID[id]
+            placeholderFaces.remove(id)
+            return faceByPID[id]
         }
         return found.sorted { (left: FaceObservation, right: FaceObservation) -> Bool in
             if left.rectX != right.rectX { return left.rectX < right.rectX }
@@ -2264,7 +2322,11 @@ final class LibraryStore {
     // MARK: - People index
 
     /// The face with this string id, while the store lists it.
-    func face(id: String) -> FaceObservation? { faceByFaceID[id] }
+    func face(id: String) -> FaceObservation? {
+        guard let face = faceByFaceID[id] else { return nil }
+        placeholderFaces.remove(face.persistentModelID)
+        return face
+    }
 
     // MARK: - Faces as values
 
@@ -2824,6 +2886,36 @@ final class LibraryStore {
     static var newModelsFetched = 0
     #endif
 
+    /// Reads lightweight `FaceRecord` values (skipping crop and embedding
+    /// blobs) off the main thread in chunked contexts, so large sliced face
+    /// applies never stall the main thread.
+    nonisolated private static func preloadFaceRecords(
+        _ rows: [PersistentIdentifier],
+        container: ModelContainer
+    ) -> [PersistentIdentifier: FaceRecord] {
+        var result: [PersistentIdentifier: FaceRecord] = [:]
+        result.reserveCapacity(rows.count)
+        for batchStart in stride(from: 0, to: rows.count, by: 2_000) {
+            let batchEnd: Int = min(batchStart + 2_000, rows.count)
+            autoreleasepool {
+                let bgContext = ModelContext(container)
+                for chunkStart in stride(from: batchStart, to: batchEnd, by: fetchChunkSize) {
+                    let chunk: [PersistentIdentifier] = Array(rows[chunkStart..<min(chunkStart + fetchChunkSize, batchEnd)])
+                    var descriptor = FetchDescriptor<FaceObservation>(
+                        predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) }
+                    )
+                    descriptor.propertiesToFetch = [
+                        \.id, \.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight, \.quality, \.personID, \.clusterID,
+                        \.confirmed, \.rejectedPersonIDs, \.assignmentSource, \.createdAt, \.updatedAt
+                    ]
+                    guard let found: [FaceObservation] = try? bgContext.fetch(descriptor) else { continue }
+                    for model in found { result[model.persistentModelID] = FaceRecord(model) }
+                }
+            }
+        }
+        return result
+    }
+
     private func refreshedFaceModels(for ids: [PersistentIdentifier], in context: ModelContext) -> [PersistentIdentifier: FaceObservation] {
         var result: [PersistentIdentifier: FaceObservation] = [:]
         var wantedIDs = Set<String>()
@@ -2835,8 +2927,17 @@ final class LibraryStore {
         #endif
         for id in ids where id.entityName == String(describing: FaceObservation.self) {
             if let known = faceIDs[id] {
-                wantedIDs.insert(known)
-                wantedPIDs.insert(id)
+                if Self.takesNewRowsFromRecords, placeholderFaces.contains(id), let model = faceByPID[id],
+                   let record = preloadedFaceRecords[id] ?? replica?.currentFaceRecord(at: id) {
+                    // Placeholder face never materialized on the main context:
+                    // update in-memory `faceFacts` and hashes from the plain
+                    // record without faulting `FaceObservation` on main.
+                    batchFaceRecords[id] = record
+                    result[id] = model
+                } else {
+                    wantedIDs.insert(known)
+                    wantedPIDs.insert(id)
+                }
             } else if let replica, Self.isUnregisteredFace(id, in: context), let record = replica.currentFaceRecord(at: id),
                       let placeholder = context.model(for: id) as? FaceObservation {
                 // As for a new photo: the record the replica read off the
@@ -2848,6 +2949,14 @@ final class LibraryStore {
                 #if DEBUG
                 fromRecords += 1
                 #endif
+            } else if Self.takesNewRowsFromRecords, Self.isUnregisteredFace(id, in: context),
+                      let record = preloadedFaceRecords[id],
+                      let placeholder = context.model(for: id) as? FaceObservation {
+                // Preloaded off the main thread for this sliced apply while
+                // the replica was mid full-read.
+                batchFaceRecords[id] = record
+                placeholderFaces.insert(id)
+                result[id] = placeholder
             } else {
                 newPIDs.append(id)
             }

@@ -227,7 +227,7 @@ struct TripsScreen: View {
 
     /// The rows a build from the photo replica reads besides the photos (the
     /// trips, and the chapters that are not trips with their members), as
-    /// plain values.
+    /// plain values, plus the nearest-place index built off the main thread.
     struct ChaptersRowValues: Sendable {
         /// One trip as the build names and dates it.
         struct TripValues: Sendable {
@@ -239,29 +239,66 @@ struct TripsScreen: View {
 
         let trips: [TripValues]
         let chapterSources: [ChapterSource]
+        let placeIndex: NearestPlaceIndex
     }
 
-    /// `chaptersRows(includesMemories: false)` read off the main thread, in a
-    /// context of its own, and turned into plain values there: on a large
-    /// library those fetches held the main thread for over half a second
-    /// after every import or edit that moved the build's key. The caller
-    /// checks the store's revisions again once it is back, as a save may
-    /// have landed during the read. Its own context sees saved rows only, an
-    /// edit not saved yet not at all; the build's key moves only on a save.
+    /// Builds a `NearestPlaceIndex` from a `PlaceTable` sorted by place id,
+    /// matching `NearestPlaceIndex(places: store.places)` order without
+    /// touching SwiftData `Place` models on the main thread.
+    nonisolated static func placeIndex(from table: PlaceTable) -> NearestPlaceIndex {
+        let sorted: [PlaceRecord] = table.byRow.values.sorted { (left: PlaceRecord, right: PlaceRecord) -> Bool in
+            left.id < right.id
+        }
+        let entries: [NearestPlaceIndex.Entry] = sorted.compactMap { (place: PlaceRecord) -> NearestPlaceIndex.Entry? in
+            guard let latitude = place.latitude, let longitude = place.longitude,
+                  let name = place.resolvedName else { return nil }
+            return NearestPlaceIndex.Entry(point: GeoPoint(latitude: latitude, longitude: longitude), name: name)
+        }
+        return NearestPlaceIndex(entries: entries)
+    }
+
+    /// Builds a `NearestPlaceIndex` from a background `ModelContext` using one
+    /// batch fetch of place overrides and one fetch of places.
+    nonisolated static func placeIndex(in context: ModelContext) -> NearestPlaceIndex {
+        let localID: String = MomentsAccount.localID
+        let renames = FetchDescriptor<PlaceOverride>(
+            predicate: #Predicate<PlaceOverride> { $0.mediaID == nil && $0.accountID == localID }
+        )
+        var corrected: [PersistentIdentifier: String] = [:]
+        var seen: Set<PersistentIdentifier> = []
+        for row in (try? context.fetch(renames)) ?? [] {
+            guard let place = row.place, seen.insert(place.persistentModelID).inserted else { continue }
+            if let name = place.correctedName { corrected[place.persistentModelID] = name }
+        }
+        var descriptor = FetchDescriptor<Place>(sortBy: [SortDescriptor(\Place.id)])
+        descriptor.relationshipKeyPathsForPrefetching = [\.parent]
+        let places: [Place] = (try? context.fetch(descriptor)) ?? []
+        let table: PlaceTable = PlaceRecord.placeTable(places, correctedNames: corrected)
+        return placeIndex(from: table)
+    }
+
+    /// `chaptersRows(includesMemories: false)` and the nearest-place index read
+    /// off the main thread, in a context of its own, and turned into plain
+    /// values there: on a large library those fetches and place faults held
+    /// the main thread for hundreds of milliseconds after launch or edits.
     nonisolated static func chaptersRowValues(
         container: ModelContainer,
+        placeTable: PlaceTable? = nil,
         priority: TaskPriority
     ) async -> (values: ChaptersRowValues, seconds: Double) {
         await Task.detached(priority: priority) { () -> (values: ChaptersRowValues, seconds: Double) in
             let started: CFTimeInterval = CACurrentMediaTime()
             // Models from this context never leave this task.
-            let rows: ChaptersRows = fetchChaptersRows(context: ModelContext(container), includesMemories: false)
+            let bgContext = ModelContext(container)
+            let rows: ChaptersRows = fetchChaptersRows(context: bgContext, includesMemories: false)
             let trips: [ChaptersRowValues.TripValues] = rows.trips.map { (trip: Trip) -> ChaptersRowValues.TripValues in
                 ChaptersRowValues.TripValues(id: trip.id, name: trip.effectiveName, startDate: trip.startDate, endDate: trip.endDate)
             }
+            let index: NearestPlaceIndex = placeTable.map(Self.placeIndex(from:)) ?? Self.placeIndex(in: bgContext)
             let values = ChaptersRowValues(
                 trips: trips,
-                chapterSources: chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers)
+                chapterSources: chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers),
+                placeIndex: index
             )
             return (values: values, seconds: CACurrentMediaTime() - started)
         }.value
@@ -828,7 +865,8 @@ struct TripsScreen: View {
         rows: ChaptersRows,
         calendar: Calendar
     ) -> ChaptersBuildInputs {
-        let placeIndex = NearestPlaceIndex(places: store.places)
+        let placeIndex: NearestPlaceIndex = store.photoReplica.placeTable().map(Self.placeIndex(from:))
+            ?? NearestPlaceIndex(places: store.places)
         let memoriesByPhotoID = Self.memoriesByPhotoID(rows.memories)
         let sourceItems: [TimelineItemSnapshot] = store.regularItems.map { (item: MediaItem) -> TimelineItemSnapshot in
             TimelineItemSnapshot(item: item, placeHint: nil, memories: memoriesByPhotoID[item.persistentModelID] ?? [])
@@ -872,32 +910,38 @@ struct TripsScreen: View {
         isStillWanted: () -> Bool = { () -> Bool in true }
     ) async -> ChaptersBuildInputs? {
         guard store.photoReplica.isReady else { return nil }
-        // A save to the trips, chapters or memories while the photos are
-        // read ends it: the photos and the rows fetched after them must
+        // A save to the trips, chapters, memories or places while the photos
+        // are read ends it: the photos and the rows fetched after them must
         // describe one library.
         let chaptersAtStart: Int = store.chapterSourcesRevision
+        let placesAtStart: Int = store.placeRevision
         guard let photos: ChaptersPhotoSource.Photos = await ChaptersPhotoSource.photos(
             from: store,
             priority: priority,
             waitForCurrent: waitForCurrent,
             isStillWanted: isStillWanted
         ) else { return nil }
-        guard !Task.isCancelled, store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        guard !Task.isCancelled, store.chapterSourcesRevision == chaptersAtStart, store.placeRevision == placesAtStart else { return nil }
+        // Grab the current place table in O(1) on the main actor so the
+        // nearest-place index builds off the main thread without faulting
+        // SwiftData `Place` models.
+        let placeTable: PlaceTable? = store.photoReplica.placeTable()
         // Read after the photos, so a read that ends with nil fetched
         // nothing the caller's own read fetches again; off the main thread,
-        // so the main thread reads no trip, chapter or member either.
+        // so the main thread reads no trip, chapter, member or place either.
         let read: (values: ChaptersRowValues, seconds: Double) = await Self.chaptersRowValues(
             container: context.container,
+            placeTable: placeTable,
             priority: priority
         )
         #if DEBUG
         // Not main-thread time.
         PageProbe.tally("chapters: rows (off main)", seconds: read.seconds)
         #endif
-        // A save to the trips, chapters or memories while they were read
-        // ends it too: the key this build is stored under must describe
+        // A save to the trips, chapters, memories or places while they were
+        // read ends it too: the key this build is stored under must describe
         // the rows it read.
-        guard !Task.isCancelled, isStillWanted(), store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        guard !Task.isCancelled, isStillWanted(), store.chapterSourcesRevision == chaptersAtStart, store.placeRevision == placesAtStart else { return nil }
         let rows: ChaptersRowValues = read.values
         #if DEBUG
         let started: CFTimeInterval = CACurrentMediaTime()
@@ -917,9 +961,122 @@ struct TripsScreen: View {
             sourceItems: photos.snapshots,
             sourceTrips: sourceTrips,
             chapterSources: rows.chapterSources,
-            placeIndex: NearestPlaceIndex(places: store.places),
+            placeIndex: rows.placeIndex,
             calendar: calendar
         )
+    }
+
+    /// Fallback when `PhotoReplica` cannot answer (for example, timed out while
+    /// a background full read is running): reads every regular photo, memory,
+    /// trip, chapter and place off the main thread in a dedicated
+    /// `ModelContext(container)` instead of blocking the main thread for >1 s
+    /// faulting 50,000 `MediaItem` entities. Returns `nil` if `context` has
+    /// unsaved edits or revisions moved while reading.
+    @MainActor
+    static func buildInputsOffMainThread(
+        key: Int,
+        store: LibraryStore,
+        context: ModelContext,
+        calendar: Calendar,
+        priority: TaskPriority = .userInitiated,
+        isStillWanted: () -> Bool = { () -> Bool in true }
+    ) async -> ChaptersBuildInputs? {
+        guard !context.hasChanges else { return nil }
+        let photoPlaceAtStart: Int = store.photoPlaceRevision
+        let chaptersAtStart: Int = store.chapterSourcesRevision
+        // Reading `persistentModelID` does not fault SwiftData models and
+        // preserves exact store order (including duplicate string IDs).
+        let regularPIDs: [PersistentIdentifier] = store.regularItems.map(\.persistentModelID)
+        let placeTable: PlaceTable? = store.photoReplica.placeTable()
+        let container: ModelContainer = context.container
+        #if DEBUG
+        let started: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        let inputs: ChaptersBuildInputs = await Task.detached(priority: priority) { () -> ChaptersBuildInputs in
+            let rowValues: ChaptersRowValues
+            var snippetsByPhotoPID: [PersistentIdentifier: [TimelineMemorySnippet]] = [:]
+            do {
+                let bgContext = ModelContext(container)
+                let rows: ChaptersRows = fetchChaptersRows(context: bgContext, includesMemories: true)
+                let trips: [ChaptersRowValues.TripValues] = rows.trips.map { (trip: Trip) -> ChaptersRowValues.TripValues in
+                    ChaptersRowValues.TripValues(id: trip.id, name: trip.effectiveName, startDate: trip.startDate, endDate: trip.endDate)
+                }
+                let index: NearestPlaceIndex = placeTable.map(Self.placeIndex(from:)) ?? Self.placeIndex(in: bgContext)
+                rowValues = ChaptersRowValues(
+                    trips: trips,
+                    chapterSources: chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers),
+                    placeIndex: index
+                )
+                let memoriesByPID: [PersistentIdentifier: [Memory]] = Self.memoriesByPhotoID(rows.memories)
+                snippetsByPhotoPID.reserveCapacity(memoriesByPID.count)
+                for (photoPID, memories) in memoriesByPID {
+                    guard let photo = bgContext.model(for: photoPID) as? MediaItem else { continue }
+                    snippetsByPhotoPID[photoPID] = TimelineItemSnapshot(item: photo, placeHint: nil, memories: memories).memories
+                }
+            }
+
+            var sourceItems: [TimelineItemSnapshot] = []
+            sourceItems.reserveCapacity(regularPIDs.count)
+            var photoIDsByTrip: [String: [String]] = [:]
+            let chunkSize = 2_000
+            for start in stride(from: 0, to: regularPIDs.count, by: chunkSize) {
+                let chunk: [PersistentIdentifier] = Array(regularPIDs[start..<min(start + chunkSize, regularPIDs.count)])
+                autoreleasepool {
+                    let chunkContext = ModelContext(container)
+                    var descriptor = FetchDescriptor<MediaItem>(
+                        predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) }
+                    )
+                    descriptor.relationshipKeyPathsForPrefetching = [\.trip]
+                    let fetched: [MediaItem] = (try? chunkContext.fetch(descriptor)) ?? []
+                    var byPID: [PersistentIdentifier: MediaItem] = [:]
+                    byPID.reserveCapacity(fetched.count)
+                    for item in fetched { byPID[item.persistentModelID] = item }
+                    for pid in chunk {
+                        guard let item = byPID[pid] else { continue }
+                        if let tripID = item.trip?.id {
+                            photoIDsByTrip[tripID, default: []].append(item.id)
+                        }
+                        sourceItems.append(TimelineItemSnapshot(
+                            id: item.id,
+                            title: item.title,
+                            date: item.effectiveCaptureDate,
+                            latitude: item.latitude,
+                            longitude: item.longitude,
+                            kindRaw: item.kind.rawValue,
+                            tripID: item.tripID,
+                            placeHint: nil,
+                            memories: snippetsByPhotoPID[pid] ?? [],
+                            dayKey: PhotoNoteDay.key(for: item)
+                        ))
+                    }
+                }
+            }
+
+            let sourceTrips: [TimelineSourceTrip] = rowValues.trips.map { (trip: ChaptersRowValues.TripValues) -> TimelineSourceTrip in
+                TimelineSourceTrip(
+                    id: trip.id,
+                    name: trip.name,
+                    itemIDs: photoIDsByTrip[trip.id] ?? [],
+                    startDate: trip.startDate,
+                    endDate: trip.endDate
+                )
+            }
+            return ChaptersBuildInputs(
+                key: key,
+                sourceItems: sourceItems,
+                sourceTrips: sourceTrips,
+                chapterSources: rowValues.chapterSources,
+                placeIndex: rowValues.placeIndex,
+                calendar: calendar
+            )
+        }.value
+        #if DEBUG
+        PageProbe.tally("chapters: inputs (off main fallback)", seconds: CACurrentMediaTime() - started)
+        #endif
+        guard !Task.isCancelled, isStillWanted(),
+              store.photoPlaceRevision == photoPlaceAtStart,
+              store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        return inputs
     }
 
     /// The same inputs as `buildInputs`, made for an app-level pre-build: the
@@ -941,7 +1098,22 @@ struct TripsScreen: View {
         // The rows were fetched before the slices: a save to them meanwhile
         // (a trip or chapter deleted) ends the read before it touches one.
         let chaptersAtStart: Int = store.chapterSourcesRevision
-        let placeIndex = NearestPlaceIndex(places: store.places)
+        let placeIndex: NearestPlaceIndex
+        if let table: PlaceTable = store.photoReplica.placeTable() {
+            placeIndex = await Task.detached(priority: .utility) { () -> NearestPlaceIndex in
+                Self.placeIndex(from: table)
+            }.value
+            guard PagePrebuildSliceRule.readIsCurrent(
+                startedAtPhotoPlaceRevision: revisionAtStart,
+                photoPlaceRevision: store.photoPlaceRevision,
+                startedAtVisibleGeneration: nil,
+                visibleGeneration: nil,
+                isCancelled: Task.isCancelled
+            ) else { return nil }
+            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        } else {
+            placeIndex = NearestPlaceIndex(places: store.places)
+        }
         let memoriesByPhotoID = Self.memoriesByPhotoID(rows.memories)
         let items: [MediaItem] = store.regularItems
         var sourceItems: [TimelineItemSnapshot] = []
@@ -1076,22 +1248,36 @@ struct TripsScreen: View {
                 libraryItemByID = store.itemsByID
                 built = await Self.build(inputs)
             } else {
-                // The replica could not answer: everything the build reads
-                // stays on the main actor and becomes one inputs value, as
-                // before. The key is taken again, as the read above may
-                // have waited while the library moved.
-                #if DEBUG
-                PageProbe.tally("chapters: inputs from models")
-                #endif
+                // The replica could not answer (e.g. timed out while a full
+                // read runs in the background): read the saved store off the
+                // main thread instead of freezing the UI for >1 s. Fall back
+                // to the main actor only when `modelContext` has unsaved edits.
                 key = buildCacheKey
                 libraryItemByID = store.itemsByID
-                let inputs = Self.buildInputs(
+                if let offMain = await Self.buildInputsOffMainThread(
                     key: key,
                     store: store,
-                    rows: Self.chaptersRows(context: modelContext),
+                    context: modelContext,
                     calendar: Calendar.autoupdatingCurrent
-                )
-                built = await Self.build(inputs)
+                ) {
+                    built = await Self.build(offMain)
+                } else {
+                    // If revisions moved while reading off-main and there are
+                    // no unsaved local edits, let the outer `wantedBuild` loop
+                    // run a fresh off-main build for the newest key.
+                    if !modelContext.hasChanges, buildCacheKey != key { return }
+                    #if DEBUG
+                    PageProbe.tally("chapters: inputs from models")
+                    #endif
+                    key = buildCacheKey
+                    let inputs = Self.buildInputs(
+                        key: key,
+                        store: store,
+                        rows: Self.chaptersRows(context: modelContext),
+                        calendar: Calendar.autoupdatingCurrent
+                    )
+                    built = await Self.build(inputs)
+                }
             }
         }
         document = built.document
@@ -1124,7 +1310,7 @@ struct TripsScreen: View {
     /// The page's grouped memories: every `Memory` once, under the photo its
     /// own inverse relationship names. A memory without a photo is left out,
     /// exactly as `item.memories` never showed it.
-    static func memoriesByPhotoID(_ records: [Memory]) -> [PersistentIdentifier: [Memory]] {
+    nonisolated static func memoriesByPhotoID(_ records: [Memory]) -> [PersistentIdentifier: [Memory]] {
         var grouped: [PersistentIdentifier: [Memory]] = [:]
         for memory in records {
             guard let photo = memory.mediaItem else { continue }
