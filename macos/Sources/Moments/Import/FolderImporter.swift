@@ -73,6 +73,11 @@ struct FolderImporter {
     let resumeStore: ImportResumeStore
     /// Files read between two checkpoint writes.
     let resumeBatchSize: Int
+    /// Review item 16: chapters of the same trip already in Moments take
+    /// this import's photos (`SameTripImport`). Nil, as before, leaves every
+    /// chapter of the import its own; the import controller sets it while
+    /// the switch is on.
+    var sameTrip: SameTripImport.Setting?
 
     init(
         configuration: ImportConfiguration = ImportConfiguration(),
@@ -371,15 +376,21 @@ struct FolderImporter {
         }
         // Saved: the next import of this folder starts afresh.
         await resumeStore.remove(forFolder: folderKey)
+        // Review item 16: now that the photos are saved in chapters of their
+        // own, the chapters of the same trip already in Moments take them,
+        // judged as the chapters are now (`SameTripImport`).
+        var joined: [SameTripJoin.Joined] = []
+        if let sameTrip {
+            let made: [SameTripJoin.NewChapter] = SameTripImport.newChapters(plan, made: { (_: String) -> Bool in true })
+            joined = await SameTripImport.joinNewChapters(made, container: container, setting: sameTrip, configuration: configuration)
+        }
         progress(ImportProgress(phase: .finished, completed: fresh.count, total: fresh.count, message: String(localized: "Import complete")))
 
-        let summaries = plan.trips.map { trip in
-            ImportTripSummary(id: trip.id, name: trip.name, itemCount: trip.itemIDs.count, startDate: trip.startDate, endDate: trip.endDate, isSuggestion: true)
-        }
+        let summaries: [ImportTripSummary] = SameTripImport.summaries(of: plan.trips, plan: plan, joined: joined)
         return ImportSummary(
             importedCount: fresh.count + recovered.count,
             skippedCount: skippedCount,
-            tripCount: plan.trips.count,
+            tripCount: summaries.count,
             placeCount: plan.places.count,
             collectionCount: plan.collectionCount,
             routeCount: plan.routeCount,
@@ -389,7 +400,8 @@ struct FolderImporter {
             importedItemIDs: plan.media.map(\.metadata.id) + recovered.map(\.id),
             screenshotCount: screenshotCount,
             screenshotFiles: screenshotFiles,
-            unreadableFiles: unreadable
+            unreadableFiles: unreadable,
+            joined: joined
         )
     }
 
