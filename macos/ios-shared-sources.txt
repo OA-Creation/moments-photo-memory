@@ -56,8 +56,6 @@ Footprints/FootprintsGeocoding.swift
 Footprints/FootprintsModels.swift
 
 # Import
-Import/ConflictDetection.swift
-Import/CrossSourceDuplicates.swift
 Import/FolderImporter.swift
 Import/FolderLocations.swift
 Import/ImportModels.swift
