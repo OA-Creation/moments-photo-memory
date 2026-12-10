@@ -38,7 +38,7 @@ struct PhoneAIModelSheet: View {
     }
 
     var body: some View {
-        PhoneSheet("AI Model") {
+        PhoneSheet("Model") {
             VStack(alignment: .leading, spacing: 20) {
                 enginePicker
 
