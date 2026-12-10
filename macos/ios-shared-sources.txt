@@ -131,6 +131,8 @@ Places/PlacesViewModel.swift
 # Sharing
 Sharing/CloudKitRecordCoding.swift
 Sharing/CloudSyncEngine.swift
+Sharing/OwnPreviewTransport.swift
+Sharing/OwnZoneKeychain.swift
 Sharing/PartnerNotifier.swift
 Sharing/SharedPreview.swift
 Sharing/SharedPreviewProducer.swift

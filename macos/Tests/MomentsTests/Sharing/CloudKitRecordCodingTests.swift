@@ -200,4 +200,156 @@ final class CloudKitRecordCodingTests: XCTestCase {
         let back: SyncRecord = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: encode(fullRecord(.tag, id: id), name: name), storeAsset: storeAsset))
         XCTAssertEqual(back.fields[SyncSchema.idField], .string(id))
     }
+
+    func testOwnSpaceEncryptsAllNonAssetFieldsIncludingMidAndFmt() throws {
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let key = Data(repeating: 0xAB, count: 32)
+        for type in SyncRecordType.allCases where type.spaces.contains(.own) {
+            let id = "synthetic-own-\(type.rawValue.lowercased())"
+            let record = SyncFormat.stamped(fullRecord(type, id: id), format: 2)
+            let name = OwnZoneRecordName.make(type: type, wireID: id, key: key)
+            let ckRecord = try XCTUnwrap(
+                CloudKitRecordCoding.ckRecord(
+                    from: record,
+                    space: .own,
+                    recordName: name,
+                    zoneID: ownZoneID,
+                    systemFields: nil,
+                    assetFile: { _ in self.previewFile }
+                ),
+                "\(type) must encode in .own"
+            )
+
+            XCTAssertEqual(ckRecord.recordType, "Own" + type.rawValue)
+            XCTAssertEqual(ckRecord.recordID.recordName, name)
+            XCTAssertTrue(OwnZoneRecordName.isKeyed(ckRecord.recordID.recordName))
+            let encryptedKeys = Set(ckRecord.encryptedValues.allKeys())
+            let expectedEncrypted = SyncWireNames.encryptedFields(type, in: .own)
+            XCTAssertEqual(encryptedKeys, expectedEncrypted, "\(type) encrypted fields")
+            for fieldKey in expectedEncrypted {
+                XCTAssertNil(ckRecord[fieldKey], "field \(fieldKey) must never sit in plaintext for \(type)")
+            }
+            XCTAssertEqual(CloudKitRecordCoding.format(of: ckRecord), 2, "format(of:) must read encrypted fmt")
+
+            // Cross-space decoding is rejected.
+            XCTAssertNil(
+                CloudKitRecordCoding.syncRecord(from: ckRecord, expectedSpace: .shared, storeAsset: { url, _, _ in self.storeAsset(url) }),
+                "Own* record must be rejected when expecting .shared"
+            )
+
+            let back = try XCTUnwrap(
+                CloudKitRecordCoding.syncRecord(from: ckRecord, expectedSpace: .own, storeAsset: { url, _, _ in self.storeAsset(url) }),
+                "\(type) must decode in .own"
+            )
+            XCTAssertEqual(back.type, type)
+            XCTAssertEqual(back.id, name)
+            XCTAssertEqual(back.fields, record.fields, "\(type)")
+        }
+    }
+
+    func testOwnPreviewsSpaceEncryptsMetadataAndKeepsAssetAsCKAsset() throws {
+        let previewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let key = Data(repeating: 0xCD, count: 32)
+        let record = SyncFormat.stamped(fullRecord(.previewAsset, id: "preview:m-own-1"), format: 1)
+        let name = OwnZoneRecordName.make(type: .previewAsset, wireID: record.id, key: key)
+        let ckRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: record,
+                space: .ownPreviews,
+                recordName: name,
+                zoneID: previewsZoneID,
+                systemFields: nil,
+                assetFile: { _ in self.previewFile }
+            )
+        )
+
+        XCTAssertEqual(ckRecord.recordType, "OwnPreviewAsset")
+        XCTAssertNotNil(ckRecord["preview"] as? CKAsset)
+        let encryptedPreviewFields = SyncWireNames.encryptedFields(.previewAsset, in: .ownPreviews)
+        XCTAssertEqual(Set(ckRecord.encryptedValues.allKeys()), encryptedPreviewFields)
+        for fieldKey in encryptedPreviewFields {
+            XCTAssertNil(ckRecord[fieldKey], "OwnPreviewAsset field \(fieldKey) must be encrypted")
+        }
+        XCTAssertEqual(Set(ckRecord.allKeys()).subtracting(encryptedPreviewFields), ["preview"], "only the CKAsset sits outside encryptedValues")
+
+        var capturedType: SyncRecordType?
+        var capturedRecordID: String?
+        let back = try XCTUnwrap(
+            CloudKitRecordCoding.syncRecord(from: ckRecord, expectedSpace: .ownPreviews) { url, type, recordID in
+                capturedType = type
+                capturedRecordID = recordID
+                return self.storeAsset(url)
+            }
+        )
+        XCTAssertEqual(capturedType, .previewAsset)
+        XCTAssertEqual(capturedRecordID, "preview:m-own-1")
+        XCTAssertEqual(back.fields, record.fields)
+    }
+
+    func testIllegalSpaceCombinationsReturnNilAtL5() throws {
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let previewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+
+        XCTAssertNil(
+            CloudKitRecordCoding.ckRecord(
+                from: fullRecord(.previewAsset, id: "preview:m1"),
+                space: .own,
+                recordName: "ok-preview",
+                zoneID: ownZoneID,
+                systemFields: nil,
+                assetFile: { _ in self.previewFile }
+            ),
+            "previewAsset must not encode in .own"
+        )
+        XCTAssertNil(
+            CloudKitRecordCoding.ckRecord(
+                from: fullRecord(.trip, id: "t1"),
+                space: .ownPreviews,
+                recordName: "ok-trip",
+                zoneID: previewsZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            ),
+            "trip must not encode in .ownPreviews"
+        )
+
+        // Plain Trip record is rejected when expecting .own.
+        let plainTrip = encode(fullRecord(.trip, id: "t1"), name: SyncRecordName.make(type: .trip, id: "t1"))
+        XCTAssertNil(
+            CloudKitRecordCoding.syncRecord(from: plainTrip, expectedSpace: .own, storeAsset: { _, _, _ in nil })
+        )
+    }
+
+    func testOwnSpaceClearedEncryptedFieldsMarkChangedKeys() throws {
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let key = Data(repeating: 0xEF, count: 32)
+        let name = OwnZoneRecordName.make(type: .mediaItem, wireID: "m1", key: key)
+        let first = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: fullRecord(.mediaItem, id: "m1"),
+                space: .own,
+                recordName: name,
+                zoneID: ownZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let systemFields = CloudKitRecordCoding.encodeSystemFields(first)
+
+        var edited = fullRecord(.mediaItem, id: "m1")
+        edited.fields["latitude"] = nil
+        let second = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: edited,
+                space: .own,
+                recordName: name,
+                zoneID: ownZoneID,
+                systemFields: systemFields,
+                assetFile: { _ in nil }
+            )
+        )
+        XCTAssertNil(second.encryptedValues["latitude"])
+        XCTAssertTrue(Set(second.encryptedValues.changedKeys()).contains("latitude"))
+        XCTAssertFalse(Set(second.encryptedValues.changedKeys()).contains(SyncSchema.formatField))
+    }
 }

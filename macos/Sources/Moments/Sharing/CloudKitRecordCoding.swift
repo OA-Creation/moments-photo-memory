@@ -11,9 +11,46 @@ import MomentsCore
 /// zone's device list travels as its own record type
 /// (``SyncSchema/deviceRecordType``).
 enum CloudKitRecordCoding {
-    /// Builds the record to save. `systemFields` is the server's archived
-    /// bookkeeping from the last save or fetch, so the save quotes the change
-    /// tag CloudKit expects; without it the record is new.
+    /// Builds the record to save for `space`. Returns nil whenever
+    /// `!record.type.spaces.contains(space)` (L5 hard guard so private-only
+    /// types can never even be instantiated as a shared-zone `CKRecord`).
+    /// For `.own` and `.ownPreviews`, every field listed in
+    /// `SyncWireNames.encryptedFields` (including `mid` and `fmt`) is written
+    /// into `ckRecord.encryptedValues`; `.asset` fields travel as `CKAsset`.
+    /// `systemFields` is the server's archived bookkeeping from the last save
+    /// or fetch, so the save quotes the change tag CloudKit expects.
+    static func ckRecord(
+        from record: SyncRecord,
+        space: SyncSpace,
+        recordName: String,
+        zoneID: CKRecordZone.ID,
+        systemFields: Data?,
+        assetFile: (SyncAssetRef) -> URL?
+    ) -> CKRecord? {
+        guard let wireType = SyncWireNames.recordTypeName(record.type, in: space) else { return nil }
+        let ckRecord: CKRecord
+        if let decoded = systemFields.flatMap(decodeSystemFields),
+           decoded.recordType == wireType {
+            ckRecord = decoded
+        } else {
+            ckRecord = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
+        }
+        let encrypted = SyncWireNames.encryptedFields(record.type, in: space)
+        for field in record.type.spec.fields {
+            let encoded = value(record.fields[field.name], assetFile: assetFile)
+            write(encoded, forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
+        }
+        let midValue = record.fields[SyncSchema.idField]?.stringValue as NSString?
+        write(midValue, forKey: SyncSchema.idField, encrypted: encrypted.contains(SyncSchema.idField), to: ckRecord)
+        // Only a record that says its format writes one: a save without it
+        // must not clear the format another device stamped.
+        if let format = record.fields[SyncSchema.formatField]?.intValue {
+            write(NSNumber(value: Int64(format)), forKey: SyncSchema.formatField, encrypted: encrypted.contains(SyncSchema.formatField), to: ckRecord)
+        }
+        return ckRecord
+    }
+
+    /// Convenience overload for `.shared` callers and legacy tests.
     static func ckRecord(
         from record: SyncRecord,
         recordName: String,
@@ -21,18 +58,17 @@ enum CloudKitRecordCoding {
         systemFields: Data?,
         assetFile: (SyncAssetRef) -> URL?
     ) -> CKRecord {
-        let ckRecord = systemFields.flatMap(decodeSystemFields)
-            ?? CKRecord(recordType: record.type.rawValue, recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
-        for field in record.type.spec.fields {
-            ckRecord[field.name] = value(record.fields[field.name], assetFile: assetFile)
+        guard let built = ckRecord(
+            from: record,
+            space: .shared,
+            recordName: recordName,
+            zoneID: zoneID,
+            systemFields: systemFields,
+            assetFile: assetFile
+        ) else {
+            preconditionFailure("Record type \(record.type.rawValue) is not permitted in SyncSpace.shared")
         }
-        ckRecord[SyncSchema.idField] = record.fields[SyncSchema.idField]?.stringValue as NSString?
-        // Only a record that says its format writes one: a save without it
-        // must not clear the format another device stamped.
-        if let format = record.fields[SyncSchema.formatField]?.intValue {
-            ckRecord[SyncSchema.formatField] = NSNumber(value: Int64(format))
-        }
-        return ckRecord
+        return built
     }
 
     /// This device's entry in a zone's device list, to save.
@@ -50,8 +86,25 @@ enum CloudKitRecordCoding {
     /// The server's save date stands for when the device was last seen.
     static func device(from ckRecord: CKRecord) -> (recordName: String, fields: [String: SyncValue], systemFields: Data, modifiedAt: Date?)? {
         guard ckRecord.recordType == SyncSchema.deviceRecordType else { return nil }
-        let fields: [String: SyncValue] = values(of: ckRecord, specs: SyncSchema.deviceFields, storeAsset: { (_: URL) -> SyncAssetRef? in nil })
+        let fields: [String: SyncValue] = values(
+            of: ckRecord,
+            specs: SyncSchema.deviceFields,
+            encrypted: [],
+            storeAsset: { (_: URL) -> SyncAssetRef? in nil }
+        )
         return (ckRecord.recordID.recordName, fields, encodeSystemFields(ckRecord), ckRecord.modificationDate)
+    }
+
+    private static func write(_ value: CKRecordValue?, forKey key: String, encrypted: Bool, to ckRecord: CKRecord) {
+        if encrypted {
+            ckRecord.encryptedValues[key] = value
+        } else {
+            ckRecord[key] = value
+        }
+    }
+
+    private static func readRaw(forKey key: String, encrypted: Bool, from ckRecord: CKRecord) -> Any? {
+        encrypted ? ckRecord.encryptedValues[key] : ckRecord[key]
     }
 
     private static func value(_ value: SyncValue?, assetFile: (SyncAssetRef) -> URL?) -> CKRecordValue? {
@@ -67,33 +120,74 @@ enum CloudKitRecordCoding {
         }
     }
 
-    /// The sync format a fetched record was written in (1 when it says
-    /// none), read before anything of it is decoded or stored.
-    static func format(of ckRecord: CKRecord) -> Int {
-        (ckRecord[SyncSchema.formatField] as? NSNumber)?.intValue ?? 1
+    /// Reads a string field from `ckRecord`, checking `encryptedValues` when
+    /// `space` encrypts that field for `type`.
+    static func stringField(_ name: String, in ckRecord: CKRecord, type: SyncRecordType, space: SyncSpace) -> String? {
+        let encrypted = SyncWireNames.encryptedFields(type, in: space).contains(name)
+        return readRaw(forKey: name, encrypted: encrypted, from: ckRecord) as? String
     }
 
-    /// Reads a fetched record. Unknown record types return nil; unknown or
-    /// mistyped fields are dropped. A preview's file is handed to
-    /// `storeAsset`, which returns its checksum and size.
-    static func syncRecord(from ckRecord: CKRecord, storeAsset: (URL) -> SyncAssetRef?) -> SyncRecord? {
-        guard let type = SyncRecordType(rawValue: ckRecord.recordType) else { return nil }
-        var record = SyncRecord(type: type, id: ckRecord.recordID.recordName)
-        record.fields = values(of: ckRecord, specs: type.spec.fields, storeAsset: storeAsset)
-        if let id = ckRecord[SyncSchema.idField] as? String {
-            record.fields[SyncSchema.idField] = .string(id)
+    /// The sync format a fetched record was written in (1 when it says
+    /// none), read before anything of it is decoded or stored. Checks both
+    /// plaintext (`shared`) and encrypted (`own` / `ownPreviews`) values.
+    static func format(of ckRecord: CKRecord) -> Int {
+        if let number = ckRecord[SyncSchema.formatField] as? NSNumber {
+            return number.intValue
         }
-        if let format = ckRecord[SyncSchema.formatField] as? NSNumber {
+        if let number = ckRecord.encryptedValues[SyncSchema.formatField] as? NSNumber {
+            return number.intValue
+        }
+        return 1
+    }
+
+    /// Reads a fetched record for `expectedSpace`. Unknown record types or
+    /// records from another space return nil; unknown or mistyped fields are
+    /// dropped. An asset's file is handed to `storeAsset` with the decoded
+    /// `SyncRecordType` and Moments record ID, returning its checksum and size.
+    static func syncRecord(
+        from ckRecord: CKRecord,
+        expectedSpace: SyncSpace,
+        storeAsset: (URL, SyncRecordType, String) -> SyncAssetRef?
+    ) -> SyncRecord? {
+        guard let decoded = SyncWireNames.decode(recordTypeName: ckRecord.recordType),
+              decoded.space == expectedSpace else { return nil }
+        let type = decoded.type
+        let encrypted = SyncWireNames.encryptedFields(type, in: expectedSpace)
+        let explicitID = readRaw(forKey: SyncSchema.idField, encrypted: encrypted.contains(SyncSchema.idField), from: ckRecord) as? String
+        let resolvedRecordID = explicitID
+            ?? SyncRecordName.id(fromPlain: ckRecord.recordID.recordName, type: type)
+            ?? ckRecord.recordID.recordName
+        var record = SyncRecord(type: type, id: ckRecord.recordID.recordName)
+        record.fields = values(
+            of: ckRecord,
+            specs: type.spec.fields,
+            encrypted: encrypted,
+            storeAsset: { url in storeAsset(url, type, resolvedRecordID) }
+        )
+        if let explicitID {
+            record.fields[SyncSchema.idField] = .string(explicitID)
+        }
+        if let format = readRaw(forKey: SyncSchema.formatField, encrypted: encrypted.contains(SyncSchema.formatField), from: ckRecord) as? NSNumber {
             record.fields[SyncSchema.formatField] = .int(format.intValue)
         }
         return record
     }
 
+    /// Convenience overload for `.shared` callers and legacy tests.
+    static func syncRecord(from ckRecord: CKRecord, storeAsset: (URL) -> SyncAssetRef?) -> SyncRecord? {
+        syncRecord(from: ckRecord, expectedSpace: .shared, storeAsset: { url, _, _ in storeAsset(url) })
+    }
+
     /// The listed fields of a fetched record that have the listed kind.
-    private static func values(of ckRecord: CKRecord, specs: [SyncFieldSpec], storeAsset: (URL) -> SyncAssetRef?) -> [String: SyncValue] {
+    private static func values(
+        of ckRecord: CKRecord,
+        specs: [SyncFieldSpec],
+        encrypted: Set<String>,
+        storeAsset: (URL) -> SyncAssetRef?
+    ) -> [String: SyncValue] {
         var fields: [String: SyncValue] = [:]
         for field in specs {
-            guard let raw = ckRecord[field.name] else { continue }
+            guard let raw = readRaw(forKey: field.name, encrypted: encrypted.contains(field.name), from: ckRecord) else { continue }
             switch field.kind {
             case .string: if let string = raw as? String { fields[field.name] = .string(string) }
             case .reference: if let string = raw as? String { fields[field.name] = .reference(string) }

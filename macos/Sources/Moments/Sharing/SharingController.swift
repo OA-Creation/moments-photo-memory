@@ -6,6 +6,7 @@ import CloudKit
 import Foundation
 import MomentsCore
 import Observation
+import os
 import Security
 import SwiftData
 
@@ -50,6 +51,17 @@ final class SharingController {
     private(set) var preselectedTripIDs: Set<String> = []
     private(set) var sharedTripIDs: Set<String> = []
     private(set) var sync = CloudSyncEngine.Status()
+    private(set) var ownSync = CloudSyncEngine.Status()
+    private(set) var ownPreviewTransport: OwnPreviewTransport?
+    /// True when this account is signed in and own-zone sync is active (even
+    /// while `phase == .notShared`).
+    var isOwnZoneActive: Bool {
+        accounts != nil && privateEngine != nil && ownPreviewTransport != nil
+    }
+    /// Optional non-preview asset hooks injected by higher layers (for example
+    /// person avatars in stage 3), keeping engine wiring decoupled from them.
+    @ObservationIgnored var extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)?
+    @ObservationIgnored var storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?
     private(set) var partnerJoinedAt: Date?
     private(set) var lastError: String?
     /// The codes of `lastError`, for diagnostics ("CKErrorDomain/9").
@@ -94,9 +106,22 @@ final class SharingController {
     private var accounts: SyncAccountMap?
     private var settingsStore: SyncStateStore?
     private var settings = SyncStateStore.Settings()
-    private var engine: CloudSyncEngine?
-    /// The engine's own context: its saves are fetched changes, not edits.
-    private var engineContextID: ObjectIdentifier?
+    /// Single engine for `privateCloudDatabase` (hosts `moments-own`, plus
+    /// `moments-shared` when this account is the share owner).
+    private var privateEngine: CloudSyncEngine?
+    /// Single engine for `sharedCloudDatabase` (hosts `moments-shared` when
+    /// this account is the partner).
+    private var sharedEngine: CloudSyncEngine?
+    /// The engines' own contexts: their saves are fetched changes, not edits.
+    private var engineContextIDs: Set<ObjectIdentifier> = []
+    /// Per-account 32-byte HMAC key for `moments-own` and `moments-own-previews`.
+    @ObservationIgnored private var ownZoneKey: Data?
+    /// Latest background preview upload/cleanup task on ``OwnPreviewTransport``.
+    @ObservationIgnored private var ownPreviewSyncTask: Task<Void, Never>?
+    /// Thread-safe mirror of zone keys held by each engine so cross-database
+    /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
+    /// honor cross-zone holds.
+    @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
     private var saveObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
     private var accountObserver: NSObjectProtocol?
@@ -379,11 +404,11 @@ final class SharingController {
     }
     #else
     /// The iPhone app came to the front (or finished a cold-launch refresh
-    /// pass): read the zone directly. With no engine (nothing shared, or the
-    /// account not yet confirmed) nothing is asked.
+    /// pass): read active zones directly.
     func appBecameActive() async {
-        guard let engine else { return }
-        await engine.readZoneDirectly()
+        for active in activeEngines {
+            await active.readZoneDirectly()
+        }
     }
     #endif
 
@@ -445,7 +470,7 @@ final class SharingController {
 
         let accountInUse = accounts?.currentAccountID
         let hasRole = settings.role != nil
-        let engineRunning = engine != nil
+        let engineRunning = activeShareEngine != nil
         let fetchUserID = SharingAccountCheck.shouldFetchUserRecordID(
             depth: depth,
             accountInUse: accountInUse,
@@ -477,7 +502,7 @@ final class SharingController {
 
         let liveAccount = accounts?.currentAccountID
         let liveHasRole = settings.role != nil
-        let liveEngineRunning = engine != nil
+        let liveEngineRunning = activeShareEngine != nil
         let decision = SharingAccountCheck.decide(
             answer: answer,
             accountInUse: liveAccount,
@@ -489,13 +514,21 @@ final class SharingController {
         case .keepRunning:
             accountProblem = nil
             clearAccountCheckError()
-            if readZoneIfKept, let engine {
-                await engine.readZoneDirectly()
+            if readZoneIfKept {
+                for active in activeEngines {
+                    await active.readZoneDirectly()
+                }
             }
 
         case .keepNotShared:
             accountProblem = nil
             clearAccountCheckError()
+            if privateEngine == nil, let store = settingsStore {
+                try? await rebuildEngines(folder: store.folder)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            } else if readZoneIfKept, let privateEngine {
+                await privateEngine.readZoneDirectly()
+            }
             if depth == .fetchUserID, let accountID = liveAccount, let store = settingsStore {
                 await rediscoverRoleWhileNotShared(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
@@ -513,7 +546,7 @@ final class SharingController {
                 return false
             }
             #endif
-            if liveAccount != nil || engine != nil {
+            if liveAccount != nil || !activeEngines.isEmpty {
                 await dropAccount()
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
             }
@@ -554,11 +587,11 @@ final class SharingController {
                 try await refreshOwnerShare()
                 if !allowWhilePaused, accountCheckQueue.isPaused { return }
                 if settings.role == .owner {
-                    try startEngine(folder: folder)
+                    try await rebuildEngines(folder: folder)
                 }
             case .participant?:
                 phase = .shared(isOwner: false)
-                try startEngine(folder: folder)
+                try await rebuildEngines(folder: folder)
             case nil:
                 try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return }
@@ -663,6 +696,7 @@ final class SharingController {
         case .none:
             phase = .notShared
             sharedTripIDs = []
+            try await rebuildEngines(folder: store.folder)
         case .owner(let partnerAccountID, let partnerJoined, _, let discoveredTripIDs):
             if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
                 settings = discovered
@@ -672,7 +706,7 @@ final class SharingController {
             sharedTripIDs = discoveredTripIDs
             phase = partnerJoined ? .shared(isOwner: true) : .invited
             MomentsLog.notice(.sharing, partnerJoined ? "share-role-discovered-owner" : "share-role-discovered-invited")
-            try startEngine(folder: store.folder)
+            try await rebuildEngines(folder: store.folder)
         case .participant:
             if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
                 settings = discovered
@@ -682,7 +716,7 @@ final class SharingController {
             sharedTripIDs = []
             phase = .shared(isOwner: false)
             MomentsLog.notice(.sharing, "share-role-discovered-participant")
-            try startEngine(folder: store.folder)
+            try await rebuildEngines(folder: store.folder)
         }
     }
 
@@ -782,21 +816,22 @@ final class SharingController {
         return SyncRecordName.id(fromPlain: record.recordID.recordName, type: .trip)
     }
 
-    /// Lets go of the running engine and in-memory account state without
+    /// Lets go of the running engines and in-memory account state without
     /// forgetting or resetting any files on disk: each account keeps its own
     /// sync folder so signing back in resumes where it left off.
     private func dropAccount() async {
-        let old = engine
-        engine = nil
-        engineContextID = nil
-        await old?.stop()
-        await settleReconcile()
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
+        await stopEnginesPreservingDiskState()
         settingsStore = nil
         settings = SyncStateStore.Settings()
         accounts = nil
+        ownZoneKey = nil
+        ownPreviewTransport = nil
         sharedTripIDs = []
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
+        ownSync = CloudSyncEngine.Status()
         exitProblem = nil
         clearAccountCheckError()
     }
@@ -928,7 +963,7 @@ final class SharingController {
         if phase != .shared(isOwner: true) { phase = .invited }
         try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .owner))
             .setZonePendingDeletion(false)
-        try startEngine(folder: store.folder)
+        try await rebuildEngines(folder: store.folder)
         scheduleSync(after: 0)
         return share
     }
@@ -1004,7 +1039,7 @@ final class SharingController {
             // the pending deletion on disk before asking iCloud, so a lost
             // response or relaunch never recreates the deleted zone.
             stopSyncing: { () async -> Void in
-                await self.engine?.stop()
+                await self.privateEngine?.stop()
                 await self.setZonePendingDeletion(true)
             },
             askServer: { () async -> ShareExit.Answer in
@@ -1029,8 +1064,8 @@ final class SharingController {
 
     private func setZonePendingDeletion(_ pending: Bool) async {
         do {
-            if let engine {
-                try await engine.setZonePendingDeletion(pending)
+            if let shareEngine = activeShareEngine {
+                try await shareEngine.setZonePendingDeletion(pending, space: .shared)
             } else if let store = settingsStore, let role = settings.role {
                 try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: role))
                     .setZonePendingDeletion(pending)
@@ -1054,39 +1089,54 @@ final class SharingController {
     /// Syncs again after a stop that did not end the share.
     private func resumeSyncing() async {
         guard !pretendsOffline else { return }
-        await engine?.start()
+        for active in activeEngines {
+            await active.start()
+        }
         scheduleSync(after: 0)
     }
 
-    /// iCloud has taken this Mac out of the share: its sync state goes, and
-    /// on the partner's Mac what it received.
+    /// iCloud has taken this Mac out of the share: its shared-zone sync state
+    /// goes, and on the partner's Mac what it received. Own-zone state is kept
+    /// intact and continues syncing while `.notShared`.
     private func forgetSyncing(removingReceived: Bool) async {
         accountCheckQueue.pause()
         defer { resumeAccountChecks() }
-        // Why an earlier try left the person in the share no longer holds.
         if exitProblem != nil { clearExitProblem() }
-        // Let go of the engine and stop it at once: a reconcile that wakes
-        // from now on finds no engine (``scheduleSync(after:)``), so none
-        // writes the queue back into the emptied folder, and a pass still
-        // finishing asks for nothing more while the reconciles under way
-        // settle (``CloudSyncEngine/stop()``). When the engine itself
-        // noticed the end, it let go of its own already.
-        let old = engine
-        engine = nil
-        engineContextID = nil
-        await old?.stop()
+        let previousRole = settings.role
+        let oldShared = sharedEngine
+        let oldPrivate = privateEngine
+        sharedEngine = nil
+        privateEngine = nil
+        engineContextIDs.removeAll()
+        zoneMembership.withLock { $0.removeAll() }
+        await oldShared?.stop()
+        await oldPrivate?.stop()
         await settleReconcile()
-        await old?.forget()
+        if let oldShared {
+            await oldShared.forget()
+        }
+        if previousRole == .owner, let oldPrivate {
+            try? await oldPrivate.forget(space: .shared)
+        } else if let store = settingsStore, let previousRole {
+            try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
+        }
         sync = CloudSyncEngine.Status()
         do {
             if removingReceived { try removeReceivedRecords() }
-            try settingsStore?.reset()
+            settings = SyncStateStore.Settings()
+            try settingsStore?.saveSettings(settings)
         } catch {
             noteFailure(error)
         }
-        settings = SyncStateStore.Settings()
+        if let currentID = accounts?.currentAccountID {
+            accounts = SyncAccountMap(currentAccountID: currentID, partnerAccountID: nil)
+        }
         sharedTripIDs = []
+        partnerJoinedAt = nil
         phase = .notShared
+        if let store = settingsStore, accounts != nil {
+            try? await rebuildEngines(folder: store.folder)
+        }
     }
 
     /// Before sync state is forgotten: a reconcile under way finishes, as it
@@ -1231,13 +1281,13 @@ final class SharingController {
     /// and asks again after each fetch until it gets an answer (offline or
     /// busy, nothing changes meanwhile).
     private func confirmShareAfterRestore() async {
-        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName, let engine, !confirmingShare else { return }
+        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName, let sharedEngine, !confirmingShare else { return }
         confirmingShare = true
         defer { confirmingShare = false }
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
         do {
             _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
-            await engine.shareConfirmedAfterRestore()
+            await sharedEngine.shareConfirmedAfterRestore()
         } catch let error as CKError where Self.meansShareIsGone(error.code) {
             await shareEnded()
         } catch {
@@ -1273,7 +1323,7 @@ final class SharingController {
             try store.saveSettings(settings)
             self.accounts = SyncAccountMap(currentAccountID: accounts.currentAccountID, partnerAccountID: settings.partnerAccountID)
             phase = .shared(isOwner: false)
-            try startEngine(folder: store.folder)
+            try await rebuildEngines(folder: store.folder)
             scheduleSync(after: 0)
             joining = nil
         } catch {
@@ -1308,9 +1358,9 @@ final class SharingController {
         let outcome: ShareExit.Outcome = await ShareExit.run(sendingFirst: sendingFirst, ShareExit.Steps(
             sendQueued: { () async -> Int in
                 // She asked to send now: also past a full iCloud's wait.
-                await self.engine?.tryNow()
+                await self.sharedEngine?.tryNow()
                 await self.syncAndWait()
-                return await self.engine?.status.pendingCount ?? self.sync.pendingCount
+                return await self.sharedEngine?.status(for: .shared).pendingCount ?? self.sync.pendingCount
             },
             reach: { () async -> ShareExit.Reach in
                 // One small read says whether iCloud can be reached. A share
@@ -1331,7 +1381,7 @@ final class SharingController {
                     }
                 }
             },
-            stopSyncing: { () async -> Void in await self.engine?.stop() },
+            stopSyncing: { () async -> Void in await self.sharedEngine?.stop() },
             askServer: { () async -> ShareExit.Answer in
                 do {
                     _ = try await self.server().sharedCloudDatabase.deleteRecord(withID: shareID)
@@ -1352,7 +1402,7 @@ final class SharingController {
     /// A newer reconcile that overtakes this one queues them instead, so the
     /// count waits for it too.
     func unsentChanges() async -> Int {
-        guard let engine else { return sync.pendingCount }
+        guard let shareEngine = activeShareEngine else { return sync.pendingCount }
         let changes = unsyncedChanges
         unsyncedChanges = SyncLocalChanges()
         reconcilesInFlight += 1
@@ -1361,13 +1411,13 @@ final class SharingController {
             let deleted = pendingPhoneDeleted
             pendingPhoneSaved.removeAll()
             pendingPhoneDeleted.removeAll()
-            await engine.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+            await shareEngine.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
         } else {
-            await engine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
+            await shareEngine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
         }
         reconcilesInFlight -= 1
         await reconcilesFinished()
-        return await engine.status.pendingCount
+        return await shareEngine.status(for: .shared).pendingCount
     }
 
     /// Explicit local saves and hand deletions from the iPhone's action layer
@@ -1436,47 +1486,193 @@ final class SharingController {
         }
     }
 
-    private func startEngine(folder: URL) throws {
-        guard engine == nil, let cloud, let modelContainer, let accounts, let role = settings.role else { return }
-        let database = role == .owner ? cloud.privateCloudDatabase : cloud.sharedCloudDatabase
-        let zoneOwner = role == .owner ? CKCurrentUserDefaultName : (settings.zoneOwnerName ?? CKCurrentUserDefaultName)
-        let deviceID = Self.loadDeviceID(root: folder.deletingLastPathComponent())
-        let engine = try CloudSyncEngine(
-            container: modelContainer,
-            database: database,
-            scope: role == .owner ? .privateDatabase : .sharedDatabase,
-            zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
-            accounts: accounts,
-            stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role),
-            previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews")),
-            deviceID: deviceID,
-            phonePushOnly: phonePushOnly
+    /// The engine currently hosting `moments-shared`, if any.
+    private var activeShareEngine: CloudSyncEngine? {
+        switch settings.role {
+        case .owner?: return privateEngine
+        case .participant?: return sharedEngine
+        case nil: return nil
+        }
+    }
+
+    /// All live engines (shared first so the partner's shared zone reconciles
+    /// ahead of the own zone).
+    private var activeEngines: [CloudSyncEngine] {
+        [sharedEngine, privateEngine].compactMap { $0 }
+    }
+
+    private var ownZoneID: CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+    }
+
+    private var ownPreviewsZoneID: CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+    }
+
+    /// Pure description of which zones each database's single `CKSyncEngine`
+    /// hosts for a given sharing role (tested directly in `OwnZoneEngineTests`).
+    struct EngineTopologyPlan: Equatable, Sendable {
+        var privateSpaces: [SyncSpace]
+        var sharedSpaces: [SyncSpace]
+        var privateExcludedZoneNames: Set<String>
+    }
+
+    nonisolated static func engineTopologyPlan(
+        role: SyncStateStore.Role?,
+        hasOwnZoneKey: Bool
+    ) -> EngineTopologyPlan {
+        var privateSpaces: [SyncSpace] = []
+        var sharedSpaces: [SyncSpace] = []
+        switch role {
+        case .owner?:
+            privateSpaces.append(.shared)
+            if hasOwnZoneKey { privateSpaces.append(.own) }
+        case .participant?:
+            sharedSpaces.append(.shared)
+            if hasOwnZoneKey { privateSpaces.append(.own) }
+        case nil:
+            if hasOwnZoneKey { privateSpaces.append(.own) }
+        }
+        let excluded: Set<String> = privateSpaces.isEmpty ? [] : [SyncStateStore.ownPreviewsZoneName]
+        return EngineTopologyPlan(
+            privateSpaces: privateSpaces,
+            sharedSpaces: sharedSpaces,
+            privateExcludedZoneNames: excluded
         )
-        self.engine = engine
-        engineContextID = engine.contextID
-        // Only the engine in use: one let go of may still finish a pass.
-        let handler: @Sendable (CloudSyncEngine.Status) -> Void = { [weak self, weak engine] status in
-            Task { @MainActor in
-                guard let self, let engine, self.engine === engine else { return }
-                self.sync = status
+    }
+
+    private func stopEnginesPreservingDiskState() async {
+        let oldPrivate = privateEngine
+        let oldShared = sharedEngine
+        privateEngine = nil
+        sharedEngine = nil
+        engineContextIDs.removeAll()
+        zoneMembership.withLock { $0.removeAll() }
+        await oldShared?.stop()
+        await oldPrivate?.stop()
+        await settleReconcile()
+    }
+
+    /// Rebuilds the per-database `CloudSyncEngine` instances cleanly, always
+    /// stopping any prior engine first so each `CKDatabase` never hosts more
+    /// than one `CKSyncEngine`.
+    private func rebuildEngines(folder: URL) async throws {
+        guard let cloud, let modelContainer, let accounts else { return }
+        if ownZoneKey == nil {
+            do {
+                ownZoneKey = try OwnZoneKeychain.loadOrCreateKey(accountID: accounts.currentAccountID)
+            } catch {
+                MomentsLog.error(.sharing, "own-zone-keychain-failed", error: error)
+                ownZoneKey = nil
             }
+        }
+        let previews = SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
+        if let key = ownZoneKey {
+            ownPreviewTransport = OwnPreviewTransport(
+                database: cloud.privateCloudDatabase,
+                zoneID: ownPreviewsZoneID,
+                nameKey: key,
+                previews: previews
+            )
+        } else {
+            ownPreviewTransport = nil
+            ownSync = CloudSyncEngine.Status()
+        }
+
+        await stopEnginesPreservingDiskState()
+
+        let plan = Self.engineTopologyPlan(role: settings.role, hasOwnZoneKey: ownZoneKey != nil)
+        let deviceID = Self.loadDeviceID(root: folder.deletingLastPathComponent())
+
+        var privateZones: [CloudSyncEngine.ZoneRegistration] = []
+        for space in plan.privateSpaces {
+            switch space {
+            case .shared:
+                privateZones.append(
+                    CloudSyncEngine.ZoneRegistration(
+                        space: .shared,
+                        zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName),
+                        stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: .owner),
+                        phonePushOnly: phonePushOnly
+                    )
+                )
+            case .own:
+                if let key = ownZoneKey {
+                    privateZones.append(
+                        CloudSyncEngine.ZoneRegistration(
+                            space: .own,
+                            zoneID: ownZoneID,
+                            stateFolder: SyncStateStore.engineFolder(accountFolder: folder, space: .own),
+                            phonePushOnly: phonePushOnly,
+                            recordNameKey: key
+                        )
+                    )
+                }
+            case .ownPreviews:
+                break
+            }
+        }
+
+        var sharedZones: [CloudSyncEngine.ZoneRegistration] = []
+        if plan.sharedSpaces.contains(.shared) {
+            let zoneOwner = settings.zoneOwnerName ?? CKCurrentUserDefaultName
+            sharedZones.append(
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
+                    stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: .participant),
+                    phonePushOnly: phonePushOnly
+                )
+            )
+        }
+
+        let newPrivate: CloudSyncEngine? = privateZones.isEmpty ? nil : try CloudSyncEngine(
+            container: modelContainer,
+            database: cloud.privateCloudDatabase,
+            scope: .privateDatabase,
+            zones: privateZones,
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: previews,
+            deviceID: deviceID,
+            extraAssetFile: extraAssetFile,
+            storeExtraAsset: storeExtraAsset
+        )
+        let newShared: CloudSyncEngine? = sharedZones.isEmpty ? nil : try CloudSyncEngine(
+            container: modelContainer,
+            database: cloud.sharedCloudDatabase,
+            scope: .sharedDatabase,
+            zones: sharedZones,
+            excludedZoneIDs: [],
+            accounts: accounts,
+            previews: previews,
+            deviceID: deviceID,
+            extraAssetFile: extraAssetFile,
+            storeExtraAsset: storeExtraAsset
+        )
+
+        self.privateEngine = newPrivate
+        self.sharedEngine = newShared
+        self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
+
+        let enginesToStart = [newShared, newPrivate].compactMap { $0 }
+        guard !enginesToStart.isEmpty else { return }
+
+        let membership = self.zoneMembership
+        let externalHoldCheck: @Sendable (SyncSpace, SyncRecordKey) -> Bool = { space, key in
+            membership.withLock { map in
+                map.contains { otherSpace, keys in otherSpace != space && keys.contains(key) }
+            }
+        }
+        let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { space, keys in
+            membership.withLock { $0[space] = keys }
         }
         let ended: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in await self?.shareEnded() }
         }
-        let accountChanged: @Sendable (Bool) -> Void = { [weak self, weak engine] forgotten in
-            Task { @MainActor in
-                #if os(macOS)
-                guard let self, let engine else { return }
-                self.engineAccountChanged(from: engine, forgotten: forgotten)
-                #endif
-            }
-        }
         let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
             Task { @MainActor in PartnerNotifier.post(arrivals) }
         }
-        // A reconcile after the zone has settled, so what left the share
-        // is tidied without waiting for the next edit.
         let settled: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 2) }
         }
@@ -1486,26 +1682,47 @@ final class SharingController {
         let confirmShare: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in await self?.confirmShareAfterRestore() }
         }
-        // The page says to wait (no connection, iCloud busy) or something
-        // else a pass may end: a pass that reads the zone, so it goes as
-        // soon as iCloud answers, with nobody pressing Sync now.
         let retry: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
         }
-        // Chain the first scheduled pass behind `engine.start()` so `syncNow`
-        // never races ahead of creating the inner `CKSyncEngine`.
+
+        // Chain the first scheduled pass behind `start()` on every engine so
+        // `syncNow` never races ahead of creating the inner `CKSyncEngine`.
+        let previous = runningSync
         runningSync = Task {
-            await engine.setStatusHandler(handler)
-            await engine.setShareEndedHandler(ended)
-            await engine.setAccountChangeHandler(accountChanged)
-            await engine.setArrivalsHandler(arrivals)
-            await engine.setFetchSettledHandler(settled)
-            await engine.setFetchCompletedHandler(completed)
-            await engine.setConfirmShareHandler(confirmShare)
-            // A full iCloud's wait is over: one more pass tries the send.
-            await engine.setStorageRetryHandler(settled)
-            await engine.setTroubleRetryHandler(retry)
-            await engine.start()
+            await previous?.value
+            for eng in enginesToStart {
+                let spaceStatusHandler: @Sendable (SyncSpace, CloudSyncEngine.Status) -> Void = { [weak self, weak eng] space, status in
+                    Task { @MainActor in
+                        guard let self, let eng, self.privateEngine === eng || self.sharedEngine === eng else { return }
+                        switch space {
+                        case .shared: self.sync = status
+                        case .own: self.ownSync = status
+                        case .ownPreviews: break
+                        }
+                    }
+                }
+                let accountChanged: @Sendable (Bool) -> Void = { [weak self, weak eng] forgotten in
+                    Task { @MainActor in
+                        #if os(macOS)
+                        guard let self, let eng else { return }
+                        self.engineAccountChanged(from: eng, forgotten: forgotten)
+                        #endif
+                    }
+                }
+                await eng.setSpaceStatusHandler(spaceStatusHandler)
+                await eng.setExternalZoneHold(externalHoldCheck)
+                await eng.setZoneMembershipHandler(membershipUpdate)
+                await eng.setShareEndedHandler(ended)
+                await eng.setAccountChangeHandler(accountChanged)
+                await eng.setArrivalsHandler(arrivals)
+                await eng.setFetchSettledHandler(settled)
+                await eng.setFetchCompletedHandler(completed)
+                await eng.setConfirmShareHandler(confirmShare)
+                await eng.setStorageRetryHandler(settled)
+                await eng.setTroubleRetryHandler(retry)
+                await eng.start()
+            }
         }
         observeSaves()
         observeActivation()
@@ -1519,19 +1736,22 @@ final class SharingController {
     private func observeSaves() {
         guard saveObserver == nil else { return }
         saveObserver = SyncSaveFilter.observeSaves { [weak self] changes, source in
-            guard let self, source == nil || source != self.engineContextID else { return }
+            guard let self else { return }
+            if let source, self.engineContextIDs.contains(source) { return }
             self.unsyncedChanges.merge(changes)
             self.scheduleSync(after: 2)
         }
     }
 
     /// The Sync now button: also tries at once when a full iCloud is
-    /// holding sending back, and reads the zone itself, as the engine's
-    /// fetch reads nothing when no push came (`CloudSyncEngine.readZoneDirectly()`).
+    /// holding sending back, and reads active zones directly.
     func syncNow() {
-        guard let engine else { return }
+        let engines = activeEngines
+        guard !engines.isEmpty else { return }
         Task {
-            await engine.tryNow()
+            for active in engines {
+                await active.tryNow()
+            }
             scheduleSync(after: 0, readZone: true)
         }
     }
@@ -1568,11 +1788,23 @@ final class SharingController {
 
     #if os(macOS)
     private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
-        guard engine === source else { return }
+        guard privateEngine === source || sharedEngine === source else { return }
         if forgotten {
-            engine = nil
-            engineContextID = nil
+            let otherPrivate = privateEngine === source ? nil : privateEngine
+            let otherShared = sharedEngine === source ? nil : sharedEngine
+            privateEngine = nil
+            sharedEngine = nil
+            engineContextIDs.removeAll()
+            ownPreviewTransport = nil
+            ownZoneKey = nil
+            ownPreviewSyncTask?.cancel()
+            ownPreviewSyncTask = nil
+            zoneMembership.withLock { $0.removeAll() }
             pendingReconcile?.cancel()
+            Task {
+                await otherShared?.forget()
+                await otherPrivate?.forget()
+            }
         }
         requestAccountCheck(.fetchUserID)
     }
@@ -1600,7 +1832,7 @@ final class SharingController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if NetworkStatus.shared.isOnline {
-                    if self.sync.trouble == .offline {
+                    if self.sync.trouble == .offline || self.ownSync.trouble == .offline {
                         self.scheduleSync(after: 2, readZone: true)
                     }
                     if self.phase == .checking, self.accountProblem == .offline {
@@ -1627,51 +1859,91 @@ final class SharingController {
         await runningSync?.value
     }
 
-    /// `readZone`: also read the zone directly before the engine's pass
-    /// (Sync now); the read waits its turn there, at most one every few
-    /// seconds. Returns false when there is no engine to sync with.
+    /// `readZone`: also read active zones directly before the engine passes
+    /// (Sync now). Returns false when there is no active engine to sync with.
     @discardableResult
     func scheduleSync(after seconds: Double = 0, readZone: Bool = false) -> Bool {
-        guard let engine else { return false }
+        let capturedPrivate = privateEngine
+        let capturedShared = sharedEngine
+        guard capturedPrivate != nil || capturedShared != nil else { return false }
         if readZone { readZoneOnNextPass = true }
         let scope: SharingScope? = settings.role == .owner ? settings.scope : nil
+        let isPartner = settings.role == .participant
         pendingReconcile?.cancel()
         pendingReconcile = Task {
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
-            // Not on an engine that was let go of meanwhile (the share left).
-            guard !Task.isCancelled, self.engine === engine else { return }
-            // The queue is brought up to date at once, even while an
-            // earlier pass is sending (a trip unshared mid-send stops going
-            // out). The sync itself waits for the one under way instead of
-            // cancelling its fetch or send halfway. The saved rows are
-            // taken with no wait before the engine call, which notes them
-            // before it waits for anything: a pass cancelled after this
-            // point has already handed them on.
+            guard !Task.isCancelled,
+                  self.privateEngine === capturedPrivate,
+                  self.sharedEngine === capturedShared else { return }
             let changes = self.unsyncedChanges
             self.unsyncedChanges = SyncLocalChanges()
             self.reconcilesInFlight += 1
+            var ownPreviewOutput: CloudSyncEngine.ReconcileOutput?
             if self.phonePushOnly {
                 let saved = self.pendingPhoneSaved
                 let deleted = self.pendingPhoneDeleted
                 self.pendingPhoneSaved.removeAll()
                 self.pendingPhoneDeleted.removeAll()
-                await engine.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+                if let shared = capturedShared {
+                    await shared.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+                }
+                if let priv = capturedPrivate {
+                    await priv.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+                }
             } else {
-                await engine.reconcile(sharingScope: scope, localChanges: changes)
+                if let shared = capturedShared {
+                    await shared.reconcile(sharingScope: nil, localChanges: changes)
+                }
+                if let priv = capturedPrivate {
+                    let partnerTrips: Set<String>
+                    let sharedReady: Bool
+                    if isPartner, let shared = capturedShared {
+                        partnerTrips = await shared.sharedZoneTripIDs()
+                        let complete = await shared.isZoneComplete(space: .shared)
+                        let hasKnownKeys = !(await shared.currentZoneKeys(space: .shared).isEmpty)
+                        sharedReady = complete || hasKnownKeys
+                    } else {
+                        partnerTrips = []
+                        sharedReady = true
+                    }
+                    ownPreviewOutput = await priv.reconcile(
+                        sharingScope: scope,
+                        localChanges: changes,
+                        isPartner: isPartner,
+                        partnerOthersTrips: partnerTrips,
+                        sharedZoneReady: sharedReady
+                    )
+                }
             }
             self.reconcilesInFlight -= 1
             guard !Task.isCancelled else { return }
-            // Taken only now: a pass that replaced this one meanwhile reads
-            // the zone instead.
             let readZone = self.readZoneOnNextPass
             self.readZoneOnNextPass = false
             let previous = runningSync
+            let transport = self.ownPreviewTransport
             syncPassesStarted += 1
             let pass = Task {
                 await previous?.value
-                let ran = await engine.syncNow(readZone: readZone)
-                self.lastSyncPassRan = ran
+                var ranAny = false
+                if let shared = capturedShared {
+                    if await shared.syncNow(readZone: readZone) { ranAny = true }
+                }
+                if let priv = capturedPrivate {
+                    if await priv.syncNow(readZone: readZone) { ranAny = true }
+                }
+                self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
+                if !self.phonePushOnly,
+                   let output = ownPreviewOutput,
+                   output.didReconcileOwn,
+                   let transport {
+                    self.ownPreviewSyncTask = Task {
+                        await transport.syncPreviews(
+                            desiredMediaIDs: output.desiredOwnMediaIDs,
+                            sources: output.ownPreviewSources
+                        )
+                    }
+                }
             }
             runningSync = pass
             await pass.value
@@ -1774,67 +2046,53 @@ extension SharingController {
     /// `pressingSyncNow` false is the pass any edit or arrival starts, which
     /// does not try at once while a full iCloud holds sending back.
     func labSyncNow(pressingSyncNow: Bool = true) async {
-        // The button also tries at once while a full iCloud holds sending
-        // back. Only the owner's page has it; on the partner's Mac this is
-        // the pass any edit or arrival starts.
-        if pressingSyncNow, settings.role == .owner, let engine { await engine.tryNow() }
-        // Sync now reads the zone; the pass after an edit does not.
+        if pressingSyncNow, settings.role == .owner, let shareEngine = activeShareEngine {
+            await shareEngine.tryNow()
+        }
         await syncAndWait(readZone: pressingSyncNow)
     }
 
-    /// The sharing lab's "no connection" switch (``pretendsOffline``). On,
-    /// syncing stops with its queue and progress kept; off, it goes on from
-    /// there. Turning it off never refuses: a share left meanwhile has no
-    /// syncing to go on with.
     func labPretendOffline(_ offline: Bool) async throws {
         guard offline else {
             guard pretendsOffline else { return }
             pretendsOffline = false
-            await engine?.start()
+            for active in activeEngines {
+                await active.start()
+            }
             scheduleSync(after: 0)
             return
         }
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        guard activeShareEngine != nil else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
         guard !pretendsOffline else { return }
         pretendsOffline = true
-        await engine.stop()
+        for active in activeEngines {
+            await active.stop()
+        }
     }
 
-    /// The sharing lab's "iCloud refuses" switch (``refusesNextExit``): the
-    /// next try to leave or end the share is refused while syncing goes on,
-    /// so the lab sees syncing start again after a stop that did not end
-    /// the share.
     func labRefuseNextExit() throws {
-        guard engine != nil else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        guard activeShareEngine != nil else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
         refusesNextExit = true
     }
 
-    /// The lab's "iCloud is full" switch on this Mac's sync engine
-    /// (`CloudSyncEngine.labPretendStorageFull`).
     func labPretendStorageFull(_ full: Bool) async throws {
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        await engine.labPretendStorageFull(full)
+        guard let shareEngine = activeShareEngine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        await shareEngine.labPretendStorageFull(full)
     }
 
-    /// The lab's "iCloud is busy" switch on this Mac's sync engine
-    /// (`CloudSyncEngine.labPretendBusy`).
     func labPretendBusy(_ busy: Bool) async throws {
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        await engine.labPretendBusy(busy)
+        guard let shareEngine = activeShareEngine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        await shareEngine.labPretendBusy(busy)
     }
 
-    /// Whether the controller currently holds a live sync engine, for the
+    /// Whether the controller currently holds a live share sync engine, for the
     /// sharing lab's `account` snapshot.
-    var labEngineRunning: Bool { engine != nil }
+    var labEngineRunning: Bool { activeShareEngine != nil }
 
-    /// The lab's "signed out of iCloud" switch: when signedOut is true, every
-    /// account check sees `.noAccount` and the running engine takes its real
-    /// `.accountChange(.signOut)` path; when false, the switch ends and a full
-    /// check runs as on `CKAccountChanged`.
     func labPretendAccount(signedOut: Bool) async {
         pretendsAccountSignedOut = signedOut
         if signedOut {
-            if let current = engine {
+            if let current = activeShareEngine ?? privateEngine {
                 await current.labPretendAccountSignedOut()
                 #if os(macOS)
                 engineAccountChanged(from: current, forgotten: true)
@@ -1850,50 +2108,45 @@ extension SharingController {
         }
     }
 
-    /// Starts the pass a full iCloud's wait starts when it is over, without
-    /// the wait; does not wait for the pass.
     func labRetryStorage() async throws {
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        guard await engine.labRetryStorageNow() else { throw SharingLabError.refused("nothing is waiting for space") }
+        guard let shareEngine = activeShareEngine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        guard await shareEngine.labRetryStorageNow() else { throw SharingLabError.refused("nothing is waiting for space") }
     }
 
-    /// The lab's "newer sync format" switch on this Mac's sync engine
-    /// (`CloudSyncEngine.labPretendNewerFormat`).
     func labPretendNewerFormat(format: Int = 2) async throws {
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        guard await engine.labPretendNewerFormat(format: format) else {
+        guard let shareEngine = activeShareEngine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        guard await shareEngine.labPretendNewerFormat(format: format) else {
             throw SharingLabError.refused("no device list on this engine")
         }
     }
 
-    /// Writes an unknown string field onto a synced trip's CloudKit record in
-    /// the development environment (`CloudSyncEngine.labStampUnknownField`).
     func labStampUnknownField(tripID: String, field: String, value: String) async throws -> String? {
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        return try await engine.labStampUnknownField(tripID: tripID, field: field, value: value)
+        guard let shareEngine = activeShareEngine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        return try await shareEngine.labStampUnknownField(tripID: tripID, field: field, value: value)
     }
 
-    /// Reads an unknown string field straight from a synced trip's CloudKit
-    /// record (`CloudSyncEngine.labReadUnknownField`).
     func labReadUnknownField(tripID: String, field: String) async throws -> (value: String?, overrideName: String?, changeTag: String?) {
-        guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        return try await engine.labReadUnknownField(tripID: tripID, field: field)
+        guard let shareEngine = activeShareEngine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
+        return try await shareEngine.labReadUnknownField(tripID: tripID, field: field)
     }
 
-    /// The lab's "second device" switch: stops and forgets local sync state
-    /// and sharing settings (without touching iCloud), optionally removes
-    /// received shared records (like a partner's brand-new device), and runs a
-    /// fresh account check so `ShareRoleDiscovery` infers the role from iCloud.
     func labResetLocalShareSettings(removeReceived: Bool = false) async throws {
         guard cloud != nil else { throw SharingError.notReady }
         accountCheckQueue.pause()
         await runningAccountCheck?.value
-        let old = engine
-        engine = nil
-        engineContextID = nil
-        await old?.stop()
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
+        let oldShared = sharedEngine
+        let oldPrivate = privateEngine
+        sharedEngine = nil
+        privateEngine = nil
+        engineContextIDs.removeAll()
+        zoneMembership.withLock { $0.removeAll() }
+        await oldShared?.stop()
+        await oldPrivate?.stop()
         await settleReconcile()
-        await old?.forget()
+        await oldShared?.forget()
+        await oldPrivate?.forget()
         if removeReceived {
             try removeReceivedRecords()
             unsyncedChanges = SyncLocalChanges()
@@ -1902,9 +2155,12 @@ extension SharingController {
         settingsStore = nil
         settings = SyncStateStore.Settings()
         accounts = nil
+        ownZoneKey = nil
+        ownPreviewTransport = nil
         sharedTripIDs = []
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
+        ownSync = CloudSyncEngine.Status()
         exitProblem = nil
         accountProblem = nil
         clearAccountCheckError()
@@ -1941,11 +2197,13 @@ extension SharingController {
             break
         }
         guard let cloud else { throw SharingError.notReady }
-        let ownZone = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
-        do {
-            _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: ownZone)
-        } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
-            // Nothing left from before.
+        for zoneName in [Self.zoneName, SyncStateStore.ownZoneName, SyncStateStore.ownPreviewsZoneName] {
+            let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
+            do {
+                _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: zoneID)
+            } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
+                // Nothing left from before.
+            }
         }
         for zone in try await cloud.sharedCloudDatabase.allRecordZones() where zone.zoneID.zoneName == Self.zoneName {
             let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.zoneID)
