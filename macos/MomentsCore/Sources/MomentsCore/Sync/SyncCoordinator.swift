@@ -44,8 +44,27 @@ public final class SyncCoordinator {
     public let accounts: SyncAccountMap
     public let state: SyncStateStore
     public let database: SyncDatabaseScope
+    /// Which sync space this coordinator talks to (`.shared`, `.own`, or
+    /// `.ownPreviews`). Any record whose ``SyncRecordType/spaces`` leaves out
+    /// this space is refused at every send, reconcile, scope and fetch entry.
+    public let space: SyncSpace
     public private(set) var pending: SyncPendingQueue
     private let local: SyncLocalStore
+    /// Optional custom wire record-name builder (for example
+    /// ``OwnZoneRecordName/make(type:wireID:key:)`` in `.own` / `.ownPreviews`).
+    private let recordNameBuilder: ((SyncRecordType, String) -> String)?
+    /// On a device that syncs multiple zones into one library: returns true
+    /// when another zone still holds `key`, so a deletion fetched from this
+    /// zone keeps the local record until ``settleDroppedAfterFetch(wasDeleted:)``
+    /// decides whether it left the library or is held back from this zone.
+    public var otherZonesHold: ((SyncRecordKey) -> Bool)?
+    /// Records dropped by this zone during the current fetch while another
+    /// zone held them; settled by ``settleDroppedAfterFetch(wasDeleted:)``.
+    private var droppedDuringFetch = Set<SyncRecordKey>()
+    /// Records dropped by this zone while another zone holds them, held back
+    /// from being re-uploaded to this zone across relaunches.
+    public private(set) var heldBackKeys: Set<SyncRecordKey>
+    private var heldBackDirty = false
     /// What belongs in the shared zone. Nil sends everything.
     public private(set) var sharedKeys: Set<SyncRecordKey>?
     /// Changes to records outside the shared set, checked again on the next
@@ -115,15 +134,61 @@ public final class SyncCoordinator {
     /// the engine's own.
     private lazy var savedScope: SharingScope = state.loadAccountSettings().scope
 
-    public init(accounts: SyncAccountMap, state: SyncStateStore, database: SyncDatabaseScope, local: SyncLocalStore) {
+    public init(
+        accounts: SyncAccountMap,
+        state: SyncStateStore,
+        database: SyncDatabaseScope,
+        space: SyncSpace = .shared,
+        local: SyncLocalStore,
+        recordNameBuilder: ((SyncRecordType, String) -> String)? = nil
+    ) {
         self.accounts = accounts
         self.state = state
         self.database = database
+        self.space = space
         self.local = local
+        self.recordNameBuilder = recordNameBuilder
         self.pending = state.loadPending()
+        self.heldBackKeys = state.loadHeldBackKeys()
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
+    }
+
+    private func makeRecordName(type: SyncRecordType, wireID: String) -> String {
+        recordNameBuilder?(type, wireID) ?? SyncRecordName.make(type: type, id: wireID)
+    }
+
+    /// After a fetch of this zone: settles every record this zone dropped
+    /// while another zone on this device still held it. If `wasDeleted` says
+    /// the drop is a real deletion (for example the other person deleted a
+    /// tag on this person's photo in the shared zone), the record is removed
+    /// from the local store; otherwise it stays locally and is held back from
+    /// being re-uploaded to this zone.
+    public func settleDroppedAfterFetch(wasDeleted: (SyncRecord) -> Bool) {
+        let keys = droppedDuringFetch
+        droppedDuringFetch.removeAll()
+        for key in keys {
+            guard let record = local.record(for: key) else { continue }
+            if wasDeleted(record) {
+                if heldBackKeys.remove(key) != nil { heldBackDirty = true }
+                noteTakenOutByTheZone(local.applyDeletion(key))
+            } else {
+                if heldBackKeys.insert(key).inserted { heldBackDirty = true }
+            }
+        }
+    }
+
+    /// Releases holds on records that left this zone's scope or left the
+    /// local library, so a later return to scope uploads normally.
+    public func releaseHolds(outside scope: Set<SyncRecordKey>) {
+        let updated = heldBackKeys.filter { (key: SyncRecordKey) -> Bool in
+            scope.contains(key) && local.record(for: key) != nil
+        }
+        if updated != heldBackKeys {
+            heldBackKeys = updated
+            heldBackDirty = true
+        }
     }
 
     // MARK: Local changes
@@ -131,11 +196,13 @@ public final class SyncCoordinator {
     /// This device changed a record. Changes the person may not make (a
     /// partner's memory) are never queued.
     public func localRecordChanged(_ key: SyncRecordKey) {
+        guard key.type.spaces.contains(space) else { return }
         guard let record = local.record(for: key) else { return }
         consider(record)
     }
 
     private func consider(_ record: SyncRecord) {
+        guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key) else { return }
         guard accounts.canEdit(record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
@@ -504,6 +571,10 @@ public final class SyncCoordinator {
     /// This device deleted a record it had synced.
     public func localRecordDeleted(_ key: SyncRecordKey) {
         deferred.remove(key)
+        guard key.type.spaces.contains(space) else {
+            pending.discard(key)
+            return
+        }
         if let pushOnly, let base = state.base(for: key), !pushOnly(base) { return }
         if keepsTripInZone(key) { return }
         if !isPhoneMode, let base = state.base(for: key), isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { local.record(for: $0) != nil }) {
@@ -558,6 +629,7 @@ public final class SyncCoordinator {
     /// catches edits made while sync was off. Records are in local spelling.
     public func reconcile(localRecords: [SyncRecord]) {
         guard !isPhoneMode else { return }
+        let localRecords = localRecords.filter { $0.type.spaces.contains(space) }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
         var present = Set<SyncRecordKey>()
         present.reserveCapacity(localRecords.count)
@@ -586,7 +658,7 @@ public final class SyncCoordinator {
         // Decided before anything is let go, while every photo is known.
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
-        for key in state.allBaseKeys() where !present.contains(key) && pending.pending(key) == nil {
+        for key in state.allBaseKeys() where key.type.spaces.contains(space) && !present.contains(key) && pending.pending(key) == nil {
             guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
             if setAsideKeys.contains(key) {
                 // Set aside with the other person's photo, which their Mac
@@ -630,6 +702,7 @@ public final class SyncCoordinator {
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
         guard !isPhoneMode else { return }
+        let keys = Set(keys.filter { $0.type.spaces.contains(space) && !heldBackKeys.contains($0) })
         if state.isCatchingUpAfterRestore {
             // After a restore: the zone is not all here yet, and the restored
             // library may hold what was taken out of it since the backup.
@@ -638,7 +711,7 @@ public final class SyncCoordinator {
             // (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
             // The scope is then worked out afresh against the whole zone, as
             // at launch, so a trip unshared before the restore still leaves.
-            sharedKeys = keys.union(state.allBaseKeys())
+            sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) })
             waitedForWholeZone = true
             return
         }
@@ -1344,10 +1417,18 @@ public final class SyncCoordinator {
         for change in queued {
             switch change.operation {
             case .save:
+                guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key) else {
+                    pending.discard(change.key)
+                    continue
+                }
                 guard var record = local.record(for: change.key) else {
                     pending.discard(change.key)
                     // His trip vanished here with an edit still queued: it comes back.
                     _ = keepsTripInZone(change.key)
+                    continue
+                }
+                guard record.type.spaces.contains(space) else {
+                    pending.discard(change.key)
                     continue
                 }
                 // Checked again as it leaves: a move of the other person's
@@ -1381,11 +1462,15 @@ public final class SyncCoordinator {
                 }
                 batch.append(.save(
                     named,
-                    recordName: SyncRecordName.make(type: wire.type, id: wire.id),
+                    recordName: makeRecordName(type: wire.type, wireID: wire.id),
                     systemFields: entry?.systemFields,
                     change: change
                 ))
             case .delete:
+                guard change.key.type.spaces.contains(space) else {
+                    pending.discard(change.key)
+                    continue
+                }
                 if isPhoneMode, let base = state.base(for: change.key), let pushOnly, !pushOnly(base) {
                     pending.discard(change.key)
                     continue
@@ -1394,7 +1479,7 @@ public final class SyncCoordinator {
                 let wireID = accounts.wireID(change.key.id, type: change.key.type)
                 batch.append(.delete(
                     change.key.type,
-                    recordName: entry?.recordName ?? SyncRecordName.make(type: change.key.type, id: wireID),
+                    recordName: entry?.recordName ?? makeRecordName(type: change.key.type, wireID: wireID),
                     change: change
                 ))
             }
@@ -1427,6 +1512,10 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+        guard serverRecord.type.spaces.contains(space) else {
+            pending.discard(change.key)
+            return nil
+        }
         // The server's copy is in a format this build cannot read: nothing
         // is merged, and the change stays queued for the updated build.
         if let formats, !formats.admits(serverRecord) { return nil }
@@ -1521,6 +1610,7 @@ public final class SyncCoordinator {
     /// is new words from the other person worth a notification. Call it
     /// first: after `fetched` the record is known.
     public func arrival(of serverRecord: SyncRecord) -> SyncArrival? {
+        guard serverRecord.type.spaces.contains(space) else { return nil }
         // Words this build cannot read yet are announced by the updated one.
         if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
@@ -1535,11 +1625,13 @@ public final class SyncCoordinator {
     /// person's other device).
     @discardableResult
     public func fetched(_ serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
+        guard serverRecord.type.spaces.contains(space) else { return nil }
         // A format this build cannot read is never applied; the registry
         // remembers it, and the updated build fetches it again.
         if let formats, !formats.admits(serverRecord) { return nil }
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
+        if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let base = state.base(for: key)
         // The zone sending back what this device already holds as the
         // server's copy (most often its own save, echoed by the next fetch):
@@ -1660,6 +1752,7 @@ public final class SyncCoordinator {
     /// version of it, the deletion is this device's own (a delete it sent, or
     /// a trip the owner stopped sharing) and the local record stays.
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
+        guard type.spaces.contains(space) else { return }
         guard let key = localKey(type: type, recordName: recordName),
               state.baseEntry(for: key) != nil else { return }
         pending.discard(key)
@@ -1667,6 +1760,11 @@ public final class SyncCoordinator {
         state.removeBase(key)
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
+        if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
+            droppedDuringFetch.insert(key)
+            return
+        }
+        if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         // On a phone, deleting a photo in SwiftData cascades to its memories
         // (and a memory to its earlier versions). Snapshot any queued saves of
         // this person's own words first, and put back any that went with it so
@@ -1728,6 +1826,10 @@ public final class SyncCoordinator {
         }
         try state.flushBases()
         try state.savePending(pending)
+        if heldBackDirty {
+            try state.saveHeldBackKeys(heldBackKeys)
+            heldBackDirty = false
+        }
         if restoredCopiesDirty {
             let copies: [SyncRecord] = changedSinceRestore.compactMap { restoredCopies[$0] }.sorted { $0.key < $1.key }
             try state.saveRestoredCopies(copies)

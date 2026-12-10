@@ -33,6 +33,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SWIFT = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift"
+OWN_SCOPE = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift"
+OWN_WIRE = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneWire.swift"
 CKDB = ROOT / "macos/Config/CloudKitSchema.ckdb"
 DEPLOYED = ROOT / "macos/Config/CloudKitSchema.deployed.ckdb"
 
@@ -62,18 +64,71 @@ def constant(swift: str, name: str) -> str:
     return found(rf'static let {name} = "(\w+)"', swift, f"SyncSchema.{name}")
 
 
-def record_types(swift: str) -> dict:
+def record_spaces(scope_swift: str) -> dict[str, set[str]]:
+    """Reads `SyncRecordType.spaces` from OwnZoneScope.swift: {case: {'shared', 'own', ...}}."""
+    block = found(r'public var spaces: Set<SyncSpace> \{\s*switch self \{(.*?)\n\s*\}\s*\}',
+                  scope_swift, "SyncRecordType.spaces", re.S)
+    spaces: dict[str, set[str]] = {}
+    for cases_text, values_text in re.findall(r'case\s+(.*?):\s*return\s*\[(.*?)\]', block, re.S):
+        case_names = re.findall(r'\.(\w+)', cases_text)
+        space_names = set(re.findall(r'\.(\w+)', values_text))
+        if not case_names or not space_names:
+            raise SchemaSourceChanged(f"could not parse SyncRecordType.spaces case in {OWN_SCOPE.relative_to(ROOT)}")
+        for case in case_names:
+            spaces[case] = space_names
+    if not spaces:
+        raise SchemaSourceChanged(f"no cases found in SyncRecordType.spaces in {OWN_SCOPE.relative_to(ROOT)}")
+    return spaces
+
+
+def own_prefix(wire_swift: str) -> str:
+    return found(r'public static let ownPrefix = "(\w+)"', wire_swift, "SyncWireNames.ownPrefix")
+
+
+def encrypted_kind(ck_type: str) -> str:
+    return ck_type if ck_type == "ASSET" else f"ENCRYPTED {ck_type}"
+
+
+def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | None = None) -> dict:
+    if scope_swift is None:
+        scope_swift = OWN_SCOPE.read_text()
+    if wire_swift is None:
+        wire_swift = OWN_WIRE.read_text()
     names = dict(re.findall(r'case (\w+) = "(\w+)"', swift))
     id_field = constant(swift, "idField")
     format_field = constant(swift, "formatField")
-    types = {}
+    prefix = own_prefix(wire_swift)
+    spaces = record_spaces(scope_swift)
+
+    specs: list[tuple[str, list[tuple[str, str]]]] = []
     for case, body in re.findall(r'\.(\w+): SyncTypeSpec\(\s*fields: \[(.*?)\]', swift, re.S):
+        if case not in names:
+            raise SchemaSourceChanged(f"SyncSchema.specs lists unknown case .{case}")
+        if case not in spaces:
+            raise SchemaSourceChanged(f"OwnZoneScope.swift does not list spaces for .{case}")
         fields = [(name, KINDS[kind]) for name, kind in FIELD.findall(body)]
-        types[names[case]] = fields + [(id_field, "STRING"), (format_field, "INT64")]
+        specs.append((case, fields))
+    if len(specs) != library_case_count(swift):
+        raise SchemaSourceChanged(
+            f"parsed {len(specs)} library record types but SyncRecordType has {library_case_count(swift)} cases"
+        )
+
+    types = {}
+    for case, fields in specs:
+        if "shared" in spaces[case]:
+            types[names[case]] = fields + [(id_field, "STRING"), (format_field, "INT64")]
     # The device list: not a library record, so no ID or format stamp.
     device_body = found(r'static let deviceFields: \[SyncFieldSpec\] = \[(.*?)\]', swift,
                         "SyncSchema.deviceFields", re.S)
     types[constant(swift, "deviceRecordType")] = [(name, KINDS[kind]) for name, kind in FIELD.findall(device_body)]
+    # Own-zone types (`Own*`): every non-asset field plus `mid` and `fmt` is ENCRYPTED.
+    for case, fields in specs:
+        if "own" in spaces[case] or "ownPreviews" in spaces[case]:
+            encrypted_fields = [(name, encrypted_kind(kind)) for name, kind in fields]
+            types[prefix + names[case]] = encrypted_fields + [
+                (id_field, encrypted_kind("STRING")),
+                (format_field, encrypted_kind("INT64")),
+            ]
     return types
 
 
@@ -100,7 +155,7 @@ def parse(text: str) -> dict:
     for name, body in re.findall(r'RECORD TYPE (\w+) \((.*?)\n\);', text, re.S):
         fields = {}
         for line in body.splitlines():
-            found = re.match(r'\s*"(\w+)" ([A-Z0-9]+(?:<[A-Z0-9]+>)?)', line)
+            found = re.match(r'\s*"(\w+)" ((?:ENCRYPTED )?[A-Z0-9]+(?:<[A-Z0-9]+>)?)', line)
             if found:
                 fields[found.group(1)] = found.group(2)
         types[name] = fields
@@ -158,10 +213,6 @@ def main(argv: list | None = None) -> int:
         types = record_types(swift)
     except SchemaSourceChanged as problem:
         print(problem, file=sys.stderr)
-        return 1
-    if len(types) != library_case_count(swift) + 1:
-        print(f"parsed {len(types) - 1} library record types but SyncRecordType has "
-              f"{library_case_count(swift)} cases", file=sys.stderr)
         return 1
     text = render(types)
     if "--write" in argv:

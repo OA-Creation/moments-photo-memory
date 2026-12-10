@@ -98,6 +98,8 @@ public final class SyncStateStore {
     }
 
     public static let defaultZoneName = "moments-shared"
+    public static let ownZoneName = "moments-own"
+    public static let ownPreviewsZoneName = "moments-own-previews"
     public static let shardCount = 256
 
     public let folder: URL
@@ -148,6 +150,22 @@ public final class SyncStateStore {
         accountFolder.appendingPathComponent(role.rawValue, isDirectory: true)
     }
 
+    /// Where the sync engine for a given space keeps its state inside an
+    /// account folder: `<account>/owner` or `<account>/participant` for
+    /// `.shared`, `<account>/own` for `.own`, `<account>/own-previews` for
+    /// `.ownPreviews`.
+    public static func engineFolder(accountFolder: URL, space: SyncSpace, role: Role? = nil) -> URL {
+        switch space {
+        case .shared:
+            if let role { return engineFolder(accountFolder: accountFolder, role: role) }
+            return accountFolder.appendingPathComponent("shared", isDirectory: true)
+        case .own:
+            return accountFolder.appendingPathComponent("own", isDirectory: true)
+        case .ownPreviews:
+            return accountFolder.appendingPathComponent("own-previews", isDirectory: true)
+        }
+    }
+
     private static let settingsFileName = "settings.json"
     private static let restoredFileName = "restored-from-backup.json"
     private static let restoredCopiesFileName = "restored-copies.json"
@@ -155,6 +173,7 @@ public final class SyncStateStore {
     private static let takenOutFileName = "taken-out.json"
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
+    private static let heldBackFileName = "held-back.json"
 
     private struct ZoneDeletionMark: Codable {
         var pending = true
@@ -196,16 +215,26 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            let engine = settings?.role.map { engineFolder(accountFolder: folder, role: $0) }
-            if let engine {
+            var keptFolders: Set<String> = [settingsFileName]
+            var engines: [URL] = []
+            if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
+                engines.append(sharedEngine)
+                keptFolders.insert(sharedEngine.lastPathComponent)
+            }
+            let ownEngine = engineFolder(accountFolder: folder, space: .own)
+            if fileManager.fileExists(atPath: ownEngine.path) {
+                engines.append(ownEngine)
+                keptFolders.insert(ownEngine.lastPathComponent)
+            }
+            for engine in engines {
                 try fileManager.createDirectory(at: engine, withIntermediateDirectories: true)
                 try writeMark(RestoreMark(restoredAt: restoredAt, forgotten: false), in: engine)
             }
             for item in try fileManager.contentsOfDirectory(atPath: folder.path).sorted()
-            where item != settingsFileName && item != engine?.lastPathComponent {
+            where !keptFolders.contains(item) {
                 try fileManager.removeItem(at: folder.appendingPathComponent(item))
             }
-            if let engine { try finishForgetting(in: engine, fileManager: fileManager) }
+            for engine in engines { try finishForgetting(in: engine, fileManager: fileManager) }
         }
     }
 
@@ -448,6 +477,20 @@ public final class SyncStateStore {
         try save(queue, to: "pending.json")
     }
 
+    /// Keys dropped by this zone while another zone on this device still holds
+    /// them, persisted across relaunches so a Mac pass never re-uploads them.
+    public func loadHeldBackKeys() -> Set<SyncRecordKey> {
+        load([SyncRecordKey].self, from: Self.heldBackFileName).map { Set($0) } ?? []
+    }
+
+    public func saveHeldBackKeys(_ keys: Set<SyncRecordKey>) throws {
+        if keys.isEmpty {
+            try removeIfPresent(folder.appendingPathComponent(Self.heldBackFileName))
+        } else {
+            try save(keys.sorted(), to: Self.heldBackFileName)
+        }
+    }
+
     public func loadSettings() -> Settings {
         load(Settings.self, from: "settings.json") ?? Settings()
     }
@@ -458,7 +501,12 @@ public final class SyncStateStore {
     /// reads them there. Any other store reads its own (``loadSettings()``).
     public func loadAccountSettings() -> Settings {
         let account = folder.deletingLastPathComponent()
-        guard Role(rawValue: folder.lastPathComponent) != nil,
+        let folderName = folder.lastPathComponent
+        let isEngineSubfolder = Role(rawValue: folderName) != nil
+            || folderName == "own"
+            || folderName == "own-previews"
+            || folderName == "shared"
+        guard isEngineSubfolder,
               account.lastPathComponent.hasPrefix("account-") else { return loadSettings() }
         guard let data = try? Data(contentsOf: account.appendingPathComponent(Self.settingsFileName)),
               let settings = try? Self.decoder.decode(Settings.self, from: data) else { return Settings() }
@@ -485,7 +533,7 @@ public final class SyncStateStore {
         contents[Self.storageKey(record.key)] = BaseEntry(record: record, recordName: recordName, systemFields: systemFields)
         shards[index] = contents
         dirtyShards.insert(index)
-        if SyncRecordName.isHashed(recordName) {
+        if SyncRecordName.isHashed(recordName) || OwnZoneRecordName.isKeyed(recordName) {
             var map = loadNames()
             if map[Self.nameKey(record.type, recordName)] != record.key {
                 map[Self.nameKey(record.type, recordName)] = record.key
@@ -501,7 +549,7 @@ public final class SyncStateStore {
         guard let removed = contents.removeValue(forKey: Self.storageKey(key)) else { return }
         shards[index] = contents
         dirtyShards.insert(index)
-        if SyncRecordName.isHashed(removed.recordName) {
+        if SyncRecordName.isHashed(removed.recordName) || OwnZoneRecordName.isKeyed(removed.recordName) {
             var map = loadNames()
             map[Self.nameKey(key.type, removed.recordName)] = nil
             names = map

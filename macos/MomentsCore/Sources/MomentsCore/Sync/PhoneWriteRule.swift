@@ -51,6 +51,14 @@ public struct PhoneWriteRule {
         /// It must not hold the coordinator strongly: the coordinator holds
         /// the rule.
         case own(belongs: (SyncRecord) -> Bool)
+
+        /// The sync space this rule guards.
+        public var syncSpace: SyncSpace {
+            switch self {
+            case .shared: return .shared
+            case .own: return .own
+            }
+        }
     }
 
     public let accounts: SyncAccountMap
@@ -85,6 +93,7 @@ public struct PhoneWriteRule {
     /// this person's there too, so a copy on the phone that lost its author
     /// never sends the other person's words as theirs.
     public func maySend(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard record.type.spaces.contains(zone.syncSpace) else { return false }
         guard isOwnWords(record) else { return false }
         if let held = zoneCopy.zoneRecord(for: record.key) { return isOwnWords(held) }
         switch zone {
@@ -107,7 +116,7 @@ public struct PhoneWriteRule {
         func sends(_ key: SyncRecordKey, depth: Int) -> Bool {
             if let known = decided[key] { return known }
             var result = false
-            if depth < 8, let base = zoneCopy.zoneRecord(for: key), isOwnWords(base) {
+            if depth < 8, key.type.spaces.contains(zone.syncSpace), let base = zoneCopy.zoneRecord(for: key), isOwnWords(base) {
                 result = restsOn(base).allSatisfy { (anchor: SyncRecordKey) -> Bool in
                     !deleted.contains(anchor) || sends(anchor, depth: depth + 1)
                 }
