@@ -51,6 +51,10 @@ struct TripsScreen: View {
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     /// The card to scroll back to when leaving a trip.
     @State private var returnTripID: String?
+    /// True while the shelf steps back (scales to 0.97) during chapter open;
+    /// silently reset to false once invisible so returning cards stay still
+    /// and report exact 1.0-scale coordinates across window resizes.
+    @State private var shelfScaledDown = false
     /// Rebuilt only when the inputs change, not on every selection change or render.
     @State private var document = TimelineDocument(trips: [])
     /// Thumbnails need the models; looked up by id, rebuilt with `document`.
@@ -422,30 +426,127 @@ struct TripsScreen: View {
         Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    private func target(of id: String) -> ChapterTarget? {
-        if let trip = tripByID[id] { return .trip(trip) }
+    private func target(of id: String, tripsByID: [String: Trip]? = nil) -> ChapterTarget? {
+        let map: [String: Trip] = tripsByID ?? tripByID
+        if let trip = map[id] { return .trip(trip) }
         if id.hasPrefix("chapter."), let group = chapterGroups.first(where: { Self.chapterID($0) == id }) { return .group(group) }
         return nil
     }
 
     /// `target(of:)` for every card of one shelf: the trips and chapters are
     /// indexed once, not once per card and call.
-    private var targetLookup: (String) -> ChapterTarget? {
-        let trips: [String: Trip] = tripByID
+    private func targetLookup(tripsByID: [String: Trip]) -> (String) -> ChapterTarget? {
         var groups: [String: UserGroup] = [:]
         for group in chapterGroups where groups[Self.chapterID(group)] == nil {
             groups[Self.chapterID(group)] = group
         }
         return { (id: String) -> ChapterTarget? in
-            if let trip = trips[id] { return .trip(trip) }
+            if let trip = tripsByID[id] { return .trip(trip) }
             if let group = groups[id] { return .group(group) }
             return nil
         }
     }
 
+    /// Fingerprint of every data input shown on `TripShelfView` so toggling
+    /// `selection.openTripID` (opening or closing a chapter) skips diffing the
+    /// warm shelf completely while any real chapter/cover/memory edit refreshes it.
+    private func shelfRenderToken(
+        chapters: [TimelineTrip],
+        covers: [String: String]
+    ) -> Int {
+        var hasher = Hasher()
+        hasher.combine(documentKey)
+        hasher.combine(store.writtenTextRevision)
+        hasher.combine(receivedTripIDs)
+        hasher.combine(placeBook.longStaysThatLookLikeTravel == nil)
+        hasher.combine(chapters.count)
+        for chapter in chapters {
+            hasher.combine(chapter.id)
+            hasher.combine(chapter.name)
+            hasher.combine(chapter.itemCount)
+            hasher.combine(covers[chapter.id])
+            hasher.combine(joinOffers[chapter.id]?.photoIDs.count)
+            hasher.combine(newPhotoOffers[chapter.id]?.count)
+        }
+        for trip in trips {
+            hasher.combine(trip.id)
+            hasher.combine(trip.effectiveName)
+            hasher.combine(trip.startDate)
+            hasher.combine(trip.endDate)
+            hasher.combine(trip.suggestionStatusRaw)
+        }
+        for group in chapterGroups {
+            let info = group.chapterInfo
+            hasher.combine(group.id)
+            hasher.combine(group.name)
+            hasher.combine(info.type)
+            hasher.combine(info.symbol)
+            hasher.combine(info.startDate)
+            hasher.combine(info.endDate)
+        }
+        for memory in memories where memory.scope == .trip {
+            hasher.combine(memory.id)
+            hasher.combine(memory.scopeKey)
+            hasher.combine(memory.text)
+        }
+        for stay in longStays {
+            hasher.combine(stay.id)
+            hasher.combine(stay.outings.count)
+            hasher.combine(stay.looksLikeTravel)
+        }
+        let frequentRadius = TripSegmenter().frequentPlaceRadiusMeters
+        for place in frequentPlaces {
+            hasher.combine(place.id)
+            hasher.combine(frequentBook.label(near: place.centre, radiusMeters: frequentRadius))
+        }
+        return hasher.finalize()
+    }
+
+    @ViewBuilder
+    private var shelfBanners: some View {
+        let misses = judgeMisses
+        VStack(spacing: 8) {
+            if let place = newPlace {
+                NewPlaceBanner(
+                    place: place,
+                    onWork: { answer(place, role: .work) },
+                    onTrip: { answerTrip(place) },
+                    onLater: { answer(place, role: nil) }
+                )
+            } else if judge.isRunning {
+                let wait = AIThrottleWatch.shared.wait
+                ChapterJudgeProgressBanner(
+                    done: judge.done,
+                    total: judge.total,
+                    waitingUntil: wait?.until,
+                    refusedAtOneLane: wait?.refusedAtOneLane ?? false
+                )
+            } else {
+                // Why the kinds are the rules' for now, above any question.
+                if let misses {
+                    ChapterJudgeMissBanner(count: misses.count, failure: misses.failure)
+                }
+                if !questionTrips.isEmpty {
+                    ChapterQuestionBanner(
+                        count: questionTrips.count,
+                        onLook: {
+                            askProgress.value = ChapterAskProgress()
+                            asking = questionTrips.map(question(for:))
+                        },
+                        onLater: deferQuestions
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty || misses != nil ? 12 : 0)
+        .transition(.opacity)
+    }
+
     var body: some View {
         // A ZStack, so the closing page and the returning shelf overlap
         // while one gives way to the other.
+        let currentOpenTrip: TimelineTrip? = openTrip
         ZStack {
             if items.isEmpty {
                 // No photos yet: the page has no + of its own, so it offers
@@ -473,37 +574,44 @@ struct TripsScreen: View {
             } else if document.trips.isEmpty && chapterDocs.isEmpty {
                 // Built on appear; until then show the bare page, not "0 trips".
                 Paper.canvas
-            } else if let trip = openTrip {
-                TripDetailView(
-                    trip: trip,
-                    target: target(of: trip.id),
-                    otherTrips: mergeCandidates(for: trip),
-                    around: target(of: trip.id) == nil ? [] : daysAround(trip),
-                    itemByID: itemByID,
-                    memories: memories,
-                    actions: actions,
-                    stay: longStay(trip.id),
-                    kindLabel: kindLabel(of: trip.id),
-                    cover: coverItem(of: trip),
-                    frequent: frequentPlace(trip.id),
-                    onOpenOuting: openChapter
-                )
-                .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
             } else {
+                let tripsByID: [String: Trip] = tripByID
                 let chapters: [TimelineTrip] = allChapters
+                let resolvedCovers: [String: String] = ChapterCoverStore.covers(
+                    chosen: TripCoverChoice.decode(coverStore),
+                    picked: pickedCovers,
+                    chapters: chapters
+                )
+                let staysByID: [String: LongStayChapter] = Dictionary(
+                    longStays.map { (stay: LongStayChapter) -> (String, LongStayChapter) in (stay.id, stay) },
+                    uniquingKeysWith: { (first: LongStayChapter, _: LongStayChapter) -> LongStayChapter in first }
+                )
+                let frequentByID: [String: FrequentPlaceChapter] = Dictionary(
+                    frequentPlaces.map { (place: FrequentPlaceChapter) -> (String, FrequentPlaceChapter) in (place.id, place) },
+                    uniquingKeysWith: { (first: FrequentPlaceChapter, _: FrequentPlaceChapter) -> FrequentPlaceChapter in first }
+                )
+                let renderToken: Int = shelfRenderToken(
+                    chapters: chapters,
+                    covers: resolvedCovers
+                )
+                let isShelfVisible: Bool = currentOpenTrip == nil
+
+                // Keep the shelf warm behind the open chapter so returning has
+                // zero cold-mount, zero `@Query` rebuild, zero scroll jump, and
+                // immediate frame-0 card coordinates for the closing flight.
                 TripShelfView(
+                    renderToken: renderToken,
                     trips: chapters,
-                    target: targetLookup,
+                    target: targetLookup(tripsByID: tripsByID),
                     itemByID: itemByID,
-                    covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters),
+                    covers: resolvedCovers,
                     memories: memories,
                     joinOffers: joinOffers,
                     newPhotoOffers: newPhotoOffers,
-                    returnTripID: returnTripID,
                     actions: actions,
-                    stays: Dictionary(longStays.map { (stay: LongStayChapter) -> (String, LongStayChapter) in (stay.id, stay) }, uniquingKeysWith: { (first: LongStayChapter, _: LongStayChapter) -> LongStayChapter in first }),
+                    stays: staysByID,
                     asksAboutTravel: placeBook.longStaysThatLookLikeTravel == nil,
-                    frequent: Dictionary(frequentPlaces.map { (place: FrequentPlaceChapter) -> (String, FrequentPlaceChapter) in (place.id, place) }, uniquingKeysWith: { (first: FrequentPlaceChapter, _: FrequentPlaceChapter) -> FrequentPlaceChapter in first }),
+                    frequent: frequentByID,
                     frequentLabel: { (place: FrequentPlaceChapter) -> String? in
                         frequentBook.label(near: place.centre, radiusMeters: TripSegmenter().frequentPlaceRadiusMeters)
                     },
@@ -514,46 +622,46 @@ struct TripsScreen: View {
                     onRename: renameFrequentPlace,
                     onNew: { isCreatingTrip = true }
                 )
+                .equatable()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    let misses = judgeMisses
-                    VStack(spacing: 8) {
-                        if let place = newPlace {
-                            NewPlaceBanner(
-                                place: place,
-                                onWork: { answer(place, role: .work) },
-                                onTrip: { answerTrip(place) },
-                                onLater: { answer(place, role: nil) }
-                            )
-                        } else if judge.isRunning {
-                            let wait = AIThrottleWatch.shared.wait
-                            ChapterJudgeProgressBanner(
-                                done: judge.done,
-                                total: judge.total,
-                                waitingUntil: wait?.until,
-                                refusedAtOneLane: wait?.refusedAtOneLane ?? false
-                            )
-                        } else {
-                            // Why the kinds are the rules' for now, above any question.
-                            if let misses {
-                                ChapterJudgeMissBanner(count: misses.count, failure: misses.failure)
-                            }
-                            if !questionTrips.isEmpty {
-                                ChapterQuestionBanner(
-                                    count: questionTrips.count,
-                                    onLook: {
-                                        askProgress.value = ChapterAskProgress()
-                                        asking = questionTrips.map(question(for:))
-                                    },
-                                    onLater: deferQuestions
-                                )
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty || misses != nil ? 12 : 0)
-                    .transition(.opacity)
+                    shelfBanners
                 }
-                .transition(motionReduced ? ChapterMotion.fade : ChapterMotion.shelf)
+                .scaleEffect(shelfScaledDown && !motionReduced ? 0.97 : 1)
+                .opacity(isShelfVisible ? 1 : 0)
+                .animation(motionReduced ? Motion.fadeIn : nil, value: isShelfVisible)
+                .allowsHitTesting(isShelfVisible)
+                .accessibilityHidden(!isShelfVisible)
+
+                if let trip = currentOpenTrip {
+                    let tripTarget: ChapterTarget? = target(of: trip.id, tripsByID: tripsByID)
+                    TripDetailView(
+                        trip: trip,
+                        target: tripTarget,
+                        otherTrips: mergeCandidates(for: trip, tripsByID: tripsByID, chapters: chapters),
+                        loadAround: tripTarget == nil ? nil : { daysAround(trip, tripsByID: tripsByID) },
+                        itemByID: itemByID,
+                        memories: memories,
+                        actions: actions,
+                        stay: longStay(trip.id),
+                        kindLabel: kindLabel(of: trip.id),
+                        cover: coverItem(of: trip, resolvedCovers: resolvedCovers),
+                        frequent: frequentPlace(trip.id),
+                        onOpenOuting: openChapter
+                    )
+                    .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
+                } else {
+                    TripShelfChrome(
+                        chapterCount: chapters.filter { !$0.isUnsorted }.count,
+                        onNew: { isCreatingTrip = true }
+                    )
+                }
+            }
+        }
+        // One filter publisher shared across the shelf and open chapter so
+        // opening/closing a chapter never tears down and re-runs SwiftData `@Query`s.
+        .background {
+            if !items.isEmpty {
+                LibraryFilterPublisher(ignoresSearch: currentOpenTrip != nil)
             }
         }
         // A chapter's prints growing into its cover, and back.
@@ -576,10 +684,41 @@ struct TripsScreen: View {
             notice = nil
         }
         // However the chapter closed (the window's back button too), the
-        // shelf comes back at its card.
+        // shelf comes back at its card. Heavy ordinary-day settling waits
+        // until the close flight finishes so frame 0 stays free.
         .onChange(of: selection.openTripID) { (old: String?, new: String?) in
-            if new == nil, let old { returnTripID = old }
-            if new == nil { settleOrdinaryDays() }
+            if new == nil, let old {
+                returnTripID = old
+                if shelfScaledDown {
+                    flight?.ignoresPrintGeometry = false
+                    withAnimation(Motion.animation(Motion.close, reduceMotion: motionReduced)) {
+                        shelfScaledDown = false
+                    }
+                }
+            }
+        }
+        .task(id: selection.openTripID) {
+            if selection.openTripID != nil {
+                guard shelfScaledDown else { return }
+                // Wait for the open animation to finish hiding the shelf, then
+                // silently restore 1.0 scale so returning cards stay still and
+                // report exact coordinates if the window resizes.
+                try? await Task.sleep(for: .milliseconds(420))
+                guard !Task.isCancelled, selection.openTripID != nil else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { shelfScaledDown = false }
+                DispatchQueue.main.async { flight?.ignoresPrintGeometry = false }
+            } else if returnTripID != nil {
+                if !motionReduced {
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
+                guard !Task.isCancelled, selection.openTripID == nil else { return }
+                settleOrdinaryDays()
+            }
+        }
+        .onDisappear {
+            flight?.ignoresPrintGeometry = false
         }
         // Ordinary days left while another change's Undo was up.
         .onChange(of: notice == nil) { (_: Bool, cleared: Bool) in
@@ -1323,25 +1462,34 @@ struct TripsScreen: View {
     private var motionReduced: Bool { reduceMotion && !ChapterFlight.forcesMotion }
 
     /// The chapter's cover, for its page: the card's print in front.
-    private func coverItem(of trip: TimelineTrip) -> MediaItem? {
+    private func coverItem(of trip: TimelineTrip, resolvedCovers: [String: String]? = nil) -> MediaItem? {
         guard !trip.isUnsorted else { return nil }
         // The card's front print: chosen by hand, else picked, else the first.
-        let covers: [String: String] = ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: [trip])
+        let covers: [String: String] = resolvedCovers ?? ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: [trip])
         return TripShelfView.coverItems(for: trip, chosen: covers, itemByID: itemByID).first
     }
 
     /// From its card: the print in front grows into the chapter's cover.
     private func open(_ trip: TimelineTrip) {
+        if flight?.isOpening(trip.id) == true { return }
         let animation: Animation? = Motion.animation(Motion.open, reduceMotion: motionReduced)
         let model: SelectionModel = selection
         if let flight, flight.beginOpen(trip.id, reduceMotion: motionReduced) {
+            flight.ignoresPrintGeometry = true
             // The card's prints are hidden in this update; the page changes in the next.
             DispatchQueue.main.async {
-                withAnimation(animation) { model.openTripID = trip.id }
+                withAnimation(animation) {
+                    shelfScaledDown = true
+                    model.openTripID = trip.id
+                }
             }
         } else {
             flight?.cancel()
-            withAnimation(animation) { selection.openTripID = trip.id }
+            flight?.ignoresPrintGeometry = false
+            withAnimation(animation) {
+                if !motionReduced { shelfScaledDown = true }
+                selection.openTripID = trip.id
+            }
         }
     }
 
@@ -1349,6 +1497,7 @@ struct TripsScreen: View {
     private func openChapter(_ id: String) {
         selection.viewerRequest = nil
         flight?.cancel()
+        flight?.ignoresPrintGeometry = false
         withAnimation(Motion.animation(Motion.open, reduceMotion: motionReduced)) {
             selection.openTripID = id
         }
@@ -1359,16 +1508,19 @@ struct TripsScreen: View {
         returnTripID = selection.openTripID
         let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
         let model: SelectionModel = selection
-        if let flight, let id = model.openTripID, flight.beginClose(id, reduceMotion: motionReduced) {
-            // The cover is hidden in this update; the page changes in the next.
-            DispatchQueue.main.async {
-                guard model.openTripID == id else { return }
-                withAnimation(animation) { model.openTripID = nil }
+        if let flight, let id = model.openTripID {
+            if flight.isClosing(id) { return }
+            if flight.beginClose(id, reduceMotion: motionReduced) {
+                // The cover is hidden in this update; the page changes in the next.
+                DispatchQueue.main.async {
+                    guard model.openTripID == id else { return }
+                    withAnimation(animation) { model.openTripID = nil }
+                }
+                return
             }
-        } else {
-            flight?.cancel()
-            withAnimation(animation) { selection.openTripID = nil }
         }
+        flight?.cancel()
+        withAnimation(animation) { selection.openTripID = nil }
     }
 
     // MARK: Changes
@@ -2229,15 +2381,19 @@ struct TripsScreen: View {
     // MARK: Lookups
 
     /// Other trips, nearest in time first, for "Merge with".
-    private func mergeCandidates(for trip: TimelineTrip) -> [TripLink] {
+    private func mergeCandidates(
+        for trip: TimelineTrip,
+        tripsByID: [String: Trip]? = nil,
+        chapters: [TimelineTrip]? = nil
+    ) -> [TripLink] {
         guard !trip.isUnsorted else { return [] }
         let anchor = trip.startDate ?? .distantPast
         // Indexed once: the filter below asks for every chapter.
-        let byID: [String: Trip] = tripByID
+        let byID: [String: Trip] = tripsByID ?? tripByID
         guard byID[trip.id] != nil else { return [] }
         // Two trips from the other Mac are theirs to merge.
         let isReceived = receivedTripIDs.contains(trip.id)
-        return allChapters
+        return (chapters ?? allChapters)
             .filter { !$0.isUnsorted && $0.id != trip.id && byID[$0.id] != nil }
             .filter { !isReceived || !receivedTripIDs.contains($0.id) }
             .sorted { abs(($0.startDate ?? .distantPast).timeIntervalSince(anchor)) < abs(($1.startDate ?? .distantPast).timeIntervalSince(anchor)) }
@@ -2246,7 +2402,7 @@ struct TripsScreen: View {
     }
 
     /// Photos in no trip from the three days before and after the trip, by day.
-    private func daysAround(_ trip: TimelineTrip) -> [TripNearbyDay] {
+    private func daysAround(_ trip: TimelineTrip, tripsByID: [String: Trip]? = nil) -> [TripNearbyDay] {
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("chapter: days around", since: probeStarted) }
@@ -2259,8 +2415,8 @@ struct TripsScreen: View {
         let first = calendar.startOfDay(for: start)
         let last = TripEdits.endOfDay(end, calendar: calendar)
         // Around a trip: photos in no trip. Around another chapter: photos not in it.
-        let isTrip = tripByID[trip.id] != nil
-        let inside = Set(trip.orderedItems.map(\.id))
+        let isTrip = (tripsByID ?? tripByID)[trip.id] != nil
+        let inside = trip.itemIDSet
         let photos: [MediaItem] = items
         // The store keeps each photo's date beside the list, so the date
         // test, which rules out nearly every photo, reads no model. Only a
@@ -2523,7 +2679,65 @@ enum ChapterShelfFilter {
     }
 }
 
-private struct TripShelfView: View {
+/// Window chrome owned by the shelf (title, subtitle, +, Filter, Search),
+/// mounted only while the shelf is active so `TripShelfView` can stay warm
+/// underneath `TripDetailView` without duplicating toolbar or search controls.
+private struct TripShelfChrome: View {
+    let chapterCount: Int
+    let onNew: () -> Void
+    @AppStorage(LibraryFilterKeys.query) private var query = ""
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .modifier(LibrarySearchField(query: $query))
+            .navigationTitle(String(localized: "Chapters"))
+            .navigationSubtitle(String(localized: "\(chapterCount) chapters"))
+            .toolbar {
+                // On Chapters, + starts a chapter, followed by Filter.
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: onNew) {
+                        Label(String(localized: "New chapter"), systemImage: "plus")
+                    }
+                    .help(String(localized: "New chapter"))
+                    .accessibilityIdentifier("trips.new")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    LibraryFilterToolbarButton()
+                }
+            }
+            #if DEBUG
+            .onAppear {
+                // The shelf only shows once its cards are built, so coming
+                // back from a chapter shows content as soon as it appears.
+                PageProbe.shellReady(token: PageProbe.phaseToken)
+                PageProbe.contentReady(token: PageProbe.phaseToken)
+            }
+            #endif
+    }
+}
+
+/// Scrolls the warm shelf to the returning card only when that card is not
+/// already visible in the viewport, avoiding any scroll jump on close.
+private struct TripShelfReturnScroller: ViewModifier {
+    let proxy: ScrollViewProxy
+    @Environment(SelectionModel.self) private var selection
+    @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selection.openTripID) { (old: String?, new: String?) in
+                guard new == nil, let old else { return }
+                if flight?.hasVisiblePrints(of: old) != true {
+                    proxy.scrollTo(old, anchor: .center)
+                }
+            }
+    }
+}
+
+private struct TripShelfView: View, Equatable {
+    let renderToken: Int
     let trips: [TimelineTrip]
     let target: (String) -> ChapterTarget?
     let itemByID: [String: MediaItem]
@@ -2531,7 +2745,6 @@ private struct TripShelfView: View {
     let memories: [CollectionMemory]
     let joinOffers: [String: JoinSuggestion]
     let newPhotoOffers: [String: SameTripImport.Offer]
-    let returnTripID: String?
     let actions: TripActions
     /// The long stays among `trips`, by id.
     let stays: [String: LongStayChapter]
@@ -2554,6 +2767,10 @@ private struct TripShelfView: View {
     /// chapters, the faces or the names, not by each card.
     @State private var companions: [String: [PeopleStripEntry]] = [:]
 
+    static func == (lhs: TripShelfView, rhs: TripShelfView) -> Bool {
+        lhs.renderToken == rhs.renderToken
+    }
+
     /// At most this many faces on a card.
     static let companionLimit = 5
 
@@ -2574,8 +2791,6 @@ private struct TripShelfView: View {
         }
         return hasher.finalize()
     }
-
-    private var chapterCount: Int { trips.filter { !$0.isUnsorted }.count }
 
     /// While a Library filter or search is on, only the chapters with a
     /// photo that passes it.
@@ -2683,8 +2898,6 @@ private struct TripShelfView: View {
                     .accessibilityIdentifier("trips.empty.everyday")
                 }
             }
-            // The same filters and search as the Library, from a Filter button.
-            .compactLibraryFilters()
             .task(id: companionsKey) {
                 var sets: [String: Set<String>] = [:]
                 for trip in trips where !trip.isUnsorted {
@@ -2700,33 +2913,7 @@ private struct TripShelfView: View {
                 guard !Task.isCancelled else { return }
                 companions = found
             }
-            // The page's name lives in the window's title bar, not in the page.
-            .navigationTitle(String(localized: "Chapters"))
-            .navigationSubtitle(String(localized: "\(chapterCount) chapters"))
-            .toolbar {
-                // On Chapters, + starts a chapter.
-                ToolbarItem(placement: .primaryAction) {
-                    Button(action: onNew) {
-                        Label(String(localized: "New chapter"), systemImage: "plus")
-                    }
-                    .help(String(localized: "New chapter"))
-                    .accessibilityIdentifier("trips.new")
-                }
-            }
-            // Back sets the card to return to as the shelf appears, in
-            // either order.
-            .onChange(of: returnTripID) { (_: String?, id: String?) in
-                if let id { proxy.scrollTo(id, anchor: .center) }
-            }
-            .onAppear {
-                if let returnTripID { proxy.scrollTo(returnTripID, anchor: .center) }
-                #if DEBUG
-                // The shelf only shows once its cards are built, so coming
-                // back from a chapter shows content as soon as it appears.
-                PageProbe.shellReady(token: PageProbe.phaseToken)
-                PageProbe.contentReady(token: PageProbe.phaseToken)
-                #endif
-            }
+            .modifier(TripShelfReturnScroller(proxy: proxy))
         }
     }
 
@@ -3036,7 +3223,7 @@ private struct TripCoverCard: View {
             TripDatesControl(
                 startDate: target.startDate,
                 endDate: target.endDate,
-                photoDates: trip.orderedItems.compactMap(\.date),
+                photoDates: { trip.orderedItems.compactMap(\.date) },
                 identifier: "trips.card.dates.\(trip.id)",
                 makePreview: { actions.makePreview(target) },
                 onApply: { actions.changeDates(target, $0, $1) }
@@ -3097,7 +3284,6 @@ struct TripPrints: View {
     var onBack: ((MediaItem) -> Void)? = nil
     /// The chapter these prints open, so its cover can grow out of them.
     var flightID: String? = nil
-    @Environment(ChapterFlight.self) private var flight: ChapterFlight?
 
     private var isInteractive: Bool { onFront != nil }
 
@@ -3138,8 +3324,6 @@ struct TripPrints: View {
 
     var body: some View {
         let places: [Placement] = Self.placements(count: covers.count, lifted: lifted, scale: scale)
-        // While its chapter opens or closes, the flight draws these prints.
-        let isFlying: Bool = flightID != nil && flight?.hiddenPrints == flightID
         ZStack(alignment: .topLeading) {
             if places.isEmpty {
                 RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous)
@@ -3170,7 +3354,7 @@ struct TripPrints: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .opacity(isFlying ? 0 : 1)
+        .modifier(TripPrintsFlightOpacity(flightID: flightID))
         .modifier(PrintsPlacementReport(flightID: flightID, covers: covers, lifted: lifted, scale: scale))
         .accessibilityElement(children: isInteractive ? .contain : .ignore)
         .accessibilityHidden(!isInteractive)
@@ -3197,9 +3381,25 @@ struct TripPrints: View {
         ThumbnailView(item: item, width: thumbnailSize.width, height: thumbnailSize.height)
             .clipShape(Rectangle())
             .padding(border)
-            .background(Paper.printPaper)
-            .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
-            .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
+            .background {
+                Rectangle()
+                    .fill(Paper.printPaper)
+                    .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
+                    .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
+            }
+    }
+}
+
+/// Isolates `flight?.hiddenPrints` observation from `TripPrints.body` so
+/// starting or landing a chapter flight never rebuilds the print stack of
+/// every visible card on the shelf.
+private struct TripPrintsFlightOpacity: ViewModifier {
+    let flightID: String?
+    @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+
+    func body(content: Content) -> some View {
+        let isFlying: Bool = flightID != nil && flight?.hiddenPrints == flightID
+        content.opacity(isFlying ? 0 : 1)
     }
 }
 
@@ -3278,7 +3478,9 @@ private struct TripDetailView: View {
     /// The stored chapter, for changing it; `nil` for photos in no trip.
     let target: ChapterTarget?
     let otherTrips: [TripLink]
-    let around: [TripNearbyDay]
+    /// Computed off frame 0 in `.task` so opening a chapter never scans the
+    /// whole library synchronously during the cover flight.
+    let loadAround: (() -> [TripNearbyDay])?
     let itemByID: [String: MediaItem]
     let memories: [CollectionMemory]
     let actions: TripActions
@@ -3292,6 +3494,7 @@ private struct TripDetailView: View {
     /// its visits' days.
     var frequent: FrequentPlaceChapter? = nil
     var onOpenOuting: (String) -> Void = { (_: String) in }
+    @Environment(LibraryStore.self) private var store
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
@@ -3299,6 +3502,39 @@ private struct TripDetailView: View {
     @Environment(\.locale) private var locale
     @State private var exportingBook = false
     @State private var filmPanel: FilmPanel?
+    @State private var around: [TripNearbyDay] = []
+
+    private var aroundTaskKey: Int {
+        var hasher = Hasher()
+        hasher.combine(trip.id)
+        hasher.combine(loadAround != nil)
+        hasher.combine(store.photoPlaceRevision)
+        hasher.combine(store.chapterSourcesRevision)
+        return hasher.finalize()
+    }
+
+    /// Which days hold whose photos, derived from the already-grouped days and
+    /// in-memory `itemByID` only for shared chapters (zero SwiftData relationship
+    /// faults or calendar day-key formatting on frame 0 for local chapters).
+    private var sharedDaysSummary: (own: Set<String>, othersLast: String?)? {
+        guard model != nil, isTogether else { return nil }
+        var own = Set<String>()
+        var othersLast: String?
+        for day in trip.days {
+            guard let key = day.memoryKey else { continue }
+            for place in day.places {
+                for snapshot in place.items {
+                    guard let item = itemByID[snapshot.id] else { continue }
+                    if SharedTripJoining.isOthers(item) {
+                        if othersLast.map({ $0 < key }) ?? true { othersLast = key }
+                    } else {
+                        own.insert(key)
+                    }
+                }
+            }
+        }
+        return (own, othersLast)
+    }
 
     /// A day of the chapter, or a trip made from the long stay, in date order.
     private enum Row: Identifiable {
@@ -3426,7 +3662,7 @@ private struct TripDetailView: View {
                 TripDatesControl(
                     startDate: target.startDate,
                     endDate: target.endDate,
-                    photoDates: trip.orderedItems.compactMap(\.date),
+                    photoDates: { trip.orderedItems.compactMap(\.date) },
                     identifier: "trips.dates",
                     makePreview: { actions.makePreview(target) },
                     onApply: { actions.changeDates(target, $0, $1) }
@@ -3507,7 +3743,7 @@ private struct TripDetailView: View {
                             .foregroundStyle(Paper.ink)
                     }
                     // Who is in these photos; a face opens that person's photos.
-                    ChapterPeopleRow(itemIDs: Set(trip.orderedItems.map(\.id)), stackSpacing: 10)
+                    ChapterPeopleRow(itemIDs: trip.itemIDSet, stackSpacing: 10)
                     if !trip.isUnsorted && kindLabel == nil {
                         TripMemoryLines(
                             scope: .trip,
@@ -3525,7 +3761,7 @@ private struct TripDetailView: View {
                 // this chapter's photos.
                 if !trip.routeStops.isEmpty {
                     MapZoomButton {
-                        selection.showMap(title: TripText.name(trip), itemIDs: Set(trip.orderedItems.map(\.id)))
+                        selection.showMap(title: TripText.name(trip), itemIDs: trip.itemIDSet)
                     } label: {
                         TripRouteMap(stops: trip.routeStops)
                             .frame(width: 220, height: 150)
@@ -3546,7 +3782,7 @@ private struct TripDetailView: View {
 
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
-                    let sharedDays = model.map { SharedTripJoining.days(of: $0) }
+                    let sharedDays = sharedDaysSummary
                     // Everything each day row looks up, worked out once for
                     // the page, not once per row.
                     let counts = monthCounts
@@ -3558,7 +3794,7 @@ private struct TripDetailView: View {
                     let numbers: [String: Int] = dayNumbers
                     let firstDated: String? = firstDatedDayID
                     let dayMemories: [String: [CollectionMemory]] = memoriesByDay
-                    if let passing, !trip.orderedItems.contains(where: { passing.contains($0.id) }) {
+                    if let passing, trip.itemIDSet.isDisjoint(with: passing) {
                         PaperEmptyState(
                             symbol: "line.3.horizontal.decrease.circle",
                             title: String(localized: "No matching photos"),
@@ -3614,16 +3850,15 @@ private struct TripDetailView: View {
         .background(Paper.canvas)
         // The title bar holds the trip's name; double-click it to rename.
         // While the cover is under it, the name is on the cover instead.
-        .modifier(TripWindowTitle(
+        // Isolated so flipping `coverUnderTitleBar` never re-runs `TripDetailView.body`.
+        .modifier(ChapterCoverWindowTitle(
+            tripID: trip.id,
+            hasCover: cover != nil,
             name: TripText.name(trip),
             compactLine: TripWindowTitle.compactLine(trip, visits: frequent?.visitDays, locale: locale),
-            onCover: cover != nil && flight?.coverUnderTitleBar == trip.id,
             target: target,
             rename: actions.rename
         ))
-        // The same filters as every page, from a Filter button (no search
-        // field here): the days keep only the photos that pass them.
-                .background { LibraryFilterPublisher(ignoresSearch: true) }
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
@@ -3699,6 +3934,20 @@ private struct TripDetailView: View {
         .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel))
         .task(id: trip.id) {
             if makesFilms { FilmDirector.shared.follow() }
+        }
+        .task(id: aroundTaskKey) {
+            guard let loadAround else {
+                around = []
+                return
+            }
+            // Wait for the open cover flight to land before scanning the full
+            // library for nearby days that sit at the bottom of the page.
+            while flight?.hiddenCover == trip.id {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard !Task.isCancelled else { return }
+            }
+            guard !Task.isCancelled else { return }
+            around = loadAround()
         }
         #if DEBUG
         .onAppear {
@@ -4077,7 +4326,7 @@ struct TripTravelRow: View {
 private struct TripDatesControl<Content: View>: View {
     let startDate: Date?
     let endDate: Date?
-    let photoDates: [Date]
+    let photoDates: () -> [Date]
     let identifier: String
     let makePreview: () -> (Date, Date) -> TripEdits.Plan
     let onApply: (Date, Date) -> Void
@@ -4094,15 +4343,16 @@ private struct TripDatesControl<Content: View>: View {
         .help(String(localized: "Change the dates"))
         .accessibilityIdentifier(identifier)
         .popover(isPresented: $isEditing, arrowEdge: .bottom) {
+            let dates: [Date] = photoDates()
             TripDatesEditor(
                 opened: ChapterDatesDraft.opening(
                     start: startDate,
                     end: endDate,
-                    photoDates: photoDates,
+                    photoDates: dates,
                     today: .now,
                     calendar: .current
                 ),
-                photoDates: photoDates,
+                photoDates: dates,
                 makePreview: makePreview,
                 onClose: { isEditing = false },
                 onApply: onApply
@@ -4205,6 +4455,29 @@ private struct TripDatesEditor: View {
         .onAppear {
             if preview == nil { preview = makePreview() }
         }
+    }
+}
+
+/// Isolates `flight?.coverUnderTitleBar` observation from `TripDetailView.body`
+/// so opening, scrolling past the cover, or closing never re-evaluates the
+/// whole chapter detail page.
+private struct ChapterCoverWindowTitle: ViewModifier {
+    let tripID: String
+    let hasCover: Bool
+    let name: String
+    let compactLine: String?
+    let target: ChapterTarget?
+    let rename: (ChapterTarget, String) -> Void
+    @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+
+    func body(content: Content) -> some View {
+        content.modifier(TripWindowTitle(
+            name: name,
+            compactLine: compactLine,
+            onCover: hasCover && flight?.coverUnderTitleBar == tripID,
+            target: target,
+            rename: rename
+        ))
     }
 }
 

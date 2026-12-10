@@ -26,11 +26,21 @@ final class ChapterFlight {
 
     struct Back: Equatable {
         let item: MediaItem
+        /// Already-decoded thumbnail so flying frames never mount `ThumbnailView`.
+        let image: NSImage?
         /// Window coordinates, before turning.
         let rect: CGRect
         let rotation: Double
         /// -1 steps left, +1 right.
         let side: CGFloat
+
+        static func == (lhs: Back, rhs: Back) -> Bool {
+            lhs.item == rhs.item
+                && lhs.image === rhs.image
+                && lhs.rect == rhs.rect
+                && lhs.rotation == rhs.rotation
+                && lhs.side == rhs.side
+        }
     }
 
     struct Shot: Identifiable, Equatable {
@@ -38,16 +48,33 @@ final class ChapterFlight {
         let tripID: String
         let direction: Direction
         let item: MediaItem
+        /// Already-decoded thumbnail so flying frames never mount `ThumbnailView`.
+        let image: NSImage?
         /// Window coordinates.
         let from: CGRect
         let fromRotation: Double
         let fromBorder: CGFloat
         /// Where it goes: the cover opening; the card's print closing. Known
-        /// once that end has been laid out.
+        /// immediately when the other end's frame is already on hand.
         var to: CGRect?
         var toRotation: Double = 0
         var toBorder: CGFloat = 0
         var backs: [Back] = []
+
+        static func == (lhs: Shot, rhs: Shot) -> Bool {
+            lhs.id == rhs.id
+                && lhs.tripID == rhs.tripID
+                && lhs.direction == rhs.direction
+                && lhs.item == rhs.item
+                && lhs.image === rhs.image
+                && lhs.from == rhs.from
+                && lhs.fromRotation == rhs.fromRotation
+                && lhs.fromBorder == rhs.fromBorder
+                && lhs.to == rhs.to
+                && lhs.toRotation == rhs.toRotation
+                && lhs.toBorder == rhs.toBorder
+                && lhs.backs == rhs.backs
+        }
     }
 
     /// Where the prints of a card are, as last laid out.
@@ -80,6 +107,9 @@ final class ChapterFlight {
     /// How much of the top of `bounds` the title bar covers: the title bar's
     /// bottom edge is at `bounds.minY + titleBarHeight`.
     @ObservationIgnored var titleBarHeight: CGFloat = 0
+    /// Set while the shelf is temporarily scaled down on open so scaled card
+    /// geometry never overwrites the resting 1.0-scale landing coordinates.
+    @ObservationIgnored var ignoresPrintGeometry = false
     /// Set while a chapter is opening from its card, read once by its cover
     /// to hold its title back.
     @ObservationIgnored private(set) var enteringTripID: String?
@@ -101,7 +131,14 @@ final class ChapterFlight {
     // MARK: Where things are
 
     func record(prints frame: CGRect, of tripID: String, covers: [MediaItem], lifted: Bool, scale: CGFloat) {
+        guard !ignoresPrintGeometry else { return }
         prints[tripID] = Prints(frame: frame, covers: covers, lifted: lifted, scale: scale, at: .now)
+    }
+
+    /// True when the card's prints are already laid out within the visible page area.
+    func hasVisiblePrints(of tripID: String) -> Bool {
+        guard let card = prints[tripID], card.frame.width >= 1, card.frame.height >= 1 else { return false }
+        return bounds.isEmpty || bounds.intersects(card.frame)
     }
 
     /// A new cover picked on the card reorders its prints in place.
@@ -172,6 +209,21 @@ final class ChapterFlight {
 
     func isEntering(_ tripID: String) -> Bool { enteringTripID == tripID }
 
+    func isOpening(_ tripID: String) -> Bool {
+        shot?.direction == .open && shot?.tripID == tripID
+    }
+
+    func isClosing(_ tripID: String) -> Bool {
+        shot?.direction == .close && shot?.tripID == tripID
+    }
+
+    /// Where the chapter's cover will land on open, known from the page bounds
+    /// before `TripDetailView` even mounts so frame 0 starts flying immediately.
+    var predictedCoverFrame: CGRect? {
+        guard bounds.width >= 1, coverHeight >= 1 else { return nil }
+        return CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: coverHeight)
+    }
+
     // MARK: Opening and closing
 
     /// Starts opening the chapter from its card. Returns false when there is
@@ -189,13 +241,16 @@ final class ChapterFlight {
         let places = Self.placements(count: card.covers.count, lifted: card.lifted, scale: card.scale)
         let origin = card.frame.origin
         let backs: [Back] = Self.backs(places, covers: card.covers, origin: origin)
+        let frontItem: MediaItem = card.covers[front.index]
         shot = Shot(
             tripID: tripID,
             direction: .open,
-            item: card.covers[front.index],
+            item: frontItem,
+            image: Self.cachedFlightImage(for: frontItem.id),
             from: front.rect.offsetBy(dx: origin.x, dy: origin.y),
             fromRotation: front.rotation,
             fromBorder: TripPrints.border,
+            to: predictedCoverFrame,
             backs: backs
         )
         hiddenPrints = tripID
@@ -215,14 +270,31 @@ final class ChapterFlight {
               cover.frame.width >= 1,
               bounds.isEmpty || cover.frame.maxY > bounds.minY + titleBarHeight + 40
         else { return false }
-        shot = Shot(
+        var next = Shot(
             tripID: tripID,
             direction: .close,
             item: cover.item,
+            image: Self.cachedFlightImage(for: cover.item.id),
             from: cover.frame,
             fromRotation: 0,
             fromBorder: 0
         )
+        // Because the shelf stays warm at rest scale, a visible card's exact
+        // landing frame is already known: start shrinking on frame 0 without
+        // waiting for a cold remount or 16 ms polling loop.
+        if let card = prints[tripID],
+           card.frame.width >= 1, card.frame.height >= 1,
+           bounds.isEmpty || bounds.intersects(card.frame),
+           let front = Self.placements(count: card.covers.count, lifted: card.lifted, scale: card.scale).last,
+           front.index < card.covers.count {
+            let origin = card.frame.origin
+            let places = Self.placements(count: card.covers.count, lifted: card.lifted, scale: card.scale)
+            next.to = front.rect.offsetBy(dx: origin.x, dy: origin.y)
+            next.toRotation = front.rotation
+            next.toBorder = TripPrints.border
+            next.backs = Self.backs(places, covers: card.covers, origin: origin)
+        }
+        shot = next
         hiddenPrints = tripID
         hiddenCover = tripID
         enteringTripID = nil
@@ -303,14 +375,23 @@ final class ChapterFlight {
     private static func backs(_ places: [TripPrints.Placement], covers: [MediaItem], origin: CGPoint) -> [Back] {
         var backs: [Back] = []
         for place in places.dropLast() where place.index < covers.count {
+            let item: MediaItem = covers[place.index]
             backs.append(Back(
-                item: covers[place.index],
+                item: item,
+                image: cachedFlightImage(for: item.id),
                 rect: place.rect.offsetBy(dx: origin.x, dy: origin.y),
                 rotation: place.rotation,
                 side: backs.isEmpty ? -1 : 1
             ))
         }
         return backs
+    }
+
+    /// Already-decoded thumbnail for a flying print, falling back to the
+    /// cached cover image if the smaller thumbnail was evicted.
+    private static func cachedFlightImage(for id: String) -> NSImage? {
+        ThumbnailCache.shared.cachedImage(for: id, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
+            ?? ThumbnailCache.shared.cachedImage(for: id, width: Int(ChapterCoverMetrics.sharpSize.width), height: Int(ChapterCoverMetrics.sharpSize.height))
     }
 }
 
@@ -393,14 +474,13 @@ private struct ChapterFlightShot: View {
         ZStack(alignment: .topLeading) {
             ForEach(shot.backs.indices, id: \.self) { (index: Int) in
                 let back: ChapterFlight.Back = shot.backs[index]
-                TripPrints.printed(back.item)
-                    .frame(width: back.rect.width, height: back.rect.height)
+                ChapterFlightBackPrint(back: back)
                     .rotationEffect(.degrees(back.rotation + Double(back.side) * ChapterFlight.extraTurn * Double(aside)))
                     .offset(x: back.rect.minX - origin.x + back.side * ChapterFlight.stepAside * aside,
                             y: back.rect.minY - origin.y)
                     .opacity(backOpacity)
             }
-            ChapterFlightPhoto(item: shot.item, border: border)
+            ChapterFlightPhoto(item: shot.item, image: shot.image, border: border)
                 .frame(width: rect.width, height: rect.height)
                 .rotationEffect(.degrees(rotation))
                 .offset(x: rect.minX - origin.x, y: rect.minY - origin.y)
@@ -412,6 +492,8 @@ private struct ChapterFlightShot: View {
                 withAnimation(Motion.open) { aside = 1 }
                 withAnimation(Motion.quick) { backOpacity = 0 }
                 if let to = shot.to { fly(to) }
+            } else if let to = shot.to {
+                fly(to)
             }
         }
         .onChange(of: shot.to) { (_: CGRect?, to: CGRect?) in
@@ -420,11 +502,13 @@ private struct ChapterFlightShot: View {
         .task {
             switch shot.direction {
             case .open:
+                guard shot.to == nil else { return }
                 // The cover reports where it is as soon as it is laid out.
                 try? await Task.sleep(for: ChapterFlight.patience)
                 guard !Task.isCancelled, let current = flight?.shot, current.id == shot.id, current.to == nil else { return }
                 giveUp()
             case .close:
+                guard shot.to == nil else { return }
                 await waitForCard()
             }
         }
@@ -491,18 +575,74 @@ private struct ChapterFlightShot: View {
     }
 }
 
+/// One of the two prints underneath the cover, rasterized once onto a GPU
+/// texture (border and shadows included) so rotating, sliding and fading it
+/// costs only a transform per frame.
+private struct ChapterFlightBackPrint: View {
+    let back: ChapterFlight.Back
+    private static let shadowMargin: CGFloat = 14
+
+    var body: some View {
+        Group {
+            if let image = back.image {
+                ZStack {
+                    Rectangle()
+                        .fill(Paper.printPaper)
+                        .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
+                        .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
+                    Color.clear
+                        .overlay {
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        .clipped()
+                        .padding(TripPrints.border)
+                }
+            } else {
+                TripPrints.printed(back.item)
+            }
+        }
+        .frame(width: back.rect.width, height: back.rect.height)
+        .padding(Self.shadowMargin)
+        .drawingGroup()
+        .padding(-Self.shadowMargin)
+    }
+}
+
 /// The flying photo: a print with its white border while on the card, the
-/// cover without it.
+/// cover without it. Draws the already-decoded thumbnail directly and keeps
+/// its drop shadow on an opaque rectangular backing so resizing never
+/// re-runs `ThumbnailView` or computes an alpha-silhouette shadow blur.
 private struct ChapterFlightPhoto: View {
     let item: MediaItem
+    let image: NSImage?
     let border: CGFloat
 
     var body: some View {
-        ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
-            .clipShape(Rectangle())
+        let borderFraction = Double(border / TripPrints.border)
+        ZStack {
+            Rectangle()
+                .fill(Paper.printPaper)
+                .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
+                .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
+                .opacity(borderFraction)
+            Group {
+                if let image {
+                    Color.clear
+                        .overlay {
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        .clipped()
+                } else {
+                    ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
+                        .clipShape(Rectangle())
+                }
+            }
             .padding(border)
-            .background(Paper.printPaper.opacity(Double(border / TripPrints.border)))
-            .shadow(color: Paper.shadow.opacity(0.12 * Double(border / TripPrints.border)), radius: 6, y: 3)
+        }
     }
 }
 
@@ -523,6 +663,8 @@ enum ChapterCoverMetrics {
     static let fallbackHeight: CGFloat = 280
     /// Scrolling, the photo moves this much slower than the page over it.
     static let parallax: CGFloat = 0.3
+    /// Wide enough for a full-width cover on a large window.
+    static let sharpSize = CGSize(width: 1600, height: 720)
 }
 
 /// The chapter's cover at the top of its page: its first photo, from the
@@ -565,11 +707,10 @@ struct ChapterCover<DateLine: View>: View {
     }
 
     var body: some View {
-        let hidden: Bool = flight?.hiddenCover == tripID
         let height: CGFloat = flight?.coverHeight ?? ChapterCoverMetrics.fallbackHeight
         ZStack(alignment: .bottomLeading) {
             photo
-                .opacity(hidden ? 0 : 1)
+                .modifier(ChapterCoverFlightOpacity(tripID: tripID))
                 .accessibilityHidden(true)
 
             HStack(alignment: .bottom, spacing: 20) {
@@ -614,13 +755,19 @@ struct ChapterCover<DateLine: View>: View {
         }
         .onDisappear { flight?.coverGone(tripID) }
         .task(id: item.id) {
-            focus = ChapterCoverStore.book().focus[item.id]
             let width = Int(Self.sharpSize.width), height = Int(Self.sharpSize.height)
             if let cached = ThumbnailCache.shared.cachedImage(for: item.id, width: width, height: height) {
+                focus = ChapterCoverStore.book().focus[item.id]
                 sharp = cached
                 return
             }
             let start = Date.now
+            // Let the open flight finish smoothly before decoding a 1600×720
+            // image and fading it over the hidden cover slot.
+            while flight?.hiddenCover == tripID {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard !Task.isCancelled else { return }
+            }
             let loaded = await ThumbnailCache.shared.image(for: item, width: width, height: height)
             guard !Task.isCancelled, let loaded else { return }
             let wait = Self.sharpNotBefore - Date.now.timeIntervalSince(start)
@@ -665,7 +812,18 @@ struct ChapterCover<DateLine: View>: View {
     }
 
     /// Wide enough for a full-width cover on a large window.
-    static var sharpSize: CGSize { CGSize(width: 1600, height: 720) }
+    static var sharpSize: CGSize { ChapterCoverMetrics.sharpSize }
+}
+
+/// Isolates `flight?.hiddenCover` observation from `ChapterCover.body` so
+/// landing or starting a close flight only toggles the photo layer's opacity.
+private struct ChapterCoverFlightOpacity: ViewModifier {
+    let tripID: String
+    @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+
+    func body(content: Content) -> some View {
+        content.opacity(flight?.hiddenCover == tripID ? 0 : 1)
+    }
 }
 
 /// A photo filling its frame, cropped around `focus` rather than its middle.
