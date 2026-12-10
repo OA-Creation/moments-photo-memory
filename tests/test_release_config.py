@@ -213,6 +213,34 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertIsNone(re.search(r"--password\s+\S", text))
         self.assertNotIn("APPLE_ID=", text)
 
+    def test_cloud_release_workflow_triggers_only_on_tags_and_dispatch(self):
+        workflow = (ROOT / ".github" / "workflows" / "release-mac.yml").read_text(encoding="utf-8")
+        # Never run on daily PRs or merge-queue groups.
+        on_block = workflow.split("\non:\n", 1)[1].split("\njobs:\n", 1)[0]
+        self.assertIn("tags:\n      - 'v*'", on_block)
+        self.assertIn("workflow_dispatch:", on_block)
+        self.assertNotIn("pull_request", on_block)
+        self.assertNotIn("merge_group", on_block)
+        # Never cache signing or release outputs.
+        self.assertNotIn("actions/cache", workflow)
+        # Required verification, notarization, and packaging steps.
+        for expected in (
+            "APPLE_CERTIFICATE",
+            "APPLE_CERTIFICATE_PASSWORD",
+            "APPLE_PROVISIONING_PROFILE",
+            "APPLE_TEAM_ID",
+            "APPLE_ID",
+            "APPLE_PASSWORD",
+            "scripts/check_app_archs.sh",
+            "scripts/check_date_symbols.sh",
+            "codesign --verify --deep --strict",
+            "xcrun notarytool submit",
+            "xcrun stapler staple",
+            "BUILD-INFO.txt",
+            "--draft",
+        ):
+            self.assertIn(expected, workflow)
+
 
 def load_preflight():
     spec = importlib.util.spec_from_file_location("preflight", ROOT / "scripts" / "preflight.py")

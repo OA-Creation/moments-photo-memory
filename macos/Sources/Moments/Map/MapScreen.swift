@@ -826,7 +826,8 @@ struct MapScreen: View {
                     .accessibilityIdentifier("map.panel.title")
                     HStack(spacing: 4) {
                         Text(selectedItems.count, format: .number)
-                            .font(.caption.monospacedDigit())
+                            .font(.caption)
+                            .rollingDigits(selectedItems.count)
                         Text("photos")
                             .font(.caption)
                     }

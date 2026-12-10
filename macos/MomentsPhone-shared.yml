@@ -30,8 +30,6 @@ targets:
       - path: Sources/Moments/Export/MemoryBookImageSource.swift
       - path: Sources/Moments/Footprints/FootprintsGeocoding.swift
       - path: Sources/Moments/Footprints/FootprintsModels.swift
-      - path: Sources/Moments/Import/ConflictDetection.swift
-      - path: Sources/Moments/Import/CrossSourceDuplicates.swift
       - path: Sources/Moments/Import/FolderImporter.swift
       - path: Sources/Moments/Import/FolderLocations.swift
       - path: Sources/Moments/Import/ImportModels.swift

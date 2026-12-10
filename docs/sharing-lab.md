@@ -123,8 +123,9 @@ Twice on 12-06 the owner's invitation failed this way ("Network Failure", NSURLE
   owner's library goes into the test users. In each test user, the account's
   iCloud Photos, iCloud Drive, Passwords and Find My are turned off: only app
   data (CloudKit) is used.
-- The user that runs the CI runner is not one of the test users: UI tests
-  start and quit Moments in that user, which would collide with the lab's.
+- The two test users are dedicated standard users isolated from any other
+  Moments process (the legacy `macci` self-hosted CI runner user has been
+  removed).
 - The partner account's sign-in name is only in the local config file
   (`~/Moments-Builds.noindex/sharing-lab/config.json`, in a folder only that
   user can open), never in the repository. Every file a run writes (report,

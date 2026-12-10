@@ -265,7 +265,7 @@ struct FolderImporter {
             if didUpdateSourceMappings { try context.save() }
             await resumeStore.remove(forFolder: folderKey)
             return ImportSummary(
-                importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [],
+                importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [],
                 importedItemIDs: recovered.map(\.id), screenshotCount: screenshotCount, screenshotFiles: screenshotFiles, unreadableFiles: unreadable
             )
         }
@@ -278,22 +278,6 @@ struct FolderImporter {
         )
         await geocodeCache.persist()
         try Task.checkCancellation()
-
-        // The same photo may already be in the library from Apple Photos.
-        // Such files are flagged for review, never merged (#40).
-        let photosDuplicateIDs = CrossSourceDuplicates.matcher.matchingIDs(
-            plan.media.compactMap { CrossSourceDuplicates.candidate(for: $0.metadata) },
-            against: CrossSourceDuplicates.candidates(in: existing, from: .photos)
-        )
-        let duplicateFlags = plan.media.filter { photosDuplicateIDs.contains($0.metadata.id) }.map { organized in
-            ImportReviewFlag(
-                id: organized.metadata.id,
-                fileName: organized.metadata.fileName,
-                reasons: [.nearDuplicate],
-                detail: String(localized: "This file may also be present in an Apple Photos import."),
-                decision: .pending
-            )
-        }
 
         progress(ImportProgress(phase: .saving, completed: 0, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
         var tripModels: [String: Trip] = [:]
@@ -328,8 +312,6 @@ struct FolderImporter {
         for (index, organized) in plan.media.enumerated() {
             try Task.checkCancellation()
             let metadata = organized.metadata
-            var reasons = organized.reasons
-            if photosDuplicateIDs.contains(metadata.id), !reasons.contains(.nearDuplicate) { reasons.append(.nearDuplicate) }
             let model = MediaItem(
                 id: metadata.id,
                 captureDate: metadata.exactCaptureDate,
@@ -349,7 +331,6 @@ struct FolderImporter {
                 localTimeZoneOffsetMinutes: metadata.timeZoneOffsetMinutes,
                 localDayKey: organized.localDayKey,
                 duration: metadata.duration,
-                importReviewReasonsRaw: reasons.map(\.rawValue).joined(separator: ","),
                 importedAt: .now,
                 originalCaptureDateUTC: metadata.exactCaptureDate,
                 captureDateHintUTC: metadata.dateHintUTC,
@@ -358,8 +339,7 @@ struct FolderImporter {
                 sourceReferencesRaw: sourceReferencesJSON(metadata.sourceReferences),
                 pairedVideoContentHash: metadata.pairedVideoContentHash,
                 pairedVideoBookmarkData: metadata.pairedVideoBookmarkData,
-                perceptualHash: metadata.perceptualHash,
-                reviewDecisionRaw: reasons.isEmpty ? ImportReviewDecision.accepted.rawValue : ImportReviewDecision.pending.rawValue
+                perceptualHash: metadata.perceptualHash
             )
             model.place = organized.placeID.flatMap { placeModels[$0] }
             model.importSourceIDsRaw = source.id
@@ -395,8 +375,6 @@ struct FolderImporter {
             collectionCount: plan.collectionCount,
             routeCount: plan.routeCount,
             trips: summaries,
-            flags: CrossSourceDuplicates.mergeFlags(plan.flags, duplicateFlags),
-            conflicts: plan.conflicts,
             importedItemIDs: plan.media.map(\.metadata.id) + recovered.map(\.id),
             screenshotCount: screenshotCount,
             screenshotFiles: screenshotFiles,
@@ -408,7 +386,7 @@ struct FolderImporter {
     /// An import that found nothing to bring in.
     private static func nothingIn(screenshots: [URL], unreadable: [URL]) -> ImportSummary {
         ImportSummary(
-            importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [],
+            importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [],
             screenshotCount: screenshots.count, screenshotFiles: screenshots, unreadableFiles: unreadable
         )
     }

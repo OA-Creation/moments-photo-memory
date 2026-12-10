@@ -650,7 +650,8 @@ struct LibraryScopeHeading: View {
                     .accessibilityIdentifier("library.scope.title")
             }
             Text(String(localized: "\(photoCount) photos"))
-                .font(.caption.monospacedDigit())
+                .font(.caption)
+                .rollingDigits(photoCount)
                 .foregroundStyle(LibraryPalette.muted)
                 .lineLimit(1)
             if scope.clusterID != nil {

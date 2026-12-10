@@ -14,8 +14,7 @@ struct RecentlyDeletedScreen: View {
     @Environment(SelectionModel.self) private var shared
     @Environment(\.modelContext) private var modelContext
     @Environment(LibraryStore.self) private var store
-    @Query(filter: #Predicate<MediaItem> { $0.deletedAt != nil }, sort: \MediaItem.deletedAt, order: .reverse)
-    private var items: [MediaItem]
+    private var items: [MediaItem] { store.deletedItems }
     @State private var selected: Set<String> = []
     @State private var anchor: String?
     /// The photos waiting for "Delete for good?".

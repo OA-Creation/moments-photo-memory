@@ -128,7 +128,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | 要做的 | 用 | 说明 |
 |---|---|---|
 | 弹窗 | `PaperSheet` | 衬线标题（`PaperType.title`）、四周 24 的边距、底部浅色按钮条。表单标签用 `PaperFormLabel`（右对齐、在 `Grid` 里）。主按钮放最后，`.keyboardShortcut(.defaultAction)`；取消在它前面，`.keyboardShortcut(.cancelAction)` |
-| 输入框 | `.textFieldStyle(.paper)` | 浅底，聚焦时边缘加深、外面一圈淡光，不用系统的蓝框。贴在文字里的就地编辑可以用 `.plain` |
+| 输入框 | `.textFieldStyle(.paper)` / `.textFieldStyle(.paper(invalid:))` | 浅底，聚焦时边缘加深、外面一圈淡光，不用系统的蓝框；出错时传 `invalid: true` 让边变成强调色。贴在文字里的就地编辑可以用 `.plain` |
 | 卡片 | `paperCard()` | 亮一档的底 + 柔和阴影，不描边；选中时淡淡的强调色底和边 |
 | 成组的行 | `paperWell()` | 比四周深一点的凹槽 |
 | 小标签 | `paperChip()` | 胶囊形，well 底；选中时淡强调色 |
@@ -136,11 +136,13 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | 页面顶上的提示条 | `PaperBanner` | 强调色图标、一句话和说明、回答按钮、可选的关闭（`.closable`） |
 | 空页面 | `PaperEmptyState` | 淡棕图标、衬线标题、一句说明、需要时带按钮。不用系统的 `ContentUnavailableView` |
 | 等待 | `WaitingIndicator` | 0.4 秒内不显示，之后是居中的小圆底转圈，2 秒后说明在等什么（动效规范）。带进度的用进度条 `ProgressView(value:)` |
+| 一行字里的等待 | `WaitingLine`（在 `Design/WaitingLine.swift`） | 设置行、状态行这种一行高的地方：0.4 秒内不显示，之后是小转圈加一句淡棕色的话。浮在页面上的等待仍用 `WaitingIndicator` |
 | 出错、成功、说明的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` / `PaperStatus(.waiting, …)` / `PaperStatus(.info, …)` | 见第 3 节：要你动手是三角，会自己再试是钟，只是说明是 ⓘ |
 | 一闪而过的确认 | `TransientCheckmark` | 小勾轻弹一下，2.5 秒后自己消失 |
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
 | 人脸头像 | `FaceCropView`（在 `People/PeopleScanning.swift`） | 同一个人在所有地方用同一张脸 |
 | 行内小图标 | `.inlineIcon()` | 居中对齐的一行里，图标和字对齐 |
+| 滚动数字 | `.rollingDigits(_:)` | 照片张数等动态数字：等宽不跳，变值时用 `Motion.quick` 滚到新数字 |
 
 **同类统一的其他规则**
 
@@ -172,7 +174,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | `empty-state` | 系统的 `ContentUnavailableView` | `PaperEmptyState` |
 | `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet`；iPhone 用 `PhoneSheet` |
 | `rounded-field` | 系统圆角输入框 | `.textFieldStyle(.paper)` |
-| `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator` |
+| `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator`，一行字里用 `WaitingLine` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
 | `ui-alert` | iPhone 上的 `UIAlertController` | `.alert`、`.confirmationDialog` |
 | `animation-literal` | 自带时长或曲线的动画 | `Motion` 的八档 |

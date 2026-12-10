@@ -545,7 +545,7 @@ public final class PhotosImportController {
                 inFlightIdentifiers = []
                 if case PhotosImportError.noAssets = error, let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
-                    summary = ImportSummary(importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [], conflicts: [])
+                    summary = ImportSummary(importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
                     state = .finished
                     saveChangeTokenIfCaughtUp()
                     scheduleAutomaticImport()

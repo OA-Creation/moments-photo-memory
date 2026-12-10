@@ -1,21 +1,16 @@
 {
  "about": "Cases that broke a design rule before scripts/check_design.py existed, per rule and file. Numbers may only go down: run `python3 scripts/check_design.py --update` after fixing some. Never raise one by hand.",
  "rules": {
-  "animation-literal": {
-   "macos/Sources/Moments/Notes/PhotoNoteViews.swift": 1,
-   "macos/Sources/Moments/Views.swift": 1
-  },
+  "animation-literal": {},
   "catalog-json": {},
   "catalog-languages": {},
   "color-literal": {},
   "copy-punctuation": {},
   "core-import": {},
   "corner-radius": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2
   },
   "corner-style": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2
   },
   "empty-state": {},
@@ -24,23 +19,17 @@
   },
   "glossary": {},
   "image-decode": {
-   "macos/Sources/Moments/Export/MemoryBookPDF.swift": 2,
    "macos/Sources/Moments/Import/MediaMetadataReader.swift": 1,
-   "macos/Sources/Moments/People/PeopleScanning.swift": 1,
-   "macos/Sources/Moments/Sharing/SharedPreviewProducer.swift": 1,
-   "macos/Sources/Moments/Stacks/PhotoStackAnalysis.swift": 1
+   "macos/Sources/Moments/Sharing/SharedPreviewProducer.swift": 1
   },
   "ios-shared": {},
   "log": {},
   "ns-alert": {},
   "outline": {},
-  "palette": {
-   "macos/Sources/Moments/Views.swift": 1
-  },
+  "palette": {},
   "phone-copy": {},
   "phone-data": {},
   "raw-spinner": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
@@ -51,8 +40,7 @@
   "sheet-shell": {},
   "silent-save": {
    "macos/Sources/Moments/Import/FolderLocations.swift": 1,
-   "macos/Sources/Moments/Import/ScreenImageSweep.swift": 1,
-   "macos/Sources/Moments/Places/ManualLocationEditing.swift": 2
+   "macos/Sources/Moments/Import/ScreenImageSweep.swift": 1
   },
   "spacing-scale": {},
   "system-color": {
@@ -61,9 +49,6 @@
   "text-style": {},
   "ui-alert": {},
   "white-surface": {},
-  "whole-table-query": {
-   "macos/Sources/Moments/Corrections/PhotoDateEditor.swift": 1,
-   "macos/Sources/Moments/Library/RecentlyDeletedScreen.swift": 1
-  }
+  "whole-table-query": {}
  }
 }

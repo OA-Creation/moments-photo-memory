@@ -1,8 +1,7 @@
 import XCTest
 
-/// Chapter kinds the AI couldn't judge (12-05 review, item 7), with its
-/// switch on for the test (`-MomentsChapterJudgeAsksAgain YES`; the app
-/// keeps it off until the hold-out exam): with a key the test's own service
+/// Chapter kinds the AI couldn't judge (12-05 review, item 7), as Moments
+/// comes (its switch on by default): with a key the test's own service
 /// on this Mac turns down (`FakeAIService`, model "wrongkey"), the chapters
 /// keep the rules' kinds and a banner says why, "Go to Settings" opens
 /// Settings, and once another key is typed there and the service takes it,
@@ -97,8 +96,8 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         app.launchArguments = [
             "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
             // The real judge, with the test's own service and a made-up key;
-            // the switch for asking missed chapters again, on.
-            "-MomentsUITestJudgeWithAI", "-MomentsChapterJudgeAsksAgain", "YES", "-MomentsUITestJudgeAskLess",
+            // the switch for asking missed chapters again is on by default.
+            "-MomentsUITestJudgeWithAI", "-MomentsUITestJudgeAskLess",
             "-MomentsUITestAIKey", FakeAIService.refusedKey,
             "-moments.ai.engine", "cloud",
             "-moments.ai.cloudProvider", "openAICompatible",
