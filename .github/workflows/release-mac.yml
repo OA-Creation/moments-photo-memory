@@ -287,10 +287,26 @@ jobs:
           export_options="$out/ExportOptions.plist"
           mkdir -p "$out"
 
-          extra_args=()
-          if [[ -n "${MOMENTS_FEEDBACK_HOST:-}" ]]; then
-            extra_args+=("MOMENTS_FEEDBACK_HOST=$MOMENTS_FEEDBACK_HOST")
-          fi
+          # Write target-scoped manual signing settings into Local.xcconfig
+          # (included only by Config/Signing.xcconfig -> Moments target) so
+          # PROVISIONING_PROFILE_SPECIFIER is never applied globally to the
+          # SwiftPM MomentsCore target (which does not support profiles), and
+          # optional MOMENTS_FEEDBACK_HOST needs no empty-array expansion under
+          # macOS Bash 3.2 `set -u`.
+          {
+            printf 'CODE_SIGNING_ALLOWED = YES\n'
+            printf 'CODE_SIGNING_REQUIRED = YES\n'
+            printf 'CODE_SIGN_STYLE = Manual\n'
+            printf 'CODE_SIGN_IDENTITY = %s\n' "$SIGNING_IDENTITY"
+            printf 'PROVISIONING_PROFILE_SPECIFIER = %s\n' "$PROFILE_UUID"
+            printf 'DEVELOPMENT_TEAM = %s\n' "$APPLE_TEAM_ID"
+            printf 'MOMENTS_ENTITLEMENTS = Config/Moments.entitlements\n'
+            printf 'MOMENTS_HARDENED_RUNTIME = YES\n'
+            printf 'MOMENTS_APS_ENVIRONMENT = production\n'
+            if [[ -n "${MOMENTS_FEEDBACK_HOST:-}" ]]; then
+              printf 'MOMENTS_FEEDBACK_HOST = %s\n' "$MOMENTS_FEEDBACK_HOST"
+            fi
+          } > macos/Config/Local.xcconfig
 
           xcodebuild archive \
             -project macos/Moments.xcodeproj \
@@ -300,16 +316,7 @@ jobs:
             -archivePath "$archive" \
             -derivedDataPath "$out/DerivedData" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
-            CODE_SIGN_STYLE=Manual \
-            "CODE_SIGN_IDENTITY=$SIGNING_IDENTITY" \
-            "PROVISIONING_PROFILE_SPECIFIER=$PROFILE_UUID" \
-            "DEVELOPMENT_TEAM=$APPLE_TEAM_ID" \
-            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER" \
-            MOMENTS_ENTITLEMENTS=Config/Moments.entitlements \
-            MOMENTS_HARDENED_RUNTIME=YES \
-            MOMENTS_APS_ENVIRONMENT=production \
-            "${extra_args[@]}"
+            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
 
           cat > "$export_options" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -345,6 +352,7 @@ jobs:
 
       - name: Verify signature, entitlements, icon, archs and Date symbols
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
         shell: bash
         run: |
@@ -372,6 +380,13 @@ jobs:
           }
           grep -q "<string>$container</string>" "$RELEASE_OUT/entitlements.plist" \
             || { echo "::error::Signed app does not name iCloud container $container."; exit 1; }
+          signed_keychain_groups="$(entitlement keychain-access-groups)"
+          grep -qF "${APPLE_TEAM_ID}.${bundle_id}" <<<"$signed_keychain_groups" \
+            || { echo "::error::Signed app keychain-access-groups does not include ${APPLE_TEAM_ID}.${bundle_id}."; exit 1; }
+          if grep -q 'AppIdentifierPrefix' "$RELEASE_OUT/entitlements.plist"; then
+            echo "::error::Signed app has unexpanded AppIdentifierPrefix in entitlements."
+            exit 1
+          fi
           [[ "$(entitlement com.apple.security.personal-information.photos-library)" == "true" ]] \
             || { echo "::error::Signed app has no Photos library entitlement."; exit 1; }
           signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
@@ -414,6 +429,7 @@ jobs:
           submission_id="$(plutil -extract id raw -o - - <<<"$submission" 2>/dev/null || true)"
           if [[ "$status" != "Accepted" ]]; then
             echo "::error::Notarization status '${status:-unknown}' for submission ${submission_id:-?}."
+            [[ -z "$submission" ]] || printf '%s\n' "$submission" >&2
             [[ -z "$submission_id" ]] || xcrun notarytool log "$submission_id" \
               --keychain-profile "$NOTARY_PROFILE" --keychain "$SIGNING_KEYCHAIN" >&2 || true
             exit 1
@@ -490,9 +506,7 @@ jobs:
           if [[ -f "$release_notes" ]]; then
             cat "$release_notes" > "$notes"
             {
-              echo ""
-              echo "---"
-              echo ""
+              printf '\n\n---\n\n'
               echo "<details>"
               echo "<summary>构建与签名校验信息 / Build &amp; Signing Info (BUILD-INFO.txt)</summary>"
               echo ""
@@ -535,7 +549,8 @@ jobs:
           if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "$SIGNING_KEYCHAIN" ]]; then
             security delete-keychain "$SIGNING_KEYCHAIN" || true
           fi
-          rm -f "$RUNNER_TEMP/developer-id.p12" \
+          rm -f macos/Config/Local.xcconfig \
+                "$RUNNER_TEMP/developer-id.p12" \
                 "$RUNNER_TEMP/moments-developer-id.provisionprofile" \
                 "$RUNNER_TEMP/moments-profile.plist"
           if [[ -n "${PROFILE_UUID:-}" ]]; then
