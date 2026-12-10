@@ -73,11 +73,20 @@ struct FolderImporter {
     let resumeStore: ImportResumeStore
     /// Files read between two checkpoint writes.
     let resumeBatchSize: Int
+    /// Maximum concurrent metadata reads for large folders. Small folders stay
+    /// serial so in-order cancellation/failure hooks remain deterministic.
+    let maxConcurrentReads: Int
     /// Review item 16: chapters of the same trip already in Moments take
     /// this import's photos (`SameTripImport`). Nil, as before, leaves every
     /// chapter of the import its own; the import controller sets it while
     /// the switch is on.
     var sameTrip: SameTripImport.Setting?
+
+    static let defaultReadConcurrency = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8))
+    static let parallelReadThreshold = 16
+    /// Minimum interval between intermediate progress reports, avoiding
+    /// thousands of MainActor/SwiftUI redraws during large folder imports.
+    static let progressReportInterval: CFAbsoluteTime = 0.1
 
     init(
         configuration: ImportConfiguration = ImportConfiguration(),
@@ -91,6 +100,7 @@ struct FolderImporter {
         },
         resumeStore: ImportResumeStore = .shared,
         resumeBatchSize: Int = 200,
+        maxConcurrentReads: Int = FolderImporter.defaultReadConcurrency,
         readMetadata: @escaping @Sendable (URL) async throws -> ImportedMediaMetadata = { url in
             try await MediaMetadataReader().read(url: url)
         }
@@ -102,6 +112,7 @@ struct FolderImporter {
         self.timeZoneDelay = timeZoneDelay
         self.resumeStore = resumeStore
         self.resumeBatchSize = max(1, resumeBatchSize)
+        self.maxConcurrentReads = max(1, maxConcurrentReads)
         self.readMetadata = readMetadata
     }
 
@@ -224,6 +235,9 @@ struct FolderImporter {
         let existingByHash = Dictionary(existing.compactMap { item in
             item.originalContentHash.map { ($0, item) }
         }, uniquingKeysWith: { first, _ in first })
+        let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let jsonEncoder = JSONEncoder()
+        let jsonDecoder = JSONDecoder()
         // The source is new or touched (last import date) on every run.
         var didUpdateSourceMappings = true
         // Importing a folder again brings back its photos that were in
@@ -231,11 +245,11 @@ struct FolderImporter {
         var recovered: [MediaItem] = []
         var recoveredSourceCount = 0
         for item in organizedMetadata where existingHashes.contains(item.contentHash) || existingIDs.contains(item.id) {
-            guard let existingItem = existingByHash[item.contentHash] ?? existing.first(where: { $0.id == item.id }) else { continue }
-            let oldReferences = sourceReferencesFromJSON(existingItem.sourceReferencesRaw)
+            guard let existingItem = existingByHash[item.contentHash] ?? existingByID[item.id] else { continue }
+            let oldReferences = sourceReferencesFromJSON(existingItem.sourceReferencesRaw, decoder: jsonDecoder)
             let merged = Array(Set(oldReferences + item.sourceReferences)).sorted { $0.fileName < $1.fileName }
             if merged.count > oldReferences.count {
-                existingItem.sourceReferencesRaw = sourceReferencesJSON(merged)
+                existingItem.sourceReferencesRaw = sourceReferencesJSON(merged, encoder: jsonEncoder)
             }
             if relocated != nil, existingItem.importSourceIDs.contains(source.id), existingItem.source == .file {
                 // The moved folder's photo: open it from its new place.
@@ -279,7 +293,8 @@ struct FolderImporter {
         await geocodeCache.persist()
         try Task.checkCancellation()
 
-        progress(ImportProgress(phase: .saving, completed: 0, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
+        let savingMessage = String(localized: "Adding “\(name)” to Moments")
+        progress(ImportProgress(phase: .saving, completed: 0, total: fresh.count, message: savingMessage))
         var tripModels: [String: Trip] = [:]
         for trip in plan.trips {
             let model = Trip(
@@ -309,6 +324,8 @@ struct FolderImporter {
                 placeModels[place.id]?.parent = placeModels[parentID]
             }
         }
+        let importedAt = Date.now
+        var saveProgressThrottle = ProgressThrottler(interval: Self.progressReportInterval)
         for (index, organized) in plan.media.enumerated() {
             try Task.checkCancellation()
             let metadata = organized.metadata
@@ -331,12 +348,12 @@ struct FolderImporter {
                 localTimeZoneOffsetMinutes: metadata.timeZoneOffsetMinutes,
                 localDayKey: organized.localDayKey,
                 duration: metadata.duration,
-                importedAt: .now,
+                importedAt: importedAt,
                 originalCaptureDateUTC: metadata.exactCaptureDate,
                 captureDateHintUTC: metadata.dateHintUTC,
                 timeZoneIdentifier: organized.timeZoneIdentifier,
                 timeConfidenceRaw: organized.timeConfidence.rawValue,
-                sourceReferencesRaw: sourceReferencesJSON(metadata.sourceReferences),
+                sourceReferencesRaw: sourceReferencesJSON(metadata.sourceReferences, encoder: jsonEncoder),
                 pairedVideoContentHash: metadata.pairedVideoContentHash,
                 pairedVideoBookmarkData: metadata.pairedVideoBookmarkData,
                 perceptualHash: metadata.perceptualHash
@@ -344,7 +361,10 @@ struct FolderImporter {
             model.place = organized.placeID.flatMap { placeModels[$0] }
             model.importSourceIDsRaw = source.id
             context.insert(model)
-            progress(ImportProgress(phase: .saving, completed: index + 1, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
+            let completed = index + 1
+            if saveProgressThrottle.shouldEmit(completed: completed, total: fresh.count) {
+                progress(ImportProgress(phase: .saving, completed: completed, total: fresh.count, message: savingMessage))
+            }
         }
         try context.save()
         if includingScreenshots {
@@ -391,6 +411,34 @@ struct FolderImporter {
         )
     }
 
+    private enum FileReadOutcome: Sendable {
+        case read(index: Int, key: String, fingerprint: ImportFileFingerprint?, metadata: ImportedMediaMetadata)
+        case unreadable(index: Int, url: URL)
+        case missing(index: Int)
+    }
+
+    private struct ProgressThrottler {
+        let interval: CFAbsoluteTime
+        private var lastEmit: CFAbsoluteTime = 0
+
+        init(interval: CFAbsoluteTime) {
+            self.interval = interval
+        }
+
+        mutating func shouldEmit(completed: Int, total: Int) -> Bool {
+            if completed <= 1 || completed >= total {
+                lastEmit = CFAbsoluteTimeGetCurrent()
+                return true
+            }
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastEmit >= interval {
+                lastEmit = now
+                return true
+            }
+            return false
+        }
+    }
+
     /// Reads every file, reusing what an earlier unfinished import of this
     /// folder already read for files whose size and modification time have
     /// not changed, so those are not hashed again. New reads are checkpointed
@@ -406,11 +454,44 @@ struct FolderImporter {
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> (metadata: [ImportedMediaMetadata], unreadable: [URL]) {
         let saved = await resumeStore.entries(forFolder: folderKey)
+        let readingMessage = String(localized: "Reading dates and places in “\(name)”")
+        if urls.count <= Self.parallelReadThreshold || maxConcurrentReads <= 1 {
+            return try await readAllSerially(
+                urls,
+                in: folderURL,
+                wholeFolder: wholeFolder,
+                folderKey: folderKey,
+                saved: saved,
+                readingMessage: readingMessage,
+                progress: progress
+            )
+        }
+        return try await readAllConcurrently(
+            urls,
+            in: folderURL,
+            wholeFolder: wholeFolder,
+            folderKey: folderKey,
+            saved: saved,
+            readingMessage: readingMessage,
+            progress: progress
+        )
+    }
+
+    private func readAllSerially(
+        _ urls: [URL],
+        in folderURL: URL,
+        wholeFolder: Bool,
+        folderKey: String,
+        saved: [String: ImportResumeEntry],
+        readingMessage: String,
+        progress: @escaping @Sendable (ImportProgress) -> Void
+    ) async throws -> (metadata: [ImportedMediaMetadata], unreadable: [URL]) {
         // Reads since the last checkpoint write.
         var pending: [String: ImportResumeEntry] = [:]
         var metadata: [ImportedMediaMetadata] = []
         var unreadable: [URL] = []
         metadata.reserveCapacity(urls.count)
+        var progressThrottle = ProgressThrottler(interval: Self.progressReportInterval)
         do {
             for (index, url) in urls.enumerated() {
                 try Task.checkCancellation()
@@ -451,7 +532,10 @@ struct FolderImporter {
                     await resumeStore.append(pending, forFolder: folderKey)
                     pending.removeAll(keepingCapacity: true)
                 }
-                progress(ImportProgress(phase: .readingMetadata, completed: index + 1, total: urls.count, message: String(localized: "Reading dates and places in “\(name)”")))
+                let completed = index + 1
+                if progressThrottle.shouldEmit(completed: completed, total: urls.count) {
+                    progress(ImportProgress(phase: .readingMetadata, completed: completed, total: urls.count, message: readingMessage))
+                }
             }
         } catch {
             // Cancelled, or the folder went away: keep this run's reads, so
@@ -461,6 +545,113 @@ struct FolderImporter {
         }
         await resumeStore.append(pending, forFolder: folderKey)
         return (metadata, unreadable)
+    }
+
+    private func readAllConcurrently(
+        _ urls: [URL],
+        in folderURL: URL,
+        wholeFolder: Bool,
+        folderKey: String,
+        saved: [String: ImportResumeEntry],
+        readingMessage: String,
+        progress: @escaping @Sendable (ImportProgress) -> Void
+    ) async throws -> (metadata: [ImportedMediaMetadata], unreadable: [URL]) {
+        var orderedMetadata = [ImportedMediaMetadata?](repeating: nil, count: urls.count)
+        var orderedUnreadable = [URL?](repeating: nil, count: urls.count)
+        var toRead: [(index: Int, url: URL, key: String, fingerprint: ImportFileFingerprint?)] = []
+        toRead.reserveCapacity(urls.count)
+
+        var completedCount = 0
+        var progressThrottle = ProgressThrottler(interval: Self.progressReportInterval)
+
+        if saved.isEmpty {
+            for (index, url) in urls.enumerated() {
+                toRead.append((index: index, url: url, key: url.standardizedFileURL.path, fingerprint: nil))
+            }
+        } else {
+            for (index, url) in urls.enumerated() {
+                try Task.checkCancellation()
+                let fingerprint = ImportFileFingerprint(url: url)
+                let key = url.standardizedFileURL.path
+                if let fingerprint, let entry = saved[key], entry.fingerprint == fingerprint {
+                    orderedMetadata[index] = entry.metadata
+                    completedCount += 1
+                } else {
+                    toRead.append((index: index, url: url, key: key, fingerprint: fingerprint))
+                }
+            }
+            if completedCount > 0 {
+                progress(ImportProgress(phase: .readingMetadata, completed: completedCount, total: urls.count, message: readingMessage))
+            }
+        }
+
+        var pending: [String: ImportResumeEntry] = [:]
+        let reader = self.readMetadata
+        let concurrency = min(maxConcurrentReads, max(1, toRead.count))
+
+        do {
+            try await withThrowingTaskGroup(of: FileReadOutcome.self) { group in
+                var nextToSchedule = 0
+
+                func scheduleNext() {
+                    guard nextToSchedule < toRead.count else { return }
+                    let work = toRead[nextToSchedule]
+                    nextToSchedule += 1
+                    group.addTask {
+                        try Task.checkCancellation()
+                        let fingerprint = work.fingerprint ?? ImportFileFingerprint(url: work.url)
+                        do {
+                            let read = try await reader(work.url)
+                            return .read(index: work.index, key: work.key, fingerprint: fingerprint, metadata: read)
+                        } catch {
+                            if Task.isCancelled { throw CancellationError() }
+                            if let out = Self.folderGone(folderURL, lookingAtTheFolder: false) { throw out }
+                            if FileManager.default.fileExists(atPath: work.url.path) {
+                                return .unreadable(index: work.index, url: work.url)
+                            } else if wholeFolder, let gone = Self.folderGone(folderURL) {
+                                throw gone
+                            }
+                            return .missing(index: work.index)
+                        }
+                    }
+                }
+
+                for _ in 0..<concurrency {
+                    scheduleNext()
+                }
+
+                while let outcome = try await group.next() {
+                    try Task.checkCancellation()
+                    switch outcome {
+                    case .read(let index, let key, let fingerprint, let read):
+                        orderedMetadata[index] = read
+                        if let fingerprint {
+                            pending[key] = ImportResumeEntry(fingerprint: fingerprint, metadata: read)
+                        }
+                    case .unreadable(let index, let url):
+                        orderedUnreadable[index] = url
+                    case .missing:
+                        break
+                    }
+                    completedCount += 1
+                    if pending.count >= resumeBatchSize {
+                        await resumeStore.append(pending, forFolder: folderKey)
+                        pending.removeAll(keepingCapacity: true)
+                    }
+                    if progressThrottle.shouldEmit(completed: completedCount, total: urls.count) {
+                        progress(ImportProgress(phase: .readingMetadata, completed: completedCount, total: urls.count, message: readingMessage))
+                    }
+                    scheduleNext()
+                }
+            }
+        } catch {
+            // Cancelled, or the folder went away: keep this run's reads, so
+            // Resume or Try Again skips them too.
+            await resumeStore.append(pending, forFolder: folderKey)
+            throw error
+        }
+        await resumeStore.append(pending, forFolder: folderKey)
+        return (orderedMetadata.compactMap { $0 }, orderedUnreadable.compactMap { $0 })
     }
 
     static func folderKey(_ folderURL: URL) -> String {
@@ -497,9 +688,17 @@ struct FolderImporter {
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
+    private struct LivePairKey: Hashable {
+        let parentDirectoryKey: String?
+        let lowercasedBaseName: String
+    }
+
     private func coalesceDuplicatesAndLivePairs(_ metadata: [ImportedMediaMetadata]) -> [ImportedMediaMetadata] {
         var byHash: [String: ImportedMediaMetadata] = [:]
         var order: [String] = []
+        byHash.reserveCapacity(metadata.count)
+        order.reserveCapacity(metadata.count)
+        var hasVideo = false
         for item in metadata {
             if let existing = byHash[item.contentHash] {
                 let references = existing.sourceReferences + item.sourceReferences
@@ -507,18 +706,32 @@ struct FolderImporter {
             } else {
                 byHash[item.contentHash] = item
                 order.append(item.contentHash)
+                if item.kind == .video { hasVideo = true }
             }
         }
         let unique = order.compactMap { byHash[$0] }
+        guard hasVideo else { return unique }
+
+        var photosByKey: [LivePairKey: [ImportedMediaMetadata]] = [:]
+        for photo in unique where photo.kind == .photo || photo.kind == .live {
+            let key = LivePairKey(
+                parentDirectoryKey: photo.parentDirectoryKey,
+                lowercasedBaseName: photo.baseName.lowercased()
+            )
+            photosByKey[key, default: []].append(photo)
+        }
         var liveByPhotoID: [String: ImportedMediaMetadata] = [:]
         var consumedVideoIDs = Set<String>()
         var consumedPhotoIDs = Set<String>()
         for video in unique where video.kind == .video {
-            let candidates = unique.filter { photo in
-                guard (photo.kind == .photo || photo.kind == .live),
-                      !consumedPhotoIDs.contains(photo.id),
-                      photo.baseName.caseInsensitiveCompare(video.baseName) == .orderedSame,
-                      photo.parentDirectoryKey == video.parentDirectoryKey else { return false }
+            let key = LivePairKey(
+                parentDirectoryKey: video.parentDirectoryKey,
+                lowercasedBaseName: video.baseName.lowercased()
+            )
+            guard let bucket = photosByKey[key] else { continue }
+            let candidates = bucket.filter { photo in
+                guard !consumedPhotoIDs.contains(photo.id),
+                      photo.baseName.caseInsensitiveCompare(video.baseName) == .orderedSame else { return false }
                 guard abs(photo.captureDate.timeIntervalSince(video.captureDate)) <= 3 else { return false }
                 if let photoIdentifier = photo.appleContentIdentifier,
                    let videoIdentifier = video.appleContentIdentifier {
@@ -547,14 +760,14 @@ struct FolderImporter {
         }
     }
 
-    private func sourceReferencesJSON(_ references: [ImportedSourceReference]) -> String? {
-        guard let data = try? JSONEncoder().encode(references) else { return nil }
+    private func sourceReferencesJSON(_ references: [ImportedSourceReference], encoder: JSONEncoder = JSONEncoder()) -> String? {
+        guard let data = try? encoder.encode(references) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    private func sourceReferencesFromJSON(_ value: String?) -> [ImportedSourceReference] {
+    private func sourceReferencesFromJSON(_ value: String?, decoder: JSONDecoder = JSONDecoder()) -> [ImportedSourceReference] {
         guard let value, let data = value.data(using: .utf8),
-              let references = try? JSONDecoder().decode([ImportedSourceReference].self, from: data) else { return [] }
+              let references = try? decoder.decode([ImportedSourceReference].self, from: data) else { return [] }
         return references
     }
 }
