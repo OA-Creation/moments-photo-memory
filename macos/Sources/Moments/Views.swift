@@ -172,12 +172,9 @@ struct ContentView: View {
             #endif
             // The title bar continues the page's paper instead of a white strip;
             // over a chapter's cover it is see-through and its buttons float on
-            // the photo.
-            .toolbarBackground(Paper.content, for: .windowToolbar)
-            .toolbarBackground(
-                chapterFlight.coverUnderTitleBar != nil && shared.mapScope == nil ? .hidden : .visible,
-                for: .windowToolbar
-            )
+            // the photo. Isolated so flipping `coverUnderTitleBar` never
+            // re-evaluates `ContentView.body`.
+            .modifier(ChapterCoverToolbarBackground())
         }
         // The trips' names, day and trip memories and stack records the
         // Library groups by, kept here so they are current whenever it opens.
@@ -294,14 +291,17 @@ struct ContentView: View {
         if closesChapter {
             let motionReduced: Bool = reduceMotion && !ChapterFlight.forcesMotion
             let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
-            if let tripID = here.openTripID, chapterFlight.beginClose(tripID, reduceMotion: motionReduced) {
-                // The cover flies back onto its card: it is hidden in this
-                // update and the page changes in the next.
-                DispatchQueue.main.async { withAnimation(animation, apply) }
-            } else {
-                chapterFlight.cancel()
-                withAnimation(animation, apply)
+            if let tripID = here.openTripID {
+                if chapterFlight.isClosing(tripID) { return }
+                if chapterFlight.beginClose(tripID, reduceMotion: motionReduced) {
+                    // The cover flies back onto its card: it is hidden in this
+                    // update and the page changes in the next.
+                    DispatchQueue.main.async { withAnimation(animation, apply) }
+                    return
+                }
             }
+            chapterFlight.cancel()
+            withAnimation(animation, apply)
         } else {
             apply()
         }
@@ -334,6 +334,23 @@ struct ContentView: View {
         }
         .tag(section)
         .accessibilityIdentifier(identifier)
+    }
+}
+
+/// Isolates `chapterFlight.coverUnderTitleBar` observation from
+/// `ContentView.body` so opening, scrolling or closing a chapter never
+/// re-evaluates the whole split view.
+private struct ChapterCoverToolbarBackground: ViewModifier {
+    @Environment(ChapterFlight.self) private var chapterFlight
+    @Environment(SelectionModel.self) private var shared
+
+    func body(content: Content) -> some View {
+        content
+            .toolbarBackground(Paper.content, for: .windowToolbar)
+            .toolbarBackground(
+                chapterFlight.coverUnderTitleBar != nil && shared.mapScope == nil ? .hidden : .visible,
+                for: .windowToolbar
+            )
     }
 }
 
