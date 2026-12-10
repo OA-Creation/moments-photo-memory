@@ -1,8 +1,11 @@
 import XCTest
 
-/// UI tests for the iPhone Recent tab in stage 1 (mock-up A2): "What's new",
-/// "Not written yet", opening a photo from either section, and empty/unshared
-/// states on synthetic data.
+/// UI tests for the iPhone Recent tab:
+/// - Stage 1 (mock-up A2): "What's new", "Not written yet", opening a photo
+///   from either section, and empty/unshared states on synthetic data.
+/// - Stage 2 (mock-ups A1, B4, C4, C5): people strip, day-grouped collage with
+///   `+3` overflow and chapter chip navigation, "Write about this day…", and
+///   the `.limited` / `.denied` Photos permission states.
 final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
@@ -14,8 +17,7 @@ final class RecentUITests: PhoneUITestCase {
         firstUpdate.tap()
         expect("writing.memory.opened", "tapping an update row did not open its memory on the photo page")
 
-        let backButton: XCUIElement = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(backButton.waitForExistence(timeout: timeout), "back button missing on the photo page")
+        let backButton: XCUIElement = expect("writing.back", "back button missing on the photo page")
         backButton.tap()
 
         let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "no unwritten chapter card appeared")
@@ -25,10 +27,7 @@ final class RecentUITests: PhoneUITestCase {
                 .waitForNonExistence(timeout: timeout),
             "tapping an unwritten card did not navigate away from Recent to the writing page"
         )
-        XCTAssertTrue(
-            app.navigationBars.buttons.element(boundBy: 0).waitForExistence(timeout: timeout),
-            "back button missing after opening an unwritten photo"
-        )
+        _ = expect("writing.back", "back button missing after opening an unwritten photo")
     }
 
     func testRecentEmptyAndNotSharedStates() {
@@ -42,5 +41,78 @@ final class RecentUITests: PhoneUITestCase {
         app.terminate()
         launch(scenario: "notShared")
         expect("chapters.noShared", "unshared phone did not show the no-shared-chapters view on Recent")
+    }
+
+    func testRecentStage2ShowsPeopleStripDayCollageOverflowAndOpensChapter() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        expect("recent.title", "the Recent heading did not appear")
+        expect("recent.people.strip", "people strip did not appear below the Recent heading")
+        expect("recent.people.all", "trailing 'N people / All' tile did not appear in the people strip")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.photos.limited").firstMatch.exists,
+            "limited Photos banner must not appear when access is authorized"
+        )
+
+        scrollToElement("recent.day.overflow")
+        expect("recent.day.overflow", "expected +N overflow badge on a day with more than 3 photos")
+
+        scrollToElement("recent.day.chapterChip")
+        let chapterChip: XCUIElement = expect("recent.day.chapterChip", "expected chapter glass chip on a day belonging to a chapter")
+        chapterChip.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.title").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "tapping the chapter glass chip did not navigate to the chapter page"
+        )
+    }
+
+    func testRecentStage2WriteDaySavesMemory() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.people.strip").firstMatch.exists,
+            "people strip should hide cleanly when there are no people"
+        )
+
+        let writeButton: XCUIElement = expect("recent.day.writeButton", "Write about this day button did not appear")
+        writeButton.tap()
+
+        _ = expect("recent.writeDay.photos", "day photos preview strip did not stay visible in Write Day sheet")
+        let editor: XCUIElement = expect("recent.writeDay.editor", "Write Day text editor did not appear")
+        editor.tap()
+        editor.typeText("Synthetic sunny harbor walk.")
+
+        let done: XCUIElement = expect("recent.writeDay.done", "Done button missing in Write Day sheet")
+        done.tap()
+
+        let saved: XCUIElement = expect("recent.day.savedMemory", "saved single-day memory did not appear below the day card")
+        XCTAssertTrue(
+            saved.label.contains("Synthetic sunny harbor walk."),
+            "saved day memory should show the written words, got: \(saved.label)"
+        )
+    }
+
+    func testRecentStage2PhotosLimitedBannerShowsActionsAndSelectedPhotos() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "limited", "-MomentsPhoneLimitedCount", "4"])
+        expect("recent.photos.limited", "limited Photos notice did not appear")
+        expect("recent.photos.limited.allowAll", "Allow All Photos button missing from limited notice")
+        expect("recent.photos.limited.chooseMore", "Choose More button missing from limited notice")
+        expect("recent.days.list", "chosen photos should still render grouped by day under the limited notice")
+    }
+
+    func testRecentStage2PhotosDeniedShowsGuidanceWhileKeepingWhatsNew() {
+        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "denied"])
+        expect("recent.whatsNew.card", "What's new should stay visible when local Photos access is denied")
+        scrollToElement("recent.photos.denied")
+        expect("recent.photos.denied", "denied Photos guidance card did not appear")
+        expect("recent.photos.denied.openSettings", "Allow in Settings button missing from denied guidance")
+    }
+
+    private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
+        let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        for _ in 0..<maxSwipes {
+            if target.exists && target.isHittable { return }
+            app.swipeUp()
+        }
     }
 }

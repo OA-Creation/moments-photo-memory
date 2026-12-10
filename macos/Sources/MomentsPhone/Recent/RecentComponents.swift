@@ -267,3 +267,484 @@ struct RecentPartnerToastView: View {
         .accessibilityIdentifier("recent.partnerToast")
     }
 }
+
+// MARK: - Stage 2: Day headings, photo tiles, people strip, permission states, day collage
+
+/// Formats a stage-2 day group's date title ("Today, Dec 3 Thu" / "今天 12月3日 周四")
+/// and photo count ("6 photos" / "6 张") using system locale formatters.
+enum RecentDayDateFormat {
+    static func title(
+        for date: Date,
+        relativeTo now: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent,
+        locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        let kind: RecentDayHeadingKind = RecentStage2Feed.headingKind(for: date, relativeTo: now, calendar: calendar)
+        let monthDayWeekday: String = date.formatted(
+            .dateTime.month(.abbreviated).day().weekday(.abbreviated).locale(locale)
+        )
+        switch kind {
+        case .today, .yesterday:
+            let relative = RelativeDateTimeFormatter()
+            relative.locale = locale
+            relative.dateTimeStyle = .named
+            relative.unitsStyle = .full
+            let offset = DateComponents(day: kind == .today ? 0 : -1)
+            let dayWord: String = relative.localizedString(from: offset).localizedCapitalized
+            return "\(dayWord) \(monthDayWeekday)"
+        case .sameYear:
+            return monthDayWeekday
+        case .otherYear:
+            return date.formatted(.dateTime.year().month(.abbreviated).day().weekday(.abbreviated).locale(locale))
+        }
+    }
+
+    static func photoCount(_ count: Int) -> String {
+        String(localized: "count.photos", defaultValue: "\(count) photos")
+    }
+}
+
+/// Renders one photo in a stage-2 day collage or write-day preview: loads from
+/// `PhoneThumbnails` when the photo belongs to `ChapterShelf`, or directly from
+/// `RecentPhotosController` (`PhotoKitAssetSource`) for local iPhone assets.
+struct RecentPhotoTileView: View {
+    let photo: RecentLocalPhoto
+    let size: CGSize
+    let cornerRadius: CGFloat
+    let photosController: RecentPhotosController
+    var overflowCount: Int = 0
+
+    @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loadedImage: ThumbnailImage?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let displayed: ThumbnailImage? = loadedImage ?? cachedImage()
+        ZStack {
+            Paper.well
+            if let displayed {
+                Image(uiImage: displayed)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+            }
+            if overflowCount > 0 {
+                Paper.shadow.opacity(0.45)
+                Text(verbatim: "+\(overflowCount)")
+                    .font(PaperType.heading)
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .accessibilityIdentifier("recent.day.overflow")
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(shape)
+        .writerDot(overflowCount > 0 ? nil : photo.writers.phoneWriters)
+        .task(id: taskKey) {
+            if let cached = cachedImage() {
+                loadedImage = cached
+                return
+            }
+            loadedImage = nil
+            let fetched: ThumbnailImage? = await fetchImage()
+            guard !Task.isCancelled, let fetched else { return }
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                loadedImage = fetched
+            }
+        }
+    }
+
+    private var taskKey: String {
+        let edition: Int = photo.libraryPhotoID.map { thumbnails.edition(of: $0) } ?? 0
+        return "\(photo.id)|\(edition)|\(Int(size.width))x\(Int(size.height))"
+    }
+
+    private func cachedImage() -> ThumbnailImage? {
+        if let localAssetID = photo.localAssetID,
+           let cached = photosController.cachedThumbnail(forLocalIdentifier: localAssetID, size: size, scale: displayScale) {
+            return cached
+        }
+        if let libraryPhotoID = photo.libraryPhotoID {
+            return thumbnails.cachedImage(for: libraryPhotoID, size: size, scale: displayScale)
+        }
+        return nil
+    }
+
+    private func fetchImage() async -> ThumbnailImage? {
+        if let localAssetID = photo.localAssetID,
+           let image = await photosController.thumbnail(forLocalIdentifier: localAssetID, size: size, scale: displayScale) {
+            return image
+        }
+        if let libraryPhotoID = photo.libraryPhotoID {
+            return await thumbnails.image(for: libraryPhotoID, size: size, scale: displayScale)
+        }
+        return nil
+    }
+}
+
+/// Horizontal row of person avatars directly under the "Recent" heading
+/// (mock-up A1), ending with the "N people / All" circle. Hidden completely
+/// when there are no people.
+struct RecentPeopleStripView: View {
+    let model: RecentPeopleStripModel
+    let selectedPersonID: String?
+    let photosController: RecentPhotosController
+    let onSelectPerson: (RecentPersonItem) -> Void
+    let onShowAll: () -> Void
+
+    var body: some View {
+        if model.isVisible {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(model.visiblePeople) { (person: RecentPersonItem) in
+                        RecentPersonAvatarButton(
+                            person: person,
+                            isSelected: selectedPersonID == person.id,
+                            photosController: photosController
+                        ) {
+                            onSelectPerson(person)
+                        }
+                    }
+                    if model.showsAllTile {
+                        allPeopleTile
+                    }
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("recent.people.strip")
+        }
+    }
+
+    private var allPeopleTile: some View {
+        let countLabel: String = String(localized: "\(model.totalCount) people")
+        return Button(action: onShowAll) {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(Paper.well)
+                        .frame(width: PhoneAvatar.Size.strip.side, height: PhoneAvatar.Size.strip.side)
+                    Text(countLabel)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 6)
+                }
+                .overlay {
+                    Circle()
+                        .strokeBorder(Paper.ink.opacity(0.12), lineWidth: 0.5)
+                        .padding(-0.5)
+                }
+                Text("All")
+                    .font(.caption)
+                    .foregroundStyle(selectedPersonID == nil ? Paper.accent : Paper.muted)
+                    .lineLimit(1)
+            }
+            .frame(width: 64)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "All people"))
+        .accessibilityValue(countLabel)
+        .accessibilityIdentifier("recent.people.all")
+    }
+}
+
+private struct RecentPersonAvatarButton: View {
+    let person: RecentPersonItem
+    let isSelected: Bool
+    let photosController: RecentPhotosController
+    let action: () -> Void
+
+    @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(\.displayScale) private var displayScale
+    @State private var loadedFace: Image?
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                PhoneAvatar(face: loadedFace, size: .strip, selected: isSelected)
+                Text(person.name)
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(width: 64)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(person.name)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("recent.people.avatar.\(person.id)")
+        .task(id: "\(person.id)|\(person.avatarPhotoID ?? "")|\(person.avatarLocalAssetID ?? "")") {
+            let side: CGFloat = PhoneAvatar.Size.strip.side
+            let size = CGSize(width: side, height: side)
+            if let photoID = person.avatarPhotoID,
+               let uiImage = await thumbnails.image(for: photoID, size: size, scale: displayScale) {
+                loadedFace = Image(uiImage: uiImage)
+                return
+            }
+            if let assetID = person.avatarLocalAssetID,
+               let uiImage = await photosController.thumbnail(forLocalIdentifier: assetID, size: size, scale: displayScale) {
+                loadedFace = Image(uiImage: uiImage)
+            }
+        }
+    }
+}
+
+/// Top notice when Apple Photos permission is `.limited` (mock-up C4):
+/// "Only the N photos you chose", a one-line explanation, "Allow All Photos"
+/// (prominent), and "Choose More" (plain). Never shown when `.authorized`.
+struct RecentPhotosLimitedBanner: View {
+    let photoCount: Int
+    let onAllowAll: () -> Void
+    let onChooseMore: () -> Void
+
+    var body: some View {
+        PhoneNotice(
+            String(localized: "Only the \(photoCount) photos you chose"),
+            symbol: "photo.on.rectangle.angled",
+            message: Text("Photos you haven't chosen won't appear here or join your chapters.")
+        ) {
+            PhoneActionButton("Allow All Photos", kind: .prominent, size: .small, action: onAllowAll)
+                .accessibilityIdentifier("recent.photos.limited.allowAll")
+            PhoneActionButton("Choose More", kind: .plain, size: .small, action: onChooseMore)
+                .accessibilityIdentifier("recent.photos.limited.chooseMore")
+        }
+        .accessibilityIdentifier("recent.photos.limited")
+    }
+}
+
+/// Local photos empty/blocked view when Photos permission is `.denied` or
+/// `.restricted` (mock-up C5): crossed-out photo icon, "Moments can't see your
+/// photos", two sentences, and "Allow in Settings". Keeps shared updates above
+/// readable rather than locking the whole app.
+struct RecentPhotosDeniedView: View {
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            crossedPhotoIcon
+                .accessibilityHidden(true)
+
+            Text("Moments can't see your photos")
+                .font(PaperType.title)
+                .foregroundStyle(Paper.ink)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Moments shows your recent photos by day so you can write memories right away. Your photos stay on your iPhone and are never uploaded without your choice.")
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            PhoneActionButton("Allow in Settings", kind: .prominent, size: .large, action: onOpenSettings)
+                .padding(.top, 8)
+                .accessibilityIdentifier("recent.photos.denied.openSettings")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity)
+        .phoneCard(padding: 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recent.photos.denied")
+    }
+
+    private var crossedPhotoIcon: some View {
+        ZStack {
+            Image(systemName: "photo")
+                .font(PaperType.numeral)
+                .foregroundStyle(Paper.muted)
+            Capsule()
+                .fill(Paper.raised)
+                .frame(width: 56, height: 7)
+                .rotationEffect(.degrees(-45))
+            Capsule()
+                .fill(Paper.muted)
+                .frame(width: 52, height: 3)
+                .rotationEffect(.degrees(-45))
+        }
+        .frame(width: 56, height: 48)
+    }
+}
+
+/// One calendar day card in stage-2 Recent (mock-up A1):
+/// - Date heading + photo count ("Today, Dec 3 Thu · 6 photos")
+/// - 1-big + 2-small collage with `+N` overflow badge on the 3rd tile
+/// - Top-leading chapter glass chip when the day belongs to a chapter
+/// - Writer dots on photos (terracotta = me, plum = partner, half = both)
+/// - Saved day memory (if any) and "Write about this day…" entry below.
+struct RecentDayCardView: View {
+    let group: RecentDayGroup
+    let dayTitle: String
+    let photosController: RecentPhotosController
+    let onOpenPhoto: (RecentLocalPhoto) -> Void
+    let onOpenChapter: (String) -> Void
+    let onWriteDay: (RecentDayGroup) -> Void
+
+    private static let collageHeight: CGFloat = 228
+    private static let tileGap: CGFloat = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            dayHeader
+            collageView
+            dayMemoryFooter
+        }
+        .phoneCard(padding: 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recent.day.\(group.dayKey)")
+    }
+
+    private var dayHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(dayTitle)
+                .font(PaperType.heading)
+                .foregroundStyle(Paper.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Text(RecentDayDateFormat.photoCount(group.totalCount))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Paper.muted)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("recent.day.heading")
+    }
+
+    private var collageView: some View {
+        GeometryReader { (proxy: GeometryProxy) in
+            let totalWidth: CGFloat = max(120, proxy.size.width)
+            let height: CGFloat = Self.collageHeight
+            let gap: CGFloat = Self.tileGap
+
+            Group {
+                if let topRight = group.collage.secondaryTop, let bottomRight = group.collage.secondaryBottom {
+                    let leadWidth: CGFloat = ((totalWidth - gap) * 0.62).rounded(.down)
+                    let smallWidth: CGFloat = max(40, totalWidth - gap - leadWidth)
+                    let smallHeight: CGFloat = ((height - gap) * 0.5).rounded(.down)
+                    HStack(spacing: gap) {
+                        photoButton(
+                            group.collage.lead,
+                            size: CGSize(width: leadWidth, height: height),
+                            identifier: "recent.day.photo.lead"
+                        )
+                        VStack(spacing: gap) {
+                            photoButton(
+                                topRight,
+                                size: CGSize(width: smallWidth, height: smallHeight),
+                                identifier: "recent.day.photo.topRight"
+                            )
+                            photoButton(
+                                bottomRight,
+                                size: CGSize(width: smallWidth, height: height - gap - smallHeight),
+                                overflowCount: group.collage.overflowCount,
+                                identifier: "recent.day.photo.bottomRight"
+                            )
+                        }
+                    }
+                } else if let second = group.collage.secondaryTop {
+                    let halfWidth: CGFloat = ((totalWidth - gap) * 0.5).rounded(.down)
+                    HStack(spacing: gap) {
+                        photoButton(
+                            group.collage.lead,
+                            size: CGSize(width: halfWidth, height: height),
+                            identifier: "recent.day.photo.lead"
+                        )
+                        photoButton(
+                            second,
+                            size: CGSize(width: totalWidth - gap - halfWidth, height: height),
+                            identifier: "recent.day.photo.topRight"
+                        )
+                    }
+                } else {
+                    photoButton(
+                        group.collage.lead,
+                        size: CGSize(width: totalWidth, height: height),
+                        identifier: "recent.day.photo.lead"
+                    )
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let chapterID = group.chapterID, let chapterName = group.chapterName {
+                    Button {
+                        onOpenChapter(chapterID)
+                    } label: {
+                        PhoneGlassChip(chapterName, glass: .onPhoto)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(10)
+                    .accessibilityLabel(chapterName)
+                    .accessibilityIdentifier("recent.day.chapterChip")
+                }
+            }
+        }
+        .frame(height: Self.collageHeight)
+    }
+
+    private func photoButton(
+        _ photo: RecentLocalPhoto,
+        size: CGSize,
+        overflowCount: Int = 0,
+        identifier: String
+    ) -> some View {
+        Button {
+            onOpenPhoto(photo)
+        } label: {
+            RecentPhotoTileView(
+                photo: photo,
+                size: size,
+                cornerRadius: PhoneRadius.thumbnail,
+                photosController: photosController,
+                overflowCount: overflowCount
+            )
+            .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
+        }
+        .buttonStyle(RecentCardPressStyle())
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var dayMemoryFooter: some View {
+        Button {
+            onWriteDay(group)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                if let saved = group.dayMemory {
+                    Text(saved)
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("recent.day.savedMemory")
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "pencil")
+                        .font(.footnote)
+                        .foregroundStyle(Paper.accent)
+                        .accessibilityHidden(true)
+                    Text("Write about this day…")
+                        .font(.subheadline)
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("recent.day.writeButton")
+    }
+}
