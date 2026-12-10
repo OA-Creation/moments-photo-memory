@@ -25,9 +25,11 @@ struct ChapterReadCover: View {
     var body: some View {
         let space: String = scrollSpaceName
         return ZStack(alignment: .bottomLeading) {
-            coverPhoto
-                .frame(maxWidth: .infinity)
+            Color.clear
                 .frame(height: height)
+                .overlay {
+                    coverPhoto
+                }
                 .clipped()
                 .accessibilityHidden(true)
 
@@ -156,11 +158,22 @@ struct ChapterReadCover: View {
     private var sharedChip: some View {
         PhoneGlassChip("Shared", glass: .onPhoto) {
             HStack(spacing: -6) {
-                PhoneAvatar(face: nil, size: .inline)
-                PhoneAvatar(face: nil, size: .inline)
+                sharedAvatar(tint: Paper.accent)
+                sharedAvatar(tint: Paper.partner)
             }
         }
         .accessibilityIdentifier("chapter.cover.shared")
+    }
+
+    private func sharedAvatar(tint: Color) -> some View {
+        PhoneAvatar(face: nil, size: .inline)
+            .overlay {
+                Image(systemName: "person.fill")
+                    .font(.caption2)
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -192,21 +205,19 @@ struct ChapterReadTopBar: View {
                     .accessibilityIdentifier("chapter.bar.title")
             }
 
-            GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
-                    PhoneGlassButton(
-                        "Back",
-                        symbol: "chevron.left",
-                        glass: isCollapsed ? .regular : .onPhoto,
-                        iconOnly: true,
-                        action: onBack
-                    )
-                    .accessibilityIdentifier("chapter.back")
+            HStack(spacing: 10) {
+                PhoneGlassButton(
+                    "Back",
+                    symbol: "chevron.left",
+                    glass: isCollapsed ? .regular : .onPhoto,
+                    iconOnly: true,
+                    action: onBack
+                )
+                .accessibilityIdentifier("chapter.back")
 
-                    Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-                    filterButton
-                }
+                filterButton
             }
         }
         .padding(.horizontal, PhoneMetrics.screenInset)

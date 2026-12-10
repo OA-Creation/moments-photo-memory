@@ -213,15 +213,15 @@ struct ChapterReadPage: View {
                     .foregroundStyle(Paper.accent)
                     .accessibilityHidden(true)
                 writeDayLabel(for: day)
-                    .font(.subheadline)
-                    .foregroundStyle(Paper.muted)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Paper.ink.opacity(0.85))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
             .frame(minHeight: PhoneMetrics.control)
             .contentShape(Capsule())
-            .glassEffect(.regular.interactive(), in: Capsule())
+            .glassEffect(.regular.tint(Paper.raised.opacity(0.82)).interactive(), in: Capsule())
         }
         .buttonStyle(.plain)
         .padding(.horizontal, PhoneMetrics.screenInset)
@@ -310,7 +310,7 @@ struct ChapterReadPage: View {
             guard let minY = dayPositions[day.id] else { return nil }
             return ChapterReadDayPosition(dayID: day.id, dayKey: day.memoryKey, date: day.date, minY: minY)
         }
-        let threshold: Double = safeTop + 120
+        let threshold: Double = safeTop + max(180, containerHeight * 0.35)
         guard let active = ChapterReadDayPosition.activeDay(in: positions, thresholdY: threshold) else {
             return visibleDays.first
         }

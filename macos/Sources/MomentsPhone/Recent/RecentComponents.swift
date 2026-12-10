@@ -129,11 +129,14 @@ struct RecentUpdateRowView: View {
     }
 
     private func headlineWithDot(lineLimit: Int) -> some View {
-        HStack(alignment: .center, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             if row.isUnread {
                 Circle()
                     .fill(Paper.accent)
                     .frame(width: 7, height: 7)
+                    .alignmentGuide(.firstTextBaseline) { (dimensions: ViewDimensions) -> CGFloat in
+                        dimensions[VerticalAlignment.center] + 3.5
+                    }
                     .accessibilityHidden(true)
             }
             Text(headlineText)
