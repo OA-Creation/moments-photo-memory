@@ -4,7 +4,9 @@ The Mac build itself runs on the hosted runner; these checks cover what a
 Linux sandbox can see: the committed configuration and the script's plan
 (--dry-run prints the commands instead of running them).
 """
+import hashlib
 import importlib.util
+import json
 import os
 import plistlib
 import re
@@ -174,9 +176,17 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertIn("xcodebuild -exportArchive", plan)
             self.assertIn("check_app_archs.sh", plan)
             self.assertIn("check_date_symbols.sh", plan)
+            self.assertIn("ln -s /Applications", plan)
+            self.assertIn("hdiutil create -volname Moments", plan)
+            self.assertIn("-format UDZO", plan)
+            self.assertRegex(plan, r"Moments_macOS_arm64_\d+\.\d+\.\d+\.dmg")
+            self.assertIn("codesign --force --sign", plan)
             self.assertIn("notarytool submit", plan)
             self.assertIn("--keychain-profile moments-notary", plan)
             self.assertIn("stapler staple", plan)
+            self.assertIn("stapler validate", plan)
+            self.assertLess(plan.index("hdiutil create"), plan.index("notarytool submit"))
+            self.assertLess(plan.index("notarytool submit"), plan.index("stapler staple"))
             self.assertNotIn("git tag", plan)
             self.assertNotIn("git push", plan)
             with open(out / "ExportOptions.plist", "rb") as handle:
@@ -227,6 +237,7 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertNotIn("actions/cache", workflow)
         # Required verification, notarization, and packaging steps.
         for expected in (
+            "release_tag:",
             "APPLE_CERTIFICATE",
             "APPLE_CERTIFICATE_PASSWORD",
             "APPLE_PROVISIONING_PROFILE",
@@ -236,14 +247,19 @@ class ReleaseScriptTests(unittest.TestCase):
             "scripts/check_app_archs.sh",
             "scripts/check_date_symbols.sh",
             "codesign --verify --deep --strict",
+            "Moments_macOS_arm64_${VERSION}.dmg",
+            'hdiutil create -volname "Moments" -srcfolder "$dmg_root" -ov -format UDZO "$dmg_path"',
             "xcrun notarytool submit",
             "xcrun stapler staple",
+            "xcrun stapler validate",
             "BUILD-INFO.txt",
             "docs/release-notes/${VERSION}.md",
             "--notes-file",
             "--draft",
+            "gh release delete-asset",
         ):
             self.assertIn(expected, workflow)
+        self.assertNotIn("Moments-${VERSION}-${BUILD_NUMBER}.zip", workflow)
 
     def test_release_notes_0_11_0_is_bilingual(self):
         notes = (ROOT / "docs" / "release-notes" / "0.11.0.md").read_text(encoding="utf-8")
@@ -284,7 +300,7 @@ class ReleaseGateTests(unittest.TestCase):
         # Apple's tools, standing in: the first one called ends the run.
         self.tools = base / "bin"
         self.tools.mkdir()
-        for name in ("xcodebuild", "xcodegen", "xcrun", "codesign", "ditto", "spctl", "plutil", "shasum"):
+        for name in ("xcodebuild", "xcodegen", "xcrun", "codesign", "ditto", "hdiutil", "spctl", "plutil", "shasum"):
             tool = self.tools / name
             tool.write_text(f"#!/bin/sh\necho 'stand-in {name}' >&2\nexit 99\n")
             tool.chmod(0o755)
@@ -377,7 +393,7 @@ def extract_workflow_run_scripts(workflow_text):
             step_name = stripped.split(":", 1)[1].strip()
             i += 1
             continue
-        if stripped.startswith("name:") and lines[i].lstrip() == stripped:
+        if stripped.startswith("name:") and lines[i] == stripped:
             i += 1
             continue
         if stripped.startswith("name:") and re.match(r"^\s+name:\s+", lines[i]):
@@ -583,6 +599,317 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("keychain-access-groups", verify_script)
         self.assertIn("${APPLE_TEAM_ID}.${bundle_id}", verify_script)
         self.assertIn("AppIdentifierPrefix", verify_script)
+
+    def test_release_mac_script_passes_system_bash_syntax_check(self):
+        result = subprocess.run(
+            [self.SYSTEM_BASH, "-n", str(SCRIPT)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_validate_step_handles_workflow_dispatch_release_tag(self):
+        script = self.script_for("Check version alignment and required secrets")
+        base_secrets = {
+            "APPLE_CERTIFICATE": "stub-cert",
+            "APPLE_CERTIFICATE_PASSWORD": "stub-password",
+            "APPLE_PROVISIONING_PROFILE": "stub-profile",
+            "APPLE_TEAM_ID": "ABCDE12345",
+            "APPLE_ID": "release@example.invalid",
+            "APPLE_PASSWORD": "stub-notary-password",
+            "MOMENTS_FEEDBACK_HOST": "",
+            "GITHUB_REPOSITORY": "OA-Creation/Moments",
+        }
+        cases = (
+            ("dispatch_valid_release_tag", "workflow_dispatch", "branch", "main", "true", "false", "v0.11.0", 0, {"tag": "v0.11.0", "create_release": "true", "notarize": "true"}),
+            ("dispatch_unnotarized_release_tag_rejected", "workflow_dispatch", "branch", "main", "false", "false", "v0.11.0", 1, "unnotarized"),
+            ("dispatch_mismatched_release_tag_rejected", "workflow_dispatch", "branch", "main", "true", "false", "v0.99.0", 1, "does not match MARKETING_VERSION"),
+            ("dispatch_invalid_release_tag_rejected", "workflow_dispatch", "branch", "main", "true", "false", "not-a-tag", 1, "stable vX.Y.Z tag"),
+            ("dispatch_build_only_without_release_tag", "workflow_dispatch", "branch", "main", "false", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "false"}),
+            ("tag_push_valid", "push", "tag", "v0.11.0", "", "", "", 0, {"tag": "v0.11.0", "create_release": "true", "notarize": "true"}),
+        )
+        for label, event, ref_type, ref_name, in_notarize, in_create, in_tag, expected_rc, expected in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                repo = base / "repo"
+                (repo / "macos").mkdir(parents=True)
+                (repo / "macos" / "project.yml").write_text(
+                    "targets:\n"
+                    "  Moments:\n"
+                    '    MARKETING_VERSION: "0.11.0"\n'
+                    "  MomentsPhone:\n"
+                    '    MARKETING_VERSION: "0.11.0"\n',
+                    encoding="utf-8",
+                )
+                gh_output = base / "github_output"
+                gh_output.write_text("", encoding="utf-8")
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "GITHUB_OUTPUT": str(gh_output),
+                    "GITHUB_REF_TYPE": ref_type,
+                    "GITHUB_REF_NAME": ref_name,
+                    "EVENT_NAME": event,
+                    "INPUT_NOTARIZE": in_notarize,
+                    "INPUT_CREATE_RELEASE": in_create,
+                    "INPUT_RELEASE_TAG": in_tag,
+                    **base_secrets,
+                }
+                result = subprocess.run(
+                    [self.SYSTEM_BASH, "-c", script],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
+                if isinstance(expected, dict):
+                    outputs = dict(
+                        line.split("=", 1)
+                        for line in gh_output.read_text(encoding="utf-8").splitlines()
+                        if "=" in line
+                    )
+                    for key, value in expected.items():
+                        self.assertEqual(outputs.get(key), value)
+                else:
+                    self.assertIn(expected, result.stdout + result.stderr)
+
+    def test_dmg_build_notarize_and_post_staple_sha256_under_system_bash(self):
+        step_names = [name for name, _ in self.scripts]
+        self.assertLess(step_names.index("Build and sign DMG"), step_names.index("Notarize and staple DMG"))
+        self.assertLess(step_names.index("Notarize and staple DMG"), step_names.index("Write SHA-256 and BUILD-INFO.txt"))
+        self.assertLess(step_names.index("Write SHA-256 and BUILD-INFO.txt"), step_names.index("Create or update GitHub Release"))
+
+        build_script = self.script_for("Build and sign DMG")
+        notarize_script = self.script_for("Notarize and staple DMG")
+        sha_script = self.script_for("Write SHA-256 and BUILD-INFO.txt")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            runner_temp = base / "runner_temp"
+            release_out = runner_temp / "Moments-Builds.noindex" / "0.11.0-42"
+            app_dir = release_out / "export" / "Moments.app" / "Contents"
+            app_dir.mkdir(parents=True)
+            (app_dir / "Info.plist").write_text("stub", encoding="utf-8")
+            github_env = base / "github_env"
+            github_env.write_text("", encoding="utf-8")
+
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            hdiutil_log = base / "hdiutil.log"
+            srcfolder_entries = base / "srcfolder_entries.txt"
+            codesign_log = base / "codesign.log"
+            xcrun_log = base / "xcrun.log"
+
+            def write_stub(name, body):
+                path = bin_dir / name
+                path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                path.chmod(0o755)
+
+            write_stub("ditto", 'cp -R "$1" "$2"\n')
+            write_stub(
+                "hdiutil",
+                f'printf "%s\\n" "$*" >> "{hdiutil_log}"\n'
+                'src=""\n'
+                'out=""\n'
+                'while [ $# -gt 0 ]; do\n'
+                '  if [ "$1" = "-srcfolder" ]; then src="$2"; shift 2; continue; fi\n'
+                '  out="$1"; shift\n'
+                'done\n'
+                f'ls -A "$src" | sort > "{srcfolder_entries}"\n'
+                '[ -L "$src/Applications" ] && [ "$(readlink "$src/Applications")" = "/Applications" ] || exit 41\n'
+                '[ -d "$src/Moments.app" ] || exit 42\n'
+                'printf "unsigned-dmg-payload" > "$out"\n',
+            )
+            write_stub(
+                "codesign",
+                f'printf "%s\\n" "$*" >> "{codesign_log}"\n'
+                'exit 0\n',
+            )
+            write_stub(
+                "xcrun",
+                f'printf "%s\\n" "$*" >> "{xcrun_log}"\n'
+                'if [ "$1" = "notarytool" ] && [ "$2" = "submit" ]; then\n'
+                '  printf \'{"status":"Accepted","id":"sub-123"}\\n\'\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "$1" = "stapler" ] && [ "$2" = "staple" ]; then\n'
+                '  printf "+stapled-ticket" >> "$3"\n'
+                '  exit 0\n'
+                'fi\n'
+                'exit 0\n',
+            )
+            write_stub(
+                "plutil",
+                'key="$2"\n'
+                'python3 -c \'import json, sys; data = json.load(sys.stdin); print(data[sys.argv[1]])\' "$key"\n',
+            )
+            write_stub("sw_vers", 'echo "26.0"\n')
+
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_ENV": str(github_env),
+                "RELEASE_OUT": str(release_out),
+                "VERSION": "0.11.0",
+                "BUILD_NUMBER": "42",
+                "COMMIT_SHORT": "abc1234",
+                "XCODE_VERSION": "Xcode 26.0",
+                "SIGNING_IDENTITY": "Developer ID Application: Synthetic (ABCDE12345)",
+                "SIGNING_KEYCHAIN": str(runner_temp / "moments-signing.keychain-db"),
+                "NOTARY_PROFILE": "moments-notary-1",
+                "NOTARIZE": "true",
+                "SIGNED_CONTAINER_ENV": "Production",
+                "SIGNED_APS_ENV": "production",
+            }
+
+            r1 = subprocess.run([self.SYSTEM_BASH, "-c", build_script], env=env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            for line in github_env.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    env[k] = v
+
+            dmg_path = Path(env["RELEASE_DMG_PATH"])
+            self.assertEqual(dmg_path.name, "Moments_macOS_arm64_0.11.0.dmg")
+            self.assertEqual(srcfolder_entries.read_text(encoding="utf-8").splitlines(), ["Applications", "Moments.app"])
+            self.assertFalse((release_out / "dmg-root").exists())
+            pre_staple_sha = hashlib.sha256(dmg_path.read_bytes()).hexdigest()
+
+            codesign_calls = codesign_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(codesign_calls), 2)
+            self.assertIn("--force --sign Developer ID Application: Synthetic (ABCDE12345) --timestamp", codesign_calls[0])
+            self.assertIn("--verify --verbose=2", codesign_calls[1])
+
+            r2 = subprocess.run([self.SYSTEM_BASH, "-c", notarize_script], env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            post_staple_sha = hashlib.sha256(dmg_path.read_bytes()).hexdigest()
+            self.assertNotEqual(pre_staple_sha, post_staple_sha)
+            xcrun_calls = xcrun_log.read_text(encoding="utf-8").splitlines()
+            self.assertIn(f"notarytool submit {dmg_path}", xcrun_calls[0])
+            self.assertIn(f"stapler staple {dmg_path}", xcrun_calls[1])
+            self.assertIn(f"stapler validate {dmg_path}", xcrun_calls[2])
+
+            r3 = subprocess.run([self.SYSTEM_BASH, "-c", sha_script], env=env, capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+
+            sha_file = Path(f"{dmg_path}.sha256")
+            self.assertEqual(
+                sha_file.read_text(encoding="utf-8"),
+                f"{post_staple_sha}  Moments_macOS_arm64_0.11.0.dmg\n",
+            )
+            build_info = (Path(env["RELEASE_STAGE"]) / "BUILD-INFO.txt").read_text(encoding="utf-8")
+            self.assertIn("artifact: Moments_macOS_arm64_0.11.0.dmg", build_info)
+            self.assertIn(f"sha256: {post_staple_sha}", build_info)
+            self.assertEqual(
+                sorted(p.name for p in Path(env["RELEASE_STAGE"]).iterdir()),
+                ["BUILD-INFO.txt", "Moments_macOS_arm64_0.11.0.dmg", "Moments_macOS_arm64_0.11.0.dmg.sha256"],
+            )
+
+    def test_release_step_creates_draft_or_updates_existing_and_cleans_legacy_assets(self):
+        script = self.script_for("Create or update GitHub Release")
+        for mode in ("create_new", "update_published"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                repo = base / "repo"
+                (repo / "docs" / "release-notes").mkdir(parents=True)
+                (repo / "docs" / "release-notes" / "0.11.0.md").write_text("# Moments 0.11.0\n\n## 中文\n新版本。\n", encoding="utf-8")
+                runner_temp = base / "runner_temp"
+                stage = runner_temp / "release-upload"
+                stage.mkdir(parents=True)
+                dmg_path = stage / "Moments_macOS_arm64_0.11.0.dmg"
+                sha_path = stage / "Moments_macOS_arm64_0.11.0.dmg.sha256"
+                info_path = stage / "BUILD-INFO.txt"
+                dmg_path.write_bytes(b"dmg")
+                sha_path.write_text("deadbeef  Moments_macOS_arm64_0.11.0.dmg\n", encoding="utf-8")
+                info_path.write_text("artifact: Moments_macOS_arm64_0.11.0.dmg\nsha256: deadbeef\n", encoding="utf-8")
+
+                bin_dir = base / "bin"
+                bin_dir.mkdir()
+                gh_log = base / "gh.log"
+                gh_stub = bin_dir / "gh"
+                gh_stub.write_text(
+                    "#!/bin/sh\n"
+                    f'printf "%s\\n" "$*" >> "{gh_log}"\n'
+                    'if [ "$1" = "release" ] && [ "$2" = "view" ]; then\n'
+                    '  if [ "${MOCK_RELEASE_EXISTS:-false}" = "false" ]; then\n'
+                    '    exit 1\n'
+                    '  fi\n'
+                    '  case "$*" in\n'
+                    '    *"--json assets"*)\n'
+                    '      printf "%s\\n" "Moments-0.11.0-42.zip" "Moments-0.11.0-42.zip.sha256" "BUILD-INFO.txt" "Moments_macOS_arm64_0.11.0.dmg" "Moments_macOS_arm64_0.11.0.dmg.sha256"\n'
+                    '      exit 0\n'
+                    '      ;;\n'
+                    '    *)\n'
+                    '      printf \'{"isDraft":false}\\n\'\n'
+                    '      exit 0\n'
+                    '      ;;\n'
+                    '  esac\n'
+                    'fi\n'
+                    'exit 0\n',
+                    encoding="utf-8",
+                )
+                gh_stub.chmod(0o755)
+                jq_stub = bin_dir / "jq"
+                jq_stub.write_text(
+                    "#!/bin/sh\n"
+                    'python3 -c \'import json, sys; print(str(json.load(open(sys.argv[1]))["isDraft"]).lower())\' "$3"\n',
+                    encoding="utf-8",
+                )
+                jq_stub.chmod(0o755)
+
+                env = {
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(runner_temp),
+                    "RELEASE_STAGE": str(stage),
+                    "RELEASE_DMG_PATH": str(dmg_path),
+                    "VERSION": "0.11.0",
+                    "RELEASE_TAG": "v0.11.0",
+                    "GH_TOKEN": "stub-token",
+                    "MOCK_RELEASE_EXISTS": "true" if mode == "update_published" else "false",
+                }
+                result = subprocess.run(
+                    [self.SYSTEM_BASH, "-c", script],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                notes_text = (runner_temp / "release-notes.md").read_text(encoding="utf-8")
+                self.assertIn("artifact: Moments_macOS_arm64_0.11.0.dmg", notes_text)
+                self.assertIn("sha256: deadbeef", notes_text)
+
+                calls = gh_log.read_text(encoding="utf-8").splitlines()
+                if mode == "create_new":
+                    create_calls = [c for c in calls if c.startswith("release create ")]
+                    self.assertEqual(len(create_calls), 1)
+                    self.assertIn("--draft", create_calls[0])
+                    self.assertIn(str(dmg_path), create_calls[0])
+                    self.assertIn(str(sha_path), create_calls[0])
+                    self.assertNotIn("BUILD-INFO.txt", create_calls[0])
+                else:
+                    upload_calls = [c for c in calls if c.startswith("release upload ")]
+                    self.assertEqual(len(upload_calls), 1)
+                    self.assertIn("--clobber", upload_calls[0])
+                    self.assertIn(str(dmg_path), upload_calls[0])
+                    self.assertIn(str(sha_path), upload_calls[0])
+                    self.assertNotIn("BUILD-INFO.txt", upload_calls[0])
+
+                    edit_calls = [c for c in calls if c.startswith("release edit ")]
+                    self.assertEqual(len(edit_calls), 1)
+                    self.assertNotIn("--draft", edit_calls[0])
+                    self.assertIn("--title Moments v0.11.0", edit_calls[0])
+                    self.assertIn("--notes-file", edit_calls[0])
+
+                    delete_calls = [c for c in calls if c.startswith("release delete-asset ")]
+                    self.assertEqual(
+                        delete_calls,
+                        [
+                            "release delete-asset v0.11.0 Moments-0.11.0-42.zip --yes",
+                            "release delete-asset v0.11.0 Moments-0.11.0-42.zip.sha256 --yes",
+                            "release delete-asset v0.11.0 BUILD-INFO.txt --yes",
+                        ],
+                    )
 
     def test_cleanup_step_handles_unset_env_and_removes_local_xcconfig(self):
         script = self.script_for("Clean up temporary keychain and profiles")

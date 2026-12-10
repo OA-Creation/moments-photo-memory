@@ -28,9 +28,13 @@ on:
         type: boolean
         default: true
       create_release:
-        description: 'Create or update a draft GitHub Release (only valid on a vX.Y.Z tag; tag pushes always create a draft Release)'
+        description: 'Create or update the GitHub Release for the checked-out vX.Y.Z tag (tag pushes always create/update the Release; alternatively pass release_tag)'
         type: boolean
         default: false
+      release_tag:
+        description: 'Optional existing tag (e.g. v0.11.0) whose GitHub Release assets/notes should be created or updated'
+        required: false
+        default: ''
 
 # Never cancel a release build already underway.
 concurrency:
@@ -65,6 +69,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_NOTARIZE: ${{ inputs.notarize }}
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
@@ -87,18 +92,39 @@ jobs:
             exit 1
           fi
 
-          # 2. Decide notarize and draft GitHub Release mode.
+          # 2. Decide notarize and GitHub Release mode.
           if [[ "$EVENT_NAME" == "push" ]]; then
             notarize="true"
             create_release="true"
+            input_release_tag=""
           else
             notarize="${INPUT_NOTARIZE:-true}"
             create_release="${INPUT_CREATE_RELEASE:-false}"
+            input_release_tag="${INPUT_RELEASE_TAG:-}"
           fi
 
-          # 3. Validate tag format and match against MARKETING_VERSION when creating a Release.
+          # 3. Validate tag format, notarization requirement and match against MARKETING_VERSION when creating/updating a Release.
           tag=""
-          if [[ "$create_release" == "true" ]]; then
+          if [[ -n "$input_release_tag" ]]; then
+            if [[ ! "$input_release_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::release_tag must be a stable vX.Y.Z tag; got '$input_release_tag'."
+              exit 1
+            fi
+            if [[ "$input_release_tag" != "v${mac_version}" ]]; then
+              echo "::error::release_tag $input_release_tag does not match MARKETING_VERSION $mac_version in macos/project.yml."
+              exit 1
+            fi
+            if [[ "$notarize" != "true" ]]; then
+              echo "::error::Cannot attach unnotarized build to GitHub Release '$input_release_tag' (notarize must be true)."
+              exit 1
+            fi
+            tag="$input_release_tag"
+            create_release="true"
+          elif [[ "$create_release" == "true" ]]; then
+            if [[ "$notarize" != "true" ]]; then
+              echo "::error::Cannot attach unnotarized build to a GitHub Release (notarize must be true)."
+              exit 1
+            fi
             if [[ "$GITHUB_REF_TYPE" != "tag" || ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
               echo "::error::Formal release builds require a stable vX.Y.Z tag; got ref_type='$GITHUB_REF_TYPE' ref_name='$GITHUB_REF_NAME'."
               exit 1
@@ -155,7 +181,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
-      contents: write  # create/update the draft GitHub Release and upload assets
+      contents: write  # create/update the GitHub Release and upload assets
     env:
       VERSION: ${{ needs.validate.outputs.version }}
       NOTARIZE: ${{ needs.validate.outputs.notarize }}
@@ -460,16 +486,41 @@ jobs:
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
 
-      - name: Notarize, staple and assess with Gatekeeper
-        if: env.NOTARIZE == 'true'
+      - name: Build and sign DMG
         shell: bash
         run: |
           set -euo pipefail
           app="$RELEASE_OUT/export/Moments.app"
-          upload="$RELEASE_OUT/Moments-notarize-upload.zip"
-          ditto -c -k --keepParent "$app" "$upload"
+          dmg_root="$RELEASE_OUT/dmg-root"
+          stage="$RUNNER_TEMP/release-upload"
+          dmg_name="Moments_macOS_arm64_${VERSION}.dmg"
+          dmg_path="$stage/$dmg_name"
 
-          submission="$(xcrun notarytool submit "$upload" \
+          rm -rf "$dmg_root" "$stage"
+          mkdir -p "$dmg_root" "$stage"
+          ditto "$app" "$dmg_root/Moments.app"
+          ln -s /Applications "$dmg_root/Applications"
+
+          hdiutil create -volname "Moments" -srcfolder "$dmg_root" -ov -format UDZO "$dmg_path"
+          rm -rf "$dmg_root"
+
+          codesign --force --sign "$SIGNING_IDENTITY" --timestamp --keychain "$SIGNING_KEYCHAIN" "$dmg_path"
+          codesign --verify --verbose=2 "$dmg_path"
+
+          {
+            echo "RELEASE_STAGE=$stage"
+            echo "RELEASE_DMG_NAME=$dmg_name"
+            echo "RELEASE_DMG_PATH=$dmg_path"
+          } >> "$GITHUB_ENV"
+
+      - name: Notarize and staple DMG
+        if: env.NOTARIZE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg_path="$RELEASE_DMG_PATH"
+
+          submission="$(xcrun notarytool submit "$dmg_path" \
             --keychain-profile "$NOTARY_PROFILE" \
             --keychain "$SIGNING_KEYCHAIN" \
             --wait --output-format json || true)"
@@ -483,12 +534,10 @@ jobs:
             exit 1
           fi
 
-          xcrun stapler staple "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose=4 "$app"
-          rm -f "$upload"
+          xcrun stapler staple "$dmg_path"
+          xcrun stapler validate "$dmg_path"
 
-      - name: Package zip and write BUILD-INFO.txt
+      - name: Write SHA-256 and BUILD-INFO.txt
         env:
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
           COMMIT_SHORT: ${{ steps.meta.outputs.commit }}
@@ -496,15 +545,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          app="$RELEASE_OUT/export/Moments.app"
-          stage="$RUNNER_TEMP/release-upload"
-          mkdir -p "$stage"
+          stage="$RELEASE_STAGE"
+          dmg_name="$RELEASE_DMG_NAME"
+          dmg_path="$RELEASE_DMG_PATH"
 
-          zip_name="Moments-${VERSION}-${BUILD_NUMBER}.zip"
-          package="$stage/$zip_name"
-          ditto -c -k --keepParent "$app" "$package"
-          sha256="$(shasum -a 256 "$package" | cut -d' ' -f1)"
-          (cd "$stage" && shasum -a 256 "$zip_name" > "${zip_name}.sha256")
+          # Compute SHA-256 AFTER stapler staple has written the notarization ticket into the DMG.
+          sha256="$(shasum -a 256 "$dmg_path" | awk '{print $1}')"
+          printf '%s  %s\n' "$sha256" "$dmg_name" > "${dmg_path}.sha256"
 
           notarized="no"
           if [[ "$NOTARIZE" == "true" ]]; then
@@ -522,14 +569,11 @@ jobs:
             echo "signed: Developer ID"
             echo "notarized: $notarized"
             echo "architectures: arm64"
+            echo "artifact: $dmg_name"
             echo "sha256: $sha256"
           } > "$stage/BUILD-INFO.txt"
 
           cat "$stage/BUILD-INFO.txt"
-          {
-            echo "RELEASE_STAGE=$stage"
-            echo "RELEASE_ZIP_NAME=$zip_name"
-          } >> "$GITHUB_ENV"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -538,20 +582,22 @@ jobs:
           path: ${{ env.RELEASE_STAGE }}
           if-no-files-found: error
 
-      - name: Create or update draft GitHub Release
+      - name: Create or update GitHub Release
         if: env.CREATE_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          zip_path="$RELEASE_STAGE/$RELEASE_ZIP_NAME"
-          sha_path="$RELEASE_STAGE/${RELEASE_ZIP_NAME}.sha256"
+          dmg_path="$RELEASE_DMG_PATH"
+          sha_path="${dmg_path}.sha256"
           info_path="$RELEASE_STAGE/BUILD-INFO.txt"
           release_notes="docs/release-notes/${VERSION}.md"
-          notes="$RUNNER_TEMP/draft-release-notes.md"
+          notes="$RUNNER_TEMP/release-notes.md"
+          has_release_notes="false"
 
           if [[ -f "$release_notes" ]]; then
+            has_release_notes="true"
             cat "$release_notes" > "$notes"
             {
               printf '\n\n---\n\n'
@@ -577,16 +623,30 @@ jobs:
           fi
 
           if gh release view "$RELEASE_TAG" --json isDraft > "$RUNNER_TEMP/existing-release.json" 2>/dev/null; then
-            gh release upload "$RELEASE_TAG" "$zip_path" "$sha_path" "$info_path" --clobber
-            if [[ "$(jq -r '.isDraft' "$RUNNER_TEMP/existing-release.json")" == "true" ]]; then
-              gh release edit "$RELEASE_TAG" --notes-file "$notes"
+            # Preserve existing draft/published state; upload only DMG and its SHA-256.
+            gh release upload "$RELEASE_TAG" "$dmg_path" "$sha_path" --clobber
+            if [[ "$has_release_notes" == "true" || "$(jq -r '.isDraft' "$RUNNER_TEMP/existing-release.json")" == "true" ]]; then
+              gh release edit "$RELEASE_TAG" \
+                --title "Moments $RELEASE_TAG" \
+                --notes-file "$notes"
+            fi
+            existing_assets="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+            if [[ -n "$existing_assets" ]]; then
+              while IFS= read -r old_asset; do
+                case "$old_asset" in
+                  *.zip|*.zip.sha256|BUILD-INFO.txt)
+                    echo "Removing legacy release asset: $old_asset"
+                    gh release delete-asset "$RELEASE_TAG" "$old_asset" --yes
+                    ;;
+                esac
+              done <<< "$existing_assets"
             fi
           else
             gh release create "$RELEASE_TAG" \
               --draft \
               --title "Moments $RELEASE_TAG" \
               --notes-file "$notes" \
-              "$zip_path" "$sha_path" "$info_path"
+              "$dmg_path" "$sha_path"
           fi
 
       - name: Clean up temporary keychain and profiles
