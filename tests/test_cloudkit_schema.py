@@ -43,8 +43,88 @@ class CloudKitSchemaTests(unittest.TestCase):
         for name, fields in types.items():
             if name in ("Users", "SyncDevice"):
                 continue
-            self.assertEqual(fields.get("mid"), "STRING", name)
-            self.assertEqual(fields.get("fmt"), "INT64", name)
+            if name.startswith("Own"):
+                self.assertEqual(fields.get("mid"), "ENCRYPTED STRING", name)
+                self.assertEqual(fields.get("fmt"), "ENCRYPTED INT64", name)
+            else:
+                self.assertEqual(fields.get("mid"), "STRING", name)
+                self.assertEqual(fields.get("fmt"), "INT64", name)
+
+    def test_own_zone_types_encrypt_every_non_asset_field(self):
+        types = MODULE.parse(MODULE.CKDB.read_text())
+        own_types = {name: fields for name, fields in types.items() if name.startswith("Own")}
+        self.assertEqual(len(own_types), 16, "one encrypted Own* type per current SyncRecordType")
+        self.assertEqual(own_types["OwnPreviewAsset"]["preview"], "ASSET")
+        for name, fields in own_types.items():
+            for field, kind in fields.items():
+                if field.startswith("___"):
+                    continue
+                if name == "OwnPreviewAsset" and field == "preview":
+                    self.assertEqual(kind, "ASSET")
+                else:
+                    self.assertTrue(kind.startswith("ENCRYPTED "), f"{name}.{field} was {kind}")
+
+    def test_own_only_record_type_never_emits_plaintext_shared_type(self):
+        swift = MODULE.SWIFT.read_text().replace(
+            '    case comment = "Comment"\n',
+            '    case comment = "Comment"\n    case person = "Person"\n',
+            1,
+        ).replace(
+            '        // A comment under a memory',
+            '        .person: SyncTypeSpec(\n'
+            '            fields: [\n'
+            '                SyncFieldSpec("name", .string),\n'
+            '                SyncFieldSpec("avatar", .asset),\n'
+            '                SyncFieldSpec("updatedAt", .date, .stamp)\n'
+            '            ],\n'
+            '            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: nil\n'
+            '        ),\n'
+            '        // A comment under a memory',
+            1,
+        )
+        scope = MODULE.OWN_SCOPE.read_text().replace(
+            '        case .previewAsset:\n',
+            '        case .person:\n            return [.own]\n        case .previewAsset:\n',
+            1,
+        )
+        types = MODULE.record_types(swift, scope_swift=scope)
+        self.assertNotIn("Person", types, "own-only face/person types must never emit a plaintext shared table")
+        self.assertIn("OwnPerson", types)
+        self.assertEqual(dict(types["OwnPerson"]), {
+            "name": "ENCRYPTED STRING",
+            "avatar": "ASSET",
+            "updatedAt": "ENCRYPTED TIMESTAMP",
+            "mid": "ENCRYPTED STRING",
+            "fmt": "ENCRYPTED INT64",
+        })
+
+    def test_parse_reads_encrypted_fields_and_lost_catches_encryption_change(self):
+        encrypted = """DEFINE SCHEMA
+
+RECORD TYPE OwnTrip (
+    "___recordID" REFERENCE QUERYABLE,
+    "name" ENCRYPTED STRING,
+    "updatedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT READ TO "_world"
+);
+"""
+        parsed = MODULE.parse(encrypted)
+        self.assertEqual(parsed, {
+            "OwnTrip": {
+                "___recordID": "REFERENCE",
+                "name": "ENCRYPTED STRING",
+                "updatedAt": "ENCRYPTED TIMESTAMP",
+                "mid": "ENCRYPTED STRING",
+                "fmt": "ENCRYPTED INT64",
+            }
+        })
+        plain = MODULE.parse(encrypted.replace('"name" ENCRYPTED STRING', '"name" STRING'))
+        self.assertEqual(
+            MODULE.lost(parsed, plain),
+            ["OwnTrip.name is deployed as ENCRYPTED STRING but the schema now says STRING"],
+        )
 
     def test_the_deployed_file_is_a_real_schema(self):
         deployed = MODULE.parse(MODULE.DEPLOYED.read_text())

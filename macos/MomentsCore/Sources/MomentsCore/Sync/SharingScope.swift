@@ -41,6 +41,7 @@ public enum SharingScope: Equatable, Sendable, Codable {
 /// never shared.
 public enum SharingScopeResolver {
     public static func includedKeys(scope: SharingScope, records: [SyncRecord]) -> Set<SyncRecordKey> {
+        let records = records.filter { $0.type.spaces.contains(.shared) }
         if case .wholeLibrary = scope {
             return Set(records.map(\.key))
         }
