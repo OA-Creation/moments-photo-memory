@@ -751,7 +751,7 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
+        .modifier(LibrarySearchField(query: $query))
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }

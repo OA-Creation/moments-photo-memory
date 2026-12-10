@@ -73,6 +73,14 @@ struct MomentsApp: App {
         return Int(ProcessInfo.processInfo.arguments[index + 1])
     }
 
+    /// `-MomentsUITestBackupFailure <reason>`: Settings shows the backup row
+    /// as after a backup that failed for that reason.
+    private static var uiTestBackupFailure: String? {
+        guard let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-MomentsUITestBackupFailure"),
+              index + 1 < ProcessInfo.processInfo.arguments.count else { return nil }
+        return ProcessInfo.processInfo.arguments[index + 1]
+    }
+
     /// `-MomentsUITestStressSpacing <seconds>` spaces them out in time (two
     /// minutes apart otherwise), so grouping by month gives many small sections.
     private static var uiTestStressSpacing: TimeInterval {
@@ -138,6 +146,14 @@ struct MomentsApp: App {
             }
         }
         #endif
+        // The AI key kept before keys were tied to a host stays with the
+        // address it was used with (12-05 review, item 25). Not in the unit
+        // tests' host, whose settings are the Mac's own.
+        #if DEBUG
+        if !UnitTestHostDelegate.isUnitTestHost { AISettings.tieKeptKey() }
+        #else
+        AISettings.tieKeptKey()
+        #endif
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
         // First of the probes, so a launch that hangs before the window
@@ -196,6 +212,7 @@ struct MomentsApp: App {
                 // -MomentsUITesting on the on-disk store, so a second launch
                 // opens the library the first one imported.
                 container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
+                if let reason = Self.uiTestBackupFailure { backups.showFailureForTesting(reason) }
             } else {
                 container = try Self.openUserStore(backups: backups)
             }
@@ -231,11 +248,20 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestBrokenVideo") {
+                    try? DemoSeeder.addSyntheticBrokenVideo(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestVideo") {
                     try? DemoSeeder.addSyntheticVideo(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPlaceSamples") {
+                    try? DemoSeeder.addSyntheticPlaceSamples(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
                     try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)
+                }
+                if let count = Self.launchValue(after: "-MomentsUITestChapters").flatMap({ (value: String) -> Int? in Int(value) }) {
+                    try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
                 }
             }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {

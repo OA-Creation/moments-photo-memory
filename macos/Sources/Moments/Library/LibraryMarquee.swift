@@ -70,6 +70,10 @@ final class LibraryMarquee {
     /// go up before the press's last drag events are handled; those events
     /// still arrive afterwards, and they belong to the press that is over.
     private var endedEarlyStart: CGPoint?
+    /// Waits a moment after the mouse goes up so photos the last autoscroll
+    /// brought on screen can report their frames before the rectangle is
+    /// counted for the last time.
+    private var settling: Task<Void, Never>?
     weak var anchorView: NSView?
     private weak var scrollView: NSScrollView?
     private var displayLink: CADisplayLink?
@@ -153,7 +157,19 @@ final class LibraryMarquee {
         endedEarlyStart = nil
         guard let current = press else { return }
         if current.isDragging {
-            finish(because: "the gesture ended")
+            // The last autoscroll step may have built a row whose frames
+            // arrive after this event (a fast drag past the edge, ended
+            // while scrolling, left that row out of the selection on
+            // GitHub's Macs). No more scrolling; count once more shortly.
+            stopTicking()
+            let start = current.start
+            settling?.cancel()
+            settling = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self, self.press?.start == start else { return }
+                if let point = self.pointerInContent() { self.update(to: point) }
+                self.finish(because: "the gesture ended")
+            }
         } else {
             press = nil
             if current.mode == .replace { selection.clear() }
@@ -164,6 +180,7 @@ final class LibraryMarquee {
     /// paired with the same pointer in the scroll document to map one onto
     /// the other.
     private func begin(at start: CGPoint, location: CGPoint, selection: SelectionModel, order: @escaping () -> [String]) {
+        if settling != nil { finish(because: "a new press began") }
         stopTicking()
         removeBand()
         rect = nil
@@ -222,6 +239,8 @@ final class LibraryMarquee {
 
     /// `reason` goes to the UI tests' press log only.
     private func finish(because reason: String) {
+        settling?.cancel()
+        settling = nil
         guard let current = press else { return }
         #if DEBUG
         // Photos inside the rectangle whose frames the drag did not count.

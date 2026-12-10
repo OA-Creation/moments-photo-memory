@@ -64,6 +64,14 @@ final class BackupController {
         refresh()
     }
 
+    #if DEBUG
+    /// UI tests (`-MomentsUITestBackupFailure <reason>`): the row as after a
+    /// backup that failed for this reason, without breaking a backup.
+    func showFailureForTesting(_ reason: String) {
+        failure = reason
+    }
+    #endif
+
     /// Checks the backup, remembers it for the next launch and reopens
     /// Moments, which restores it before the store opens.
     func restore(_ backupFolder: URL) throws {

@@ -23,6 +23,10 @@ struct PlaceNameBackfill: Sendable {
     /// The time a save decision compares against. Tests pass a clock they
     /// advance themselves instead of waiting for real time.
     var clock: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// Review item 15 (`ImportZoneFromBuiltInMap`): a photo whose zone becomes
+    /// Apple's also loses its "time zone unknown" review reason. Off with the
+    /// switch, as before.
+    var clearsZoneReviews: Bool = ImportZoneFromBuiltInMap.isOn
 
     /// Returns how many cities were named. Stops early after repeated
     /// failures; the rest stay unnamed for the next run.
@@ -247,9 +251,25 @@ struct PlaceNameBackfill: Sendable {
         }
     }
 
+    /// Takes the "time zone unknown" reason off a photo whose zone is now
+    /// certain; one left with nothing to review that was waiting for review
+    /// is accepted, as `clearRetryFlags` does.
+    private static func clearZoneReview(on item: MediaItem) {
+        let unknown = ImportReviewReason.timeZoneUnknown.rawValue
+        guard let raw = item.importReviewReasonsRaw else { return }
+        let reasons: [String] = raw.split(separator: ",").map(String.init)
+        guard reasons.contains(unknown) else { return }
+        let rest: [String] = reasons.filter { $0 != unknown }
+        item.importReviewReasonsRaw = rest.joined(separator: ",")
+        if rest.isEmpty, item.reviewDecisionRaw == ImportReviewDecision.pending.rawValue {
+            item.reviewDecisionRaw = ImportReviewDecision.accepted.rawValue
+        }
+    }
+
     /// Photos under a city whose zone the import could only guess because the
-    /// city was still unnamed got the device zone and `.zoneUnknown`. Now that
-    /// the city has a name (and usually its zone), they get the real one: the
+    /// city was still unnamed got the device zone (with `ImportZoneFromBuiltInMap`
+    /// on, the built-in map's) and `.zoneUnknown`. Now that the city has a
+    /// name (and usually its zone), they get the real one: the
     /// zone identifier, the day key in that zone and, for a folder photo whose
     /// EXIF wall-clock time was read in the wrong zone, the capture date
     /// resolved again from that wall-clock value. A city the lookup answered
@@ -285,6 +305,7 @@ struct PlaceNameBackfill: Sendable {
             }
             if !isGuess {
                 item.timeConfidenceRaw = ImportTimeConfidence.exact.rawValue
+                if clearsZoneReviews { Self.clearZoneReview(on: item) }
             }
         }
         for (trip, before) in tripsBefore.values {
