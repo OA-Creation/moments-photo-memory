@@ -86,8 +86,8 @@ final class MomentsJudgeTimingUITests: XCTestCase {
         app.launchArguments = [
             "-MomentsUITesting", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             // The real judge, with the test's own service and a made-up key;
-            // missed chapters marked, so a miss shows.
-            "-MomentsUITestJudgeWithAI", "-MomentsChapterJudgeAsksAgain", "YES", "-MomentsUITestJudgeAskLess",
+            // missed chapters are marked by default, so a miss shows.
+            "-MomentsUITestJudgeWithAI", "-MomentsUITestJudgeAskLess",
             "-MomentsUITestChapters", "\(chapters)",
             "-MomentsUITestAIKey", "test-key-1111",
             "-moments.ai.engine", "cloud",
