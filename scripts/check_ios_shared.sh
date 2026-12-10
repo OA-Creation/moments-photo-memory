@@ -26,7 +26,9 @@ if [[ "$mode" != "check" && "$mode" != "--survey" ]]; then
 fi
 
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-target="arm64-apple-ios18.0-simulator"
+# The iPhone app's lowest system (deploymentTarget in macos/project.yml), so
+# shared code may use what that system has, such as Liquid Glass.
+target="arm64-apple-ios26.0-simulator"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 

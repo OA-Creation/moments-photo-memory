@@ -15,19 +15,72 @@ struct FootprintsGeocodeResult: Codable, Equatable, Hashable, Sendable {
         self.cityName = cityName
     }
 
-    static let ocean = FootprintsGeocodeResult(countryCode: nil, countryName: nil)
-
-    var isOcean: Bool {
-        countryCode == nil && countryName == nil
-    }
-
     var displayName: String {
-        countryName ?? String(localized: "Open ocean")
+        countryName ?? String(localized: "Unknown location")
     }
 
     var flagEmoji: String {
-        guard let countryCode else { return "🌊" }
+        guard let countryCode else { return "🌐" }
         return FootprintsCountrySummary.flagEmoji(for: countryCode)
+    }
+}
+
+/// How the visited lists write the places Apple's lookup could not name:
+/// their country and the nearest town the map built into the app knows
+/// ("Japan · Near Kyoto"), else by where they are ("Unknown place · 30.12° N,
+/// 122.45° E"), never as open sea. The words are the review's (item 14).
+enum FootprintsPlaceText {
+    /// The language the app shows itself in, for names from the built-in map.
+    static var language: String {
+        Bundle.main.preferredLocalizations.first ?? "en"
+    }
+
+    /// "Japan · Near Kyoto"; a town that is its own country, such as
+    /// Singapore, is "Near Singapore".
+    static func near(_ town: OfflineTowns.Town, countryCode: String, language: String = FootprintsPlaceText.language) -> String {
+        let name: String = town.name(forLanguage: language)
+        let country: String = countryName(for: countryCode, language: language)
+        guard country != name else { return String(localized: "Near \(name)") }
+        return String(localized: "\(country) · Near \(name)")
+    }
+
+    /// The country's name as the system writes it, in the app's language.
+    static func countryName(for code: String, language: String = FootprintsPlaceText.language) -> String {
+        Locale(identifier: language).localizedString(forRegionCode: code) ?? code
+    }
+
+    /// "On the way · maybe on a plane (Shanghai → Tokyo)", the ends by
+    /// whatever name their places have so far.
+    static func onTheWay(from: String?, to: String?) -> String {
+        guard let from, let to else { return String(localized: "On the way · maybe on a plane") }
+        return String(localized: "On the way · maybe on a plane (\(from) → \(to))")
+    }
+
+    /// A place's shortest name for the ends of a journey: its city, else
+    /// the built-in map's town, else its country.
+    static func shortName(
+        ofCluster id: String?,
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace],
+        language: String = FootprintsPlaceText.language
+    ) -> String? {
+        guard let id else { return nil }
+        if let result = geocoding[id] {
+            return result.cityName ?? result.countryName
+        }
+        guard let place = offline[id] else { return nil }
+        return place.town?.name(forLanguage: language) ?? place.countryCode.map { (code: String) in countryName(for: code, language: language) }
+    }
+
+    static func unknownPlace(at point: GeoPoint) -> String {
+        let latitude: String = abs(point.latitude).formatted(.number.precision(.fractionLength(2)))
+        let longitude: String = abs(point.longitude).formatted(.number.precision(.fractionLength(2)))
+        switch (point.latitude < 0, point.longitude < 0) {
+        case (false, false): return String(localized: "Unknown place · \(latitude)° N, \(longitude)° E")
+        case (false, true): return String(localized: "Unknown place · \(latitude)° N, \(longitude)° W")
+        case (true, false): return String(localized: "Unknown place · \(latitude)° S, \(longitude)° E")
+        case (true, true): return String(localized: "Unknown place · \(latitude)° S, \(longitude)° W")
+        }
     }
 }
 
@@ -84,13 +137,19 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
 
     var firstCenter: GeoPoint? { centers.first }
 
+    /// `offline` names the country of a place Apple's lookup could not
+    /// name, from the map built into the app (`FootprintsGeocodeBatch`).
     static func build(
         clusters: [PlaceCluster],
-        geocoding: [String: FootprintsGeocodeResult]
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace] = [:]
     ) -> [FootprintsCountrySummary] {
         struct Accumulator {
             var name: String
             var flag: String
+            /// The name is the one Apple's lookup gave, not the system's
+            /// name for the code; Apple's wins when a country has both.
+            var isApples: Bool
             var photoCount = 0
             var clusterIDs: [String] = []
             var centers: [GeoPoint] = []
@@ -98,19 +157,25 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
 
         var grouped: [String: Accumulator] = [:]
         for cluster in clusters {
-            let (id, name, flag): (String, String, String) = if let result = geocoding[cluster.id] {
-                (
-                    result.countryCode?.uppercased() ?? "ocean",
-                    result.displayName,
-                    result.flagEmoji
-                )
+            // Not looked up yet, or no country found anywhere: no country to
+            // put it under.
+            let (id, name, flag, isApples): (String, String, String, Bool) = if let result = geocoding[cluster.id], let code = result.countryCode {
+                (code.uppercased(), result.displayName, result.flagEmoji, true)
+            } else if let code = offline[cluster.id]?.countryCode {
+                (code.uppercased(), FootprintsPlaceText.countryName(for: code), flagEmoji(for: code), false)
             } else {
-                ("unknown", String(localized: "Unknown location"), "🌐")
+                ("unknown", String(localized: "Unknown location"), "🌐", false)
             }
             var accumulator = grouped[id] ?? Accumulator(
                 name: name,
-                flag: flag
+                flag: flag,
+                isApples: isApples
             )
+            if isApples, !accumulator.isApples {
+                accumulator.name = name
+                accumulator.flag = flag
+                accumulator.isApples = true
+            }
             accumulator.photoCount += cluster.stopIDs.count
             accumulator.clusterIDs.append(cluster.id)
             if let center = cluster.center {
@@ -130,8 +195,8 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
             )
         }
         .sorted {
-            if $0.id == "ocean" { return false }
-            if $1.id == "ocean" { return true }
+            if $0.id == "unknown" { return false }
+            if $1.id == "unknown" { return true }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
@@ -160,7 +225,7 @@ struct FootprintsCitySummary: Identifiable, Equatable {
 
     /// One entry per big city: the city-level name from reverse geocoding, so
     /// Chongqing's districts (万州区, 开州区, …) count as one city, not many.
-    /// Clusters without a city name (old cache, unknown place, open ocean)
+    /// Clusters without a city name (old cache, a place no lookup named)
     /// are left out; the caller falls back to the cluster count while no
     /// cluster has a name at all.
     static func build(
@@ -209,6 +274,94 @@ struct FootprintsCitySummary: Identifiable, Equatable {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
+
+    /// The places Apple's lookup could not name (nothing found at any of
+    /// their photos, or not asked while offline), after the cities and not
+    /// counted among them: one row per town the map built into the app
+    /// finds nearby ("Japan · Near Kyoto"), then one row per remaining place,
+    /// written by where it is. A place named in the meantime is left out.
+    /// The row id of the places near one town: two towns of one name in
+    /// one country stay two rows.
+    static func nearTownID(code: String, town: OfflineTowns.Town) -> String {
+        "near-\(code)|\(town.englishName)|\(town.point.latitude),\(town.point.longitude)"
+    }
+
+    static func unnamedPlaces(
+        clusters: [PlaceCluster],
+        nothingFound: Set<String>,
+        offline: [String: OfflinePlace],
+        geocoding: [String: FootprintsGeocodeResult]
+    ) -> [FootprintsCitySummary] {
+        var nearTowns: [String: FootprintsCitySummary] = [:]
+        var unknown: [FootprintsCitySummary] = []
+        for cluster in clusters {
+            guard geocoding[cluster.id] == nil,
+                  nothingFound.contains(cluster.id) || offline[cluster.id] != nil,
+                  let center = cluster.center else { continue }
+            let place: OfflinePlace? = offline[cluster.id]
+            if let town = place?.town {
+                let code: String = place?.countryCode ?? town.countryCode
+                let id: String = nearTownID(code: code, town: town)
+                let earlier: FootprintsCitySummary? = nearTowns[id]
+                nearTowns[id] = FootprintsCitySummary(
+                    id: id,
+                    name: earlier?.name ?? FootprintsPlaceText.near(town, countryCode: code),
+                    flag: FootprintsCountrySummary.flagEmoji(for: code),
+                    photoCount: (earlier?.photoCount ?? 0) + cluster.stopIDs.count,
+                    clusterIDs: ((earlier?.clusterIDs ?? []) + [cluster.id]).sorted(),
+                    centers: (earlier?.centers ?? []) + [center]
+                )
+            } else {
+                unknown.append(FootprintsCitySummary(
+                    id: "unknown-\(cluster.id)",
+                    name: FootprintsPlaceText.unknownPlace(at: center),
+                    flag: place?.countryCode.map(FootprintsCountrySummary.flagEmoji(for:)) ?? "🌐",
+                    photoCount: cluster.stopIDs.count,
+                    clusterIDs: [cluster.id],
+                    centers: [center]
+                ))
+            }
+        }
+        let towns: [FootprintsCitySummary] = nearTowns.values.sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in
+            lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+        return towns + unknown.sorted { (lhs: FootprintsCitySummary, rhs: FootprintsCitySummary) in lhs.id < rhs.id }
+    }
+
+    /// The photos taken on the way (`FootprintsJourney`), one row per
+    /// journey in the order they happened, last in the list and not
+    /// counted: "On the way · maybe on a plane (Shanghai → Tokyo)".
+    static func journeys(
+        _ journeys: [FootprintsJourney],
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace]
+    ) -> [FootprintsCitySummary] {
+        journeys.map { (journey: FootprintsJourney) in
+            FootprintsCitySummary(
+                id: journey.cluster.id,
+                name: FootprintsPlaceText.onTheWay(
+                    from: FootprintsPlaceText.shortName(ofCluster: journey.fromClusterID, geocoding: geocoding, offline: offline),
+                    to: FootprintsPlaceText.shortName(ofCluster: journey.toClusterID, geocoding: geocoding, offline: offline)
+                ),
+                flag: "✈️",
+                photoCount: journey.cluster.stopIDs.count,
+                clusterIDs: [journey.cluster.id],
+                centers: journey.cluster.center.map { (center: GeoPoint) in [center] } ?? []
+            )
+        }
+    }
+}
+
+/// Photos taken on the way between two far-apart places, most likely out of
+/// a plane window (`InTransitPhotos`): left out of the visited countries
+/// and cities, listed after them.
+struct FootprintsJourney: Equatable {
+    /// The photos, as one cluster "transit-<first photo>" centred on the
+    /// first of them.
+    let cluster: PlaceCluster
+    /// The city clusters of the last photo before and the first after.
+    let fromClusterID: String?
+    let toClusterID: String?
 }
 
 struct FootprintsInput: Equatable, Sendable {
@@ -226,6 +379,11 @@ struct FootprintsSnapshot: Equatable {
     let cityClusters: [PlaceCluster]
     let overviewSegments: [RouteSegment]
     let cameraTarget: FootprintsCameraTarget
+    /// Where to ask the geocoder about each city cluster: at its photos, the
+    /// one nearest the centre first (`PlaceProbes`).
+    var probes: [String: [GeoPoint]] = [:]
+    /// The photos taken on the way, which no city cluster holds.
+    var journeys: [FootprintsJourney] = []
 
     static let empty = FootprintsSnapshot(
         cityClusters: [],
@@ -251,15 +409,56 @@ enum FootprintsCalculator {
 
     static func snapshot(for input: FootprintsInput) -> FootprintsSnapshot {
         let clusterer = PlaceClusterer()
-        let clusters = clusterer.clusters(for: input.stops, level: .city)
-        // Undated photos still count as visited cities but have no place in the route order.
+        // Photos on the way (out of a plane window) are no visit: the cities
+        // are clustered from the rest.
+        let onTheWay: [InTransitPhotos.Journey] = InTransitPhotos().journeys(in: input.stops)
+        let travelling: Set<String> = Set(onTheWay.flatMap(\.stopIDs))
+        let visits: [PhotoStop] = travelling.isEmpty ? input.stops : input.stops.filter { (stop: PhotoStop) in !travelling.contains(stop.id) }
+        let clusters = clusterer.clusters(for: visits, level: .city)
+        // Undated photos still count as visited cities but have no place in
+        // the route order. The route keeps the photos on the way.
         let routes = RouteBuilder(stops: input.stops.filter { $0.date != .distantPast }, clusterer: clusterer)
             .overview(level: .city)
         return FootprintsSnapshot(
             cityClusters: clusters,
             overviewSegments: routes,
-            cameraTarget: cameraTarget(for: clusters)
+            cameraTarget: cameraTarget(for: clusters),
+            probes: probes(for: clusters, stops: visits),
+            journeys: journeys(onTheWay, stops: input.stops, clusters: clusters)
         )
+    }
+
+    static func journeys(_ onTheWay: [InTransitPhotos.Journey], stops: [PhotoStop], clusters: [PlaceCluster]) -> [FootprintsJourney] {
+        guard !onTheWay.isEmpty else { return [] }
+        var clusterOfStop: [String: String] = [:]
+        for cluster in clusters {
+            for stopID in cluster.stopIDs { clusterOfStop[stopID] = cluster.id }
+        }
+        var stopsByID: [String: PhotoStop] = [:]
+        for stop in stops { stopsByID[stop.id] = stop }
+        return onTheWay.compactMap { (journey: InTransitPhotos.Journey) -> FootprintsJourney? in
+            guard let first = journey.stopIDs.first.flatMap({ (id: String) in stopsByID[id] }) else { return nil }
+            return FootprintsJourney(
+                cluster: PlaceCluster(id: "transit-\(first.id)", level: .city, stopIDs: journey.stopIDs, center: first.coordinate, firstDate: first.date),
+                fromClusterID: clusterOfStop[journey.fromStopID],
+                toClusterID: clusterOfStop[journey.toStopID]
+            )
+        }
+    }
+
+    /// The photos to ask the geocoder at, for each cluster.
+    static func probes(for clusters: [PlaceCluster], stops: [PhotoStop]) -> [String: [GeoPoint]] {
+        var coordinates: [String: GeoPoint] = [:]
+        coordinates.reserveCapacity(stops.count)
+        for stop in stops {
+            if let coordinate = stop.coordinate { coordinates[stop.id] = coordinate }
+        }
+        var probes: [String: [GeoPoint]] = [:]
+        for cluster in clusters {
+            let photos: [GeoPoint] = cluster.stopIDs.compactMap { (id: String) in coordinates[id] }
+            probes[cluster.id] = PlaceProbes.points(center: cluster.center, photos: photos)
+        }
+        return probes
     }
 
     static func cameraTarget(for clusters: [PlaceCluster]) -> FootprintsCameraTarget {
@@ -274,22 +473,33 @@ enum FootprintsCalculator {
         )
     }
 
+    /// Countries count the built-in map's answers (`offline`) too; cities
+    /// only the names Apple's lookup gave.
     static func statistics(
         for snapshot: FootprintsSnapshot,
-        geocoding: [String: FootprintsGeocodeResult]
+        geocoding: [String: FootprintsGeocodeResult],
+        offline: [String: OfflinePlace] = [:],
+        nothingFound: Set<String> = []
     ) -> FootprintsStatistics {
         let countryCodes = Set(
-            snapshot.cityClusters.compactMap { geocoding[$0.id]?.countryCode?.uppercased() }
+            snapshot.cityClusters.compactMap { (cluster: PlaceCluster) in
+                (geocoding[cluster.id]?.countryCode ?? offline[cluster.id]?.countryCode)?.uppercased()
+            }
         )
         let cities = FootprintsCitySummary.build(
             clusters: snapshot.cityClusters,
             geocoding: geocoding
         )
+        // Before any city name is known (empty cache, first lookup still
+        // running, old cache entries with a country only) the places that
+        // may still get one are the closest true answer. A place named only
+        // by the built-in map, or by nothing, is no city.
+        let waiting: Int = snapshot.cityClusters.filter { (cluster: PlaceCluster) in
+            offline[cluster.id] == nil && !nothingFound.contains(cluster.id)
+        }.count
         return FootprintsStatistics(
             countryCount: countryCodes.count,
-            // Before any city name is known (empty cache, first lookup still
-            // running) the cluster count is the closest true answer.
-            cityCount: cities.isEmpty ? snapshot.cityClusters.count : cities.count,
+            cityCount: cities.isEmpty ? waiting : cities.count,
             kilometres: snapshot.overviewSegments.reduce(0) { $0 + $1.distanceKilometers }
         )
     }

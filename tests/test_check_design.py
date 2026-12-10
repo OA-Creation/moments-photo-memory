@@ -958,6 +958,34 @@ class PhoneTests(unittest.TestCase):
         # The Mac's strings are extracted by Xcode and checked by macos.yml.
         self.assertEqual(rules(APP + "Library/Screen.swift", 'Text("Recently")\n'), [])
 
+    def test_the_iphone_components_take_their_titles_from_the_catalog(self):
+        keys = {"Done", "Shared"}
+        self.assertEqual(phone_rules(PHONE_PAGE, 'PhoneGlassButton("Done") { }\nPhoneGlassChip("Shared")\n', keys), [])
+        for source in ('PhoneGlassButton("Finish") { }\n', 'PhoneGlassChip("Sharing now")\n',
+                       'PhoneSheet("Hello") { }\n', 'PhoneActionButton("Open Settings") { }\n',
+                       'PhoneNotice("Sign in", symbol: "icloud")\n',
+                       'PhoneNotice("Done", symbol: "icloud", message: Text("Sign in first"))\n'):
+            with self.subTest(source=source):
+                self.assertEqual(phone_rules(PHONE_PAGE, source, keys), ["phone-copy"])
+
+    def test_iphone_text_follows_the_systems_text_styles(self):
+        # The iPhone's styles differ in size, so pages may use the in-between ones.
+        for source in ("Text(t).font(.footnote)\n", "Text(t).font(.subheadline.weight(.medium))\n",
+                       "Text(t).font(.caption2)\n", "Text(t).font(PaperType.title)\n"):
+            with self.subTest(source=source):
+                self.assertNotIn("text-style", phone_rules(PHONE_PAGE, source))
+        # Titles and serif text come only from PaperType.
+        for source in ("Text(t).font(.largeTitle)\n", "Text(t).font(.title3)\n",
+                       "Text(t).font(.system(.title2, weight: .bold))\n",
+                       "Text(t).font(.system(.body, design: .serif))\n",
+                       "Text(t).fontDesign(.serif)\n", "Text(t).font(.system(.body, design: .serif, weight: .bold))\n"):
+            with self.subTest(source=source):
+                self.assertIn("text-style", phone_rules(PHONE_PAGE, source))
+        # The Mac keeps its four tiers.
+        self.assertIn("text-style", rules(SCREEN, "Text(t).font(.footnote)\n"))
+        # The iPhone's Design/ builds the tiers.
+        self.assertEqual(phone_rules(PHONE + "Design/Glass.swift", "let f = Font.system(.title3, design: .serif)\n"), [])
+
     def test_iphone_sheets_may_use_either_shell(self):
         sheet = "struct ShareSheet: View {\n    var body: some View { EmptyView() }\n}\n"
         self.assertEqual(phone_rules(PHONE_PAGE, sheet), ["sheet-shell"])

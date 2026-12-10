@@ -31,6 +31,8 @@ enum TripRegrouping {
         /// This Mac joined the other person's share. Their trips can arrive
         /// before their photos, so a trip with no photos at all is kept.
         var receivesShares = false
+        /// This Mac shares the whole library: `tripIDs` holds every trip.
+        var sharesEverything = false
     }
 
     struct Outcome: Equatable {
@@ -62,24 +64,39 @@ enum TripRegrouping {
     /// receives shared trips (its photos may still be on the way). Imports
     /// and the chapter judge never change such a trip.
     static func isTouched(_ trip: Trip, remembered: Set<String>, covered: Set<String>, locked: Set<String>, sharing: Sharing = Sharing()) -> Bool {
+        isTouched(trip, items: trip.items, remembered: remembered, covered: covered, locked: locked, sharing: sharing)
+    }
+
+    /// `isTouched` with the trip's photos (deleted ones too) already at
+    /// hand, so judging many trips reads no relationship.
+    static func isTouched(_ trip: Trip, items: [MediaItem], remembered: Set<String>, covered: Set<String>, locked: Set<String>, sharing: Sharing = Sharing()) -> Bool {
         // Every hand edit sets `updatedBy`; imports never do.
         trip.overrideName != nil || !trip.isSuggestion || trip.updatedBy != nil
             || trip.mergeOverrideID != nil || trip.splitOverrideDayKeys != nil
             || remembered.contains(trip.id) || covered.contains(trip.id)
-            || isShared(trip, sharing: sharing)
-            || trip.items.contains { locked.contains($0.id) }
+            || isShared(trip, items: items, sharing: sharing)
+            || items.contains { locked.contains($0.id) }
     }
 
     /// Shared from this Mac, received from the other one, or possibly
     /// received with its photos still on the way.
     static func isShared(_ trip: Trip, sharing: Sharing) -> Bool {
-        sharing.tripIDs.contains(trip.id) || isReceived(trip) || (sharing.receivesShares && trip.items.isEmpty)
+        isShared(trip, items: trip.items, sharing: sharing)
+    }
+
+    static func isShared(_ trip: Trip, items: [MediaItem], sharing: Sharing) -> Bool {
+        sharing.tripIDs.contains(trip.id) || isReceived(items) || (sharing.receivesShares && items.isEmpty)
     }
 
     /// The trip holds photos that arrived from the other person's Mac.
     static func isReceived(_ trip: Trip) -> Bool {
+        isReceived(trip.items)
+    }
+
+    /// Some of these photos arrived from the other person's Mac.
+    static func isReceived(_ items: [MediaItem]) -> Bool {
         let received: String = SyncModelCoding.sharedSourceRaw
-        return trip.items.contains { (item: MediaItem) -> Bool in item.sourceRaw == received }
+        return items.contains { (item: MediaItem) -> Bool in item.sourceRaw == received }
     }
 
     /// The trips with a memory written about them.

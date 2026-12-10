@@ -1,47 +1,74 @@
 import MomentsCore
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The B1 warm-paper palette, shared by every screen and sheet.
 ///
 /// Layers are told apart by tone, not by lines: each surface differs from the
-/// one it sits on by only 1-3% lightness. Nothing is pure black; separators
-/// are ink at a few percent, used only where a tone change can't do the job.
-/// The app is light only. A future dark variant should also drop body text one
-/// weight step, because light text on dark reads 10-15% heavier.
+/// one it sits on by only 1-3% lightness. Nothing you see is pure black
+/// (only the night shadow is, as in the mock-up); separators are ink at a
+/// few percent, used only where a tone change can't do the job.
+///
+/// Every colour comes in a pair: its light value, and its value for the
+/// iPhone app's dark appearance ("paper at night", from the approved iPhone
+/// mock-up). The Mac app is locked to light and always gets the light value,
+/// whatever its environment says; the iPhone follows the system appearance.
 enum Paper {
     /// Window content, the base layer.
-    static let canvas = Color(red: 0.984, green: 0.945, blue: 0.918)
+    static let canvas = pair(light: Color(red: 0.984, green: 0.945, blue: 0.918), dark: Color(red: 0.122, green: 0.102, blue: 0.090))
     static let content = canvas
-    /// The sidebar: one step darker than the canvas.
-    static let sidebar = Color(red: 0.969, green: 0.906, blue: 0.863)
+    /// The sidebar: one step darker than the canvas. (Mac only: the iPhone
+    /// has no sidebar, so its dark value is simply the canvas.)
+    static let sidebar = pair(light: Color(red: 0.969, green: 0.906, blue: 0.863), dark: Color(red: 0.122, green: 0.102, blue: 0.090))
     /// Cards, panels and focused fields: ~1.5% lighter than the canvas.
-    static let raised = Color(red: 0.993, green: 0.973, blue: 0.957)
+    static let raised = pair(light: Color(red: 0.993, green: 0.973, blue: 0.957), dark: Color(red: 0.165, green: 0.137, blue: 0.125))
     /// Resting fields, chips and grouped rows: ~2.5% darker than the canvas.
-    static let well = Color(red: 0.961, green: 0.918, blue: 0.886)
-    /// A well under the pointer or pressed.
-    static let wellHover = Color(red: 0.945, green: 0.898, blue: 0.863)
+    static let well = pair(light: Color(red: 0.961, green: 0.918, blue: 0.886), dark: Color(red: 0.204, green: 0.173, blue: 0.157))
+    /// A well under the pointer or pressed. (Not in the iPhone mock-up: its
+    /// dark value keeps the light pair's step away from the canvas.)
+    static let wellHover = pair(light: Color(red: 0.945, green: 0.898, blue: 0.863), dark: Color(red: 0.220, green: 0.192, blue: 0.180))
 
-    static let ink = Color(red: 0.227, green: 0.165, blue: 0.141)
-    static let muted = Color(red: 0.478, green: 0.365, blue: 0.314)
-    static let accent = Color(red: 0.690, green: 0.290, blue: 0.184)
+    static let ink = pair(light: Color(red: 0.227, green: 0.165, blue: 0.141), dark: Color(red: 0.941, green: 0.898, blue: 0.855))
+    static let muted = pair(light: Color(red: 0.478, green: 0.365, blue: 0.314), dark: Color(red: 0.690, green: 0.604, blue: 0.549))
+    static let accent = pair(light: Color(red: 0.690, green: 0.290, blue: 0.184), dark: Color(red: 0.886, green: 0.502, blue: 0.373))
     /// Hairline separator for the rare place a tone change is not enough.
-    static let line = Color(red: 0.937, green: 0.855, blue: 0.796)
+    static let line = pair(light: Color(red: 0.937, green: 0.855, blue: 0.796), dark: Color(red: 0.239, green: 0.200, blue: 0.176))
     /// The ruled note line under a photo.
-    static let rule = Color(red: 0.902, green: 0.804, blue: 0.741)
-    /// Shadow colour: warm ink, never black.
-    static let shadow = Color(red: 0.227, green: 0.165, blue: 0.141)
+    static let rule = pair(light: Color(red: 0.902, green: 0.804, blue: 0.741), dark: Color(red: 0.294, green: 0.247, blue: 0.220))
+    /// Shadow colour: warm ink, never black, in the light. At night the
+    /// mock-up's shadows are black, at a higher opacity (see the iPhone's
+    /// `phoneCard`).
+    static let shadow = pair(light: Color(red: 0.227, green: 0.165, blue: 0.141), dark: Color(red: 0.000, green: 0.000, blue: 0.000))
 
     /// Done, joined, up to date: sage. The one colour for success.
-    static let positive = Color(red: 0.365, green: 0.478, blue: 0.310)
+    static let positive = pair(light: Color(red: 0.365, green: 0.478, blue: 0.310), dark: Color(red: 0.639, green: 0.745, blue: 0.573))
     /// The partner's colour on avatars: a muted plum beside the terracotta.
-    static let partner = Color(red: 0.541, green: 0.353, blue: 0.549)
+    static let partner = pair(light: Color(red: 0.541, green: 0.353, blue: 0.549), dark: Color(red: 0.780, green: 0.608, blue: 0.788))
     /// The white border of a printed photo, the only near-white surface.
-    static let printPaper = Color(red: 0.998, green: 0.996, blue: 0.992)
+    static let printPaper = pair(light: Color(red: 0.998, green: 0.996, blue: 0.992), dark: Color(red: 0.902, green: 0.859, blue: 0.812))
 
     /// One of the colours above for drawing with Core Graphics (a PDF, a
-    /// postcard), so drawn pages use the same tones as the screen.
+    /// postcard), so drawn pages use the same tones as the screen. Drawn
+    /// pages are paper: always the light value.
     static func cgColor(_ color: Color, opacity: Double = 1) -> CGColor {
-        color.opacity(opacity).resolve(in: EnvironmentValues()).cgColor
+        var environment = EnvironmentValues()
+        environment.colorScheme = .light
+        return color.opacity(opacity).resolve(in: environment).cgColor
+    }
+
+    /// A colour of the palette in both appearances. On the Mac it is the
+    /// light value itself, so nothing there can turn dark (not a dark
+    /// environment such as the chapter cover's glass badge, nor a dark Mac).
+    private static func pair(light: Color, dark: Color) -> Color {
+        #if os(iOS)
+        Color(uiColor: UIColor { (traits: UITraitCollection) -> UIColor in
+            UIColor(traits.userInterfaceStyle == .dark ? dark : light)
+        })
+        #else
+        light
+        #endif
     }
 }
 
@@ -52,19 +79,35 @@ enum Paper {
 /// (explanations), `.caption` (dates, counts, small print; numbers with
 /// `.monospacedDigit()`) and `.headline` (a small sans heading in a panel or
 /// popover). Serif is for titles and for what people wrote.
+///
+/// Each tier names its Mac size and its iPhone text style. On the iPhone
+/// every tier is a text style, so it grows and shrinks with the system text
+/// size (Settings › Display & Brightness › Text Size); its sizes and weights
+/// are the approved iPhone mock-up's at the default size.
 enum PaperType {
-    /// Once on a page: the welcome, a first-launch greeting.
-    static let hero = Font.system(size: 30, weight: .medium, design: .serif)
+    /// Once on a page: the welcome, a first-launch greeting. On the iPhone
+    /// also a page's large title and a chapter's name on its cover.
+    static let hero = platform(mac: Font.system(size: 30, weight: .medium, design: .serif), phone: Font.system(.largeTitle, design: .serif, weight: .semibold))
     /// Card, sheet, section and day titles; a name or place heading the Library.
-    static let title = Font.system(size: 21, weight: .medium, design: .serif)
+    static let title = platform(mac: Font.system(size: 21, weight: .medium, design: .serif), phone: Font.system(.title3, design: .serif, weight: .semibold))
     /// A small heading inside a page or panel ("Around this trip").
-    static let heading = Font.system(size: 17, weight: .medium, design: .serif)
+    static let heading = platform(mac: Font.system(size: 17, weight: .medium, design: .serif), phone: Font.system(.headline, design: .serif))
     /// The day, large, on an anniversary card. Nothing else.
-    static let numeral = Font.system(size: 44, weight: .medium, design: .serif)
+    static let numeral = platform(mac: Font.system(size: 44, weight: .medium, design: .serif), phone: Font.system(.largeTitle, design: .serif, weight: .medium))
     /// What someone wrote under a photo.
-    static let memory = Font.system(.body, design: .serif)
+    static let memory = platform(mac: Font.system(.body, design: .serif), phone: Font.system(.body, design: .serif))
     /// Comments, and a memory quoted small on a card.
-    static let comment = Font.system(.callout, design: .serif)
+    static let comment = platform(mac: Font.system(.callout, design: .serif), phone: Font.system(.subheadline, design: .serif))
+
+    /// The tier on this platform. The Mac's sizes are fixed points; the
+    /// iPhone's are text styles.
+    private static func platform(mac: Font, phone: Font) -> Font {
+        #if os(iOS)
+        phone
+        #else
+        mac
+        #endif
+    }
 }
 
 // MARK: - Corners
@@ -184,8 +227,7 @@ struct WaitingIndicator: View {
         }
         .padding(.horizontal, explains ? 14 : 0)
         .frame(minWidth: 34, minHeight: 34)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: Paper.shadow.opacity(0.10), radius: 6, y: 2)
+        .modifier(WaitingBase())
         .opacity(stage >= 1 ? 1 : 0)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(explanation ?? String(localized: "Loading"))
@@ -198,6 +240,21 @@ struct WaitingIndicator: View {
             guard !Task.isCancelled else { return }
             withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { stage = 2 }
         }
+    }
+}
+
+/// The small round base under the spinner: frosted with a soft shadow on
+/// the Mac, the system's glass on the iPhone (the approved motion design:
+/// "a small round glass base, the spinner exactly in its middle").
+private struct WaitingBase: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.glassEffect(.regular, in: Capsule())
+        #else
+        content
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: Paper.shadow.opacity(0.10), radius: 6, y: 2)
+        #endif
     }
 }
 
@@ -716,7 +773,7 @@ struct PaperEmptyState<Actions: View>: View {
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(size: 34, weight: .light))
+                .font(Self.symbolFont)
                 .foregroundStyle(Paper.muted.opacity(0.75))
                 .padding(.bottom, 4)
                 .accessibilityHidden(true)
@@ -742,6 +799,18 @@ struct PaperEmptyState<Actions: View>: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
+    }
+}
+
+extension PaperEmptyState {
+    /// 34 points, light; on the iPhone the large title style, which is 34 at
+    /// the default text size and follows the person's setting.
+    fileprivate static var symbolFont: Font {
+        #if os(iOS)
+        Font.largeTitle.weight(.light)
+        #else
+        Font.system(size: 34, weight: .light)
+        #endif
     }
 }
 

@@ -193,7 +193,7 @@ jobs:
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
@@ -313,7 +313,7 @@ jobs:
         run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
@@ -328,7 +328,7 @@ jobs:
       - name: Restore the MomentsCore build
         id: core-cache
         if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/MomentsCore/.build
           key: swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -341,7 +341,7 @@ jobs:
       # runs' cache, and a daily run a day would otherwise become its writer.
       - name: Save the MomentsCore build
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' && !inputs.daily_check }}
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: macos/MomentsCore/.build
           key: ${{ steps.core-cache.outputs.cache-primary-key }}
@@ -378,7 +378,7 @@ jobs:
       - name: Restore the MomentsCore iPhone build
         id: core-ios-cache
         if: steps.core-ios-changed.outputs.changed == 'true'
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/core-ios-derived
           key: core-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
@@ -457,7 +457,7 @@ jobs:
           xcrun simctl delete "$OWN_UDID"
       - name: Save the MomentsCore iPhone build
         if: ${{ !cancelled() && steps.core-ios-test.outcome == 'success' && steps.core-ios-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/core-ios-derived
           key: ${{ steps.core-ios-cache.outputs.cache-primary-key }}

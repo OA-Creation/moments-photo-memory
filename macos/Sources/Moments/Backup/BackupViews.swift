@@ -38,10 +38,12 @@ struct BackupSettingsRow: View {
     var body: some View {
         LabeledContent(String(localized: "Automatic backup")) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // Whole, on more lines when it must: a reason why a backup
+                // failed is no use cut in the middle.
                 status
                     .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings.backup-status")
                 Button(String(localized: "Restore from Backup…")) { showingRestore = true }
                     .disabled(backups.location == nil)

@@ -2,7 +2,7 @@
 
 maple 2026-12-03 在线程「设计 App 图标」里定：浅色 A 象牙白、深色 C，开玻璃和一点阴影（23:32），欢迎页只要约 1 秒的安静出场（20:14）。做进 #279。
 
-<!-- approved: macos/Sources/Moments/AppIcon.icon/* macos/Sources/Moments/Library/PaperPlaneMark.swift macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/* macos/MomentsCore/Sources/MomentsCore/Media/PaperPlaneIntro.swift -->
+<!-- approved: macos/Sources/Moments/AppIcon.icon/* macos/Sources/Moments/Design/PaperPlaneMark.swift macos/Sources/Moments/Design/PaperPlaneArtwork.swift macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/* macos/Sources/Moments/Assets.xcassets/PaperPlaneNight.imageset/* macos/MomentsCore/Sources/MomentsCore/Media/PaperPlaneIntro.swift -->
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
