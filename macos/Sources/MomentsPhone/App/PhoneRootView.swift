@@ -9,6 +9,8 @@ struct PhoneRootView: View {
         switch app.state {
         case .opening:
             WaitingIndicator()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Paper.canvas.ignoresSafeArea())
         case .failed:
             PaperEmptyState(
                 symbol: "externaldrive.badge.exclamationmark",
@@ -17,6 +19,8 @@ struct PhoneRootView: View {
             ) {
                 EmptyView()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Paper.canvas.ignoresSafeArea())
         case .open(let session):
             PhoneSessionView(session: session, router: app.router)
                 .environment(session.shelf)
@@ -27,6 +31,8 @@ struct PhoneRootView: View {
                     session.actions.writingSupplementary(for: photoID)
                 }
                 .environment(app.router)
+                .foregroundStyle(Paper.ink)
+                .tint(Paper.accent)
         }
     }
 }
@@ -35,7 +41,7 @@ struct PhoneRootView: View {
 /// mock-up (12-03, section 1), by how iCloud stands (`PhoneStatus.entry`);
 /// the notices over every page; and the settings sheet. Every page is
 /// pushed from here (`PhoneRoute`), so links land in one place
-/// (`PhoneRouter`). Recent is U5, Chapters U1, Moments stage 3.
+/// (`PhoneRouter`). Recent is U5, Chapters U1, Moments is the all-photos grid.
 private struct PhoneSessionView: View {
     let session: PhoneSession
     @Bindable var router: PhoneRouter
@@ -46,6 +52,8 @@ private struct PhoneSessionView: View {
             switch session.status.entry {
             case .checking:
                 WaitingIndicator()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Paper.canvas.ignoresSafeArea())
             case .signInToICloud:
                 WelcomePage()
             case .app:
@@ -99,10 +107,14 @@ private struct PhoneSessionView: View {
                                 }
                             }
                     }
+                    .background(Paper.canvas.ignoresSafeArea())
                 }
                 .accessibilityIdentifier(entry.identifier)
             }
         }
+        .phoneTabBar()
+        .background(Paper.canvas.ignoresSafeArea())
+        .foregroundStyle(Paper.ink)
         // Only floating notices (offline, C6) sit over every page; syncing
         // (C7) and update needed (C11) live in the Chapters list instead.
         .overlay(alignment: .top) {
@@ -128,8 +140,7 @@ private struct PhoneSessionView: View {
                 ChaptersPage()
             }
         case .moments:
-            PhoneTabPlaceholder()
-                .navigationTitle(tab.title)
+            MomentsPage()
         }
     }
 
@@ -169,13 +180,4 @@ enum PhoneTab: String, CaseIterable, Identifiable, Hashable {
     }
 
     var identifier: String { "tab.\(rawValue)" }
-}
-
-/// Fills a tab until its screen exists.
-private struct PhoneTabPlaceholder: View {
-    var body: some View {
-        ScrollView {
-            Spacer(minLength: 0)
-        }
-    }
 }

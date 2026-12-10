@@ -1,0 +1,321 @@
+import Foundation
+import MomentsCore
+
+/// Plain-value input representing one section (a chapter, or daily-life photos
+/// outside any chapter) handed into `MomentsGridProjection`.
+struct MomentsSectionInput: Equatable, Sendable {
+    let id: String
+    /// Non-nil for a chapter (tapping the section header opens it); nil for
+    /// daily-life photos that belong to no chapter.
+    let chapterID: String?
+    let title: String
+    let startDate: Date?
+    let endDate: Date?
+    let isShared: Bool
+    let photos: [MomentsPhotoEntry]
+}
+
+/// One photo tile in the Moments tab, carrying only plain values needed for
+/// rendering, badges, search, filtering, and routing.
+struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
+    let id: String
+    let chapterID: String?
+    let chapterName: String
+    let title: String
+    let date: Date?
+    let isVideo: Bool
+    let isFavorite: Bool
+    let writers: PhoneWriters?
+    let placeNames: [String]
+    let memoryTexts: [String]
+    let commentTexts: [String]
+
+    var hasWrittenMemory: Bool { writers != nil }
+
+    var primaryPlaceName: String? { placeNames.first }
+
+    var filterFact: ChapterPhotoFilterFact {
+        ChapterPhotoFilterFact(
+            id: id,
+            date: date,
+            places: placeNames,
+            hasWrittenMemory: hasWrittenMemory,
+            isFavorite: isFavorite
+        )
+    }
+}
+
+/// One displayed section of the Moments grid: a chapter (or daily-life group)
+/// with its photos sorted newest-first after applying active filters and search.
+struct MomentsGridSection: Identifiable, Equatable, Sendable {
+    let id: String
+    let chapterID: String?
+    let title: String
+    let startDate: Date?
+    let endDate: Date?
+    let isShared: Bool
+    let photos: [MomentsPhotoEntry]
+
+    var totalCount: Int { photos.count }
+
+    var videoCount: Int {
+        photos.reduce(0) { (sum: Int, entry: MomentsPhotoEntry) -> Int in
+            entry.isVideo ? sum + 1 : sum
+        }
+    }
+
+    var photoCount: Int { totalCount - videoCount }
+}
+
+/// Pure grouping, sorting, searching, filtering, and routing helpers for the
+/// Moments tab so every behaviour can be verified deterministically in tests.
+enum MomentsGridProjection {
+    /// Builds section inputs from the shared `ChapterShelf` and `PhoneActions`
+    /// without reading SwiftData or the store directly.
+    @MainActor
+    static func inputs(
+        from shelf: ChapterShelf,
+        actions: PhoneActions,
+        includeComments: Bool = true
+    ) -> [MomentsSectionInput] {
+        shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
+            guard let chapter: TimelineTrip = shelf.chapter(id: card.id) else { return nil }
+            let isDailyLife: Bool = chapter.isUnsorted
+            let sectionChapterID: String? = isDailyLife ? nil : chapter.id
+            let sectionTitle: String = isDailyLife ? String(localized: "Daily life") : chapter.name
+            var entries: [MomentsPhotoEntry] = []
+            entries.reserveCapacity(chapter.itemCount)
+
+            for day in chapter.days {
+                for place in day.places {
+                    var placeLabels: [String] = []
+                    if let name = place.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                        placeLabels.append(name)
+                    }
+                    if let city = place.cityName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !city.isEmpty,
+                       !placeLabels.contains(city) {
+                        placeLabels.append(city)
+                    }
+
+                    for item in place.items {
+                        var itemPlaces: [String] = placeLabels
+                        if let hint = item.placeHint?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !hint.isEmpty,
+                           !itemPlaces.contains(hint) {
+                            itemPlaces.append(hint)
+                        }
+                        let written: [TimelineMemorySnippet] = item.memories.filter { (memory: TimelineMemorySnippet) -> Bool in
+                            !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        }
+                        let writers: PhoneWriters? = resolveWriters(from: written)
+                        let memoryTexts: [String] = written.map(\.text)
+                        var commentTexts: [String] = []
+                        if includeComments {
+                            for memory in item.memories where !memory.memoryID.isEmpty {
+                                let comments: [PhoneComment] = actions.comments(for: memory.memoryID)
+                                for comment in comments {
+                                    let trimmed: String = comment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        commentTexts.append(trimmed)
+                                    }
+                                }
+                            }
+                        }
+
+                        entries.append(MomentsPhotoEntry(
+                            id: item.id,
+                            chapterID: sectionChapterID,
+                            chapterName: sectionTitle,
+                            title: item.title,
+                            date: item.date,
+                            isVideo: item.kindRaw == MediaKind.video.rawValue,
+                            isFavorite: actions.isFavorite(photoID: item.id),
+                            writers: writers,
+                            placeNames: itemPlaces,
+                            memoryTexts: memoryTexts,
+                            commentTexts: commentTexts
+                        ))
+                    }
+                }
+            }
+
+            guard !entries.isEmpty else { return nil }
+            return MomentsSectionInput(
+                id: chapter.id,
+                chapterID: sectionChapterID,
+                title: sectionTitle,
+                startDate: card.startDate ?? chapter.startDate,
+                endDate: card.endDate ?? chapter.endDate,
+                isShared: card.isShared,
+                photos: entries
+            )
+        }
+    }
+
+    /// Projects sections sorted newest-first (both across sections and within
+    /// each section), filtered by `filter` and `searchQuery`.
+    static func sections(
+        from inputs: [MomentsSectionInput],
+        filter: ChapterFilter = .none,
+        searchQuery: String = "",
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> [MomentsGridSection] {
+        let tokens: [String] = searchTokens(from: searchQuery)
+        let orderedInputs: [MomentsSectionInput] = sortSectionsNewestFirst(inputs)
+        var result: [MomentsGridSection] = []
+        result.reserveCapacity(orderedInputs.count)
+
+        for input in orderedInputs {
+            let matching: [MomentsPhotoEntry] = input.photos.filter { (entry: MomentsPhotoEntry) -> Bool in
+                if filter.isActive, !filter.matches(photo: entry.filterFact, calendar: calendar) {
+                    return false
+                }
+                if !tokens.isEmpty, !matchesSearch(entry, tokens: tokens, calendar: calendar) {
+                    return false
+                }
+                return true
+            }
+            guard !matching.isEmpty else { continue }
+            let sortedPhotos: [MomentsPhotoEntry] = sortPhotosNewestFirst(matching)
+            let dates: [Date] = sortedPhotos.compactMap(\.date)
+            let effectiveStart: Date? = filter.isActive || !tokens.isEmpty
+                ? (dates.min() ?? input.startDate)
+                : (input.startDate ?? dates.min())
+            let effectiveEnd: Date? = filter.isActive || !tokens.isEmpty
+                ? (dates.max() ?? input.endDate)
+                : (input.endDate ?? dates.max())
+            result.append(MomentsGridSection(
+                id: input.id,
+                chapterID: input.chapterID,
+                title: input.title,
+                startDate: effectiveStart,
+                endDate: effectiveEnd,
+                isShared: input.isShared,
+                photos: sortedPhotos
+            ))
+        }
+        return result
+    }
+
+    /// Builds `ChapterFilterEntry` values from section inputs so the Moments
+    /// tab reuses the exact same `ChaptersFilterSheet` and `ChapterFilter` logic.
+    static func filterEntries(from inputs: [MomentsSectionInput]) -> [ChapterFilterEntry] {
+        sortSectionsNewestFirst(inputs).map { (input: MomentsSectionInput) -> ChapterFilterEntry in
+            var places: [String] = []
+            for photo in input.photos {
+                for place in photo.placeNames where !places.contains(place) {
+                    places.append(place)
+                }
+            }
+            return ChapterFilterEntry(
+                id: input.id,
+                startDate: input.startDate,
+                endDate: input.endDate,
+                places: places,
+                photos: input.photos.map(\.filterFact)
+            )
+        }
+    }
+
+    /// Splits a raw search string into normalized non-empty query tokens.
+    static func searchTokens(from query: String) -> [String] {
+        query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { !$0.isEmpty }
+    }
+
+    /// True when every search token matches at least one searchable field of
+    /// `entry` (chapter name, place names, memories, comments, title, or year).
+    static func matchesSearch(
+        _ entry: MomentsPhotoEntry,
+        tokens: [String],
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> Bool {
+        guard !tokens.isEmpty else { return true }
+        var haystack: [String] = []
+        if !entry.chapterName.isEmpty { haystack.append(entry.chapterName) }
+        if !entry.title.isEmpty { haystack.append(entry.title) }
+        haystack.append(contentsOf: entry.placeNames)
+        haystack.append(contentsOf: entry.memoryTexts)
+        haystack.append(contentsOf: entry.commentTexts)
+        if let date = entry.date {
+            let year: Int = calendar.component(.year, from: date)
+            haystack.append(String(year))
+        }
+        return tokens.allSatisfy { (token: String) -> Bool in
+            haystack.contains { (field: String) -> Bool in
+                field.localizedCaseInsensitiveContains(token)
+            }
+        }
+    }
+
+    /// Sorts sections newest-first by their latest date (falling back to start
+    /// date), keeping undated sections at the end in stable order.
+    static func sortSectionsNewestFirst(_ inputs: [MomentsSectionInput]) -> [MomentsSectionInput] {
+        inputs.enumerated().sorted { (lhs: (offset: Int, element: MomentsSectionInput), rhs: (offset: Int, element: MomentsSectionInput)) -> Bool in
+            let lhsDate: Date? = sectionSortDate(lhs.element)
+            let rhsDate: Date? = sectionSortDate(rhs.element)
+            switch (lhsDate, rhsDate) {
+            case let (l?, r?):
+                if l != r { return l > r }
+                return lhs.offset < rhs.offset
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    /// Sorts photos within one section newest-first, keeping undated photos at
+    /// the end and preserving deterministic order on equal timestamps.
+    static func sortPhotosNewestFirst(_ entries: [MomentsPhotoEntry]) -> [MomentsPhotoEntry] {
+        entries.enumerated().sorted { (lhs: (offset: Int, element: MomentsPhotoEntry), rhs: (offset: Int, element: MomentsPhotoEntry)) -> Bool in
+            switch (lhs.element.date, rhs.element.date) {
+            case let (l?, r?):
+                if l != r { return l > r }
+                return lhs.offset > rhs.offset
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    /// Pushes a chapter onto the Moments tab navigation stack.
+    @MainActor
+    static func openChapter(_ chapterID: String, on router: PhoneRouter) {
+        router.tab = .moments
+        router.momentsPath.append(.chapter(chapterID))
+    }
+
+    /// Pushes a photo onto the Moments tab navigation stack.
+    @MainActor
+    static func openPhoto(_ photoID: String, on router: PhoneRouter) {
+        router.tab = .moments
+        router.momentsPath.append(.photo(photoID, memoryID: nil))
+    }
+
+    static func resolveWriters(from memories: [TimelineMemorySnippet]) -> PhoneWriters? {
+        let hasOwn: Bool = memories.contains(where: \.isOwn)
+        let hasPartner: Bool = memories.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn }
+        switch ChapterReadWriters.from(hasOwn: hasOwn, hasPartner: hasPartner) {
+        case .me: return .me
+        case .partner: return .partner
+        case .both: return .both
+        case nil: return nil
+        }
+    }
+
+    private static func sectionSortDate(_ input: MomentsSectionInput) -> Date? {
+        input.endDate ?? input.startDate ?? input.photos.compactMap(\.date).max()
+    }
+}
