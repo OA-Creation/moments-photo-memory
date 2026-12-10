@@ -13,13 +13,17 @@ public enum OriginalProblem: String, CaseIterable, Equatable, Sendable {
     case needsNetwork
     /// Moments may not read the Photos library, or not this photo.
     case noPhotosAccess
+    /// The original is there but didn't come, for no reason this Mac can
+    /// name: a file that didn't open, or Photos not sending a photo while the
+    /// Mac is online (owner, 2026-12-07: say so rather than nothing).
+    case couldNotOpen
 
     /// Whether the line offers "Try Again". A disk that comes back loads by
     /// itself and a file that is gone stays gone, so those two lines keep
     /// their look without a button.
     public var offersRetry: Bool {
         switch self {
-        case .needsNetwork, .noPhotosAccess:
+        case .needsNetwork, .noPhotosAccess, .couldNotOpen:
             return true
         case .diskNotConnected, .gone:
             return false
@@ -27,9 +31,9 @@ public enum OriginalProblem: String, CaseIterable, Equatable, Sendable {
     }
 
     /// What the viewer says once a load came back without the original.
-    /// `isOnline` is what macOS says about the network. nil: nothing it can
-    /// name, as with a file that is there but didn't open, or Photos not
-    /// sending a photo while the Mac is online.
+    /// `isOnline` is what macOS says about the network. nil only when there
+    /// is no original on this Mac to say anything about: a photo from the
+    /// other person's Mac (its preview is all there is) or made-up test data.
     public static func diagnose(_ whereabouts: OriginalWhereabouts, isOnline: Bool) -> OriginalProblem? {
         switch whereabouts {
         case .nowhere:
@@ -39,7 +43,7 @@ public enum OriginalProblem: String, CaseIterable, Equatable, Sendable {
         case .file(.missing):
             return .gone
         case .file(.present):
-            return nil
+            return .couldNotOpen
         case .photos(let access, let exists):
             switch access {
             case .notAllowed:
@@ -51,7 +55,7 @@ public enum OriginalProblem: String, CaseIterable, Equatable, Sendable {
                 return .gone
             case .full, .limited:
                 // Photos has it: what didn't come is the download.
-                return isOnline ? nil : .needsNetwork
+                return isOnline ? .couldNotOpen : .needsNetwork
             }
         }
     }

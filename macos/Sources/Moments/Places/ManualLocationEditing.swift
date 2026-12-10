@@ -125,7 +125,7 @@ enum ManualLocationEditing {
             touch(item, now: now)
         }
         let removed = pruneEmptyPlaces(previous, keeping: [place], movedItemIDs: Set(items.map(\.id)), context: context)
-        try? context.save()
+        context.saveOrReport()
         if created.contains(where: { id in
             guard let kind = fetchPlace(id, context: context)?.kind else { return false }
             return kind != .spot
@@ -180,7 +180,7 @@ enum ManualLocationEditing {
             touch(item, now: now)
         }
         let removed = pruneEmptyPlaces(previous, keeping: targets, movedItemIDs: Set(changed.map(\.id)), context: context)
-        try? context.save()
+        context.saveOrReport()
         if created.contains(where: { id in
             guard let kind = fetchPlace(id, context: context)?.kind else { return false }
             return kind != .spot

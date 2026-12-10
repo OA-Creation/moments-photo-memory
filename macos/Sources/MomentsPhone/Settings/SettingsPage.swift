@@ -1,23 +1,393 @@
 import MomentsCore
 import SwiftUI
 
-/// Settings, opened from the avatar at the top right of every tab (mock-up
-/// A7, built in package U7). Placeholder.
+/// Settings, opened from the avatar at the top right of every tab (mock-up A7,
+/// package U7). Three sections: recording together & sync status, AI organizing
+/// (placeholder for S5), and about & diagnostics. Reads only from the shared
+/// environment (`PhoneStatus`, `ChapterShelf`); presentation rules live in
+/// `PhoneSettingsRule`.
 struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(PhoneStatus.self) private var status
+    @Environment(ChapterShelf.self) private var shelf
+    @State private var shownDiagnostics: ShownDiagnosticsReport?
+
+    /// Optional partner face image; nil until the app wiring supplies it.
+    var partnerFace: Image? = nil
+    /// Optional sync details not yet exposed on `PhoneStatus` (supplied once
+    /// the app wiring exposes them).
+    var lastSync: Date? = nil
+    var storageFull: Bool = false
+    var syncError: String? = nil
+    var isSyncing: Bool = false
+
+    private var presentation: PhoneSettingsRule.Presentation {
+        PhoneSettingsRule.presentation(
+            PhoneSettingsRule.Inputs(
+                facts: status.facts,
+                sharedChapterCount: shelf.cards.count,
+                partnerName: UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey),
+                lastSync: lastSync,
+                storageFull: storageFull,
+                syncError: syncError,
+                isSyncing: isSyncing,
+                appVersion: PhoneAppVersion.marketing,
+                buildNumber: PhoneAppVersion.build
+            )
+        )
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                EmptyView()
+        let model: PhoneSettingsRule.Presentation = presentation
+        PhoneSheet("Settings") {
+            VStack(alignment: .leading, spacing: 24) {
+                sharingSection(model)
+                aiPlaceholderSection
+                aboutSection(model)
             }
-            .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+        } leading: {
+            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                dismiss()
+            }
+            .accessibilityIdentifier("settings.close")
+        } trailing: {
+            EmptyView()
+        }
+        .phoneSheetFillsScreen()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings")
+        .sheet(item: $shownDiagnostics) { (shown: ShownDiagnosticsReport) in
+            PhoneSendDiagnosticsSheet(report: shown.report)
+        }
+    }
+
+    // MARK: - Sections
+
+    private func sharingSection(_ model: PhoneSettingsRule.Presentation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Recording together with")
+
+            VStack(alignment: .leading, spacing: 0) {
+                partnerRow(model)
+                if model.showsSyncRow {
+                    rowDivider
+                    syncRow(model)
                 }
             }
+            .phoneGroup()
+
+            sectionFooter("Shared memories are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose the chapters to share on your Mac.")
         }
-        .accessibilityIdentifier("settings")
     }
+
+    private func partnerRow(_ model: PhoneSettingsRule.Presentation) -> some View {
+        HStack(spacing: 12) {
+            partnerAvatar
+            VStack(alignment: .leading, spacing: 2) {
+                Text(partnerHeadingText(model.partnerHeading))
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let subtitle = partnerSubtitleText(model.partnerSubtitle) {
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(Paper.muted)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            partnerBadgeView(model.partnerBadge)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.partner")
+    }
+
+    private var partnerAvatar: some View {
+        PhoneAvatar(face: partnerFace, size: .row)
+            .overlay {
+                if partnerFace == nil {
+                    Image(systemName: "person.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Paper.partner.opacity(0.75))
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func partnerBadgeView(_ badge: PhoneSettingsRule.PartnerBadge) -> some View {
+        switch badge {
+        case .joined:
+            Text("Joined")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Paper.positive)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Paper.positive.opacity(0.14), in: Capsule())
+                .fixedSize()
+        case .waiting:
+            Text("Waiting")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Paper.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Paper.accent.opacity(0.14), in: Capsule())
+                .fixedSize()
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func syncRow(_ model: PhoneSettingsRule.Presentation) -> some View {
+        Group {
+            switch model.syncStatus {
+            case .storageFull:
+                syncProblemBlock(
+                    String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")
+                )
+            case .updateNeeded:
+                syncProblemBlock(
+                    String(localized: "Update Moments to keep syncing")
+                )
+            case .error(let message):
+                syncProblemBlock(message)
+            case .offline, .syncing, .waitingToSend, .upToDate, .waitingForFirstSync:
+                syncInlineRow(model)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.sync")
+    }
+
+    private func syncInlineRow(_ model: PhoneSettingsRule.Presentation) -> some View {
+        let statusText: String = syncSummaryText(model.syncStatus)
+        let statusColor: Color = model.syncIsProblem ? Paper.accent : Paper.muted
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                syncLabel(isProblem: model.syncIsProblem)
+                Spacer(minLength: 8)
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(statusColor)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                syncLabel(isProblem: model.syncIsProblem)
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(statusColor)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func syncProblemBlock(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            syncLabel(isProblem: true)
+            PaperStatus(.problem, message)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func syncLabel(isProblem: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: isProblem ? "exclamationmark.triangle.fill" : "arrow.2.circlepath")
+                .foregroundStyle(isProblem ? Paper.accent : Paper.muted)
+                .inlineIcon()
+                .accessibilityHidden(true)
+            Text("Sync")
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+        }
+    }
+
+    /// AI organizing section: heading and placeholder row only (real controls
+    /// belong to package S5).
+    private var aiPlaceholderSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("Organize with AI")
+
+            VStack(alignment: .leading, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Organize memories with AI after you write")
+                            .font(.body)
+                            .foregroundStyle(Paper.muted)
+                        Spacer(minLength: 8)
+                        Text("not set up yet")
+                            .font(.subheadline)
+                            .foregroundStyle(Paper.muted)
+                            .lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Organize memories with AI after you write")
+                            .font(.body)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("not set up yet")
+                            .font(.subheadline)
+                            .foregroundStyle(Paper.muted)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("settings.ai.placeholder")
+            }
+            .phoneGroup()
+
+            sectionFooter("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+        }
+    }
+
+    private func aboutSection(_ model: PhoneSettingsRule.Presentation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("About")
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("Version")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                    Spacer(minLength: 8)
+                    Text(verbatim: model.versionText)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("settings.version")
+
+                rowDivider
+
+                Button {
+                    openDiagnostics()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("Send Diagnostics…")
+                            .font(.body)
+                            .foregroundStyle(Paper.ink)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.sendDiagnostics")
+            }
+            .phoneGroup()
+
+            sectionFooter("Notifications and language follow your iPhone's Settings.")
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func sectionHeader(_ titleKey: LocalizedStringKey) -> some View {
+        Text(titleKey)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Paper.muted)
+            .padding(.horizontal, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func sectionFooter(_ textKey: LocalizedStringKey) -> some View {
+        Text(textKey)
+            .font(.footnote)
+            .foregroundStyle(Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(Paper.line)
+            .frame(height: 0.5)
+            .padding(.leading, 16)
+    }
+
+    private func partnerHeadingText(_ heading: PhoneSettingsRule.PartnerHeading) -> String {
+        switch heading {
+        case .partner(let name):
+            name ?? String(localized: "Your partner")
+        case .invitationSent:
+            String(localized: "Invitation sent")
+        case .noSharedChapters:
+            String(localized: "No shared chapters yet")
+        case .signInToICloud:
+            String(localized: "Sign in to iCloud first")
+        case .unavailableInThisBuild:
+            String(localized: "Sharing isn't available in this copy")
+        case .checking:
+            String(localized: "Waiting")
+        }
+    }
+
+    private func partnerSubtitleText(_ subtitle: PhoneSettingsRule.PartnerSubtitle) -> String? {
+        switch subtitle {
+        case .sharedChapters(let count):
+            // Counts go through String(localized:) so the catalog's "%lld" entry matches.
+            String(localized: "Shares \(count) chapters")
+        case .joining:
+            String(localized: "Joining the shared chapters. The photos appear here in a moment.")
+        case .none:
+            nil
+        }
+    }
+
+    private func syncSummaryText(_ status: PhoneSettingsRule.SyncStatus) -> String {
+        switch status {
+        case .storageFull:
+            return String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")
+        case .updateNeeded:
+            return String(localized: "Update Moments to keep syncing")
+        case .offline:
+            return String(localized: "No connection")
+        case .error(let message):
+            return message
+        case .syncing(let remaining):
+            return String(localized: "Syncing, \(remaining) left")
+        case .waitingToSend(let count):
+            return String(localized: "\(count) changes waiting to be sent")
+        case .upToDate(let date):
+            let timestamp: Date = date ?? .now
+            let relative: String = timestamp.formatted(.relative(presentation: .named))
+            return String(localized: "Up to date · \(relative)")
+        case .waitingForFirstSync:
+            return String(localized: "Waiting for the first sync")
+        }
+    }
+
+    private func openDiagnostics() {
+        let report: DiagnosticsReport = PhoneDiagnosticsReportBuilder.build(
+            facts: status.facts,
+            cards: shelf.cards,
+            lastSync: lastSync,
+            isSyncing: isSyncing
+        )
+        shownDiagnostics = ShownDiagnosticsReport(report: report)
+    }
+}
+
+/// One opening of the diagnostics sheet.
+private struct ShownDiagnosticsReport: Identifiable {
+    let id = UUID()
+    let report: DiagnosticsReport
 }

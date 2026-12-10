@@ -64,6 +64,10 @@ struct TripsScreen: View {
     /// On the partner's Mac: her own photos that belong in each trip the
     /// other person shared, by that trip's id.
     @State private var joinOffers: [String: JoinSuggestion] = [:]
+    /// Review item 16: photos an import made a chapter of their own for,
+    /// offered on a chapter of the same trip the person touched, by that
+    /// chapter's id.
+    @State private var newPhotoOffers: [String: SameTripImport.Offer] = [:]
     /// Trips the other person shared with this Mac.
     @State private var receivedTripIDs: Set<String> = []
     /// Covers chosen by hand, by trip id; a library decision. This screen is
@@ -457,6 +461,7 @@ struct TripsScreen: View {
                     covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters),
                     memories: memories,
                     joinOffers: joinOffers,
+                    newPhotoOffers: newPhotoOffers,
                     returnTripID: returnTripID,
                     actions: actions,
                     stays: Dictionary(longStays.map { (stay: LongStayChapter) -> (String, LongStayChapter) in (stay.id, stay) }, uniquingKeysWith: { (first: LongStayChapter, _: LongStayChapter) -> LongStayChapter in first }),
@@ -626,6 +631,7 @@ struct TripsScreen: View {
             case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
             case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.picked()
+            case SameTripImport.offersKey, SameTripImport.datesByHandKey: refreshNewPhotoOffers()
             default: break
             }
         }
@@ -670,6 +676,9 @@ struct TripsScreen: View {
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
         .task(id: coverPickKey) { await pickCovers() }
+        // After every change to the library, as the photos offered may have
+        // moved, gone or come back.
+        .task(id: wantedBuild) { refreshNewPhotoOffers() }
     }
 
     /// An import is bringing photos in: covers are picked as they arrive,
@@ -720,6 +729,18 @@ struct TripsScreen: View {
             askAI: !isImporting,
             shelfIsComplete: shelfIsComplete
         )
+    }
+
+    /// What each touched chapter offers now (`SameTripImport.offers`).
+    private func refreshNewPhotoOffers() {
+        // Indexed once, not once a chapter offering.
+        let trips: [String: Trip] = tripByID
+        let offers: [String: SameTripImport.Offer] = SameTripImport.offers(
+            trip: { (id: String) -> Trip? in trips[id] },
+            // Never a photo a batch removed while the lists still hold it.
+            item: { (id: String) -> MediaItem? in store.liveItem(id: id) }
+        )
+        if offers != newPhotoOffers { newPhotoOffers = offers }
     }
 
     /// Moves when what the join offers are worked out from changes:
@@ -1279,6 +1300,11 @@ struct TripsScreen: View {
                 SharedTripJoining.decline(suggestion)
                 joinOffers[suggestion.tripID] = nil
             },
+            joinNewPhotos: joinNewPhotos,
+            declineNewPhotos: { (offer: SameTripImport.Offer) in
+                SameTripImport.decline(offer)
+                newPhotoOffers[offer.chapterID] = nil
+            },
             takeOutOwnPhotos: { trip in
                 edit(String(localized: "Your photos are back in a trip of your own")) { session in
                     _ = SharedTripJoining.takeOutOwnPhotos(from: trip, session: session)
@@ -1301,6 +1327,25 @@ struct TripsScreen: View {
             ? String(localized: "Added \(joined) photos")
             : String(localized: "Added \(joined) photos; the ones you both have show as one")
         post(TripNotice(message: message, undo: session.undo))
+    }
+
+    /// Review item 16: an import's photos of the same trip join a chapter
+    /// the person touched, which keeps its name, memories and cover; with
+    /// Undo. Off the main thread: a camera's card can be thousands of photos.
+    private func joinNewPhotos(_ offer: SameTripImport.Offer) {
+        newPhotoOffers[offer.chapterID] = nil
+        let chapterID: String = offer.chapterID
+        // As many as joined: some offered may have gone since, or fall
+        // outside dates the person changed.
+        let offered: Set<String> = Set(offer.photos.values.joined())
+        let message: @Sendable (TripEdits.Undo) -> String = { (undo: TripEdits.Undo) -> String in
+            let joined: Int = undo.items.keys.filter { (id: String) -> Bool in offered.contains(id) }.count
+            return String(localized: "Added \(joined) photos")
+        }
+        editInBackground(message) { (session: TripEdits.Session) -> Void in
+            guard let trip = session.trip(id: chapterID) else { return }
+            SameTripImport.join(offer, into: trip, session: session)
+        }
     }
 
     /// What new dates would do, from photos gathered once when the dates open.
@@ -1331,6 +1376,11 @@ struct TripsScreen: View {
     /// working when it takes longer than a moment; the usual note with Undo
     /// follows once it is saved.
     private func editInBackground(_ message: String, _ change: @escaping @Sendable (TripEdits.Session) -> Void) {
+        editInBackground({ (_: TripEdits.Undo) -> String in message }, change)
+    }
+
+    /// `editInBackground` with a note that says what the edit did.
+    private func editInBackground(_ message: @escaping @Sendable (TripEdits.Undo) -> String, _ change: @escaping @Sendable (TripEdits.Session) -> Void) {
         // The worker reads the store: whatever this context still holds
         // goes there first.
         if modelContext.hasChanges { modelContext.saveOrReport() }
@@ -1342,7 +1392,7 @@ struct TripsScreen: View {
         showWorking {
             let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
             guard !undo.isEmpty else { return }
-            post(TripNotice(message: message, undo: undo))
+            post(TripNotice(message: message(undo), undo: undo))
         }
     }
 
@@ -2078,6 +2128,11 @@ struct TripActions {
     var joinOwnPhotos: (JoinSuggestion) -> Void = { _ in }
     /// Not these photos: they are not offered for that trip again.
     var declineOwnPhotos: (JoinSuggestion) -> Void = { _ in }
+    /// Review item 16: an import's photos of the same trip join a chapter
+    /// the person touched.
+    var joinNewPhotos: (SameTripImport.Offer) -> Void = { _ in }
+    /// Not these photos: they are not offered for that chapter again.
+    var declineNewPhotos: (SameTripImport.Offer) -> Void = { _ in }
     /// This person's photos leave a trip the other person shared.
     var takeOutOwnPhotos: (Trip) -> Void = { _ in }
     /// A trip the other person shared with this Mac.
@@ -2289,6 +2344,7 @@ private struct TripShelfView: View {
     let covers: [String: String]
     let memories: [CollectionMemory]
     let joinOffers: [String: JoinSuggestion]
+    let newPhotoOffers: [String: SameTripImport.Offer]
     let returnTripID: String?
     let actions: TripActions
     /// The long stays among `trips`, by id.
@@ -2368,6 +2424,7 @@ private struct TripShelfView: View {
                             LongStayCard(
                                 stay: stay,
                                 covers: covers(for: trip),
+                                outingCover: { outing in outingCover(for: outing, in: stay) },
                                 companions: companions[trip.id] ?? [],
                                 asksAboutTravel: asksAboutTravel,
                                 onOpen: { onOpen(trip) },
@@ -2399,6 +2456,7 @@ private struct TripShelfView: View {
                                 memory: memories.first { $0.scope == .trip && $0.scopeKey == trip.id }?.text,
                                 companions: companions[trip.id] ?? [],
                                 joinOffer: joinOffers[trip.id],
+                                newPhotoOffer: newPhotoOffers[trip.id],
                                 actions: actions,
                                 onOpen: { onOpen(trip) }
                             )
@@ -2483,6 +2541,17 @@ private struct TripShelfView: View {
     /// picks behind it; the usual three otherwise.
     private func covers(for trip: TimelineTrip) -> [MediaItem] {
         Self.coverItems(for: trip, chosen: covers, itemByID: itemByID)
+    }
+
+    /// The chosen cover of an outing on a long stay's card, falling back to
+    /// its automatic first cover.
+    private func outingCover(for outing: LongStayOuting, in stay: LongStayChapter) -> MediaItem? {
+        if let chosenID = covers[outing.id],
+           stay.outingPhotoIDs.contains(chosenID),
+           let chosen = itemByID[chosenID] {
+            return chosen
+        }
+        return outing.coverItemID.flatMap { itemByID[$0] }
     }
 
     /// The card's prints, front first; the chapter's page opens with the
@@ -2584,6 +2653,8 @@ private struct TripCoverCard: View {
     let companions: [PeopleStripEntry]
     /// On a trip the other person shared: this person's own photos of it.
     let joinOffer: JoinSuggestion?
+    /// On a chapter the person touched: an import's photos of the same trip.
+    let newPhotoOffer: SameTripImport.Offer?
     let actions: TripActions
     let onOpen: () -> Void
     @Environment(\.locale) private var locale
@@ -2664,7 +2735,8 @@ private struct TripCoverCard: View {
                         .lineLimit(2)
                 }
                 Text(TripText.counts(trip))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(trip.itemCount)
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                     .accessibilityIdentifier("trips.card.counts.\(trip.id)")
@@ -2683,6 +2755,16 @@ private struct TripCoverCard: View {
                         count: joinOffer.photoIDs.count,
                         onJoin: { actions.joinOwnPhotos(joinOffer) },
                         onDecline: { actions.declineOwnPhotos(joinOffer) }
+                    )
+                    .padding(.top, 4)
+                }
+                if let newPhotoOffer {
+                    SharedTripJoinOffer(
+                        tripID: trip.id,
+                        text: String(localized: "\(newPhotoOffer.count) new photos from these days"),
+                        identifier: "trips.newPhotos",
+                        onJoin: { actions.joinNewPhotos(newPhotoOffer) },
+                        onDecline: { actions.declineNewPhotos(newPhotoOffer) }
                     )
                     .padding(.top, 4)
                 }
@@ -3205,7 +3287,8 @@ private struct TripDetailView: View {
                         // On the cover when there is one.
                         if cover == nil {
                             Text(TripText.summaryLine(trip, visits: frequent?.visitDays))
-                                .font(.caption.monospacedDigit())
+                                .font(.caption)
+                                .rollingDigits(trip.itemCount)
                                 .foregroundStyle(Paper.muted)
                                 .accessibilityIdentifier("trips.summary")
                         }
@@ -3589,7 +3672,8 @@ struct TripDaySection: View {
                 }
                 Spacer()
                 Text(TripText.counts(day.media))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(day.media.photos + day.media.videos)
                     .foregroundStyle(Paper.muted)
                 if let dayActions {
                     Menu {

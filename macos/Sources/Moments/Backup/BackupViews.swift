@@ -38,10 +38,12 @@ struct BackupSettingsRow: View {
     var body: some View {
         LabeledContent(String(localized: "Automatic backup")) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // Whole, on more lines when it must: a reason why a backup
+                // failed is no use cut in the middle.
                 status
                     .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings.backup-status")
                 Button(String(localized: "Restore from Backup…")) { showingRestore = true }
                     .disabled(backups.location == nil)
@@ -58,10 +60,7 @@ struct BackupSettingsRow: View {
     @ViewBuilder
     private var status: some View {
         if backups.isRunning {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text(String(localized: "Backing up…")).foregroundStyle(Paper.muted)
-            }
+            WaitingLine(text: String(localized: "Backing up…"))
         } else if let failure = backups.failure {
             Text(String(format: String(localized: "Couldn't back up: %@"), failure))
                 .foregroundStyle(Paper.accent)
@@ -173,7 +172,7 @@ struct RestoreBackupSheet: View {
                     .foregroundStyle(Paper.muted)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Paper.well, in: RoundedRectangle(cornerRadius: 4))
+                    .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
             }
             Spacer(minLength: 8)
             Text(counts(entry.manifest))

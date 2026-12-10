@@ -17,9 +17,11 @@ motion       the two checked tables in docs/design/motion.md hold the
              `Motion`, and the fixed motion numbers (MotionTiming,
              RemovalMotion, ViewerZoomPath, the paper plane);
 ui           the checked tables in docs/design/ui.md hold Paper.swift's
-             colours (as #RRGGBB), PaperType sizes and PaperRadius corners,
-             and every rule of check_design.py about the look; its spacing
-             steps and named insets match PaperMetrics;
+             colours (day and night, as #RRGGBB), PaperType sizes (and the
+             iPhone's text style for each), PaperRadius corners, the
+             iPhone's PhoneRadius corners, and every rule of
+             check_design.py about the look; its spacing steps and named
+             insets match PaperMetrics and PhoneMetrics;
 doc-coupling with --base, on a pull request: a change to code that a
              document describes changes that document too, unless the pull
              request says why not with a line "Docs-not-needed: <reason>"
@@ -74,6 +76,11 @@ COUPLINGS = (
         'code': ('macos/Sources/Moments/Design/Paper.swift',),
         'doc': 'docs/design/ui.md',
         'why': 'docs/design/ui.md 写着每个颜色、字号、圆角、间距档和共用件用在哪',
+    },
+    {
+        'code': ('macos/Sources/MomentsPhone/Design/',),
+        'doc': 'docs/design/ui.md',
+        'why': 'docs/design/ui.md 的 iPhone 一节写着 iPhone 的圆角、距离和每个共用件用在哪',
     },
 )
 
@@ -1012,9 +1019,15 @@ def check_motion(repo: Repo) -> list[Problem]:
 
 UI_DOC = 'docs/design/ui.md'
 UI_CODE = 'macos/Sources/Moments/Design/Paper.swift'
+# The iPhone's own corners and distances (its Design/ folder).
+PHONE_UI_CODE = 'macos/Sources/MomentsPhone/Design/PhoneMetrics.swift'
 UI_RULES_CODE = 'scripts/check_design.py'
-UI_TABLES = ('colours', 'type', 'corners', 'rules')
+UI_TABLES = ('colours', 'type', 'corners', 'phone-corners', 'rules')
 RGB = re.compile(r'^Color\(\s*red:\s*([\d.]+)\s*,\s*green:\s*([\d.]+)\s*,\s*blue:\s*([\d.]+)\s*\)$')
+# A colour with a day and a night value: `pair(light: Color(…), dark: Color(…))`.
+PAIRED = re.compile(r'^pair\(\s*light:\s*(Color\([^()]*\))\s*,\s*dark:\s*(Color\([^()]*\))\s*\)$')
+# A tier written once per platform: `platform(mac: Font…, phone: Font…)`.
+PLATFORMED = re.compile(r'^platform\(\s*mac:\s*(.+?)\s*,\s*phone:\s*(.+)\)$')
 HEX = re.compile(r'#[0-9A-Fa-f]{6}\b')
 SIZED_FONT = re.compile(r'^Font\.system\(\s*size:\s*(\d+(?:\.\d+)?)\s*[,)]')
 STYLED_FONT = re.compile(r'^Font\.system\(\s*\.(\w+)\s*[,)]')
@@ -1022,7 +1035,7 @@ STYLED_FONT = re.compile(r'^Font\.system\(\s*\.(\w+)\s*[,)]')
 MAC_TEXT_SIZES = {'largeTitle': 26, 'title': 22, 'title2': 17, 'title3': 15, 'headline': 13, 'body': 13,
                   'callout': 12, 'subheadline': 11, 'footnote': 10, 'caption': 10, 'caption2': 10}
 STEPS_LINE = re.compile(r'`PaperMetrics\.steps`[^：:\n]*[：:]([^。\n]*)')
-NAMED_METRIC = re.compile(r'`PaperMetrics\.(\w+)`[（(]\s*(\d+(?:\.\d+)?)\s*[）)]')
+NAMED_METRIC = re.compile(r'`(PaperMetrics|PhoneMetrics)\.(\w+)`[（(]\s*(\d+(?:\.\d+)?)\s*[）)]')
 
 
 def ui_unreadable(what: str, path: str = UI_CODE) -> Problem:
@@ -1054,36 +1067,57 @@ def stale_rows(rows, prefix: str, names, what: str) -> list[Problem]:
         if not key.startswith(prefix) or key[len(prefix):] not in names]
 
 
+def rgb_hex(value: str) -> str | None:
+    match = RGB.match(value)
+    return '#' + ''.join(f'{round(float(part) * 255):02X}' for part in match.groups()) if match else None
+
+
 def check_ui_colours(repo: Repo, begin: int, rows) -> list[Problem]:
     values = stored_values(repo, 'Paper')
-    colours = {}
+    colours, problems = {}, []
     for name, value in values.items():
         target, seen = value, {name}
         while target in values and target not in seen:  # `static let content = canvas`
             seen.add(target)
             target = values[target]
-        match = RGB.match(target)
-        if match:
-            hex_ = '#' + ''.join(f'{round(float(part) * 255):02X}' for part in match.groups())
-            colours[name] = (hex_, value in values)
+        paired = PAIRED.match(target) or (re.match(r'^pair\(', target) and target)
+        alias = value in values
+        if paired is target:  # `pair(` written some way this check cannot read
+            if not alias:
+                problems.append(ui_unreadable(f'`Paper.{name}` 的色值（要写成 `pair(light: Color(red:green:blue:), dark: Color(…))`）'))
+            colours[name] = (None, None, alias)
+            continue
+        light, dark = (rgb_hex(paired.group(1)), rgb_hex(paired.group(2))) if paired else (rgb_hex(target), None)
+        if paired and not (light and dark):
+            if not alias:
+                problems.append(ui_unreadable(f'`Paper.{name}` 的色值（`Color(red:green:blue:)`，一个浅色一个深色）'))
+            colours[name] = (None, None, alias)
+        elif light:
+            colours[name] = (light, dark, alias)
     if not colours:
-        raise Unreadable('`Paper` 的颜色（`static let 名字 = Color(red:green:blue:)`）')
-    problems = []
-    for name, (hex_, alias) in colours.items():
+        raise Unreadable('`Paper` 的颜色（`static let 名字 = pair(light: Color(red:green:blue:), dark: Color(…))`）')
+    for name, (light, dark, alias) in colours.items():
         key = f'Paper.{name}'
+        if light is None:
+            continue  # reported above as unreadable; its row is not stale
         if key not in rows:
             if not alias:
+                shown_ = f'{light}，深色 {dark}' if dark else light
                 problems.append(Problem(UI_DOC, begin, (
-                    f'`{key}`（{hex_}）还没写进颜色表。加一行：色值和用在哪。新颜色要先带图问 maple（第 1 节）。')))
+                    f'`{key}`（{shown_}）还没写进颜色表。加一行：色值、深色值和用在哪。新颜色要先带图问 maple（第 1 节）。')))
             continue
         line, cells = rows[key]
-        written = HEX.search(cells[0]) if cells else None
-        if not written:
-            problems.append(Problem(UI_DOC, line, f'`{key}` 这一行的色值要写成 #RRGGBB，代码里是 {hex_}。'))
-        elif written.group(0).upper() != hex_:
-            problems.append(Problem(UI_DOC, line, (
-                f'`{key}` 在 `Paper.swift` 里是 {hex_}，表里写的是 {written.group(0)}。按代码改表；'
-                '要改颜色本身，先带图问 maple。')))
+        for column, (hex_, what) in enumerate(((light, '色值'), (dark, '深色值'))):
+            if hex_ is None:
+                continue
+            written = HEX.search(cells[column]) if len(cells) > column else None
+            if not written:
+                problems.append(Problem(UI_DOC, line, (
+                    f'`{key}` 这一行第 {column + 2} 格的{what}要写成 #RRGGBB，代码里是 {hex_}。')))
+            elif written.group(0).upper() != hex_:
+                problems.append(Problem(UI_DOC, line, (
+                    f'`{key}` 的{what}在 `Paper.swift` 里是 {hex_}，表里写的是 {written.group(0)}。按代码改表；'
+                    '要改颜色本身，先带图问 maple。')))
     return problems + stale_rows(rows, 'Paper.', colours, '`Paper.swift` 的 `Paper`')
 
 
@@ -1094,6 +1128,15 @@ def check_ui_type(repo: Repo, begin: int, rows) -> list[Problem]:
     problems = []
     for name, value in values.items():
         key = f'PaperType.{name}'
+        platformed = PLATFORMED.match(value)
+        phone = None
+        if platformed:
+            value = platformed.group(1)
+            phone = STYLED_FONT.match(platformed.group(2))
+            if not phone:
+                problems.append(ui_unreadable(
+                    f'`{key}` 在 iPhone 上的字（要写成 `Font.system(.文字档, …)`，跟着系统的字号设置走）'))
+            phone = phone.group(1) if phone else None
         sized, styled = SIZED_FONT.match(value), STYLED_FONT.match(value)
         size = number(sized.group(1)) if sized else MAC_TEXT_SIZES.get(styled.group(1)) if styled else None
         if size is None:
@@ -1109,27 +1152,39 @@ def check_ui_type(repo: Repo, begin: int, rows) -> list[Problem]:
             problems.append(Problem(UI_DOC, line, (
                 f'`{key}` 在 `Paper.swift` 里是 {size:g} 点，表里写的是 {shown([written] if written is not None else [])}。'
                 '按代码改表；要改字号本身，先带图问 maple。')))
+        if phone and not (len(cells) > 1 and re.search(rf'(?<![\w.])\.{phone}\b', cells[1])):
+            problems.append(Problem(UI_DOC, line, (
+                f'`{key}` 在 iPhone 上是系统文字档 `.{phone}`，表里第 3 格（iPhone）没写它。按代码改表；'
+                '要改字本身，先带图问 maple。')))
     return problems + stale_rows(rows, 'PaperType.', values, '`Paper.swift` 的 `PaperType`')
 
 
-def check_ui_corners(repo: Repo, begin: int, rows) -> list[Problem]:
-    values = swift_constants(type_bodies(repo, 'PaperRadius', UI_CODE), 'PaperRadius')
+def check_ui_corners(repo: Repo, begin: int, rows, type_name: str = 'PaperRadius', home: str = UI_CODE) -> list[Problem]:
+    values = swift_constants(type_bodies(repo, type_name, home), type_name)
     if not values:
-        raise Unreadable('`PaperRadius` 的圆角')
+        raise Unreadable(f'`{type_name}` 的圆角', home)
+    file_ = f'`{home.rsplit("/", 1)[-1]}`'
     problems = []
     for name, value in values.items():
-        key = f'PaperRadius.{name}'
+        key = f'{type_name}.{name}'
         if value is None:
-            problems.append(ui_unreadable(f'`{key}`（要写成一个数）'))
+            problems.append(ui_unreadable(f'`{key}`（要写成一个数）', home))
         elif key not in rows:
             problems.append(Problem(UI_DOC, begin, (
                 f'`{key}`（{value:g}）还没写进圆角表。加一行：圆角和用在哪。新圆角要先带图问 maple（第 1 节）。')))
         elif first_number(rows[key][1]) != value:
             written = first_number(rows[key][1])
             problems.append(Problem(UI_DOC, rows[key][0], (
-                f'`{key}` 在 `Paper.swift` 里是 {value:g}，表里写的是 {shown([written] if written is not None else [])}。'
+                f'`{key}` 在 {file_} 里是 {value:g}，表里写的是 {shown([written] if written is not None else [])}。'
                 '按代码改表；要改圆角本身，先带图问 maple。')))
-    return problems + stale_rows(rows, 'PaperRadius.', values, '`Paper.swift` 的 `PaperRadius`')
+    return problems + stale_rows(rows, f'{type_name}.', values, f'{file_} 的 `{type_name}`')
+
+
+def check_ui_phone_corners(repo: Repo, begin: int, rows) -> list[Problem]:
+    if PHONE_UI_CODE not in repo.files:
+        return [Problem(UI_DOC, begin, (
+            f'iPhone 的圆角表对着 `{PHONE_UI_CODE}` 的 `PhoneRadius` 查，但这个文件不见了。恢复它，或把表跟着它搬家。'))]
+    return check_ui_corners(repo, begin, rows, 'PhoneRadius', PHONE_UI_CODE)
 
 
 def check_ui_rules(repo: Repo, begin: int, rows) -> list[Problem]:
@@ -1153,8 +1208,10 @@ def check_ui_rules(repo: Repo, begin: int, rows) -> list[Problem]:
 
 def check_ui_spacing(repo: Repo, text: str) -> list[Problem]:
     try:
-        metrics = swift_constants(type_bodies(repo, 'PaperMetrics', UI_CODE), 'PaperMetrics')
+        metrics = {'PaperMetrics': swift_constants(type_bodies(repo, 'PaperMetrics', UI_CODE), 'PaperMetrics')}
         steps_value = stored_values(repo, 'PaperMetrics').get('steps')
+        if PHONE_UI_CODE in repo.files:
+            metrics['PhoneMetrics'] = swift_constants(type_bodies(repo, 'PhoneMetrics', PHONE_UI_CODE), 'PhoneMetrics')
     except Unreadable as error:
         return [ui_unreadable(str(error), error.path or UI_CODE)]
     if steps_value is None:
@@ -1170,14 +1227,16 @@ def check_ui_spacing(repo: Repo, text: str) -> list[Problem]:
                     f'间距档在 `Paper.swift` 里是 {shown(steps)}，这里写的是 {shown(written)}。按代码改；'
                     '要改档位本身，先带图问 maple。')))
         for match in NAMED_METRIC.finditer(line):
-            name, written = match.group(1), number(match.group(2))
-            value = metrics.get(name)
-            if name not in metrics:
+            owner, name, written = match.group(1), match.group(2), number(match.group(3))
+            file_ = '`Paper.swift`' if owner == 'PaperMetrics' else f'`{PHONE_UI_CODE}`'
+            known = metrics.get(owner, {})
+            value = known.get(name)
+            if name not in known:
                 problems.append(Problem(UI_DOC, index, (
-                    f'`PaperMetrics.{name}` 在 `Paper.swift` 里找不到。改成它现在的名字。')))
+                    f'`{owner}.{name}` 在 {file_} 里找不到。改成它现在的名字。')))
             elif value is not None and value != written:
                 problems.append(Problem(UI_DOC, index, (
-                    f'`PaperMetrics.{name}` 在 `Paper.swift` 里是 {value:g}，这里写的是 {written:g}。按代码改。')))
+                    f'`{owner}.{name}` 在 {file_} 里是 {value:g}，这里写的是 {written:g}。按代码改。')))
     if not found:
         problems.append(Problem(UI_DOC, 1, (
             '间距一节要写出档位：「只用 `PaperMetrics.steps` 里的档：10、12…」，检查对着代码查这一句。')))
@@ -1206,11 +1265,11 @@ def check_ui(repo: Repo) -> list[Problem]:
         problems.append(Problem(UI_DOC, line, (
             '这一行的第一格没有用反引号包起来（比如 `Paper.ink`、`PaperRadius.card`），检查会跳过它。加上反引号。')))
     checks = {'colours': check_ui_colours, 'type': check_ui_type, 'corners': check_ui_corners,
-              'rules': check_ui_rules}
+              'phone-corners': check_ui_phone_corners, 'rules': check_ui_rules}
     for _, arg, begin, rows, duplicates in table_blocks(text, ('ui',)):
         if arg in seen or arg not in checks:
             problems.append(Problem(UI_DOC, begin, (
-                f'`<!-- ui: {arg} -->` 不是受检查的表（只有 {"、".join(UI_TABLES)} 四张，各一次）。')))
+                f'`<!-- ui: {arg} -->` 不是受检查的表（只有 {"、".join(UI_TABLES)} 这几张，各一次）。')))
             continue
         seen.add(arg)
         for line, key in duplicates:
@@ -1220,6 +1279,8 @@ def check_ui(repo: Repo) -> list[Problem]:
         except Unreadable as error:
             problems.append(ui_unreadable(str(error), error.path or UI_CODE))
     for needed in UI_TABLES:
+        if needed == 'phone-corners' and PHONE_UI_CODE not in repo.files:
+            continue  # only once the iPhone has corners of its own
         if needed not in seen:
             problems.append(Problem(UI_DOC, 1, f'界面规范里少了受检查的表 `<!-- ui: {needed} -->` … `<!-- end ui -->`。'))
     return problems + check_ui_spacing(repo, text)

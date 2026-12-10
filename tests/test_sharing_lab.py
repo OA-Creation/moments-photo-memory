@@ -1223,7 +1223,6 @@ class ScenarioTests(unittest.TestCase):
     def test_an_app_that_stops_syncing_after_reconnect_fails_the_account_step(self):
         self.account_step_fails("showing the partner's memory after signing back in", {'account-no-sync-after'})
 
-
 class FakeLab:
     """Stands in for the test users and their helpers: `launch` starts a
     fake app on the mailbox, and any step can be made to fail."""

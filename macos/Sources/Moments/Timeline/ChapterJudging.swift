@@ -334,15 +334,21 @@ struct TripPhotoFacts: Sendable, Equatable {
 
 /// Chapters the model was asked about and gave no answer keep the rules'
 /// verdict, say so on the chapters page and are asked again (12-05 review,
-/// item 7). Off until the hold-out exam has run both ways (the model
-/// answering; the model failing first, then coming back) with the same
-/// verdicts; a PR of its own turns it on then. `-MomentsChapterJudgeAsksAgain
-/// YES` turns it on for a run. Off, a failure leaves the rules' verdict
-/// unmarked, as before.
+/// item 7). On since the hold-out exam extended to chapter kinds
+/// (`HoldoutChapterKindsTests`) showed that failing first and recovering
+/// reaches the same verdicts and accuracy as an always-healthy model.
+/// `-MomentsChapterJudgeAsksAgain NO` turns it off for a run. Off, a failure
+/// leaves the rules' verdict unmarked, as before.
 enum ChapterJudgeMisses {
     static let key = "MomentsChapterJudgeAsksAgain"
 
-    static var isEnabled: Bool { UserDefaults.standard.bool(forKey: key) }
+    static var isEnabled: Bool { isEnabled(in: .standard) }
+
+    /// On unless set off, as `-MomentsChapterJudgeAsksAgain NO` does: a launch
+    /// argument comes as the text "NO", which `bool(forKey:)` reads as off.
+    static func isEnabled(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
 }
 
 /// Judges the trips that need it and keeps the page told. A trip's photos

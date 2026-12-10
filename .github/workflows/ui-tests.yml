@@ -279,7 +279,7 @@ jobs:
       # are made, before any test touches the folder.
       - name: Restore synthetic import fixtures
         id: fixtures
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -292,7 +292,7 @@ jobs:
           swift scripts/make_synthetic_import_fixtures.swift "$RUNNER_TEMP/synthetic-trip-folder"
       - name: Save synthetic import fixtures
         if: steps.fixtures.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-trip-folder
           key: ui-fixtures-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/make_synthetic_import_fixtures.swift') }}
@@ -308,7 +308,10 @@ jobs:
       # are the same, named like the folders in the review's picture. The
       # import problem tests (review item 3) add shots (7 copies named like
       # screenshots, never read), junk (5 files of random bytes named .jpg)
-      # and mixed (30 synthetic photos and 10 such files). Only for
+      # and mixed (30 synthetic photos and 10 such files). The same-trip test
+      # (review item 16) adds same-trip: a phone's 240 photos of 200 days with
+      # two trips, and two cameras' 16 photos of those trips, without GPS
+      # (scripts/make_synthetic_trip_folders.swift). Only for
       # runs that include that class (the second part of the whole suite, or a
       # manual run naming one of its tests, the class or the whole target); the
       # core list does not. A partial match from an older script would be
@@ -320,10 +323,10 @@ jobs:
           || (needs.plan.outputs.mode == 'only'
           && (contains(inputs.only_testing, 'MomentsImportUITests')
           || contains(format(' {0} ', inputs.only_testing), ' MomentsUITests ')))
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-sametrip-${{ hashFiles('scripts/make_synthetic_photo_folder.swift', 'scripts/make_synthetic_trip_folders.swift') }}
       - name: Make the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
         run: |
@@ -334,6 +337,7 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$root/Camera 2024" 1500 640 480
           swift scripts/make_synthetic_photo_folder.swift "$root/Weekend" 500 720 540
           swift scripts/make_synthetic_photo_folder.swift "$root/mixed" 30 600 450
+          swift scripts/make_synthetic_trip_folders.swift "$root/same-trip"
           mkdir -p "$root/junk" "$root/shots"
           for i in 1 2 3 4 5 6 7 8 9 10; do head -c 30000 /dev/urandom > "$root/mixed/IMG_9$(printf %03d "$i").jpg"; done
           for i in 1 2 3 4 5; do head -c 30000 /dev/urandom > "$root/junk/IMG_8$(printf %03d "$i").jpg"; done
@@ -348,10 +352,10 @@ jobs:
           du -sh "$root"/*
       - name: Save the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-shots7-junk5-mixed30x10-sametrip-${{ hashFiles('scripts/make_synthetic_photo_folder.swift', 'scripts/make_synthetic_trip_folders.swift') }}
       # Test launches pile window-size keys into the app's defaults on the
       # owner's Mac; past 4 MB macOS refuses every write there (12-06).
       - name: Trim the app's saved window sizes on the owner's Mac
@@ -558,7 +562,7 @@ jobs:
         # Not on maple's Mac, for the same reason (failure screenshots are
         # whole-screen captures).
         if: always() && runner.environment == 'github-hosted'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-screenshots-${{ matrix.part }}
           path: ${{ runner.temp }}/ui-screenshots
@@ -691,7 +695,7 @@ jobs:
       - name: Restore the folder import's photos
         id: photo_folder
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -708,7 +712,7 @@ jobs:
           swift scripts/make_synthetic_photo_folder.swift "$RUNNER_TEMP/synthetic-photo-folder" "$PHOTO_COUNT"
       - name: Save the folder import's photos
         if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted' && steps.photo_folder.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
@@ -783,7 +787,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/probe-diagnostics/screen.png" "$RUNNER_TEMP/probe-diagnostics/processes.txt"
       - name: Upload the probe's files
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: page-probe
           # The synthetic test store is large and says nothing a report does not.
@@ -909,7 +913,7 @@ jobs:
       - name: Set up Python
         id: python
         if: always()
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -924,7 +928,7 @@ jobs:
             --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
       - name: Upload the overview and shots
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-tour
           path: |
