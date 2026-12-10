@@ -131,6 +131,7 @@ code goes:
 | What the owner approved in a mock-up, row by row | `docs/design/approved/` (one list per mock-up; how in its `README.md`) |
 | A stop in the release tour (a new page, sheet, menu or empty state) | Mac: `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; iPhone: the page's `<Page>TourUITests.swift` in macos/Tests/MomentsPhoneUITests/ (on `PhoneTourCase`); `scripts/preflight.py` runs both before a release and `scripts/contact_sheet.py` lays out their overviews |
 | A CI job | `.github/workflows/`, and the CI table in `AGENTS.md` |
+| Bilingual release notes for a version | `docs/release-notes/<version>.md` (read automatically by `.github/workflows/release-mac.yml`, e.g. `docs/release-notes/0.11.0.md`) |
 | A page probe phase or measurement | `macos/Sources/Moments/PageProbe.swift`, `scripts/page_probe_summary.py` |
 
 ## Repository checks
@@ -258,7 +259,7 @@ screens from here together with the shared app files listed in
 | `.agents` | Antigravity coordinator rules (companion entrypoint to `AGENTS.md`) |
 | `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
 | `demo` | The app's synthetic sample data |
-| `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
+| `docs` | This map, design rules, the sharing lab and bilingual release notes (`docs/release-notes/`); `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
 | `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |
 | `scripts` | Repository checks, CI helpers, release and measuring tools |
 | `tests` | Tests of the scripts |
