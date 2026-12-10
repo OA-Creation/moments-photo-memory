@@ -52,7 +52,7 @@ targets:
         # Version shown in Moments › About Moments. Bump MARKETING_VERSION by
         # the rules in AGENTS.md (Releases); scripts/release_mac.sh sets the
         # build number from the commit count, so it only ever goes up.
-        MARKETING_VERSION: "0.10.0"
+        MARKETING_VERSION: "0.11.0"
         CURRENT_PROJECT_VERSION: "1"
         # Extra keys merged into the generated Info.plist (CloudKit container,
         # share invitations). Identity and container live in Signing.xcconfig.
@@ -135,7 +135,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: $(MOMENTS_PHONE_DISPLAY_NAME)
         # One version for both apps (AGENTS.md, Releases): keep equal to the
         # Mac app's MARKETING_VERSION above.
-        MARKETING_VERSION: "0.10.0"
+        MARKETING_VERSION: "0.11.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhone-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)
