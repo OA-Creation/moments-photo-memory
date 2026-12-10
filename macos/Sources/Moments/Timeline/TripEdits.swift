@@ -114,6 +114,8 @@ enum TripEdits {
         /// Correction log entries this change wrote, oldest first, so an undo
         /// can point back at the entry it reverses.
         fileprivate(set) var correctionEntryIDs: [UUID] = []
+        /// Trips whose dates this change was the first to set by hand.
+        fileprivate(set) var newDatesByHand: Set<String> = []
 
         var isEmpty: Bool { trips.isEmpty && items.isEmpty && memoryKeys.isEmpty && groups.isEmpty && memberships.isEmpty }
     }
@@ -156,7 +158,7 @@ enum TripEdits {
         let now: Date
         let calendar: Calendar
         private(set) var undo: Undo
-        private let defaults: any DecisionStore
+        let defaults: any DecisionStore
         /// A change that hands off to another one (a new trip also sets its
         /// dates) logs only its own action.
         private var correctionLogPaused = false
@@ -236,6 +238,15 @@ enum TripEdits {
         func touch(_ trip: Trip) {
             trip.updatedAt = now
             trip.updatedBy = MomentsAccount.localID
+        }
+
+        /// The person set the trip's dates: an import later asks it only
+        /// about photos inside them (`SameTripImport`).
+        func setDatesByHand(_ trip: Trip) {
+            var ids: Set<String> = SameTripImport.datesByHand(defaults: defaults)
+            guard ids.insert(trip.id).inserted else { return }
+            SameTripImport.setDatesByHand(ids, defaults: defaults)
+            undo.newDatesByHand.insert(trip.id)
         }
 
         /// A save failed in this session (`TripEditWorker` then makes the
@@ -444,6 +455,9 @@ enum TripEdits {
                 defaults.set(Array(kept).sorted(), forKey: TripAssignmentLocks.defaultsKey)
             }
         }
+        if !undo.newDatesByHand.isEmpty {
+            SameTripImport.setDatesByHand(SameTripImport.datesByHand(defaults: defaults).subtracting(undo.newDatesByHand), defaults: defaults)
+        }
         TripEditTimings.step("undo: save again") { context.saveOrReport() }
         if let reverses = undo.correctionEntryIDs.last {
             let afterTrips: [TripCorrectionSnapshot] = TripEditTimings.step("undo: snapshots after") { tripIDs.compactMap { log.snapshot(tripID: $0) } }
@@ -499,6 +513,7 @@ enum TripEdits {
         session.record(trip)
         trip.startDate = range.lowerBound
         trip.endDate = range.upperBound
+        session.setDatesByHand(trip)
         for id in plan.leaving { if let item = itemByID[id] { session.move(item, to: nil) } }
         for id in plan.joining { if let item = itemByID[id] { session.move(item, to: trip) } }
         rename(trip, start: range.lowerBound, oldStart: oldStart, session: session)

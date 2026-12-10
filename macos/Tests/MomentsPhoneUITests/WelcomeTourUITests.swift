@@ -5,13 +5,19 @@ import XCTest
 final class WelcomeTourUITests: PhoneTourCase {
     func test01Welcome() {
         begin("01", "欢迎", scenario: "signedOut")
-        shot("01", "没登录 iCloud", when: "welcome.signIn", else: "没登录 iCloud 时没出欢迎页")
+        if find("welcome.signIn") != nil {
+            // Let the 1-second paper plane intro settle before shooting.
+            settle(0.6)
+            shot("01", "没登录 iCloud")
+        } else {
+            missing("01", "没登录 iCloud", "没登录 iCloud 时没出欢迎页")
+        }
         // Both show on the Chapters tab.
         relaunch(scenario: "notShared")
         if openTab("tab.chapters") {
-            shot("02", "还没有共享的篇章", when: "chapters.noShared", else: "没共享时没出「还没有共享的篇章」")
+            shot("02", "还没有结伴的篇章", when: "chapters.noShared", else: "没共享时没出「还没有结伴的篇章」")
         } else {
-            missing("02", "还没有共享的篇章", "底栏没有「篇章」")
+            missing("02", "还没有结伴的篇章", "底栏没有「篇章」")
         }
         relaunch(scenario: "joining")
         if openTab("tab.chapters") {

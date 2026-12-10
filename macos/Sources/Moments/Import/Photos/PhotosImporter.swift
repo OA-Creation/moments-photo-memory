@@ -39,37 +39,18 @@ public struct PhotosImportPreview: Equatable, Sendable {
     }
 }
 
-/// Flags Apple Photos assets that are probably already in the library from a
-/// folder import. The rule is shared with the folder import (see
-/// ``CrossSourceDuplicates``), so both import orders agree.
-public struct PhotosImportDuplicateDetector: Sendable {
-    public var matcher: CrossSourceDuplicateMatcher
-
-    public init(matcher: CrossSourceDuplicateMatcher = CrossSourceDuplicateMatcher()) {
-        self.matcher = matcher
-    }
-
-    /// `knownHashes` maps an asset's local identifier to the perceptual hash
-    /// already stored for it, for refreshes that did not render a thumbnail.
-    public func matchingPhotoIdentifiers(
-        _ mappedAssets: [PhotosMappedAsset],
-        against existingItems: [MediaItem],
-        knownHashes: [String: String] = [:]
-    ) -> Set<String> {
-        let incoming = mappedAssets.compactMap { mapped in
-            CrossSourceDuplicates.candidate(for: mapped, knownHash: knownHashes[mapped.asset.localIdentifier])
-        }
-        guard !incoming.isEmpty else { return [] }
-        return matcher.matchingIDs(incoming, against: CrossSourceDuplicates.candidates(in: existingItems, from: .file))
-    }
-}
-
 public struct PhotosImporter {
     public let source: any PhotosAssetSource
     public let configuration: ImportConfiguration
     public let geocoder: any ImportGeocoder
     public let geocodeCache: ImportGeocodeCache
     public let mapper: PhotosMetadataMapper
+    /// Review item 16: chapters of the same trip already in Moments take the
+    /// photos of an import the person starts (`SameTripImport`). Nil, as
+    /// before, leaves every chapter of such an import its own; the import
+    /// controller sets it while the switch is on. Photos Moments adds by
+    /// itself keep their own rule (`canReuseExistingTrip`).
+    var sameTrip: SameTripImport.Setting?
 
     public init(
         source: any PhotosAssetSource,
@@ -149,7 +130,7 @@ public struct PhotosImporter {
         guard !freshAssets.isEmpty else {
             try context.save()
             progress(ImportProgress(phase: .finished, completed: 0, total: 0, message: String(localized: "Apple Photos import is already up to date")))
-            return ImportSummary(importedCount: recoveredCount, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [], conflicts: [])
+            return ImportSummary(importedCount: recoveredCount, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
         }
 
         let hashIdentifiers = Set(freshAssets.compactMap { asset -> String? in
@@ -181,9 +162,6 @@ public struct PhotosImporter {
         progress(ImportProgress(phase: .readingMetadata, completed: freshAssets.count, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
         let fresh = mapped
 
-        let duplicateDetector = PhotosImportDuplicateDetector()
-        let knownHashes = existingByPhotosID.compactMapValues(\.perceptualHash)
-        let duplicateLocalIDs = duplicateDetector.matchingPhotoIdentifiers(fresh, against: existing, knownHashes: knownHashes)
         let metadata = fresh.map(\.metadata)
         let organizer = ImportOrganizer(
             configuration: configuration,
@@ -198,17 +176,6 @@ public struct PhotosImporter {
         progress(ImportProgress(phase: .organizing, completed: metadata.count, total: metadata.count, message: String(localized: "Organizing Apple Photos")))
 
         let mappedByMetadataID = Dictionary(uniqueKeysWithValues: fresh.map { ($0.metadata.id, $0) })
-        let duplicateReasons = Set([ImportReviewReason.nearDuplicate])
-        let duplicateFlags = fresh.filter { duplicateLocalIDs.contains($0.asset.localIdentifier) }.map { mapped in
-            ImportReviewFlag(
-                id: mapped.metadata.id,
-                fileName: mapped.metadata.fileName,
-                reasons: Array(duplicateReasons),
-                detail: String(localized: "This Apple Photos asset may also be present in a folder import."),
-                decision: .pending
-            )
-        }
-        let mergedFlags = CrossSourceDuplicates.mergeFlags(plan.flags, duplicateFlags)
         // Incremental refreshes still organize existing assets to refresh derived metadata,
         // but only new assets may create persisted trip/place suggestions below.
         let existingTrips = try context.fetch(FetchDescriptor<Trip>())
@@ -226,16 +193,31 @@ public struct PhotosImporter {
             existingPlacesByID: Dictionary(existingPlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             newMetadataIDs: newMetadataIDs,
             reuseExistingClusters: isIncrementalRefresh,
-            followingEdits: followingEdits,
-            duplicateLocalIDs: duplicateLocalIDs,
             context: context,
             progress: progress
         )
+        // Review item 16: now that the photos are saved in chapters of their
+        // own, the chapters of the same trip already in Moments take the new
+        // ones, judged as the chapters are now (`SameTripImport`).
+        var joined: [SameTripJoin.Joined] = []
+        if !isIncrementalRefresh, let sameTrip {
+            // Stopped once its photos are saved: they stay in chapters of
+            // their own, as the import made them.
+            try Task.checkCancellation()
+            let made: [SameTripJoin.NewChapter] = SameTripImport.newChapters(
+                plan,
+                made: { (id: String) -> Bool in saveResult.insertedTripIDs.contains(id) },
+                isNew: { (id: String) -> Bool in newMetadataIDs.contains(id) }
+            )
+            joined = await SameTripImport.joinNewChapters(made, container: container, setting: sameTrip, configuration: configuration)
+        }
         progress(ImportProgress(phase: .finished, completed: fresh.count, total: fresh.count, message: String(localized: "Apple Photos import complete")))
 
-        let summaries = plan.trips.filter { saveResult.insertedTripIDs.contains($0.id) }.map { trip in
-            ImportTripSummary(id: trip.id, name: trip.name, itemCount: trip.itemIDs.count, startDate: trip.startDate, endDate: trip.endDate, isSuggestion: true)
-        }
+        let summaries: [ImportTripSummary] = SameTripImport.summaries(
+            of: plan.trips.filter { saveResult.insertedTripIDs.contains($0.id) },
+            plan: plan,
+            joined: joined
+        )
         return ImportSummary(
             importedCount: fresh.count + recoveredCount,
             skippedCount: skippedCount,
@@ -244,8 +226,7 @@ public struct PhotosImporter {
             collectionCount: plan.collectionCount,
             routeCount: plan.routeCount,
             trips: summaries,
-            flags: mergedFlags,
-            conflicts: plan.conflicts
+            joined: joined
         )
     }
 
@@ -320,8 +301,6 @@ public struct PhotosImporter {
         existingPlacesByID: [String: Place],
         newMetadataIDs: Set<String>,
         reuseExistingClusters: Bool,
-        followingEdits: Bool,
-        duplicateLocalIDs: Set<String>,
         context: ModelContext,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> SaveResult {
@@ -399,8 +378,6 @@ public struct PhotosImporter {
             try Task.checkCancellation()
             guard let mapped = mappedByMetadataID[organized.metadata.id] else { continue }
             let asset = mapped.asset
-            var reasons = organized.reasons
-            if duplicateLocalIDs.contains(asset.localIdentifier) && !reasons.contains(.nearDuplicate) { reasons.append(.nearDuplicate) }
             if let existing = existingByPhotosID[asset.localIdentifier] {
                 if existing.userCorrectedCaptureDateUTC == nil,
                    let exactCaptureDate = organized.metadata.exactCaptureDate {
@@ -415,7 +392,8 @@ public struct PhotosImporter {
                 // screen images that Photos never marked as screenshots.
                 if mapped.isScreenshot { existing.isScreenshot = true }
                 existing.duration = organized.metadata.duration
-                // A `.zoneUnknown` zone is only the device-zone placeholder for
+                // A `.zoneUnknown` zone is only a placeholder (the device zone,
+                // or the built-in map's with `ImportZoneFromBuiltInMap` on) for
                 // a city still waiting for its name. It must never replace a
                 // zone and day key the item already has; `PlaceNameBackfill`
                 // repairs the placeholder later.
@@ -424,12 +402,6 @@ public struct PhotosImporter {
                     existing.localDayKey = organized.localDayKey
                     existing.timeZoneIdentifier = organized.timeZoneIdentifier
                     existing.timeConfidenceRaw = organized.timeConfidence.rawValue
-                }
-                let existingReasons = Set((existing.importReviewReasonsRaw ?? "").split(separator: ",").map { String($0) })
-                let incomingReasons = Set(reasons.map(\.rawValue))
-                let addedReasons = incomingReasons.subtracting(existingReasons)
-                if !addedReasons.isEmpty, !followingEdits {
-                    existing.importReviewReasonsRaw = existingReasons.union(incomingReasons).sorted().joined(separator: ",")
                 }
                 // A photo taken out of a trip by hand stays out.
                 if existing.trip == nil, !TripAssignmentLocks.isLocked(existing.id), let trip = organized.tripID.flatMap({ tripModels[$0] }) {
@@ -472,7 +444,6 @@ public struct PhotosImporter {
                 localTimeZoneOffsetMinutes: organized.metadata.timeZoneOffsetMinutes,
                 localDayKey: organized.localDayKey,
                 duration: organized.metadata.duration,
-                importReviewReasonsRaw: reasons.map(\.rawValue).sorted().joined(separator: ","),
                 importedAt: .now,
                 originalCaptureDateUTC: organized.metadata.exactCaptureDate,
                 captureDateHintUTC: organized.metadata.dateHintUTC,
@@ -484,8 +455,7 @@ public struct PhotosImporter {
                 photosAlbumIdentifiersRaw: encodeAlbumIDs(asset.albumIdentifiers),
                 photosMediaSubtypesRaw: asset.mediaSubtypes.rawValue,
                 photosAssetMissing: false,
-                perceptualHash: mapped.perceptualHash,
-                reviewDecisionRaw: reasons.isEmpty ? ImportReviewDecision.accepted.rawValue : ImportReviewDecision.pending.rawValue
+                perceptualHash: mapped.perceptualHash
             )
             model.place = organized.placeID.flatMap { placeModels[$0] }
             context.insert(model)

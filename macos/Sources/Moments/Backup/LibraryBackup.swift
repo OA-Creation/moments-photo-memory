@@ -26,8 +26,9 @@ struct LibraryLocation: Sendable {
     /// A restore asked for in Settings, carried out at the next launch before
     /// the store opens.
     var pendingRestoreURL: URL { folder.appending(path: "restore-pending.json") }
-    /// Sharing's settings and sync state (`SyncStateStore`). Never backed
-    /// up; a restore keeps the settings and forgets how far syncing had got.
+    /// Sharing's settings, sync state and this device's sync ID
+    /// (`SyncStateStore`). Never backed up; a restore keeps the settings and
+    /// this device's ID and forgets how far syncing had got.
     var syncStateFolder: URL { folder.appending(path: "Sync", directoryHint: .isDirectory) }
     var storeName: String { storeURL.lastPathComponent }
     var supportName: String { "." + storeURL.deletingPathExtension().lastPathComponent + "_SUPPORT" }
