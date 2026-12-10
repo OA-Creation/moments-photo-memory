@@ -1,0 +1,275 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import MomentsPhone
+
+/// Unit tests for the iPhone Moments tab (`MomentsGridProjection`, sectioning,
+/// reverse-chronological ordering, full-text search, favorites/memory filters,
+/// routing, and empty states). Synthetic in-memory data only.
+@MainActor
+final class MomentsTabTests: XCTestCase {
+    private var wasReplicaEnabled = false
+
+    override func setUp() async throws {
+        wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+    }
+
+    override func tearDown() async throws {
+        PhotoReplica.isEnabled = wasReplicaEnabled
+    }
+
+    // MARK: Sectioning & ordering
+
+    func testSectionsAndPhotosAreSortedNewestFirstIncludingDailyLife() {
+        let calendar = Calendar(identifier: .gregorian)
+        let d1 = makeDate(2025, 3, 10, hour: 9, calendar: calendar)
+        let d2 = makeDate(2025, 3, 10, hour: 18, calendar: calendar)
+        let d3 = makeDate(2025, 6, 1, hour: 12, calendar: calendar)
+        let d4 = makeDate(2025, 6, 2, hour: 8, calendar: calendar)
+
+        let older = MomentsSectionInput(
+            id: "trip-old",
+            chapterID: "trip-old",
+            title: "Spring Walk",
+            startDate: d1,
+            endDate: d2,
+            isShared: true,
+            photos: [
+                makeEntry(id: "p1", chapterID: "trip-old", chapterName: "Spring Walk", date: d1),
+                makeEntry(id: "p-undated", chapterID: "trip-old", chapterName: "Spring Walk", date: nil),
+                makeEntry(id: "p2", chapterID: "trip-old", chapterName: "Spring Walk", date: d2),
+            ]
+        )
+        let daily = MomentsSectionInput(
+            id: TimelineBuilder.unassignedTripID,
+            chapterID: nil,
+            title: "Daily life",
+            startDate: d3,
+            endDate: d4,
+            isShared: false,
+            photos: [
+                makeEntry(id: "d1", chapterID: nil, chapterName: "Daily life", date: d3),
+                makeEntry(id: "d2", chapterID: nil, chapterName: "Daily life", date: d4, isVideo: true),
+            ]
+        )
+
+        let sections: [MomentsGridSection] = MomentsGridProjection.sections(
+            from: [older, daily],
+            calendar: calendar
+        )
+        XCTAssertEqual(sections.map(\.id), [TimelineBuilder.unassignedTripID, "trip-old"])
+        XCTAssertNil(sections[0].chapterID)
+        XCTAssertEqual(sections[0].photos.map(\.id), ["d2", "d1"])
+        XCTAssertEqual(sections[0].photoCount, 1)
+        XCTAssertEqual(sections[0].videoCount, 1)
+        XCTAssertEqual(sections[1].chapterID, "trip-old")
+        XCTAssertEqual(sections[1].photos.map(\.id), ["p2", "p1", "p-undated"])
+        XCTAssertEqual(sections[1].photoCount, 3)
+        XCTAssertEqual(sections[1].videoCount, 0)
+    }
+
+    // MARK: Search
+
+    func testSearchMatchesMemoriesCommentsChaptersPlacesAndYear() {
+        let calendar = Calendar(identifier: .gregorian)
+        let d2024 = makeDate(2024, 11, 20, hour: 10, calendar: calendar)
+        let d2025 = makeDate(2025, 4, 5, hour: 15, calendar: calendar)
+
+        let section = MomentsSectionInput(
+            id: "trip-a",
+            chapterID: "trip-a",
+            title: "Kyoto Autumn",
+            startDate: d2024,
+            endDate: d2025,
+            isShared: true,
+            photos: [
+                makeEntry(
+                    id: "p-memory",
+                    chapterID: "trip-a",
+                    chapterName: "Kyoto Autumn",
+                    date: d2024,
+                    writers: .me,
+                    placeNames: ["Arashiyama", "Kyoto"],
+                    memoryTexts: ["Warm matcha by the river"],
+                    commentTexts: ["Wish we had stayed longer"]
+                ),
+                makeEntry(
+                    id: "p-plain",
+                    chapterID: "trip-a",
+                    chapterName: "Kyoto Autumn",
+                    date: d2025,
+                    placeNames: ["Nara"]
+                ),
+            ]
+        )
+
+        // Memory body match (case-insensitive)
+        let byMemory = MomentsGridProjection.sections(from: [section], searchQuery: "MATCHA", calendar: calendar)
+        XCTAssertEqual(byMemory.flatMap(\.photos).map(\.id), ["p-memory"])
+
+        // Comment match
+        let byComment = MomentsGridProjection.sections(from: [section], searchQuery: "stayed longer", calendar: calendar)
+        XCTAssertEqual(byComment.flatMap(\.photos).map(\.id), ["p-memory"])
+
+        // Place match
+        let byPlace = MomentsGridProjection.sections(from: [section], searchQuery: "nara", calendar: calendar)
+        XCTAssertEqual(byPlace.flatMap(\.photos).map(\.id), ["p-plain"])
+
+        // Chapter name match returns all photos in chapter
+        let byChapter = MomentsGridProjection.sections(from: [section], searchQuery: "kyoto autumn", calendar: calendar)
+        XCTAssertEqual(byChapter.flatMap(\.photos).map(\.id), ["p-plain", "p-memory"])
+
+        // Multi-token AND across place + year
+        let byYearAndPlace = MomentsGridProjection.sections(from: [section], searchQuery: "Kyoto 2024", calendar: calendar)
+        XCTAssertEqual(byYearAndPlace.flatMap(\.photos).map(\.id), ["p-memory"])
+
+        // No match yields empty sections
+        let unmatched = MomentsGridProjection.sections(from: [section], searchQuery: "nonexistent-word", calendar: calendar)
+        XCTAssertTrue(unmatched.isEmpty)
+    }
+
+    // MARK: Filters
+
+    func testFavoritesOnlyAndMemoryFilterNarrowPhotosAndDropEmptySections() {
+        let calendar = Calendar(identifier: .gregorian)
+        let d1 = makeDate(2025, 5, 1, hour: 10, calendar: calendar)
+        let d2 = makeDate(2025, 5, 2, hour: 10, calendar: calendar)
+
+        let s1 = MomentsSectionInput(
+            id: "trip-1",
+            chapterID: "trip-1",
+            title: "Coast",
+            startDate: d1,
+            endDate: d1,
+            isShared: true,
+            photos: [
+                makeEntry(id: "fav-written", chapterID: "trip-1", chapterName: "Coast", date: d1, isFavorite: true, writers: .both),
+                makeEntry(id: "plain-unwritten", chapterID: "trip-1", chapterName: "Coast", date: d1, isFavorite: false, writers: nil),
+            ]
+        )
+        let s2 = MomentsSectionInput(
+            id: "trip-2",
+            chapterID: "trip-2",
+            title: "Forest",
+            startDate: d2,
+            endDate: d2,
+            isShared: true,
+            photos: [
+                makeEntry(id: "nonfav-partner", chapterID: "trip-2", chapterName: "Forest", date: d2, isFavorite: false, writers: .partner),
+            ]
+        )
+
+        let favOnly = MomentsGridProjection.sections(
+            from: [s1, s2],
+            filter: ChapterFilter(favoritesOnly: true),
+            calendar: calendar
+        )
+        XCTAssertEqual(favOnly.map(\.id), ["trip-1"])
+        XCTAssertEqual(favOnly[0].photos.map(\.id), ["fav-written"])
+
+        let unwrittenOnly = MomentsGridProjection.sections(
+            from: [s1, s2],
+            filter: ChapterFilter(memory: .unwritten),
+            calendar: calendar
+        )
+        XCTAssertEqual(unwrittenOnly.flatMap(\.photos).map(\.id), ["plain-unwritten"])
+
+        let writtenOnly = MomentsGridProjection.sections(
+            from: [s1, s2],
+            filter: ChapterFilter(memory: .written),
+            calendar: calendar
+        )
+        XCTAssertEqual(writtenOnly.flatMap(\.photos).map(\.id), ["nonfav-partner", "fav-written"])
+    }
+
+    // MARK: Live in-memory session & routing
+
+    func testProjectionFromSeededSessionSupportsFavoritesSearchAndEmptyLibrary() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await buildShelf(session)
+        XCTAssertTrue(built)
+
+        let initialInputs: [MomentsSectionInput] = MomentsGridProjection.inputs(from: session.shelf, actions: session.actions)
+        let initialSections: [MomentsGridSection] = MomentsGridProjection.sections(from: initialInputs)
+        XCTAssertEqual(initialSections.count, 3)
+        let totalPhotos: Int = initialSections.reduce(0) { $0 + $1.totalCount }
+        XCTAssertGreaterThan(totalPhotos, 0)
+
+        // Toggle favorite on the first photo and confirm favoritesOnly filters to it.
+        let targetPhotoID: String = try XCTUnwrap(initialSections.first?.photos.first?.id)
+        XCTAssertTrue(session.actions.setFavorite(true, for: targetPhotoID))
+        let updatedInputs: [MomentsSectionInput] = MomentsGridProjection.inputs(from: session.shelf, actions: session.actions)
+        let favSections: [MomentsGridSection] = MomentsGridProjection.sections(
+            from: updatedInputs,
+            filter: ChapterFilter(favoritesOnly: true)
+        )
+        XCTAssertEqual(favSections.flatMap(\.photos).map(\.id), [targetPhotoID])
+
+        // Filter entries match total photo count.
+        let filterEntries: [ChapterFilterEntry] = MomentsGridProjection.filterEntries(from: updatedInputs)
+        let favPreview: ChapterFilterResult = ChapterFilter(favoritesOnly: true).evaluate(entries: filterEntries)
+        XCTAssertEqual(favPreview.matchingPhotoCount, 1)
+
+        // Empty scenario produces zero sections cleanly.
+        let emptySession: PhoneSession = try PhoneSession.openInMemory(scenario: .empty)
+        let emptyBuilt: Bool = await buildShelf(emptySession)
+        XCTAssertTrue(emptyBuilt)
+        let emptyInputs: [MomentsSectionInput] = MomentsGridProjection.inputs(from: emptySession.shelf, actions: emptySession.actions)
+        XCTAssertTrue(MomentsGridProjection.sections(from: emptyInputs).isEmpty)
+    }
+
+    func testRoutingPushesChapterAndPhotoOntoMomentsStack() {
+        let router = PhoneRouter()
+        MomentsGridProjection.openChapter("chapter-42", on: router)
+        XCTAssertEqual(router.tab, .moments)
+        XCTAssertEqual(router.momentsPath, [.chapter("chapter-42")])
+
+        MomentsGridProjection.openPhoto("photo-99", on: router)
+        XCTAssertEqual(router.momentsPath, [.chapter("chapter-42"), .photo("photo-99", memoryID: nil)])
+    }
+
+    // MARK: Helpers
+
+    private func makeDate(_ year: Int, _ month: Int, _ day: Int, hour: Int, calendar: Calendar) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour)) ?? Date()
+    }
+
+    private func makeEntry(
+        id: String,
+        chapterID: String?,
+        chapterName: String,
+        date: Date?,
+        isVideo: Bool = false,
+        isFavorite: Bool = false,
+        writers: PhoneWriters? = nil,
+        placeNames: [String] = [],
+        memoryTexts: [String] = [],
+        commentTexts: [String] = []
+    ) -> MomentsPhotoEntry {
+        MomentsPhotoEntry(
+            id: id,
+            chapterID: chapterID,
+            chapterName: chapterName,
+            title: "",
+            date: date,
+            isVideo: isVideo,
+            isFavorite: isFavorite,
+            writers: writers,
+            placeNames: placeNames,
+            memoryTexts: memoryTexts,
+            commentTexts: commentTexts
+        )
+    }
+
+    private func buildShelf(_ session: PhoneSession) async -> Bool {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            _ = await session.shelf.refresh()
+            if session.shelf.isBuilt { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return session.shelf.isBuilt
+    }
+}
