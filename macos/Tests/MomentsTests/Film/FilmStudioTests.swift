@@ -70,6 +70,104 @@ final class FilmStudioTests: XCTestCase {
         XCTAssertNil(store.privateKey())
         XCTAssertNil(studio.client())
     }
+
+    func testModelSelectionPersistsAndFallsBackWhenUnavailable() async throws {
+        let relay = FilmRelayStandIn()
+        let store = FilmStandInStore(relay: relay)
+        let studio = FilmStudio(store: store)
+        try await studio.join(relay.invite(owner: true))
+        XCTAssertFalse(studio.hasMultipleModels, "single-model relay hides model pickers")
+        XCTAssertEqual(studio.effectiveModelID, "standin")
+        XCTAssertEqual(studio.modelLabel(for: "standin"), "Opus 5.5")
+
+        relay.models = [
+            FilmRelayStatus.Model(id: "opus", label: "Opus 5.5"),
+            FilmRelayStatus.Model(id: "gemini-4-neon", label: "Gemini 4 Neon"),
+        ]
+        relay.defaultModel = "opus"
+        await studio.refresh()
+        XCTAssertTrue(studio.hasMultipleModels)
+        XCTAssertEqual(studio.effectiveModelID, "opus")
+        XCTAssertEqual(studio.modelLabel(for: "gemini-4-neon"), "Gemini 4 Neon")
+
+        studio.selectModel("gemini-4-neon")
+        XCTAssertEqual(store.loadSelectedModel(), "gemini-4-neon")
+        XCTAssertEqual(studio.effectiveModelID, "gemini-4-neon")
+
+        // A relaunched FilmStudio reloads the saved preference.
+        let reloaded = FilmStudio(store: store)
+        await reloaded.refresh()
+        XCTAssertEqual(reloaded.selectedModelID, "gemini-4-neon")
+        XCTAssertEqual(reloaded.effectiveModelID, "gemini-4-neon")
+
+        // If the saved model disappears from the relay, fall back to defaultModel, then first model.
+        relay.models = [FilmRelayStatus.Model(id: "opus", label: "Opus 5.5")]
+        relay.defaultModel = "opus"
+        await reloaded.refresh()
+        XCTAssertFalse(reloaded.hasMultipleModels)
+        XCTAssertEqual(reloaded.effectiveModelID, "opus")
+
+        relay.models = [FilmRelayStatus.Model(id: "gemini-4-neon", label: "Gemini 4 Neon")]
+        relay.defaultModel = "missing-default"
+        await reloaded.refresh()
+        XCTAssertEqual(reloaded.effectiveModelID, "gemini-4-neon")
+    }
+
+    func testDirectorPassesPerRunModelAndCollectsVersionModelLabelsForABComparison() async throws {
+        let relay = FilmRelayStandIn()
+        relay.models = [
+            FilmRelayStatus.Model(id: "opus", label: "Opus 5.5"),
+            FilmRelayStatus.Model(id: "gemini-4-neon", label: "Gemini 4 Neon"),
+        ]
+        relay.defaultModel = "opus"
+        relay.outputs[.draw] = ["film.mp4": Data([1, 2]), "poster.jpg": Data([3, 4]), "source.zip": Data([5])]
+
+        let store = FilmStandInStore(relay: relay)
+        let studio = FilmStudio(store: store)
+        try await studio.join(relay.invite(owner: true))
+        let root = FileManager.default.temporaryDirectory.appending(path: "FilmAB \(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = FilmFolder(root: root, keptVersions: FilmFolder.multiModelKeptVersions)
+        let director = FilmDirector(studio: studio, folder: folder, pollInterval: .milliseconds(10))
+
+        let script = try FilmScript(data: Data(FilmStandInSamples.script.utf8))
+        try folder.saveScript(script, for: "c-ab")
+        let initial = FilmChapterRecord(chapterID: "c-ab", title: "Rain", style: "water")
+        try folder.save(initial)
+        let refreshedDirector = FilmDirector(studio: studio, folder: folder, pollInterval: .milliseconds(10))
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let trip = TimelineTrip(id: "c-ab", name: "Rain", days: [], startDate: nil)
+
+        // Run 1: default model (Opus 5.5)
+        await refreshedDirector.draw(trip, container: container)
+        let job1 = try XCTUnwrap(refreshedDirector.records["c-ab"]?.jobID)
+        XCTAssertEqual(relay.model(of: job1), "opus")
+        for _ in 0..<12 where refreshedDirector.records["c-ab"]?.versions.count != 1 { await refreshedDirector.check() }
+        XCTAssertEqual(refreshedDirector.records["c-ab"]?.versions.first?.model, "opus")
+        XCTAssertEqual(refreshedDirector.records["c-ab"]?.versions.first?.modelLabel, "Opus 5.5")
+
+        // Run 2: same script & same style, one-shot override to Gemini 4 Neon (does not mutate Settings default)
+        await refreshedDirector.restyle(trip, style: "water", model: "gemini-4-neon", container: container)
+        let job2 = try XCTUnwrap(refreshedDirector.records["c-ab"]?.jobID)
+        XCTAssertEqual(relay.model(of: job2), "gemini-4-neon")
+        XCTAssertNil(studio.selectedModelID, "one-shot model override must not alter Settings default")
+        for _ in 0..<12 where refreshedDirector.records["c-ab"]?.versions.count != 2 { await refreshedDirector.check() }
+
+        let versions = try XCTUnwrap(refreshedDirector.records["c-ab"]?.versions)
+        XCTAssertEqual(versions.count, 2)
+        XCTAssertEqual(versions[0].modelLabel, "Gemini 4 Neon")
+        XCTAssertEqual(versions[0].number, 2)
+        XCTAssertEqual(versions[1].modelLabel, "Opus 5.5")
+        XCTAssertEqual(versions[1].number, 1)
+
+        // Switching between versions in the player compares both models cleanly.
+        refreshedDirector.show(versions[1].id, of: "c-ab")
+        XCTAssertEqual(refreshedDirector.latestFilm("c-ab")?.version.modelLabel, "Opus 5.5")
+        refreshedDirector.show(versions[0].id, of: "c-ab")
+        XCTAssertEqual(refreshedDirector.latestFilm("c-ab")?.version.modelLabel, "Gemini 4 Neon")
+        _ = director
+    }
 }
 
 /// The owner's Mac and a film the partner asked for.

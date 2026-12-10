@@ -40,6 +40,11 @@ public struct FilmRelayStatus: Equatable, Sendable {
     public struct Model: Equatable, Sendable, Identifiable {
         public var id: String
         public var label: String
+
+        public init(id: String, label: String) {
+            self.id = id
+            self.label = label
+        }
     }
 
     public var deviceID: String
@@ -117,6 +122,8 @@ public struct FilmJob: Equatable, Sendable, Identifiable {
     /// What the app sent when it made the job; an older relay leaves them out.
     public var title: String?
     public var style: String?
+    /// The model ID the relay used (or will use) for this job; nil on older relays.
+    public var model: String? = nil
     /// The chapter's id, so the other Mac knows which chapter a job is for.
     public var chapter: String?
     /// Started without the owner's yes, because the partner's device is set
@@ -391,6 +398,7 @@ public struct FilmRelayClient: Sendable {
             by: object["by"] as? String,
             title: object["title"] as? String,
             style: object["style"] as? String,
+            model: object["model"] as? String,
             chapter: object["chapter"] as? String,
             autoConfirmed: object["autoConfirmed"] as? Bool ?? false,
             mine: object["mine"] as? Bool ?? true,

@@ -43,7 +43,7 @@ struct FilmToolbarButton: View {
                 Image(systemName: busy ? "hourglass" : "play.rectangle")
             }
         }
-        .help(busy ? String(localized: "Claude is working on it") : String(localized: "Make this chapter into a short animated film"))
+        .help(busy ? String(localized: "AI is working on it") : String(localized: "Make this chapter into a short animated film"))
         .accessibilityIdentifier("film.button")
     }
 
@@ -79,21 +79,27 @@ struct FilmProgressBanner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if director.characters.waitingForYes {
-                banner(symbol: "person.2", title: String(localized: "Claude drew your characters"),
+                banner(symbol: "person.2", title: String(localized: "AI drew your characters"),
                        detail: String(localized: "Have a look before the first film is made."), step: nil) {
                     Button(String(localized: "Look")) { panel = .characters }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("film.banner.characters")
                 }
             } else if director.characterStage != nil {
-                banner(symbol: "person.2", title: String(localized: "Claude is drawing your characters"),
+                banner(symbol: "person.2", title: String(localized: "AI is drawing your characters"),
                        detail: String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."),
                        step: nil) { EmptyView() }
             }
             if let ask = director.asks[chapterID] {
+                let askStyle = FilmStyle.name(ask.style ?? FilmStyle.defaultID)
+                let askDetail: String = if director.studio.hasMultipleModels, let model = director.studio.modelLabel(for: ask.model) {
+                    String(format: String(localized: "Style: %1$@ · %2$@ · Uses your relay's AI allowance"), askStyle, model)
+                } else {
+                    String(format: String(localized: "Style: %@ · Uses your relay's AI allowance"), askStyle)
+                }
                 banner(symbol: "play.rectangle",
                        title: String(format: String(localized: "%1$@ wants to make “%2$@” into a film"), FilmDirector.partnerName, title),
-                       detail: String(format: String(localized: "Style: %@ · Uses your Claude plan"), FilmStyle.name(ask.style ?? FilmStyle.defaultID)),
+                       detail: askDetail,
                        step: nil) {
                     Button(String(localized: "Cancel")) { Task { await director.decline(job: ask.id) } }
                         .accessibilityIdentifier("film.banner.decline")
@@ -123,7 +129,13 @@ struct FilmProgressBanner: View {
                    detail: String(format: String(localized: "Style: %@ · You'll both be told when it's done; you can close the window"), style),
                    step: .preparing) { EmptyView() }
         case .writing:
-            banner(symbol: "play.rectangle", title: String(format: String(localized: "Claude is writing the script for “%@”"), title),
+            let modelName: String? = record?.modelLabel ?? director.studio.effectiveModelLabel
+            let writingTitle: String = if let modelName, !modelName.isEmpty {
+                String(format: String(localized: "%1$@ is writing the script for “%2$@”"), modelName, title)
+            } else {
+                String(format: String(localized: "Writing the script for “%@”"), title)
+            }
+            banner(symbol: "play.rectangle", title: writingTitle,
                    detail: String(format: String(localized: "Style: %@ · You'll both be told when it's written; you can close the window"), style),
                    step: .writing) { EmptyView() }
         case .review:
@@ -157,7 +169,13 @@ struct FilmProgressBanner: View {
                     .accessibilityIdentifier("film.banner.retry")
             }
         case .sampling:
-            banner(symbol: "paintpalette", title: String(format: String(localized: "Claude is drawing a sample for “%@”"), title),
+            let modelName: String? = record?.modelLabel ?? director.studio.effectiveModelLabel
+            let samplingTitle: String = if let modelName, !modelName.isEmpty {
+                String(format: String(localized: "%1$@ is drawing a sample for “%2$@”"), modelName, title)
+            } else {
+                String(format: String(localized: "Drawing a sample for “%@”"), title)
+            }
+            banner(symbol: "paintpalette", title: samplingTitle,
                    detail: String(localized: "A style in your own words · About 5 to 10 minutes; you'll both be told"),
                    step: nil) { EmptyView() }
         case .sampleReady:
@@ -278,6 +296,7 @@ struct FilmPosterRow: View {
         var parts: [String] = []
         if let seconds = version.seconds { parts.append(String(format: String(localized: "%lld seconds"), Int(seconds.rounded()))) }
         parts.append(FilmStyle.name(version.style))
+        if let model = version.modelLabel, !model.isEmpty { parts.append(model) }
         parts.append(String(format: String(localized: "Made %@"), version.madeAt.formatted(.dateTime.month().day())))
         return parts.joined(separator: " · ")
     }

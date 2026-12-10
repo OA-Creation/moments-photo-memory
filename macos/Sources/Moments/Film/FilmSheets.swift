@@ -49,6 +49,7 @@ struct FilmCastSheet: View {
     @State private var wishes: [String: String] = [:]
     @State private var friends: [String] = []
     @State private var candidates: [String] = []
+    @State private var modelID = ""
     private let director = FilmDirector.shared
 
     private var cast: [(key: String, name: String, role: String?)] {
@@ -62,7 +63,7 @@ struct FilmCastSheet: View {
 
     var body: some View {
         PaperSheet(String(localized: "Draw the Characters First"),
-                   subtitle: String(localized: "Claude looks at the photos you are in and draws you as cartoon characters (not portraits). Only once: every film after this uses them.")) {
+                   subtitle: String(localized: "AI looks at the photos you are in and draws you as cartoon characters (not portraits). Only once: every film after this uses them.")) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(cast, id: \.key) { person in
                     HStack(spacing: 12) {
@@ -96,6 +97,7 @@ struct FilmCastSheet: View {
                     .padding(.top, 10)
                     .accessibilityIdentifier("film.cast.add")
                 }
+                FilmModelRow(modelID: $modelID, accessibilityID: "film.cast.model")
             }
         } footer: {
             Text(String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."))
@@ -107,13 +109,17 @@ struct FilmCastSheet: View {
             Button(String(localized: "Draw the Characters")) {
                 let note: String = Self.note(cast.map(\.key), wishes: wishes)
                 let container = modelContext.container
-                Task { await director.drawCharacters(from: trip, title: title, note: note, container: container) }
+                let chosenModel: String? = modelID.isEmpty ? nil : modelID
+                Task { await director.drawCharacters(from: trip, title: title, note: note, model: chosenModel, container: container) }
                 onClose()
             }
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("film.cast.start")
         }
         .frame(width: 580)
+        .onAppear {
+            if modelID.isEmpty { modelID = director.studio.effectiveModelID ?? "" }
+        }
         .task {
             let container = modelContext.container
             let relations = PeopleRelationStore.relations()
@@ -150,7 +156,7 @@ struct FilmCharacterSheet: View {
 
     var body: some View {
         let _ = director.revision
-        PaperSheet(String(localized: "Claude Drew You Like This"),
+        PaperSheet(String(localized: "Here Is How AI Drew You"),
                    subtitle: String(localized: "The style changes with each film; how you look stays the same.")) {
             if let image = ImageDecoding.image(at: director.newCharacterPoster) {
                 Image(decorative: image, scale: 1)
@@ -208,13 +214,14 @@ struct FilmStartSheet: View {
     @State private var styleID = ""
     @State private var words = ""
     @State private var note = ""
+    @State private var modelID = ""
     private let director = FilmDirector.shared
 
     private var ownWords: Bool { styleID == FilmCustomStyle.relayID }
 
     var body: some View {
         PaperSheet(String(localized: "Make a Film"),
-                   subtitle: String(format: String(localized: "%@ · Its memories, replies, places and photos go to Claude and are cut like a vlog into a short film of about 50 seconds."), title)) {
+                   subtitle: String(format: String(localized: "%@ · Its memories, replies, places and photos go to the chosen AI model and are cut like a vlog into a short film of about 50 seconds."), title)) {
             // Scrolls when the words and the note don't fit a small window,
             // so the buttons below always stay in sight.
             ScrollView {
@@ -229,7 +236,7 @@ struct FilmStartSheet: View {
                         .lineLimit(2...4)
                         .textFieldStyle(.paper)
                         .accessibilityIdentifier("film.start.words")
-                    Text(String(localized: "Claude draws a sample for you first (about 5 to 10 minutes); make the whole film once you like it, or change the words and try again. Name a film or an artist and Claude takes only the broad colours, lines and textures, never its characters."))
+                    Text(String(localized: "AI draws a sample for you first (about 5 to 10 minutes); make the whole film once you like it, or change the words and try again. Name a film or an artist and AI takes only the broad colours, lines and textures, never its characters."))
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -243,6 +250,11 @@ struct FilmStartSheet: View {
                 TextField(String(localized: "For example: the cat that stole the bun has to be in it"), text: $note)
                     .textFieldStyle(.paper)
                     .accessibilityIdentifier("film.start.note")
+                FilmModelRow(
+                    modelID: $modelID,
+                    hint: String(localized: "You can make separate versions with different models for the same chapter; earlier versions stay so you can compare them."),
+                    accessibilityID: "film.start.model"
+                )
             }
             .padding(.bottom, 2)
             }
@@ -251,8 +263,8 @@ struct FilmStartSheet: View {
             // window, so the scrolling part is held to what the window leaves.
             .frame(maxHeight: Self.roomForContent())
         } footer: {
-            Text(ownWords ? String(localized: "Uses your Claude allowance · You'll both be told when it's done")
-                          : String(localized: "Uses your Claude allowance · Claude writes the script first, for you to read"))
+            Text(ownWords ? String(localized: "Uses your relay's AI allowance · You'll both be told when it's done")
+                          : String(localized: "Uses your relay's AI allowance · Writes the script first, for you to read"))
                 .font(.callout)
                 .foregroundStyle(Paper.muted)
             Spacer(minLength: 12)
@@ -263,11 +275,12 @@ struct FilmStartSheet: View {
                 let look: String = words.trimmingCharacters(in: .whitespacesAndNewlines)
                 let container = modelContext.container
                 let style = styleID
+                let chosenModel: String? = modelID.isEmpty ? nil : modelID
                 if ownWords {
-                    Task { await director.sample(trip, title: title, words: look, note: wish.isEmpty ? nil : wish, container: container) }
+                    Task { await director.sample(trip, title: title, words: look, note: wish.isEmpty ? nil : wish, model: chosenModel, container: container) }
                 } else {
                     lastStyle = style
-                    Task { await director.start(trip, title: title, style: style, note: wish.isEmpty ? nil : wish, container: container) }
+                    Task { await director.start(trip, title: title, style: style, note: wish.isEmpty ? nil : wish, model: chosenModel, container: container) }
                 }
                 onClose()
             }
@@ -288,6 +301,7 @@ struct FilmStartSheet: View {
 
     /// The last style used; after "Change the words", the sample's words.
     private func begin() {
+        if modelID.isEmpty { modelID = director.studio.effectiveModelID ?? "" }
         let record = director.records[trip.id]
         if let record, record.sampleReady, let asked = record.sampleWords {
             styleID = FilmCustomStyle.relayID
@@ -297,6 +311,43 @@ struct FilmStartSheet: View {
         }
         let known: Bool = FilmStyle.all.contains { $0.id == lastStyle } || director.folder.customStyle(lastStyle) != nil
         styleID = known ? lastStyle : FilmStyle.defaultID
+    }
+}
+
+/// Compact per-run model picker shown in film sheets only when the relay offers
+/// more than one model; changing it applies to this run without altering Settings.
+struct FilmModelRow: View {
+    @Binding var modelID: String
+    var hint: String? = nil
+    var accessibilityID: String
+    private let studio = FilmStudio.shared
+
+    var body: some View {
+        if studio.hasMultipleModels {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 12) {
+                    Text(String(localized: "Director model"))
+                        .font(.headline)
+                    Spacer(minLength: 12)
+                    Picker(String(localized: "Director model"), selection: $modelID) {
+                        ForEach(studio.availableModels) { model in
+                            Text(verbatim: model.label).tag(model.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                    .accessibilityIdentifier(accessibilityID)
+                }
+                if let hint {
+                    Text(hint)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 6)
+        }
     }
 }
 
@@ -368,7 +419,7 @@ struct FilmScriptSheet: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 HStack(spacing: 10) {
-                    TextField(String(localized: "For a bigger change, write one line and Claude rewrites the script (like: more food on day two)"), text: $wish)
+                    TextField(String(localized: "For a bigger change, write one line and AI rewrites the script (like: more food on day two)"), text: $wish)
                         .textFieldStyle(.paper)
                         .accessibilityIdentifier("film.script.wish")
                     Button(String(localized: "Rewrite the Script")) {

@@ -13,6 +13,7 @@ import Security
 @Observable
 final class FilmStudio {
     static let shared = FilmStudio(store: FilmStudio.defaultStore())
+    static let selectedModelKey = "moments.film.selectedModel"
 
     struct Link: Equatable, Sendable {
         var relay: URL
@@ -27,6 +28,7 @@ final class FilmStudio {
     private(set) var devices: [FilmRelayDevice] = []
     private(set) var problem: FilmRelayError?
     private(set) var isBusy = false
+    private(set) var selectedModelID: String?
 
     private let store: FilmLinkStore
     private let clock = FilmRelayClock()
@@ -34,6 +36,46 @@ final class FilmStudio {
     init(store: FilmLinkStore) {
         self.store = store
         self.link = store.loadLink()
+        self.selectedModelID = store.loadSelectedModel()
+    }
+
+    var availableModels: [FilmRelayStatus.Model] {
+        status?.models ?? []
+    }
+
+    var hasMultipleModels: Bool {
+        availableModels.count > 1
+    }
+
+    /// The director model used when a run does not pick a one-shot override:
+    /// the saved preference if the relay still advertises it, otherwise the
+    /// relay's default or first available model.
+    var effectiveModelID: String? {
+        guard let status else { return selectedModelID }
+        let validIDs = Set(status.models.map(\.id))
+        if let selected = selectedModelID, !selected.isEmpty, validIDs.contains(selected) {
+            return selected
+        }
+        if let relayDefault = status.defaultModel, !relayDefault.isEmpty,
+           validIDs.isEmpty || validIDs.contains(relayDefault) {
+            return relayDefault
+        }
+        return status.models.first?.id
+    }
+
+    var effectiveModelLabel: String? {
+        modelLabel(for: effectiveModelID)
+    }
+
+    func selectModel(_ id: String?) {
+        let normalized: String? = id.flatMap { $0.isEmpty ? nil : $0 }
+        selectedModelID = normalized
+        store.saveSelectedModel(normalized)
+    }
+
+    func modelLabel(for id: String?) -> String? {
+        guard let id, !id.isEmpty else { return nil }
+        return status?.models.first(where: { $0.id == id })?.label ?? id
     }
 
     /// A client signed with this device's key; nil before joining or when the key can't be read.
@@ -169,10 +211,12 @@ final class FilmStudio {
     func disconnect() {
         store.removeLink()
         store.setPrivateKey(nil)
+        store.saveSelectedModel(nil)
         link = nil
         status = nil
         devices = []
         problem = nil
+        selectedModelID = nil
     }
 
     /// What a problem means for the person, in a line.
@@ -229,6 +273,8 @@ protocol FilmLinkStore: Sendable {
     func loadLink() -> FilmStudio.Link?
     func saveLink(_ link: FilmStudio.Link)
     func removeLink()
+    func loadSelectedModel() -> String?
+    func saveSelectedModel(_ id: String?)
     func privateKey() -> Data?
     @discardableResult func setPrivateKey(_ key: Data?) -> Bool
 }
@@ -261,6 +307,19 @@ struct FilmKeychainStore: FilmLinkStore {
 
     func removeLink() {
         for key in [Self.relayKey, Self.deviceKey, Self.ownerKey] { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    func loadSelectedModel() -> String? {
+        guard let model = UserDefaults.standard.string(forKey: FilmStudio.selectedModelKey), !model.isEmpty else { return nil }
+        return model
+    }
+
+    func saveSelectedModel(_ id: String?) {
+        if let id, !id.isEmpty {
+            UserDefaults.standard.set(id, forKey: FilmStudio.selectedModelKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: FilmStudio.selectedModelKey)
+        }
     }
 
     private var query: [String: Any] {
@@ -296,6 +355,7 @@ final class FilmStandInStore: FilmLinkStore, @unchecked Sendable {
     private let lock = NSLock()
     private var link: FilmStudio.Link?
     private var key: Data?
+    private var selectedModel: String?
 
     init(relay: FilmRelayStandIn) { self.relay = relay }
 
@@ -332,6 +392,8 @@ final class FilmStandInStore: FilmLinkStore, @unchecked Sendable {
     func loadLink() -> FilmStudio.Link? { lock.withLock { link } }
     func saveLink(_ link: FilmStudio.Link) { lock.withLock { self.link = link } }
     func removeLink() { lock.withLock { link = nil } }
+    func loadSelectedModel() -> String? { lock.withLock { selectedModel } }
+    func saveSelectedModel(_ id: String?) { lock.withLock { selectedModel = id } }
     func privateKey() -> Data? { lock.withLock { key } }
     @discardableResult func setPrivateKey(_ key: Data?) -> Bool { lock.withLock { self.key = key }; return true }
 }

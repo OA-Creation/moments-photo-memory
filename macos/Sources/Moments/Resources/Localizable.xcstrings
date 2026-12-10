@@ -1,6 +1,50 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%1$@ is drawing a sample for “%2$@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ zeichnet eine Probe für „%2$@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ is drawing a sample for “%2$@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 在给「%2$@」画小样"
+          }
+        }
+      }
+    },
+    "%1$@ is writing the script for “%2$@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ schreibt das Drehbuch für „%2$@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ is writing the script for “%2$@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 在写「%2$@」的剧本"
+          }
+        }
+      }
+    },
     "%1$@ started making “%2$@” into a film" : {
       "localizations" : {
         "de" : {
@@ -551,6 +595,28 @@
         }
       }
     },
+    "%@ · Its memories, replies, places and photos go to the chosen AI model and are cut like a vlog into a short film of about 50 seconds." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Erinnerungen, Antworten, Orte und Fotos gehen an das gewählte KI-Modell und werden wie ein Vlog zu einem Kurzfilm von etwa 50 Sekunden geschnitten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Its memories, replies, places and photos go to the chosen AI model and are cut like a vlog into a short film of about 50 seconds."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 回忆、留言、地点和照片会交给所选 AI 模型，按 vlog 的节奏剪成一部 50 秒左右的小片。"
+          }
+        }
+      }
+    },
     "%@ · Script" : {
       "localizations" : {
         "de" : {
@@ -591,6 +657,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · 同一个剧本，换一套画法重画"
+          }
+        }
+      }
+    },
+    "%@ · The same script, drawn again in another style or model" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Dasselbe Drehbuch, in einem anderen Stil oder mit einem anderen Modell neu gezeichnet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · The same script, drawn again in another style or model"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 同一份剧本，换画风或换模型重画"
           }
         }
       }
@@ -3984,6 +4072,94 @@
         }
       }
     },
+    "AI draws a sample for you first (about 5 to 10 minutes); make the whole film once you like it, or change the words and try again. Name a film or an artist and AI takes only the broad colours, lines and textures, never its characters." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI zeichnet euch zuerst eine Probe (etwa 5 bis 10 Minuten); gefällt sie euch, wird der ganze Film gemacht, sonst ändert ihr die Worte und versucht es noch einmal. Nennt ihr einen Film oder eine Künstlerin, übernimmt die KI nur die groben Farben, Linien und Texturen, nie die Figuren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI draws a sample for you first (about 5 to 10 minutes); make the whole film once you like it, or change the words and try again. Name a film or an artist and AI takes only the broad colours, lines and textures, never its characters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 先画一张小样给你们看（约 5 到 10 分钟），满意了再做整部；不满意就改改这段话再画。说到某部作品或某位画家，AI 只学颜色、线条、质感这些大方向，不照搬里面的角色。"
+          }
+        }
+      }
+    },
+    "AI drew your characters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI hat eure Figuren gezeichnet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI drew your characters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 画好了你们的角色"
+          }
+        }
+      }
+    },
+    "AI finds what to redraw, about 5 to 20 minutes" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI sucht selbst, was neu gezeichnet wird, etwa 5 bis 20 Minuten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI finds what to redraw, about 5 to 20 minutes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 自己找要重画的镜头，大约 5 到 20 分钟"
+          }
+        }
+      }
+    },
+    "AI is drawing your characters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI zeichnet eure Figuren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI is drawing your characters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 在画你们的角色"
+          }
+        }
+      }
+    },
     "AI is organizing…" : {
       "localizations" : {
         "de" : {
@@ -4002,6 +4178,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AI 整理中…"
+          }
+        }
+      }
+    },
+    "AI is working on it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KI arbeitet daran"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI is working on it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 在做"
+          }
+        }
+      }
+    },
+    "AI looks at the photos you are in and draws you as cartoon characters (not portraits). Only once: every film after this uses them." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die KI schaut sich die Fotos an, auf denen ihr seid, und zeichnet euch als Comicfiguren (keine Porträts). Nur einmal: Jeder Film danach nutzt sie."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI looks at the photos you are in and draws you as cartoon characters (not portraits). Only once: every film after this uses them."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 看篇章里有你们的照片，画成卡通形象（不是真人画像）。只画一次，以后每部动画都用他们。"
           }
         }
       }
@@ -7984,6 +8204,28 @@
         }
       }
     },
+    "Default model" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardmodell"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default model"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认模型"
+          }
+        }
+      }
+    },
     "Delete" : {
       "localizations" : {
         "de" : {
@@ -8358,6 +8600,28 @@
         }
       }
     },
+    "Director model" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Regiemodell"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Director model"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导演模型"
+          }
+        }
+      }
+    },
     "Disconnect" : {
       "localizations" : {
         "de" : {
@@ -8666,6 +8930,28 @@
         }
       }
     },
+    "Draw with This Model" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit diesem Modell zeichnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Draw with This Model"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用这个模型重画"
+          }
+        }
+      }
+    },
     "Drawing" : {
       "localizations" : {
         "de" : {
@@ -8684,6 +8970,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画镜头"
+          }
+        }
+      }
+    },
+    "Drawing a sample for “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeichnet eine Probe für „%@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drawing a sample for “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在给「%@」画小样"
           }
         }
       }
@@ -9396,6 +9704,28 @@
         }
       }
     },
+    "For a bigger change, write one line and AI rewrites the script (like: more food on day two)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für eine größere Änderung einen Satz schreiben, die KI schreibt das Drehbuch neu (z. B.: am zweiten Tag mehr Essen)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For a bigger change, write one line and AI rewrites the script (like: more food on day two)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "想大改就写一句话，AI 重写剧本（比如：第二天多放点吃的）"
+          }
+        }
+      }
+    },
     "For a bigger change, write one line and Claude rewrites the script (like: more food on day two)" : {
       "localizations" : {
         "de" : {
@@ -10020,6 +10350,28 @@
         }
       }
     },
+    "Here Is How AI Drew You" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So hat die KI euch gezeichnet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Here Is How AI Drew You"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 把你们画成了这样"
+          }
+        }
+      }
+    },
     "Hidden as Screenshots" : {
       "localizations" : {
         "de" : {
@@ -10148,6 +10500,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "回家探亲"
+          }
+        }
+      }
+    },
+    "How %@ understood it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So hat %@ es verstanden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "How %@ understood it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 的理解"
+          }
+        }
+      }
+    },
+    "How AI understood it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So hat die KI es verstanden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "How AI understood it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AI 的理解"
           }
         }
       }
@@ -15731,6 +16127,28 @@
         }
       }
     },
+    "Optional, AI finds them itself" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional, die KI findet sie selbst"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional, AI finds them itself"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可不选，AI 自己找"
+          }
+        }
+      }
+    },
     "Optional, Claude finds them itself" : {
       "localizations" : {
         "de" : {
@@ -21110,6 +21528,28 @@
         }
       }
     },
+    "Style: %1$@ · %2$@ · Uses your relay's AI allowance" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stil: %1$@ · %2$@ · Nutzt das KI-Kontingent deines Relais"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Style: %1$@ · %2$@ · Uses your relay's AI allowance"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画风：%1$@ · %2$@ · 使用中转站 AI 额度"
+          }
+        }
+      }
+    },
     "Style: %@" : {
       "localizations" : {
         "de" : {
@@ -21172,6 +21612,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画风：%@ · 用你的 Claude 额度"
+          }
+        }
+      }
+    },
+    "Style: %@ · Uses your relay's AI allowance" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stil: %@ · Nutzt das KI-Kontingent deines Relais"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Style: %@ · Uses your relay's AI allowance"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画风：%@ · 使用中转站 AI 额度"
           }
         }
       }
@@ -23851,6 +24313,28 @@
         }
       }
     },
+    "To make a chapter's film, its memories, replies, places, route, who is in each photo and smaller copies of its photos go through your relay to the AI model you choose. Never the originals, file names or face data. This Mac's key stays in its keychain." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für den Film eines Kapitels gehen seine Erinnerungen, Antworten, Orte, die Route, wer auf welchem Foto ist und verkleinerte Kopien der Fotos über dein Relais an das von dir gewählte KI-Modell. Nie die Originale, Dateinamen oder Gesichtsdaten. Der Schlüssel dieses Macs bleibt in seinem Schlüsselbund."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To make a chapter's film, its memories, replies, places, route, who is in each photo and smaller copies of its photos go through your relay to the AI model you choose. Never the originals, file names or face data. This Mac's key stays in its keychain."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "做动画时，这个篇章的回忆、留言、地点、路线、每张照片里是谁，以及照片缩小后的副本，会经你的中转站交给所选 AI 模型。原图、文件名和人脸数据永远不发。这台 Mac 的钥匙只存在它的钥匙串里。"
+          }
+        }
+      }
+    },
     "Too long to fit: the end will be cut off." : {
       "localizations" : {
         "de" : {
@@ -24870,6 +25354,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用你的 Claude 额度 · 做好会通知你们两个"
+          }
+        }
+      }
+    },
+    "Uses your relay's AI allowance · about 10 to 40 minutes" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzt das KI-Kontingent deines Relais · etwa 10 bis 40 Minuten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses your relay's AI allowance · about 10 to 40 minutes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中转站 AI 额度 · 大约 10 到 40 分钟"
+          }
+        }
+      }
+    },
+    "Uses your relay's AI allowance · Writes the script first, for you to read" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzt das KI-Kontingent deines Relais · Schreibt zuerst das Drehbuch zum Lesen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses your relay's AI allowance · Writes the script first, for you to read"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中转站 AI 额度 · 先写剧本给你们看"
+          }
+        }
+      }
+    },
+    "Uses your relay's AI allowance · You'll both be told when it's done" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nutzt das KI-Kontingent deines Relais · Ihr bekommt beide Bescheid, wenn es fertig ist"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uses your relay's AI allowance · You'll both be told when it's done"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中转站 AI 额度 · 做好会通知你们两个"
           }
         }
       }
@@ -26041,6 +26591,28 @@
         }
       }
     },
+    "Writing the script for “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schreibt das Drehbuch für „%@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Writing the script for “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在写「%@」的剧本"
+          }
+        }
+      }
+    },
     "Written" : {
       "localizations" : {
         "en" : {
@@ -26213,6 +26785,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你可以看照片、写自己的回忆、收藏、改地名。对方写的回忆只能看。"
+          }
+        }
+      }
+    },
+    "You can make separate versions with different models for the same chapter; earlier versions stay so you can compare them." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kannst für dasselbe Kapitel Versionen mit verschiedenen Modellen erstellen; frühere Versionen bleiben zum Vergleichen erhalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can make separate versions with different models for the same chapter; earlier versions stay so you can compare them."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可为同一篇章分别用不同模型各做一版，旧版本会保留方便对比。"
           }
         }
       }

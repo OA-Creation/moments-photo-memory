@@ -106,4 +106,75 @@ final class FilmFolderTests: XCTestCase {
         XCTAssertEqual(FilmFolder.safeName(""), "_")
         XCTAssertTrue(FilmFolder(root: root).chapterFolder("../x").path.hasPrefix(root.path))
     }
+
+    func testVersionModelMetadataPersistsAndDecodesLegacyRecordsWithoutModel() throws {
+        let folder = FilmFolder(root: root, keptVersions: FilmFolder.multiModelKeptVersions)
+        let legacyJSON = #"""
+        {
+          "chapterID": "legacy-trip",
+          "title": "旧篇章",
+          "style": "water",
+          "byPartner": false,
+          "scriptReady": false,
+          "sampleReady": false,
+          "photos": {},
+          "versions": [
+            { "id": "oldjob1", "style": "water", "madeAt": 1700000000000, "seconds": 48, "number": 1 }
+          ]
+        }
+        """#
+        let recordURL = folder.chapterFolder("legacy-trip").appendingPathComponent("record.json")
+        try FileManager.default.createDirectory(at: recordURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(legacyJSON.utf8).write(to: recordURL)
+
+        let decoded = try XCTUnwrap(folder.record("legacy-trip"))
+        XCTAssertNil(decoded.model)
+        XCTAssertNil(decoded.modelLabel)
+        XCTAssertEqual(decoded.versions.count, 1)
+        XCTAssertNil(decoded.versions.first?.model)
+        XCTAssertNil(decoded.versions.first?.modelLabel)
+
+        let tagged = FilmChapterRecord.Version(
+            id: "newjob2",
+            style: "water",
+            madeAt: Date(timeIntervalSince1970: 1_700_000_100),
+            seconds: 50,
+            model: "gemini-4-neon",
+            modelLabel: "Gemini 4 Neon"
+        )
+        var updated = decoded
+        updated.model = "gemini-4-neon"
+        updated.modelLabel = "Gemini 4 Neon"
+        let saved = try folder.addVersion(tagged, files: ["film.mp4": Data([9])], to: updated)
+        XCTAssertEqual(saved.versions.first?.number, 2)
+        XCTAssertEqual(saved.versions.first?.model, "gemini-4-neon")
+        XCTAssertEqual(saved.versions.first?.modelLabel, "Gemini 4 Neon")
+        let reloaded = try XCTUnwrap(folder.record("legacy-trip"))
+        XCTAssertEqual(reloaded.model, "gemini-4-neon")
+        XCTAssertEqual(reloaded.modelLabel, "Gemini 4 Neon")
+        XCTAssertEqual(reloaded.versions.first?.modelLabel, "Gemini 4 Neon")
+        XCTAssertNil(reloaded.versions.last?.modelLabel)
+    }
+
+    func testMultiModelFolderKeepsUpToSixVersions() throws {
+        let folder = FilmFolder(root: root, keptVersions: FilmFolder.multiModelKeptVersions)
+        XCTAssertEqual(FilmFolder.multiModelKeptVersions, 6)
+        var record = FilmChapterRecord(chapterID: "trip-ab", title: "雨城三日", style: "water")
+        for index in 1...7 {
+            let isNeon = index.isMultiple(of: 2)
+            let version = FilmChapterRecord.Version(
+                id: "job\(index)",
+                style: "water",
+                madeAt: Date(timeIntervalSince1970: Double(index)),
+                model: isNeon ? "gemini-4-neon" : "opus",
+                modelLabel: isNeon ? "Gemini 4 Neon" : "Opus 5.5"
+            )
+            record = try folder.addVersion(version, files: ["film.mp4": Data([UInt8(index)])], to: record)
+        }
+        XCTAssertEqual(record.versions.map(\.id), ["job7", "job6", "job5", "job4", "job3", "job2"])
+        XCTAssertEqual(folder.record("trip-ab")?.versions.map(\.id), ["job7", "job6", "job5", "job4", "job3", "job2"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.versionFolder("trip-ab", version: "job1").path))
+        XCTAssertEqual(record.versions.first?.modelLabel, "Opus 5.5")
+        XCTAssertEqual(record.versions[1].modelLabel, "Gemini 4 Neon")
+    }
 }

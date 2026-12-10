@@ -45,7 +45,13 @@ struct FilmSampleSheet: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     if let style, !style.lines.isEmpty {
-                        Text(String(localized: "How Claude understood it")).font(.headline)
+                        let modelLabel: String? = director.records[trip.id]?.modelLabel
+                        let heading: String = if let modelLabel, !modelLabel.isEmpty {
+                            String(format: String(localized: "How %@ understood it"), modelLabel)
+                        } else {
+                            String(localized: "How AI understood it")
+                        }
+                        Text(heading).font(.headline)
                             .padding(.top, 6)
                         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
                             ForEach(Array(style.lines.enumerated()), id: \.offset) { _, line in

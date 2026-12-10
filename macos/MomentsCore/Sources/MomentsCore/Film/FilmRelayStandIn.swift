@@ -31,6 +31,7 @@ public final class FilmRelayStandIn: @unchecked Sendable {
         var finished: Int64?
         var title: String?
         var style: String?
+        var model: String?
         var chapter: String?
         var note: String?
         var error: String?
@@ -49,6 +50,10 @@ public final class FilmRelayStandIn: @unchecked Sendable {
     public var requestDuringDraw: String?
     /// The next job that runs fails at its first step.
     public var failNextRun = false
+    /// Models advertised by `GET /v1/me`. Defaults to one model so single-model UI tests stay unchanged.
+    public var models: [FilmRelayStatus.Model] = [FilmRelayStatus.Model(id: "standin", label: "Opus 5.5")]
+    /// Default model ID returned by `GET /v1/me` and used when a job omits `model`.
+    public var defaultModel: String? = "standin"
 
     private let lock = NSLock()
     private var devices: [Device] = []
@@ -87,14 +92,14 @@ public final class FilmRelayStandIn: @unchecked Sendable {
     /// A job as if `device` had asked for it and uploaded its package: a
     /// partner's waits for the owner's yes (or starts, with auto-confirm).
     @discardableResult
-    public func addUploadedJob(kind: FilmJob.Kind, by device: Device, chapter: String?, title: String?, style: String?) -> String {
+    public func addUploadedJob(kind: FilmJob.Kind, by device: Device, chapter: String?, title: String?, style: String?, model: String? = nil) -> String {
         lock.lock(); defer { lock.unlock() }
         counter += 1
         let auto = ownerConfirm && !device.isOwner && device.autoConfirm
         let waits = ownerConfirm && !device.isOwner && !device.autoConfirm
         var job = Job(id: "standinjob" + tag + String(format: "%06d", counter), kind: kind, device: device.id, byOwner: device.isOwner,
                       status: waits ? .waiting : .queued, steps: Self.steps(kind), package: Data([0]), created: clock,
-                      title: title, style: style, chapter: chapter)
+                      title: title, style: style, model: model ?? defaultModel ?? models.first?.id, chapter: chapter)
         job.autoConfirmed = auto
         jobs[job.id] = job
         if !waits { start(job.id) }
@@ -110,6 +115,12 @@ public final class FilmRelayStandIn: @unchecked Sendable {
     public func request(of jobID: String) -> (kind: FilmJob.Kind, style: String?, note: String?)? {
         lock.lock(); defer { lock.unlock() }
         return jobs[jobID].map { ($0.kind, $0.style, $0.note) }
+    }
+
+    /// The model ID recorded on a job.
+    public func model(of jobID: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return jobs[jobID]?.model
     }
 
     public func status(of jobID: String) -> FilmJob.Status? {
@@ -145,10 +156,11 @@ public final class FilmRelayStandIn: @unchecked Sendable {
         let held: Set<FilmJob.Status> = [.waiting, .queued]
         let status: FilmJob.Status = held.contains(job.status) && !owner ? .preparing : job.status
         var object: [String: Any] = [
-            "id": job.id, "kind": job.kind.rawValue, "model": "standin", "status": status.rawValue,
+            "id": job.id, "kind": job.kind.rawValue, "status": status.rawValue,
             "outputs": job.outputs, "requests": job.requests.filter { !job.answered.contains($0) }.map { ["name": $0, "reason": "a clearer look"] },
             "createdAt": job.created,
         ]
+        if let model = job.model ?? defaultModel { object["model"] = model }
         if let step = job.steps.first { object["step"] = step.0; object["text"] = step.1 }
         if let finished = job.finished { object["finishedAt"] = finished }
         if let title = job.title { object["title"] = title }
@@ -223,8 +235,11 @@ public final class FilmRelayStandIn: @unchecked Sendable {
         }
         switch (method, parts) {
         case ("GET", ["v1", "me"]):
-            var me: [String: Any] = ["device": ["id": device.id, "name": device.name, "owner": device.isOwner],
-                                     "models": [["id": "standin", "label": "Opus 5.5"]], "defaultModel": "standin"]
+            var me: [String: Any] = [
+                "device": ["id": device.id, "name": device.name, "owner": device.isOwner],
+                "models": models.map { ["id": $0.id, "label": $0.label] },
+            ]
+            if let defaultModel { me["defaultModel"] = defaultModel }
             if device.isOwner {
                 if let reason = pauseReason { me["paused"] = ["reason": reason, "since": clock] } else { me["paused"] = NSNull() }
             }
@@ -259,9 +274,12 @@ public final class FilmRelayStandIn: @unchecked Sendable {
         case ("POST", ["v1", "jobs"]):
             guard let kind = (object["kind"] as? String).flatMap(FilmJob.Kind.init(rawValue:)) else { return refuse(400, "bad-kind") }
             counter += 1
+            let requestedModel = object["model"] as? String
             var job = Job(id: "standinjob" + tag + String(format: "%06d", counter), kind: kind, device: device.id, byOwner: device.isOwner,
                           status: .new, steps: Self.steps(kind), created: clock,
-                          title: object["title"] as? String, style: object["style"] as? String, chapter: object["chapter"] as? String)
+                          title: object["title"] as? String, style: object["style"] as? String,
+                          model: requestedModel ?? defaultModel ?? models.first?.id,
+                          chapter: object["chapter"] as? String)
             job.share = object["share"] as? Bool ?? false
             job.note = object["note"] as? String
             jobs[job.id] = job
