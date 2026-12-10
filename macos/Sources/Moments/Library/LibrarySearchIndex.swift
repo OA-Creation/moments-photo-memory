@@ -227,7 +227,7 @@ enum LibrarySearchIndex {
         let installStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
         Self.state?.sliceTask?.cancel()
-        Self.state?.cancelMembershipsRead()
+        Self.state?.cancelBackgroundReads()
         let state = State(store: store, calendar: calendar)
         state.tags = prepared.tags
         state.memberships = prepared.memberships
@@ -274,7 +274,7 @@ enum LibrarySearchIndex {
     /// Drops the index; the next search starts again.
     static func reset() {
         state?.sliceTask?.cancel()
-        state?.cancelMembershipsRead()
+        state?.cancelBackgroundReads()
         state = nil
         warmUpTask?.cancel()
         warmUpTask = nil
@@ -330,9 +330,15 @@ enum LibrarySearchIndex {
     static var entriesChanged: Int { state?.entriesChanged ?? 0 }
     /// Written rows (memories, notes, comments, trips) read so far.
     static var writtenRowsRead: Int { state?.rowsRead ?? 0 }
-    /// True when every photo is read and nothing waits, chapter members
-    /// read off the main thread included.
-    static var isReady: Bool { state.map { $0.pending.isEmpty && !$0.fullReadRequested && $0.membershipsTask == nil } ?? false }
+    /// True when every photo is read and nothing waits, background reads and
+    /// off-main queueing included.
+    static var isReady: Bool {
+        state.map {
+            $0.pending.isEmpty && !$0.fullReadRequested
+                && $0.membershipsTask == nil && $0.writtenTask == nil && $0.tagsTask == nil
+                && $0.backgroundEnqueueTask == nil && $0.deferredReadIDs.isEmpty && $0.deferredRewriteIDs.isEmpty
+        } ?? false
+    }
     /// The longest a slice of a full read took, for the 50,000-photo test.
     static var longestSlice: CFTimeInterval { state?.longestSlice ?? 0 }
     /// Reads everything still waiting, at once. Tests only.
@@ -342,6 +348,20 @@ enum LibrarySearchIndex {
             state.cancelMembershipsRead()
             state.refresh(state.takeMemberships(chapterKeysByPhoto(context: ModelContext(container)), key: key))
         }
+        if state.tagsTask != nil, let key = state.tagsWanted, let container = state.tagsContainer {
+            state.cancelTagsRead()
+            state.sourceRevisions["tags"] = key
+            let tags: [String: [String]] = tagsByPhoto(context: ModelContext(container))
+            let moved: Set<String> = differing(tags, state.tags)
+            state.tags = tags
+            state.refresh(moved)
+        }
+        if state.writtenTask != nil, let store = state.store, let container = state.writtenContainer {
+            state.cancelWrittenRead()
+            let touched: Set<String> = syncWritten(state: state, store: store, context: ModelContext(container))
+            state.refresh(touched)
+        }
+        state.drainDeferredQueuesSynchronously()
         if state.fullReadRequested { state.queueFullRead() }
         state.readPending(budget: .infinity)
     }
@@ -431,6 +451,21 @@ enum LibrarySearchIndex {
         var membershipsWanted: Int?
         var membershipsTask: Task<Void, Never>?
         var membershipsContainer: ModelContainer?
+        /// Off-main reads of written texts and tags during background `warmUp`
+        /// so bulk saves (such as `after import`) never block the main thread.
+        var writtenWanted: LibraryStore.SearchSourceMark?
+        var writtenTask: Task<Void, Never>?
+        var writtenContainer: ModelContainer?
+        var tagsWanted: Int?
+        var tagsTask: Task<Void, Never>?
+        var tagsContainer: ModelContainer?
+        /// Large batches waiting to be sorted by index chunk off the main
+        /// thread before joining `pending`, avoiding tens of thousands of
+        /// main-thread `index.chunk(of:)` lookups and `SearchIndex.update`
+        /// calls during background refreshes.
+        var deferredReadIDs: Set<String> = []
+        var deferredRewriteIDs: Set<String> = []
+        var backgroundEnqueueTask: Task<Void, Never>?
 
         /// Photos whose fields wait to be read, oldest first.
         var pending: [String] = []
@@ -475,6 +510,94 @@ enum LibrarySearchIndex {
         }
 
         var hasWork: Bool { !pending.isEmpty || fullReadRequested }
+
+        /// Threshold above which non-typing refreshes/enqueues sort by index
+        /// chunk off the main thread instead of running synchronously on main.
+        static let backgroundRefreshThreshold = 256
+        static let backgroundEnqueueThreshold = 512
+
+        /// Queues a large set of photo ids off the main thread (sorted by
+        /// index chunk) so background refreshes never spend tens of
+        /// milliseconds in `index.chunk(of:)` and `Set` hashing on main.
+        func enqueueInBackground(_ ids: Set<String>, rewriteOnly: Bool) {
+            guard !ids.isEmpty else { return }
+            if rewriteOnly {
+                deferredRewriteIDs.formUnion(ids)
+            } else {
+                deferredReadIDs.formUnion(ids)
+            }
+            guard backgroundEnqueueTask == nil else { return }
+            backgroundEnqueueTask = Task { @MainActor [weak self] in
+                while let self, !Task.isCancelled, self.store != nil {
+                    let readBatch: Set<String> = self.deferredReadIDs
+                    let rewriteBatch: Set<String> = self.deferredRewriteIDs
+                    self.deferredReadIDs = []
+                    self.deferredRewriteIDs = []
+                    if readBatch.isEmpty && rewriteBatch.isEmpty { break }
+                    let chunks: [String: Int] = self.index.chunksByID
+                    let ordered: (read: [String], rewrite: [String]) = await Task.detached(priority: .utility) { () -> (read: [String], rewrite: [String]) in
+                        func sortByChunk(_ batch: Set<String>) -> [String] {
+                            guard !batch.isEmpty else { return [] }
+                            var byChunk: [Int: [String]] = [:]
+                            var notIndexed: [String] = []
+                            for id in batch {
+                                if let chunk: Int = chunks[id] {
+                                    byChunk[chunk, default: []].append(id)
+                                } else {
+                                    notIndexed.append(id)
+                                }
+                            }
+                            var order: [String] = []
+                            order.reserveCapacity(batch.count)
+                            for chunk in byChunk.keys.sorted() { order.append(contentsOf: byChunk[chunk] ?? []) }
+                            order.append(contentsOf: notIndexed)
+                            return order
+                        }
+                        let readOrder: [String] = sortByChunk(readBatch)
+                        let rewriteOnlyBatch: Set<String> = readBatch.isEmpty ? rewriteBatch : rewriteBatch.subtracting(readBatch)
+                        let rewriteOrder: [String] = sortByChunk(rewriteOnlyBatch)
+                        return (read: readOrder, rewrite: rewriteOrder)
+                    }.value
+                    guard !Task.isCancelled, self.store != nil else { return }
+                    self.appendPreordered(ordered.read, rewriteOnly: false)
+                    self.appendPreordered(ordered.rewrite, rewriteOnly: true)
+                    LibrarySearchIndex.scheduleSlices(self)
+                }
+                guard !Task.isCancelled else { return }
+                self?.backgroundEnqueueTask = nil
+            }
+        }
+
+        /// Appends ids already ordered by index chunk without looking up
+        /// `index.chunk(of:)` again on the main thread.
+        func appendPreordered(_ ordered: [String], rewriteOnly rewrite: Bool) {
+            guard !ordered.isEmpty else { return }
+            pending.reserveCapacity(pending.count + ordered.count)
+            for id in ordered {
+                if rewrite, fields[id] == nil { continue }
+                if !rewrite, !rewriteOnly.isEmpty { rewriteOnly.remove(id) }
+                guard pendingSet.insert(id).inserted else { continue }
+                if rewrite { rewriteOnly.insert(id) }
+                pending.append(id)
+            }
+        }
+
+        /// Cancels any off-main queueing and synchronously drains deferred ids
+        /// into `pending` / `rewriteOnly` (used when typing or `finishReading`).
+        func drainDeferredQueuesSynchronously() {
+            backgroundEnqueueTask?.cancel()
+            backgroundEnqueueTask = nil
+            if !deferredReadIDs.isEmpty {
+                let ids: Set<String> = deferredReadIDs
+                deferredReadIDs = []
+                enqueue(ids, rewriteOnly: false)
+            }
+            if !deferredRewriteIDs.isEmpty {
+                let ids: Set<String> = deferredRewriteIDs
+                deferredRewriteIDs = []
+                enqueue(ids, rewriteOnly: true)
+            }
+        }
 
         /// Queues photos chunk by chunk of the index, so each slice folds few
         /// chunks and each chunk is folded about once however many of its
@@ -713,9 +836,25 @@ enum LibrarySearchIndex {
         /// budget, a whole chunk of the index at a time, counting ahead what
         /// folding each chunk again costs (far more than writing an entry),
         /// until `budget` seconds would pass; the rest wait in the queue, to
-        /// be written in slices while the entries from before answer.
+        /// be written in slices while the entries from before answer. Large
+        /// non-typing refreshes defer sorting off the main thread so a single
+        /// tick never spends tens of milliseconds in `chunk(of:)` + `update`.
         func refresh(_ ids: Set<String>, budget: CFTimeInterval = .infinity) {
             guard !ids.isEmpty else { return }
+            if budget != .infinity {
+                if budget <= 0 {
+                    if ids.count > Self.backgroundRefreshThreshold {
+                        enqueueInBackground(ids, rewriteOnly: true)
+                    } else {
+                        enqueue(ids.filter { fields[$0] != nil }, rewriteOnly: true)
+                    }
+                    return
+                }
+                if ids.count > Self.backgroundRefreshThreshold {
+                    enqueueInBackground(ids, rewriteOnly: true)
+                    return
+                }
+            }
             var changes: [String: [String]?] = [:]
             var folds = 0
             if budget == .infinity {
@@ -748,8 +887,11 @@ enum LibrarySearchIndex {
                     for id in group { changes[id] = entry(for: id) }
                     folds += 1
                 }
-                if !rest.isEmpty { enqueue(rest, rewriteOnly: true) }
+                // `rest` is already grouped by chunk: append directly without
+                // re-querying `index.chunk(of:)` on every id.
+                if !rest.isEmpty { appendPreordered(rest, rewriteOnly: true) }
             }
+            guard !changes.isEmpty else { return }
             let updateStarted: CFTimeInterval = CACurrentMediaTime()
             entriesChanged += index.update(changes)
             if folds > 0 {
@@ -759,13 +901,27 @@ enum LibrarySearchIndex {
         }
 
         /// Takes the photos waiting only for their entries out of the queue,
-        /// to be written at once.
+        /// to be written at once (including any waiting for off-main sorting).
         func takeRewriteOnly() -> Set<String> {
-            guard !rewriteOnly.isEmpty else { return [] }
-            let taken: Set<String> = rewriteOnly
-            rewriteOnly = []
-            pending.removeAll { (id: String) -> Bool in taken.contains(id) }
-            pendingSet.subtract(taken)
+            backgroundEnqueueTask?.cancel()
+            backgroundEnqueueTask = nil
+            if !deferredReadIDs.isEmpty {
+                let ids: Set<String> = deferredReadIDs
+                deferredReadIDs = []
+                enqueue(ids, rewriteOnly: false)
+            }
+            var taken: Set<String> = rewriteOnly
+            if !deferredRewriteIDs.isEmpty {
+                taken.formUnion(deferredRewriteIDs)
+                deferredRewriteIDs = []
+            }
+            guard !taken.isEmpty else { return [] }
+            if !rewriteOnly.isEmpty {
+                let queued: Set<String> = rewriteOnly
+                rewriteOnly = []
+                pending.removeAll { (id: String) -> Bool in queued.contains(id) }
+                pendingSet.subtract(queued)
+            }
             return taken
         }
 
@@ -784,6 +940,28 @@ enum LibrarySearchIndex {
             membershipsTask?.cancel()
             membershipsTask = nil
             membershipsWanted = nil
+        }
+
+        func cancelWrittenRead() {
+            writtenTask?.cancel()
+            writtenTask = nil
+            writtenWanted = nil
+        }
+
+        func cancelTagsRead() {
+            tagsTask?.cancel()
+            tagsTask = nil
+            tagsWanted = nil
+        }
+
+        func cancelBackgroundReads() {
+            cancelMembershipsRead()
+            cancelWrittenRead()
+            cancelTagsRead()
+            backgroundEnqueueTask?.cancel()
+            backgroundEnqueueTask = nil
+            deferredReadIDs = []
+            deferredRewriteIDs = []
         }
 
         /// Works out the people's words of each photo again where they can
@@ -892,7 +1070,7 @@ enum LibrarySearchIndex {
             state = current
         } else {
             Self.state?.sliceTask?.cancel()
-            Self.state?.cancelMembershipsRead()
+            Self.state?.cancelBackgroundReads()
             state = State(store: store, calendar: calendar)
             Self.state = state
         }
@@ -912,7 +1090,11 @@ enum LibrarySearchIndex {
             // moves both), which spares a pass over every id on the main
             // thread; else from that pass.
             if let from = state.photoRevision, let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
-                state.enqueue(ids)
+                if !exact && ids.count > State.backgroundEnqueueThreshold {
+                    state.enqueueInBackground(ids, rewriteOnly: false)
+                } else {
+                    state.enqueue(ids)
+                }
             } else {
                 state.syncMembership()
             }
@@ -922,7 +1104,11 @@ enum LibrarySearchIndex {
                 // The photos changed, added, trashed, restored or removed
                 // are read again (a removed one leaves the index then); a
                 // face that moved changes none: people are worked out below.
-                state.enqueue(ids)
+                if !exact && ids.count > State.backgroundEnqueueThreshold {
+                    state.enqueueInBackground(ids, rewriteOnly: false)
+                } else {
+                    state.enqueue(ids)
+                }
             } else {
                 // Not known which: photos added or removed are cheap to
                 // tell; anything else waits for a full read.
@@ -940,24 +1126,39 @@ enum LibrarySearchIndex {
         if replica.isReady {
             if let from = state.replicaGeneration, from != replica.generation {
                 if let ids = replica.changedIDs(since: from) {
-                    state.enqueue(ids.filter { (id: String) -> Bool in state.fields[id] != nil })
+                    let known: [String] = ids.filter { (id: String) -> Bool in state.fields[id] != nil }
+                    if !exact && known.count > State.backgroundEnqueueThreshold {
+                        state.enqueueInBackground(Set(known), rewriteOnly: false)
+                    } else {
+                        state.enqueue(known)
+                    }
                 } else {
                     // Not known what changed (a full swap, or more swaps than
-                    // the replica keeps): every photo is read again, from
-                    // records, which costs little.
-                    state.enqueue(Set(state.fields.keys))
+                    // the replica keeps): queue a background full read instead
+                    // of hashing/chunking all 50,000 keys synchronously on main.
+                    if exact && state.fields.count <= State.backgroundEnqueueThreshold {
+                        state.enqueue(Set(state.fields.keys))
+                    } else {
+                        state.fullReadRequested = true
+                    }
                 }
             }
             state.replicaGeneration = replica.generation
         }
 
-        // Tags.
+        // Tags: read at once the first time or when a search is typed; during
+        // background warmUp with no unsaved edits, read off the main thread.
         let tagKey: Int = revision(of: tagEntities, in: store)
         if state.sourceRevisions["tags"] != tagKey {
-            state.sourceRevisions["tags"] = tagKey
-            let tags: [String: [String]] = tagsByPhoto(context: context)
-            touched.formUnion(differing(tags, state.tags))
-            state.tags = tags
+            if exact || state.sourceRevisions["tags"] == nil || context.hasChanges {
+                state.cancelTagsRead()
+                state.sourceRevisions["tags"] = tagKey
+                let tags: [String: [String]] = tagsByPhoto(context: context)
+                touched.formUnion(differing(tags, state.tags))
+                state.tags = tags
+            } else {
+                readTagsOffMain(for: state, key: tagKey, container: context.container)
+            }
         }
 
         // Chapters and who is in them: read at once the first time and
@@ -975,29 +1176,19 @@ enum LibrarySearchIndex {
         }
 
         // What people wrote: only the rows saved since, when the store can
-        // say which; otherwise every row of the kinds that changed.
+        // say which; otherwise every row of the kinds that changed. During
+        // background warmUp (`!exact`) with bulk or full-table reads, run the
+        // SwiftData fetch off the main thread so `after import` never stalls.
         let mark: LibraryStore.SearchSourceMark = store.searchSourceMark
         if state.writtenMark != mark {
-            var records: [String: WrittenTextIndex.Book.Record?] = [:]
-            if let from = state.writtenMark, let rows = store.searchSourceChanges(of: writtenEntitySet, since: from) {
-                for row in rows.deleted { forget(row, in: state, into: &records) }
-                var savedByEntity: [String: [PersistentIdentifier]] = [:]
-                for row in rows.saved { savedByEntity[row.entityName, default: []].append(row) }
-                for (entity, rows) in savedByEntity {
-                    readRows(entity, rows, state: state, context: context, into: &records)
-                }
-                for entity in writtenEntities { state.sourceRevisions[entity] = store.searchSourceRevision(of: entity) }
+            let incremental = state.writtenMark.flatMap { store.searchSourceChanges(of: writtenEntitySet, since: $0) }
+            let smallIncremental: Bool = incremental.map { $0.saved.count + $0.deleted.count <= 32 } ?? false
+            if exact || state.writtenMark == nil || context.hasChanges || smallIncremental {
+                state.cancelWrittenRead()
+                touched.formUnion(syncWritten(state: state, store: store, context: context))
             } else {
-                for entity in writtenEntities {
-                    let key: Int = store.searchSourceRevision(of: entity)
-                    guard state.sourceRevisions[entity] != key else { continue }
-                    state.sourceRevisions[entity] = key
-                    readAll(entity, state: state, context: context, into: &records)
-                }
+                readWrittenOffMain(for: state, mark: mark, store: store, container: context.container)
             }
-            state.writtenMark = mark
-            let changes: WrittenTextIndex.Lookup.Changes = state.book.set(records)
-            if !changes.isEmpty { touched.formUnion(state.photos(reachedBy: changes)) }
         }
 
         // People's names and relations ("闺蜜" finds the best friend);
@@ -1022,6 +1213,222 @@ enum LibrarySearchIndex {
             state.refresh(touched, budget: refreshBudget)
         }
         return state
+    }
+
+    /// Synchronously reads updated written-text rows on the main context and
+    /// returns the photo ids reached by the changes.
+    private static func syncWritten(state: State, store: LibraryStore, context: ModelContext) -> Set<String> {
+        let mark: LibraryStore.SearchSourceMark = store.searchSourceMark
+        guard state.writtenMark != mark else { return [] }
+        var records: [String: WrittenTextIndex.Book.Record?] = [:]
+        if let from = state.writtenMark, let rows = store.searchSourceChanges(of: writtenEntitySet, since: from) {
+            for row in rows.deleted { forget(row, in: state, into: &records) }
+            var savedByEntity: [String: [PersistentIdentifier]] = [:]
+            for row in rows.saved { savedByEntity[row.entityName, default: []].append(row) }
+            for (entity, rows) in savedByEntity {
+                readRows(entity, rows, state: state, context: context, into: &records)
+            }
+            for entity in writtenEntities { state.sourceRevisions[entity] = store.searchSourceRevision(of: entity) }
+        } else {
+            for entity in writtenEntities {
+                let key: Int = store.searchSourceRevision(of: entity)
+                guard state.sourceRevisions[entity] != key else { continue }
+                state.sourceRevisions[entity] = key
+                readAll(entity, state: state, context: context, into: &records)
+            }
+        }
+        state.writtenMark = mark
+        let changes: WrittenTextIndex.Lookup.Changes = state.book.set(records)
+        return changes.isEmpty ? [] : state.photos(reachedBy: changes)
+    }
+
+    private struct OffMainWrittenRow: Sendable {
+        let row: PersistentIdentifier
+        let id: String
+        let records: [(String, WrittenTextIndex.Book.Record)]
+    }
+
+    private struct OffMainWrittenResult: Sendable {
+        let fullEntities: [String: [OffMainWrittenRow]]
+        let incrementalFound: [OffMainWrittenRow]
+        let incrementalMissing: [PersistentIdentifier]
+        let deleted: [PersistentIdentifier]
+        let seconds: CFTimeInterval
+    }
+
+    /// Reads changed written-text tables off the main thread during background
+    /// `warmUp`, then applies their plain records and schedules sliced updates.
+    private static func readWrittenOffMain(
+        for state: State,
+        mark: LibraryStore.SearchSourceMark,
+        store: LibraryStore,
+        container: ModelContainer
+    ) {
+        state.writtenWanted = mark
+        state.writtenContainer = container
+        guard state.writtenTask == nil else { return }
+        state.writtenTask = Task { @MainActor [weak state, weak store] in
+            while let state, let store, !Task.isCancelled {
+                let targetMark: LibraryStore.SearchSourceMark = store.searchSourceMark
+                guard state.writtenMark != targetMark else { break }
+                var targetRevisions: [String: Int] = [:]
+                for entity in writtenEntities { targetRevisions[entity] = store.searchSourceRevision(of: entity) }
+
+                let fullEntities: [String]
+                let savedByEntity: [String: [PersistentIdentifier]]
+                let deletedRows: [PersistentIdentifier]
+                var knownRowIDs: [PersistentIdentifier: String] = [:]
+                if let from = state.writtenMark, let rows = store.searchSourceChanges(of: writtenEntitySet, since: from) {
+                    fullEntities = []
+                    deletedRows = Array(rows.deleted)
+                    var grouped: [String: [PersistentIdentifier]] = [:]
+                    for row in rows.saved {
+                        grouped[row.entityName, default: []].append(row)
+                        if let id = state.rowIDs[row] { knownRowIDs[row] = id }
+                    }
+                    savedByEntity = grouped
+                } else {
+                    deletedRows = []
+                    savedByEntity = [:]
+                    fullEntities = writtenEntities.filter { (entity: String) -> Bool in
+                        state.sourceRevisions[entity] != targetRevisions[entity]
+                    }
+                }
+
+                let knownSnapshot: [PersistentIdentifier: String] = knownRowIDs
+                let read: OffMainWrittenResult = await Task.detached(priority: .utility) { () -> OffMainWrittenResult in
+                    let started: CFTimeInterval = CACurrentMediaTime()
+                    let bgContext = ModelContext(container)
+                    var fullRead: [String: [OffMainWrittenRow]] = [:]
+                    for entity in fullEntities {
+                        let models: [any PersistentModel] = fetchAllWritten(entity, context: bgContext)
+                        var rows: [OffMainWrittenRow] = []
+                        rows.reserveCapacity(models.count)
+                        for model in models {
+                            guard let parsed = Self.records(of: model) else { continue }
+                            rows.append(OffMainWrittenRow(row: model.persistentModelID, id: parsed.id, records: parsed.records))
+                        }
+                        fullRead[entity] = rows
+                    }
+
+                    var incFound: [OffMainWrittenRow] = []
+                    var incMissing: [PersistentIdentifier] = []
+                    for (entity, rows) in savedByEntity {
+                        var knownByID: [String: PersistentIdentifier] = [:]
+                        var found: [PersistentIdentifier: any PersistentModel] = [:]
+                        for row in rows {
+                            if let id = knownSnapshot[row] {
+                                knownByID[id] = row
+                            } else {
+                                let model: any PersistentModel = bgContext.model(for: row)
+                                if !model.isDeleted { found[row] = model }
+                            }
+                        }
+                        let ids: [String] = Array(knownByID.keys)
+                        let wanted: Set<PersistentIdentifier> = Set(knownByID.values)
+                        for chunk in stride(from: 0, to: ids.count, by: 500).map({ Array(ids[$0..<min($0 + 500, ids.count)]) }) {
+                            let models: [any PersistentModel]
+                            switch entity {
+                            case String(describing: Memory.self): models = (try? bgContext.fetch(FetchDescriptor<Memory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            case String(describing: PhotoNote.self): models = (try? bgContext.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            case String(describing: CollectionMemory.self): models = (try? bgContext.fetch(FetchDescriptor<CollectionMemory>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            case String(describing: PlaceNote.self): models = (try? bgContext.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            case String(describing: Comment.self): models = (try? bgContext.fetch(FetchDescriptor<Comment>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            case String(describing: Trip.self): models = (try? bgContext.fetch(FetchDescriptor<Trip>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+                            default: models = []
+                            }
+                            for model in models where wanted.contains(model.persistentModelID) {
+                                found[model.persistentModelID] = model
+                            }
+                        }
+                        for row in rows {
+                            if let model = found[row], let parsed = Self.records(of: model) {
+                                incFound.append(OffMainWrittenRow(row: row, id: parsed.id, records: parsed.records))
+                            } else {
+                                incMissing.append(row)
+                            }
+                        }
+                    }
+                    return OffMainWrittenResult(
+                        fullEntities: fullRead,
+                        incrementalFound: incFound,
+                        incrementalMissing: incMissing,
+                        deleted: deletedRows,
+                        seconds: CACurrentMediaTime() - started
+                    )
+                }.value
+
+                guard !Task.isCancelled else { return }
+                #if DEBUG
+                PageProbe.tally("search: written read (off main)", seconds: read.seconds)
+                #endif
+
+                var records: [String: WrittenTextIndex.Book.Record?] = [:]
+                @MainActor
+                func applyRow(_ item: OffMainWrittenRow) {
+                    state.rowsRead += 1
+                    let newKeys: [String] = item.records.map(\.0)
+                    for key in state.recordKeysByRow[item.row] ?? [] where !newKeys.contains(key) {
+                        records[key] = .some(nil)
+                    }
+                    for (key, record) in item.records { records[key] = record }
+                    state.recordKeysByRow[item.row] = newKeys
+                    state.rowIDs[item.row] = item.id
+                    state.rowsByEntity[item.row.entityName, default: []].insert(item.row)
+                }
+                for (entity, rows) in read.fullEntities {
+                    var gone: Set<PersistentIdentifier> = state.rowsByEntity[entity] ?? []
+                    for item in rows {
+                        gone.remove(item.row)
+                        applyRow(item)
+                    }
+                    for row in gone { forget(row, in: state, into: &records) }
+                }
+                for row in read.deleted { forget(row, in: state, into: &records) }
+                for row in read.incrementalMissing { forget(row, in: state, into: &records) }
+                for item in read.incrementalFound { applyRow(item) }
+
+                for (entity, rev) in targetRevisions { state.sourceRevisions[entity] = rev }
+                state.writtenMark = targetMark
+                let changes: WrittenTextIndex.Lookup.Changes = state.book.set(records)
+                if !changes.isEmpty {
+                    state.refresh(state.photos(reachedBy: changes), budget: refreshBudget)
+                    scheduleSlices(state)
+                }
+                if store.searchSourceMark == targetMark { break }
+            }
+            guard !Task.isCancelled else { return }
+            state?.writtenTask = nil
+            state?.writtenWanted = nil
+        }
+    }
+
+    /// Reads photo tags off the main thread during background `warmUp`.
+    private static func readTagsOffMain(for state: State, key: Int, container: ModelContainer) {
+        state.tagsWanted = key
+        state.tagsContainer = container
+        guard state.tagsTask == nil else { return }
+        state.tagsTask = Task { @MainActor [weak state] in
+            var reading: Int = key
+            while true {
+                let tags: [String: [String]] = await Task.detached(priority: .utility) { () -> [String: [String]] in
+                    tagsByPhoto(context: ModelContext(container))
+                }.value
+                guard !Task.isCancelled, let state else { return }
+                state.sourceRevisions["tags"] = reading
+                let moved: Set<String> = differing(tags, state.tags)
+                state.tags = tags
+                state.refresh(moved, budget: refreshBudget)
+                scheduleSlices(state)
+                if let wanted = state.tagsWanted, wanted != reading {
+                    reading = wanted
+                    continue
+                }
+                state.tagsTask = nil
+                state.tagsWanted = nil
+                return
+            }
+        }
     }
 
     /// Reads which chapters each photo is in off the main thread, and writes

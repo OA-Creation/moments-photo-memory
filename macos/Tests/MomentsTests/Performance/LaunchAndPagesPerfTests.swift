@@ -446,4 +446,401 @@ final class LaunchAndPagesPerfTests: XCTestCase {
         XCTAssertFalse(parentInvalidated, "Opening/closing PhotoViewer must not invalidate ContentView observation")
         XCTAssertTrue(overlayInvalidated, "PhotoViewerOverlay must observe viewerRequest changes")
     }
+
+    // MARK: - Mac Perf 1G: Residual main-thread stalls
+
+    /// Verifies that:
+    /// 1) `TripsScreen.buildInputsFromReplica` builds `NearestPlaceIndex` off the
+    ///    main thread from `PhotoReplica.placeTable()` without faulting `Place`
+    ///    models on main (fixing the 191 ms `prebuild chapters` stall).
+    /// 2) When `PhotoReplica` cannot answer (timed out during a background full
+    ///    read), `TripsScreen.buildInputsOffMainThread` produces identical
+    ///    `ChaptersBuildInputs` off the main thread without blocking main for >1 s.
+    func testChaptersReplicaInputsAndOffMainFallbackAvoidMainThreadStall() async throws {
+        let storeURL: URL = folder.appending(path: "Chapters1G.store")
+        let photoCount = 10_000
+        let placeCount = 400
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        do {
+            let seedCtx = ModelContext(container)
+            seedCtx.autosaveEnabled = false
+            var places: [Place] = []
+            for idx in 0..<placeCount {
+                let place = Place(
+                    id: String(format: "p1g-%04d", idx),
+                    name: "Synthetic Place \(idx)",
+                    kind: .city,
+                    latitude: 35.0 + Double(idx % 50) * 0.02,
+                    longitude: 139.0 + Double(idx / 50) * 0.02
+                )
+                seedCtx.insert(place)
+                places.append(place)
+            }
+            let renamed = PlaceOverride(
+                mediaID: nil,
+                accountID: MomentsAccount.localID,
+                nameOverride: "Renamed Harbor 1G",
+                place: places[0]
+            )
+            seedCtx.insert(renamed)
+
+            var trips: [Trip] = []
+            for idx in 0..<25 {
+                let trip = Trip(id: "t1g-\(idx)", name: "Trip 1G \(idx)")
+                seedCtx.insert(trip)
+                trips.append(trip)
+            }
+            let group = UserGroup(id: "g1g-0", name: "Chapter 1G", kind: .chapter)
+            seedCtx.insert(group)
+            for idx in 0..<photoCount {
+                let photo = MediaItem(
+                    id: String(format: "ph1g-%05d", idx),
+                    captureDate: base.addingTimeInterval(Double(idx) * 1_200),
+                    latitude: 35.0 + Double(idx % 50) * 0.02,
+                    longitude: 139.0 + Double(idx % 8) * 0.02,
+                    isScreenshot: idx % 30 == 5,
+                    title: "Photo \(idx)",
+                    tripID: idx % 2 == 0 ? trips[idx % trips.count].id : nil
+                )
+                seedCtx.insert(photo)
+                photo.place = places[idx % places.count]
+                if idx % 2 == 0 { photo.trip = trips[idx % trips.count] }
+                if idx % 250 == 0 {
+                    seedCtx.insert(Memory(
+                        id: "m1g-\(idx)",
+                        text: "Memory note \(idx)",
+                        author: .me,
+                        createdAt: base.addingTimeInterval(Double(idx)),
+                        updatedAt: base.addingTimeInterval(Double(idx)),
+                        mediaItem: photo,
+                        mediaID: photo.id
+                    ))
+                    seedCtx.insert(UserGroupItem(id: "gm1g-\(idx)", groupID: group.id, mediaID: photo.id))
+                }
+            }
+            try seedCtx.save()
+        }
+
+        // Write snapshot then reopen fresh container so `Place` and `MediaItem` models start cold.
+        let warmStore = LibraryStore()
+        warmStore.start(context: container.mainContext)
+        let warmReady: Bool = await waitUntil(timeout: 60) {
+            !warmStore.isInitialLoadInProgress && warmStore.photoReplica.isCurrent
+        }
+        XCTAssertTrue(warmReady)
+        let wrote: Bool = await warmStore.photoReplica.writeSnapshotNow()
+        XCTAssertTrue(wrote)
+
+        let freshContainer: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        let store = LibraryStore()
+        store.start(context: freshContainer.mainContext)
+        let hydrated: Bool = await waitUntil(timeout: 60) {
+            !store.isInitialLoadInProgress && store.photoReplica.isReady
+        }
+        XCTAssertTrue(hydrated)
+
+        let calendar = Calendar(identifier: .gregorian)
+        let key: Int = TripsScreen.buildKey(store: store, calendar: calendar)
+
+        // 1. Measure off-main `buildInputsFromReplica` (including off-main `NearestPlaceIndex`).
+        var replicaInputs: ChaptersBuildInputs?
+        let replicaTask = Task { @MainActor in
+            replicaInputs = await TripsScreen.buildInputsFromReplica(
+                key: key,
+                store: store,
+                context: freshContainer.mainContext,
+                calendar: calendar,
+                waitForCurrent: .seconds(5)
+            )
+        }
+        let replicaWait = await waitMeasuringMainStall(timeout: 30) { replicaInputs != nil }
+        await replicaTask.value
+        let unwrappedReplica: ChaptersBuildInputs = try XCTUnwrap(replicaInputs)
+        XCTAssertTrue(replicaWait.met)
+
+        // 2. Measure off-main fallback `buildInputsOffMainThread` (used when replica times out).
+        var offMainInputs: ChaptersBuildInputs?
+        let fallbackTask = Task { @MainActor in
+            offMainInputs = await TripsScreen.buildInputsOffMainThread(
+                key: key,
+                store: store,
+                context: freshContainer.mainContext,
+                calendar: calendar
+            )
+        }
+        let fallbackWait = await waitMeasuringMainStall(timeout: 30) { offMainInputs != nil }
+        await fallbackTask.value
+        let unwrappedOffMain: ChaptersBuildInputs = try XCTUnwrap(offMainInputs)
+        XCTAssertTrue(fallbackWait.met)
+
+        // 3. Compare against legacy synchronous main-thread baseline.
+        let syncStarted: CFTimeInterval = CACurrentMediaTime()
+        let syncRows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: freshContainer.mainContext)
+        let syncPlaceStart: CFTimeInterval = CACurrentMediaTime()
+        let syncPlaceIndex = NearestPlaceIndex(places: store.places)
+        let syncPlaceMs: Double = (CACurrentMediaTime() - syncPlaceStart) * 1_000
+        let syncInputs: ChaptersBuildInputs = TripsScreen.buildInputs(
+            key: key,
+            store: store,
+            rows: syncRows,
+            calendar: calendar
+        )
+        let syncTotalMs: Double = (CACurrentMediaTime() - syncStarted) * 1_000
+
+        // Equivalence checks.
+        XCTAssertEqual(unwrappedReplica.sourceItems, syncInputs.sourceItems)
+        XCTAssertEqual(unwrappedOffMain.sourceItems, syncInputs.sourceItems)
+        XCTAssertEqual(unwrappedOffMain.chapterSources.map(\.id), syncInputs.chapterSources.map(\.id))
+        let probePoint = GeoPoint(latitude: 35.0, longitude: 139.0)
+        XCTAssertEqual(
+            unwrappedReplica.placeIndex.nearestName(to: probePoint, within: 100_000),
+            "Renamed Harbor 1G",
+            "Replica placeIndex must honor local PlaceOverride rename"
+        )
+        XCTAssertEqual(
+            unwrappedReplica.placeIndex.nearestName(to: probePoint, within: 100_000),
+            syncPlaceIndex.nearestName(to: probePoint, within: 100_000)
+        )
+        XCTAssertEqual(
+            unwrappedOffMain.placeIndex.nearestName(to: probePoint, within: 100_000),
+            syncPlaceIndex.nearestName(to: probePoint, within: 100_000)
+        )
+
+        print(String(
+            format: "PERF-1G-CHAPTERS: syncTotal=%.1fms syncPlaces=%.1fms replicaMaxMainGap=%.1fms offMainFallbackMaxMainGap=%.1fms",
+            syncTotalMs,
+            syncPlaceMs,
+            replicaWait.maxGapMs,
+            fallbackWait.maxGapMs
+        ))
+        XCTAssertLessThan(replicaWait.maxGapMs, 50, "buildInputsFromReplica must not stall main thread")
+        XCTAssertLessThan(fallbackWait.maxGapMs, 80, "buildInputsOffMainThread must not stall main thread")
+
+        withExtendedLifetime(container) {}
+        withExtendedLifetime(freshContainer) {}
+    }
+
+    /// Verifies that large sliced face inserts and updates (such as face scan +
+    /// clustering while `PhotoReplica` is mid full-read) preload lightweight
+    /// `FaceRecord`s off the main thread without faulting `FaceObservation`
+    /// models (or their crop/embedding blobs) on main.
+    func testBulkFaceSlicesPreloadOffMainWithoutMainThreadFetch() async throws {
+        let savedCheck: Bool = LibraryStore.checksRecordReads
+        LibraryStore.checksRecordReads = false
+        defer { LibraryStore.checksRecordReads = savedCheck }
+
+        let storeURL: URL = folder.appending(path: "Faces1G.store")
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        do {
+            let ctx = ModelContext(container)
+            for idx in 0..<200 {
+                ctx.insert(MediaItem(id: "f1g-photo-\(idx)", captureDate: base.addingTimeInterval(Double(idx) * 60)))
+            }
+            try ctx.save()
+        }
+
+        let store = LibraryStore()
+        store.start(context: container.mainContext)
+        let ready: Bool = await waitUntil(timeout: 30) { store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+
+        // Hold replica reads to simulate `PhotoReplica` busy in a full read.
+        store.photoReplica.holdsReads = true
+        defer { store.photoReplica.holdsReads = false }
+
+        let faceCount = 3_000
+        let bigCrop = Data(repeating: 0xAB, count: 4_096)
+        let bigEmbed = Data(repeating: 0xCD, count: 2_048)
+        let fetchedBeforeInsert: Int = LibraryStore.newModelsFetched
+        let refreshesBeforeInsert: Int = store.refreshCount
+
+        do {
+            let bg = ModelContext(container)
+            bg.autosaveEnabled = false
+            for idx in 0..<faceCount {
+                bg.insert(FaceObservation(
+                    id: String(format: "f1g-face-%05d", idx),
+                    mediaID: "f1g-photo-\(idx % 200)",
+                    rect: (x: 0.1, y: 0.2, w: 0.2, h: 0.2),
+                    embedding: bigEmbed,
+                    cropData: bigCrop,
+                    quality: 0.85,
+                    personID: nil
+                ))
+            }
+            try bg.save()
+        }
+
+        let insertWait = await waitMeasuringMainStall(timeout: 60) {
+            store.refreshCount > refreshesBeforeInsert && store.faces.count == faceCount
+        }
+        XCTAssertTrue(insertWait.met, "3,000 inserted faces never landed")
+        XCTAssertEqual(
+            LibraryStore.newModelsFetched - fetchedBeforeInsert,
+            0,
+            "sliced face insert must preload off-main instead of fetching FaceObservation on main"
+        )
+
+        // Simulate face clustering updating all 3,000 placeholder faces in a background save.
+        let refreshesBeforeCluster: Int = store.refreshCount
+        do {
+            let bg = ModelContext(container)
+            bg.autosaveEnabled = false
+            let all: [FaceObservation] = try bg.fetch(FetchDescriptor<FaceObservation>())
+            for (idx, face) in all.enumerated() {
+                face.personID = idx % 2 == 0 ? "person-\(idx % 10)" : nil
+                face.clusterID = "cluster-\(idx % 15)"
+            }
+            try bg.save()
+        }
+
+        let clusterWait = await waitMeasuringMainStall(timeout: 60) {
+            store.refreshCount > refreshesBeforeCluster && !store.personIDsByPhoto(cached: true).isEmpty
+        }
+        XCTAssertTrue(clusterWait.met, "3,000 clustered face updates never landed")
+        XCTAssertEqual(store.personIDsByPhoto(cached: true), store.personIDsByPhoto(cached: false))
+
+        let freshStore = LibraryStore()
+        freshStore.start(context: container.mainContext)
+        XCTAssertEqual(store.measures, freshStore.measures, "preloaded face slices must match fresh full fetch")
+
+        print(String(
+            format: "PERF-1G-FACES: insert3kMaxMainGap=%.1fms cluster3kMaxMainGap=%.1fms newModelsFetched=%d",
+            insertWait.maxGapMs,
+            clusterWait.maxGapMs,
+            LibraryStore.newModelsFetched - fetchedBeforeInsert
+        ))
+        XCTAssertLessThan(insertWait.maxGapMs, 80, "bulk face insert must stay responsive on main")
+        XCTAssertLessThan(clusterWait.maxGapMs, 80, "bulk face clustering update must stay responsive on main")
+
+        withExtendedLifetime(container) {}
+    }
+
+    /// Verifies that background `LibrarySearchIndex.warmUp` after bulk `Trip` /
+    /// written-text saves does not stall the main thread with synchronous
+    /// `fetchAllWritten` + `SearchIndex.update`, while still answering typing
+    /// (`matchingIDs`) immediately and accurately.
+    func testSearchWarmUpOffloadsWrittenAndBulkRefreshOffMain() async throws {
+        let storeURL: URL = folder.appending(path: "Search1G.store")
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        let calendar = Calendar(identifier: .gregorian)
+        let photoCount = 8_000
+        let tripCount = 60
+
+        do {
+            let ctx = ModelContext(container)
+            ctx.autosaveEnabled = false
+            var trips: [Trip] = []
+            for idx in 0..<tripCount {
+                let trip = Trip(id: "s1g-trip-\(idx)", name: "Original Journey \(idx)")
+                ctx.insert(trip)
+                trips.append(trip)
+            }
+            for idx in 0..<photoCount {
+                let trip = trips[idx % tripCount]
+                let photo = MediaItem(
+                    id: String(format: "s1g-photo-%05d", idx),
+                    captureDate: base.addingTimeInterval(Double(idx) * 600),
+                    tripID: trip.id
+                )
+                ctx.insert(photo)
+                photo.trip = trip
+                if idx % 40 == 0 {
+                    ctx.insert(Memory(
+                        id: "s1g-mem-\(idx)",
+                        text: "Baseline memory \(idx)",
+                        author: .me,
+                        mediaItem: photo,
+                        mediaID: photo.id
+                    ))
+                }
+            }
+            try ctx.save()
+        }
+
+        let store = LibraryStore()
+        store.start(context: container.mainContext)
+        let storeReady: Bool = await waitUntil(timeout: 60) { !store.isInitialLoadInProgress }
+        XCTAssertTrue(storeReady)
+
+        // Build full index first.
+        LibrarySearchIndex.reset()
+        await LibrarySearchIndex.warmUpNowForTests(store: store, people: [], context: container.mainContext, calendar: calendar)
+        LibrarySearchIndex.finishReading()
+        XCTAssertTrue(LibrarySearchIndex.isReady)
+
+        // Bulk rename all 60 trips (touching all 8,000 photos) from a background context.
+        let markBefore: LibraryStore.SearchSourceMark = store.searchSourceMark
+        do {
+            let bg = ModelContext(container)
+            let trips: [Trip] = try bg.fetch(FetchDescriptor<Trip>())
+            for (idx, trip) in trips.enumerated() {
+                trip.name = "Renamed Expedition \(idx)"
+            }
+            try bg.save()
+        }
+        let sawMark: Bool = await waitUntil(timeout: 10) { store.searchSourceMark != markBefore }
+        XCTAssertTrue(sawMark)
+
+        // Measure synchronous main-thread cost of `warmUp` right after bulk save.
+        let warmStarted: CFTimeInterval = CACurrentMediaTime()
+        LibrarySearchIndex.warmUp(store: store, people: [], personIndex: [:], context: container.mainContext, calendar: calendar)
+        let warmSyncMs: Double = (CACurrentMediaTime() - warmStarted) * 1_000
+
+        // Wait for background written read + chunked slices to settle while measuring main-thread gaps.
+        let settleWait = await waitMeasuringMainStall(timeout: 60) { LibrarySearchIndex.isReady }
+        XCTAssertTrue(settleWait.met, "off-main written read and slices never finished")
+
+        let foundNew: Set<String>? = LibrarySearchIndex.matchingIDs(
+            query: "Expedition",
+            store: store,
+            people: [],
+            personIndex: [:],
+            context: container.mainContext,
+            calendar: calendar
+        )
+        let foundOld: Set<String>? = LibrarySearchIndex.matchingIDs(
+            query: "Original",
+            store: store,
+            people: [],
+            personIndex: [:],
+            context: container.mainContext,
+            calendar: calendar
+        )
+        XCTAssertEqual(foundNew?.count, photoCount, "every photo must match the renamed trips")
+        XCTAssertEqual(foundOld?.count ?? 0, 0, "old trip names must no longer match")
+
+        // Also verify immediate typing while an off-main written read is in flight.
+        let markBeforeTyping: LibraryStore.SearchSourceMark = store.searchSourceMark
+        do {
+            let bg = ModelContext(container)
+            let trips: [Trip] = try bg.fetch(FetchDescriptor<Trip>())
+            for (idx, trip) in trips.enumerated() {
+                trip.name = "Immediate Voyage \(idx)"
+            }
+            try bg.save()
+        }
+        let sawSecondMark: Bool = await waitUntil(timeout: 10) { store.searchSourceMark != markBeforeTyping }
+        XCTAssertTrue(sawSecondMark)
+        LibrarySearchIndex.warmUp(store: store, people: [], personIndex: [:], context: container.mainContext, calendar: calendar)
+        let immediate: Set<String>? = LibrarySearchIndex.matchingIDs(
+            query: "Voyage",
+            store: store,
+            people: [],
+            personIndex: [:],
+            context: container.mainContext,
+            calendar: calendar
+        )
+        XCTAssertEqual(immediate?.count, photoCount, "typing must cancel off-main read and answer immediately")
+
+        print(String(
+            format: "PERF-1G-SEARCH: warmUpSyncCall=%.2fms settleMaxMainGap=%.1fms settleWall=%.1fms",
+            warmSyncMs,
+            settleWait.maxGapMs,
+            settleWait.wallMs
+        ))
+        XCTAssertLessThan(warmSyncMs, 20, "background warmUp must not synchronously run fetchAllWritten + SearchIndex.update on main")
+
+        withExtendedLifetime(container) {}
+    }
 }
