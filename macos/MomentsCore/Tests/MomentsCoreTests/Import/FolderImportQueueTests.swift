@@ -220,4 +220,30 @@ final class FolderImportQueueTests: XCTestCase {
         XCTAssertEqual(queue.unreadableFiles, bad)
         XCTAssertTrue(queue.leftOut.isEmpty)
     }
+
+    func testPhotosThatJoinedAChapterAreSaidUntilUndone() {
+        var queue = Queue()
+        let joined = SameTripJoin.Joined(
+            chapterID: "kyoto",
+            chapterName: "Kyoto",
+            photoIDs: ["a", "b"],
+            ownChapterID: "own",
+            ownChapterName: "Camera",
+            startBefore: nil,
+            endBefore: nil,
+            startAfter: nil,
+            endAfter: nil
+        )
+        _ = queue.add([("camera", "camera"), ("phone", "phone")])
+        _ = queue.finish(count: 5, alreadyThere: 0, itemIDs: ["a", "b", "c", "d", "e"], joined: [joined])
+        _ = queue.finish(count: 2, alreadyThere: 0, itemIDs: ["f", "g"])
+        XCTAssertEqual(queue.joined, [joined])
+        XCTAssertEqual(queue.importedCount, 7)
+
+        queue.forgetJoins()
+        XCTAssertEqual(queue.joined, [])
+        XCTAssertEqual(queue.importedCount, 7, "the photos stay imported")
+        _ = queue.add([("next", "next")])
+        XCTAssertEqual(queue.joined, [], "a new line starts a new summary")
+    }
 }
