@@ -56,6 +56,7 @@ private struct AINotOrganizedReason: View {
             openSettings()
         }
         .buttonStyle(.link)
+        .foregroundStyle(Paper.accent)
         .lineLimit(1)
         .fixedSize()
         .accessibilityIdentifier("library.ai-line.settings.\(item.id)")

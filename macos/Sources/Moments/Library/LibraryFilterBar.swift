@@ -71,8 +71,8 @@ struct LibraryFilterChips: View {
                     }
                     Button(String(localized: "Clear filters")) { clearFilters() }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .font(.caption)
-                        .foregroundStyle(LibraryPalette.muted)
                         .accessibilityIdentifier("filter.clear")
                 }
             }

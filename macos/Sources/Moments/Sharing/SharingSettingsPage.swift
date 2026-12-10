@@ -281,6 +281,7 @@ private struct SharingLibrarySections: View {
                         inviteButton(title: String(localized: "Send the invitation again…"))
                         Button(String(localized: "Withdraw invitation"), role: .destructive) { confirmStop = true }
                             .buttonStyle(.link)
+                            .foregroundStyle(Paper.accent)
                             .disabled(sharing.isExiting)
                     }
                 }
@@ -296,6 +297,7 @@ private struct SharingLibrarySections: View {
                         Spacer()
                         Button(String(localized: "Stop sharing…")) { tripToUnshare = trip }
                             .buttonStyle(.link)
+                            .foregroundStyle(Paper.accent)
                     }
                 }
             } header: {
@@ -309,6 +311,7 @@ private struct SharingLibrarySections: View {
                     Spacer()
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .disabled(sharing.isExiting)
                 }
             }
@@ -350,6 +353,7 @@ private struct SharingLibrarySections: View {
                     Spacer()
                     Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
                         .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
                         .disabled(sharing.isExiting || countingUnsent)
                         .accessibilityIdentifier("sharing.leave")
                 }
@@ -426,6 +430,7 @@ private struct SharingLibrarySections: View {
                         } else if allowSyncNow, !sharing.sync.needsUpdate {
                             Button(String(localized: "Sync now")) { sharing.syncNow() }
                                 .buttonStyle(.link)
+                                .foregroundStyle(Paper.accent)
                         }
                     }
                     if let fraction = syncProgress.fraction {

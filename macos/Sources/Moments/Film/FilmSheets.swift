@@ -319,12 +319,17 @@ struct FilmScriptSheet: View {
     @State private var wish = ""
     private let director = FilmDirector.shared
 
-    private struct Group: Identifiable {
+    struct Group: Identifiable, Equatable {
         var id: String
+        var key: String
         var title: String
         var detail: String
         var start: Int
         var shots: [FilmScript.Shot]
+
+        var totalSeconds: Double {
+            shots.reduce(0) { $0 + $1.seconds }
+        }
     }
 
     var body: some View {
@@ -332,7 +337,7 @@ struct FilmScriptSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let script {
                     List {
-                        ForEach(groups(script)) { group in
+                        ForEach(Self.groups(script)) { group in
                             Section {
                                 ForEach(Array(group.shots.enumerated()), id: \.element.id) { offset, shot in
                                     row(shot, number: group.start + offset + 1)
@@ -343,7 +348,13 @@ struct FilmScriptSheet: View {
                             } header: {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                                     Text(group.title).font(PaperType.heading).foregroundStyle(Paper.ink)
-                                    Text(group.detail).font(.caption).foregroundStyle(Paper.muted)
+                                    if !group.detail.isEmpty {
+                                        Text(group.detail).font(.caption).foregroundStyle(Paper.muted)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(Self.groupStats(group))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(Paper.muted)
                                 }
                             }
                         }
@@ -414,12 +425,12 @@ struct FilmScriptSheet: View {
                       style, seconds, script.shots.count)
     }
 
-    private func groups(_ script: FilmScript) -> [Group] {
+    static func groups(_ script: FilmScript) -> [Group] {
         var result: [Group] = []
         let cards: [Int: FilmScript.Day] = Dictionary(script.days.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
         for (index, shot) in script.shots.enumerated() {
             let key: String = shot.part == "day" ? "day-\(shot.day ?? 0)" : (shot.part == "ending" ? "ending" : "opening")
-            if result.last?.id == key {
+            if result.last?.key == key {
                 result[result.count - 1].shots.append(shot)
             } else {
                 let name: String
@@ -430,14 +441,25 @@ struct FilmScriptSheet: View {
                 }
                 var detail: String = ""
                 if let day = shot.day, let card = cards[day], !card.card.isEmpty { detail = card.card }
-                result.append(Group(id: key + "-\(index)", title: name, detail: detail, start: index, shots: [shot]))
+                result.append(Group(id: key + "-\(index)", key: key, title: name, detail: detail, start: index, shots: [shot]))
             }
         }
         return result
     }
 
+    static func groupStats(_ group: Group) -> String {
+        let count: String = String(localized: "\(group.shots.count) shots")
+        let seconds: String = String(format: String(localized: "%@ s"),
+                                     group.totalSeconds.formatted(.number.precision(.fractionLength(0...1))))
+        return "\(count) · \(seconds)"
+    }
+
     private func row(_ shot: FilmScript.Shot, number: Int) -> some View {
         HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "line.3.horizontal")
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .accessibilityHidden(true)
             Text(verbatim: "\(number)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(Paper.muted)

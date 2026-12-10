@@ -78,6 +78,7 @@ struct ContentView: View {
                                 }
                             } icon: {
                                 Image(systemName: "trash")
+                                    .foregroundStyle(Paper.accent)
                             }
                             .tag(SidebarDestination.recentlyDeleted)
                             .accessibilityIdentifier("sidebar.recently-deleted")
@@ -325,9 +326,14 @@ struct ContentView: View {
         section: SidebarDestination,
         identifier: String
     ) -> some View {
-        Label(title, systemImage: icon)
-            .tag(section)
-            .accessibilityIdentifier(identifier)
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon)
+                .foregroundStyle(Paper.accent)
+        }
+        .tag(section)
+        .accessibilityIdentifier(identifier)
     }
 }
 

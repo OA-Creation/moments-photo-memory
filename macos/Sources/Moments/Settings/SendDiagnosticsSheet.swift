@@ -242,7 +242,13 @@ struct SendDiagnosticsButton: View {
     private struct LinkStyle: ViewModifier {
         let asLink: Bool
         func body(content: Content) -> some View {
-            if asLink { content.buttonStyle(.link) } else { content }
+            if asLink {
+                content
+                    .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
+            } else {
+                content
+            }
         }
     }
 }

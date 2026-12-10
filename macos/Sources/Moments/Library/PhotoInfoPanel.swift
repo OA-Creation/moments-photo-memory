@@ -65,6 +65,7 @@ struct PhotoInfoPanel: View {
                                 PlaceClue.showPhotos(at: name, store: store, selection: selection)
                             }
                             .buttonStyle(.link)
+                            .foregroundStyle(Paper.accent)
                             .font(.caption)
                             .accessibilityIdentifier("viewer.place.photos")
                         }
@@ -236,6 +237,7 @@ struct PhotoInfoPanel: View {
                     .foregroundStyle(LibraryPalette.muted)
                 Button(String(localized: "Set on Map…")) { selection.locationItemIDs = [item.id] }
                     .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
                     .accessibilityIdentifier("viewer.location.set")
             }
             .font(.caption)

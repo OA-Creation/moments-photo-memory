@@ -774,6 +774,7 @@ struct PhotoViewer: View {
             if problem.offersRetry {
                 Button(String(localized: "Try Again")) { reloads += 1 }
                     .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
                     .accessibilityIdentifier("viewer.original.tryAgain")
             }
         }
