@@ -88,9 +88,10 @@ struct PhoneCommentThread: Identifiable, Equatable, Sendable {
 /// through the shared `PhotoNoteService`), adding comments, and toggling
 /// favorites — plus the read-only state pages show alongside `ChapterShelf`.
 ///
-/// Stage 1 keeps every phone write local in SwiftData (`context.saveOrReport()`)
-/// and never sends to iCloud; S3 part 2 wires `PhoneSyncWriter` on top of
-/// these saves.
+/// Every write persists in SwiftData (`context.saveOrReport()`) and reports
+/// its saved or hand-deleted `SyncRecordKey`s through `onLocalSave` so the
+/// iPhone's push-only sync (`PhoneSyncWriter.saved(_:deleted:)`) queues only
+/// this person's own words and choices.
 @MainActor
 @Observable
 final class PhoneActions {
@@ -120,6 +121,7 @@ final class PhoneActions {
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let notes: PhotoNoteService
     @ObservationIgnored private let autosaveDelay: Duration
+    @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
 
     private struct WritingSession {
@@ -138,12 +140,14 @@ final class PhoneActions {
         store: LibraryStore,
         context: ModelContext,
         notes: PhotoNoteService,
-        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) {
         self.store = store
         self.context = context
         self.notes = notes
         self.autosaveDelay = autosaveDelay
+        self.onLocalSave = onLocalSave
     }
 
     // MARK: Writing memories
@@ -313,6 +317,8 @@ final class PhoneActions {
         )
 
         var savedMemory: Memory?
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
         defer {
             session.keptPreviousText = LibraryMemoryPersistence.previousTextKept(after: decision, alreadyKept: session.keptPreviousText)
             if writingSessions[photoID] != nil {
@@ -326,49 +332,61 @@ final class PhoneActions {
             return true
         case .conflict:
             guard let memory, stored?.isAuthoredByCurrentUser == true else { return true }
-            context.insert(MemoryRevision(
+            let revision = MemoryRevision(
                 text: memory.text,
                 editedBy: memory.updatedBy ?? MomentsAccount.localID,
                 baseRevision: memory.revision,
                 reason: "conflict",
                 memory: memory
-            ))
+            )
+            context.insert(revision)
             memory.text = newText
             memory.updatedAt = .now
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory
+            savedKeys.insert(SyncRecordKey(.memory, memory.id))
+            savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
         case .delete:
             guard let memory else { return true }
+            deletedKeys.insert(SyncRecordKey(.memory, memory.id))
+            for revision in memory.revisions {
+                deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+            }
             context.delete(memory)
         case .update:
             guard let memory else { return true }
             if session.baseline != nil,
                LibraryMemoryPersistence.keepsPreviousText(previous: memory.text, new: newText, alreadyKept: session.keptPreviousText) {
-                context.insert(MemoryRevision(
+                let revision = MemoryRevision(
                     text: memory.text,
                     editedBy: memory.updatedBy ?? MomentsAccount.localID,
                     editedAt: memory.updatedAt,
                     baseRevision: memory.revision,
                     reason: "edit",
                     memory: memory
-                ))
+                )
+                context.insert(revision)
+                savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
                 session.keptPreviousText = true
             }
             if session.baseline == nil, memory.text != newText {
-                context.insert(MemoryRevision(
+                let revision = MemoryRevision(
                     text: memory.text,
                     editedBy: memory.updatedBy ?? MomentsAccount.localID,
                     baseRevision: memory.revision,
                     reason: "late-arriving-memory",
                     memory: memory
-                ))
+                )
+                context.insert(revision)
+                savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }
             memory.text = newText
             memory.updatedAt = .now
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory
+            savedKeys.insert(SyncRecordKey(.memory, memory.id))
         case .insert:
             let newMemory = Memory(
                 text: newText,
@@ -379,12 +397,16 @@ final class PhoneActions {
             )
             context.insert(newMemory)
             savedMemory = newMemory
+            savedKeys.insert(SyncRecordKey(.memory, newMemory.id))
         }
 
         // The change is in the context either way, so it is the new baseline;
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
         guard context.saveOrReport() else { return false }
+        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
+            onLocalSave(savedKeys, deletedKeys)
+        }
         if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
         return true
     }
@@ -458,6 +480,7 @@ final class PhoneActions {
             context.delete(comment)
             return nil
         }
+        onLocalSave([SyncRecordKey(.comment, comment.id)], [])
         commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
         commentsRevision &+= 1
         return PhoneComment(comment)
@@ -473,6 +496,7 @@ final class PhoneActions {
               AuthorNames.isLocal(comment.authorAccountID) else { return false }
         context.delete(comment)
         guard context.saveOrReport() else { return false }
+        onLocalSave([], [SyncRecordKey(.comment, commentID)])
         commentsRevision &+= 1
         return true
     }
@@ -494,6 +518,8 @@ final class PhoneActions {
         if item.isFavorite == value { return true }
         item.setFavorite(value, accountID: MomentsAccount.localID, context: context)
         guard context.saveOrReport() else { return false }
+        let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: MomentsAccount.localID)
+        onLocalSave([SyncRecordKey(.favorite, favoriteID)], [])
         favoritesRevision &+= 1
         return true
     }

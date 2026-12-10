@@ -330,7 +330,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   Adding photos, chapters, places and tags to a zone, taking them out, and creating or deleting a zone stay with the Macs.
   The phone never works out what is shared and never reads a difference between its library and a zone as a deletion, so a record missing on the phone stays in the zone.
   Stage 3 widens what it may add and change, never that last line.
-  Until S3 part 2 turns round every `testKnownGap…` test in `PhoneWriteRuleModelTests`, nothing in the app syncs through `PhoneSyncWriter`.
+  The iPhone app syncs through `PhoneSyncWriter` in push-only mode (`CloudSyncEngine` never calls `reconcile` or `saveZone`, hands local saves and hand deletions to `PhoneSyncWriter.saved`, runs `catchUp` after fetches and at launch, registers the device and stamps `fmt` via `SyncDeviceRegistry`, and `SyncCoordinator` enforces the phone guard).
 - iPhone code is clean from its first line: it never goes on `scripts/design_baseline.json`, and the iPhone's own components live in its `Design/` folder (`docs/design/ui.md`, iPhone).
 - Mock-ups the owner approved for the iPhone are listed in `docs/design/approved/iphone-<page>.md`; a PR that builds one compares row by row with sampled screenshots from the iOS simulator on a GitHub Mac (the iPhone app is paused, see Threads and work split).
 - **Both apps stay alike** (from the iPhone app's stage-1 acceptance on): a PR that adds or changes something visible in one app says, in a line `Other-app: <what>` (or `另一端：…`) in its description or a commit message, what the other app does about it: the same change in this PR, a named later package, or why it belongs to one app only (no camera on the Mac, no menu bar on the iPhone).

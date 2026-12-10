@@ -87,6 +87,11 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
         entries[key]?.operation == .save
     }
 
+    /// Keys currently queued for `operation`.
+    public func keys(for operation: SyncPendingChange.Operation) -> [SyncRecordKey] {
+        entries.values.filter { $0.operation == operation }.map(\.key)
+    }
+
     /// Forget everything, for example after the person signs out of iCloud.
     public mutating func removeAll() {
         entries.removeAll()

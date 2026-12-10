@@ -52,7 +52,7 @@ struct SyncModelApplier {
         switch key.type {
         case .mediaItem:
             guard let item = try find(MediaItem.self, #Predicate { $0.id == id }) else { return [] }
-            if Self.isOwn(item) {
+            if Self.hasLocalOriginal(item) {
                 item.ownerAccountID = nil
                 return []
             }
@@ -66,7 +66,7 @@ struct SyncModelApplier {
             return [key]
         case .tag:
             guard let tag = try find(Tag.self, #Predicate { $0.id == id }) else { return [] }
-            let usedHere = tag.mediaTags.contains { $0.mediaItem.map(Self.isOwn) ?? false }
+            let usedHere = tag.mediaTags.contains { $0.mediaItem.map(Self.hasLocalOriginal) ?? false }
             if usedHere { return [] }
             context.delete(tag)
             return [key]
@@ -416,17 +416,19 @@ struct SyncModelApplier {
         return model
     }
 
-    /// Whether this Mac's own photos lie in the place or in a place inside
-    /// it.
+    /// Whether a locally imported photo on this device lies in the place or
+    /// in a place inside it.
     private static func isUsedHere(_ place: Place, depth: Int = 0) -> Bool {
-        if place.items.contains(where: isOwn) { return true }
+        if place.items.contains(where: hasLocalOriginal) { return true }
         guard depth < 8 else { return false }
         return place.children.contains { isUsedHere($0, depth: depth + 1) }
     }
 
-    /// A photo added on this Mac, not one that came from the other Mac.
-    private static func isOwn(_ item: MediaItem) -> Bool {
-        item.sourceRaw != SyncModelCoding.sharedSourceRaw
+    /// A photo with a local original on this device (not one that came only
+    /// from a sync zone). Whose photo it is lives in `ownerAccountID`
+    /// (`SyncModelCoding.isOwnPhoto(_:)`).
+    private static func hasLocalOriginal(_ item: MediaItem) -> Bool {
+        !SyncModelCoding.isFromZone(item)
     }
 
     /// Deletes what the predicate finds; `key` left this Mac when it did.

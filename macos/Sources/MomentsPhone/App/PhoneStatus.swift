@@ -52,26 +52,30 @@ final class PhoneStatus {
     /// Invitation-acceptance state tracked by `PhoneSession`.
     var invitationState: InvitationState = .idle
     /// This person's memories not sent yet, for the marks on them.
-    private(set) var unsentMemoryIDs: Set<String>
+    var unsentMemoryIDs: Set<String> {
+        if fixed != nil { return fixedUnsentMemoryIDs }
+        return sharing?.sync.pendingMemoryIDs ?? []
+    }
 
     @ObservationIgnored private let fixed: SyncStatusFacts?
+    @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>
     @ObservationIgnored private let sharing: SharingController?
     @ObservationIgnored private let network: NetworkWatch?
 
     /// A demo state's or a test's fixed facts.
     init(fixed facts: SyncStatusFacts, unsentMemoryIDs: Set<String> = []) {
         fixed = facts
+        fixedUnsentMemoryIDs = unsentMemoryIDs
         sharing = nil
         network = nil
-        self.unsentMemoryIDs = unsentMemoryIDs
     }
 
     /// The facts as sharing and the network tell them.
     init(sharing: SharingController, network: NetworkWatch) {
         fixed = nil
+        fixedUnsentMemoryIDs = []
         self.sharing = sharing
         self.network = network
-        unsentMemoryIDs = []
     }
 
     var facts: SyncStatusFacts {
@@ -132,6 +136,7 @@ final class PhoneStatus {
             break
         }
         let unsent: Int = sync.pendingCount
+        let needsUpdate: Bool = sync.needsUpdate
         switch phase {
         case .unavailable:
             return SyncStatusFacts(account: .unavailableInThisBuild, isOnline: isOnline)
@@ -143,10 +148,10 @@ final class PhoneStatus {
             return SyncStatusFacts(account: .signedOut, isOnline: isOnline)
         case .notShared:
             let sharing: SyncStatusFacts.Sharing = (isJoiningInvitation || joining == .inProgress) ? .joining : .none
-            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent)
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, needsUpdate: needsUpdate)
         case .invited:
             let sharing: SyncStatusFacts.Sharing = (invitationState == .inProgress || joining == .inProgress) ? .joining : .invited
-            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent)
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, needsUpdate: needsUpdate)
         case .shared(let isOwner):
             let awaitingChapters: Bool
             if !isOwner, case .awaitingFirstChapters(let syncBefore) = invitationState {
@@ -157,7 +162,7 @@ final class PhoneStatus {
             }
             let activeJoining: Bool = awaitingChapters || invitationState == .inProgress || joining == .inProgress
             let sharing: SyncStatusFacts.Sharing = activeJoining ? .joining : .joined
-            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent)
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent, needsUpdate: needsUpdate)
         }
     }
 }

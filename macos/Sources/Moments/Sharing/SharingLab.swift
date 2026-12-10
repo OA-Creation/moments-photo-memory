@@ -488,10 +488,9 @@ final class SharingLabRemote {
         let context = ModelContext(container)
         let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         let previews = self.previews
-        let shared = SyncModelCoding.sharedSourceRaw
         let tripValues: [SharingLabValue] = trips.sorted { $0.id < $1.id }.map { (trip: Trip) -> SharingLabValue in
             let items = trip.items.filter { $0.deletedAt == nil }
-            let fromPartner = items.filter { $0.sourceRaw == shared }
+            let fromPartner = items.filter { !SyncModelCoding.isOwnPhoto($0) }
             let withPreview = fromPartner.filter { (item: MediaItem) -> Bool in
                 guard let previews else { return false }
                 return FileManager.default.fileExists(atPath: previews.url(mediaID: item.id).path)

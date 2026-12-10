@@ -68,6 +68,7 @@ final class PhoneSession {
         sharing: SharingController?,
         thumbnailCache: ThumbnailCache,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
         demo: DemoSeeder.SharedChapters?
     ) {
         self.container = container
@@ -78,7 +79,10 @@ final class PhoneSession {
         self.demo = demo
         shelf = ChapterShelf(store: store)
         thumbnails = PhoneThumbnails(store: store, context: container.mainContext, cache: thumbnailCache)
-        actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay)
+        let reportSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = onLocalSave ?? { [weak sharing] (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) in
+            sharing?.notePhoneSave(saved: saved, deleted: deleted)
+        }
+        actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay, onLocalSave: reportSave)
     }
     #else
     private init(
@@ -97,7 +101,9 @@ final class PhoneSession {
         self.sharing = sharing
         shelf = ChapterShelf(store: store)
         thumbnails = PhoneThumbnails(store: store, context: container.mainContext, cache: thumbnailCache)
-        actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay)
+        actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay) { [weak sharing] (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) in
+            sharing?.notePhoneSave(saved: saved, deleted: deleted)
+        }
     }
     #endif
 
@@ -537,7 +543,8 @@ final class PhoneSession {
         scenario: DemoScenario?,
         startsStore: Bool = true,
         notes: PhotoNoteService? = nil,
-        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil
     ) throws -> PhoneSession {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
@@ -560,6 +567,7 @@ final class PhoneSession {
             sharing: nil,
             thumbnailCache: cache,
             autosaveDelay: autosaveDelay,
+            onLocalSave: onLocalSave,
             demo: demo
         )
     }
