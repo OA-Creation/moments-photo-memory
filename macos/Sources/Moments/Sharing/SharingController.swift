@@ -134,6 +134,10 @@ final class SharingController {
     /// on (`PhoneSession.syncOnce`).
     @ObservationIgnored private(set) var syncPassesStarted = 0
     @ObservationIgnored private(set) var syncPassesEnded = 0
+    /// Whether the most recently finished pass actually ran on an active
+    /// `CKSyncEngine` (`CloudSyncEngine.syncNow` returned true). False when
+    /// `syncNow` returned immediately with no engine (stopped, needs update).
+    @ObservationIgnored private(set) var lastSyncPassRan = false
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -354,6 +358,14 @@ final class SharingController {
         guard cloud != nil else { return }
         requestAccountCheck(.statusFirst, readZoneIfKept: true)
     }
+    #else
+    /// The iPhone app came to the front (or finished a cold-launch refresh
+    /// pass): read the zone directly. With no engine (nothing shared, or the
+    /// account not yet confirmed) nothing is asked.
+    func appBecameActive() async {
+        guard let engine else { return }
+        await engine.readZoneDirectly()
+    }
     #endif
 
     private func requestAccountCheck(_ depth: SharingAccountCheckQueue.Depth, readZoneIfKept: Bool = false) {
@@ -465,9 +477,14 @@ final class SharingController {
         case .keepNotShared:
             accountProblem = nil
             clearAccountCheckError()
+            if depth == .fetchUserID, let accountID = liveAccount, let store = settingsStore {
+                await rediscoverRoleWhileNotShared(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            }
 
         case .reconnect(let accountID):
             await loadAccount(accountID: accountID, root: root, allowWhilePaused: allowWhilePaused)
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
 
         case .switchAccount(let accountID):
             #if !os(macOS)
@@ -482,6 +499,7 @@ final class SharingController {
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
             }
             await loadAccount(accountID: accountID, root: root, allowWhilePaused: allowWhilePaused)
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
 
         case .signOut(let problem):
             await dropAccount()
@@ -523,14 +541,226 @@ final class SharingController {
                 phase = .shared(isOwner: false)
                 try startEngine(folder: folder)
             case nil:
-                phase = .notShared
+                try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return }
             }
             accountProblem = nil
             clearAccountCheckError()
         } catch {
+            handleLoadAccountFailure(error)
+        }
+    }
+
+    private func handleLoadAccountFailure(_ error: any Error) {
+        switch Self.accountAnswer(error: error) {
+        case .signedOut, .needsSignInAgain:
+            accounts = nil
+            settingsStore = nil
+            settings = SyncStateStore.Settings()
+            sharedTripIDs = []
+            phase = .signedOut
+            accountProblem = nil
+            clearAccountCheckError()
+        case .restricted:
+            accounts = nil
+            settingsStore = nil
+            settings = SyncStateStore.Settings()
+            sharedTripIDs = []
+            phase = .signedOut
+            accountProblem = .restricted
+            clearAccountCheckError()
+        case .couldNotTell(let problem):
+            if phase == .checking {
+                accounts = nil
+                settingsStore = nil
+                settings = SyncStateStore.Settings()
+                sharedTripIDs = []
+                accountProblem = problem
+            }
+            noteAccountCheckFailure(error)
+        case .signedIn:
             if phase == .checking, accountProblem == nil { accountProblem = .other }
             noteAccountCheckFailure(error)
         }
+    }
+
+    /// Re-checks CloudKit when an explicit full account check runs while this
+    /// device has no local sharing role yet (for example, after the partner
+    /// accepts on another device). Transient failures leave `.notShared` alone
+    /// and record only the diagnostic error code.
+    private func rediscoverRoleWhileNotShared(accountID: String, store: SyncStateStore, allowWhilePaused: Bool) async {
+        guard settings.role == nil, settingsStore === store else { return }
+        do {
+            try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
+        } catch {
+            noteAccountCheckDiagnosticOnly(error)
+        }
+    }
+
+    /// Inspects the signed-in account's private and shared CloudKit databases,
+    /// hands the observations to `ShareRoleDiscovery.infer(from:)`, saves any
+    /// discovered sharing settings locally, and starts the sync engine.
+    private func discoverRole(accountID: String, store: SyncStateStore, allowWhilePaused: Bool) async throws {
+        guard let cloud else {
+            phase = .notShared
+            sharedTripIDs = []
+            return
+        }
+        let ownZoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+        var privateZones: [ShareRoleDiscovery.PrivateZone] = []
+        if let share = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
+            if !allowWhilePaused, accountCheckQueue.isPaused { return }
+            if let tripIDs = try await fetchSharedTripIDs(in: cloud.privateCloudDatabase, zoneID: ownZoneID) {
+                privateZones.append(Self.privateZoneObservation(zoneName: Self.zoneName, share: share, tripIDs: tripIDs))
+            }
+        }
+        if !allowWhilePaused, accountCheckQueue.isPaused { return }
+
+        let allSharedZones = try await cloud.sharedCloudDatabase.allRecordZones()
+        if !allowWhilePaused, accountCheckQueue.isPaused { return }
+        var sharedZones: [ShareRoleDiscovery.SharedZone] = []
+        for zone in allSharedZones {
+            let share: CKShare?
+            if zone.zoneID.zoneName == Self.zoneName {
+                share = try await fetchZoneWideShare(in: cloud.sharedCloudDatabase, zoneID: zone.zoneID)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return }
+            } else {
+                share = nil
+            }
+            sharedZones.append(Self.sharedZoneObservation(zone: zone, share: share))
+        }
+
+        // Another action (accept, stop, leave, account switch) may have changed
+        // local state while iCloud answered.
+        guard settings.role == nil, settingsStore === store else { return }
+        let snapshot = ShareRoleDiscovery.Snapshot(
+            currentAccountID: accountID,
+            zoneName: Self.zoneName,
+            privateZones: privateZones,
+            sharedZones: sharedZones
+        )
+        let outcome = ShareRoleDiscovery.infer(from: snapshot)
+        switch outcome {
+        case .none:
+            phase = .notShared
+            sharedTripIDs = []
+        case .owner(let partnerAccountID, let partnerJoined, _, let discoveredTripIDs):
+            if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
+                settings = discovered
+                try store.saveSettings(settings)
+            }
+            accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: partnerAccountID)
+            sharedTripIDs = discoveredTripIDs
+            phase = partnerJoined ? .shared(isOwner: true) : .invited
+            MomentsLog.notice(.sharing, partnerJoined ? "share-role-discovered-owner" : "share-role-discovered-invited")
+            try startEngine(folder: store.folder)
+        case .participant:
+            if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
+                settings = discovered
+                try store.saveSettings(settings)
+            }
+            accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
+            sharedTripIDs = []
+            phase = .shared(isOwner: false)
+            MomentsLog.notice(.sharing, "share-role-discovered-participant")
+            try startEngine(folder: store.folder)
+        }
+    }
+
+    private func fetchZoneWideShare(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> CKShare? {
+        let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
+        do {
+            return try await database.record(for: shareID) as? CKShare
+        } catch let error as CKError where Self.meansShareIsGone(error.code) {
+            return nil
+        }
+    }
+
+    /// Reads the trip IDs currently stored in the owner's shared zone, or nil
+    /// if the zone disappeared while reading.
+    private func fetchSharedTripIDs(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> Set<String>? {
+        let query = CKQuery(recordType: SyncRecordType.trip.rawValue, predicate: NSPredicate(value: true))
+        var ids = Set<String>()
+        do {
+            var page = try await database.records(
+                matching: query,
+                inZoneWith: zoneID,
+                desiredKeys: [SyncSchema.idField],
+                resultsLimit: CKQueryOperation.maximumResults
+            )
+            while true {
+                for (_, result) in page.matchResults {
+                    switch result {
+                    case .success(let record):
+                        if let id = Self.tripID(from: record) { ids.insert(id) }
+                    case .failure(let error):
+                        if let ckError = error as? CKError, ckError.code == .unknownItem { continue }
+                        throw error
+                    }
+                }
+                guard let cursor = page.queryCursor else { break }
+                page = try await database.records(
+                    continuingMatchFrom: cursor,
+                    desiredKeys: [SyncSchema.idField],
+                    resultsLimit: CKQueryOperation.maximumResults
+                )
+            }
+            return ids
+        } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
+            return nil
+        } catch let error as CKError where error.code == .unknownItem {
+            return []
+        }
+    }
+
+    /// Converts a private-database `CKShare` and its zone's trip IDs into a
+    /// pure `ShareRoleDiscovery.PrivateZone` observation.
+    nonisolated static func privateZoneObservation(
+        zoneName: String,
+        share: CKShare?,
+        tripIDs: Set<String> = []
+    ) -> ShareRoleDiscovery.PrivateZone {
+        guard let share else {
+            return ShareRoleDiscovery.PrivateZone(zoneName: zoneName, hasShare: false, tripIDs: tripIDs)
+        }
+        let participants = share.participants.map { participant in
+            ShareRoleDiscovery.Participant(
+                accountID: participant.userIdentity.userRecordID?.recordName,
+                isOwner: participant.role == .owner,
+                isAccepted: participant.acceptanceStatus == .accepted
+            )
+        }
+        return ShareRoleDiscovery.PrivateZone(
+            zoneName: zoneName,
+            hasShare: true,
+            participants: participants,
+            shareCreatedAt: share.creationDate,
+            tripIDs: tripIDs
+        )
+    }
+
+    /// Converts a shared-database `CKRecordZone` and its optional zone-wide
+    /// `CKShare` into a pure `ShareRoleDiscovery.SharedZone` observation.
+    nonisolated static func sharedZoneObservation(
+        zone: CKRecordZone,
+        share: CKShare?
+    ) -> ShareRoleDiscovery.SharedZone {
+        ShareRoleDiscovery.SharedZone(
+            zoneName: zone.zoneID.zoneName,
+            ownerName: zone.zoneID.ownerName,
+            hasShare: share != nil,
+            shareOwnerAccountID: share?.owner.userIdentity.userRecordID?.recordName,
+            shareCreatedAt: share?.creationDate
+        )
+    }
+
+    /// Extracts a Moments trip ID from a fetched `Trip` `CKRecord`.
+    nonisolated static func tripID(from record: CKRecord) -> String? {
+        if let explicit = record[SyncSchema.idField] as? String,
+           !explicit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return explicit
+        }
+        return SyncRecordName.id(fromPlain: record.recordID.recordName, type: .trip)
     }
 
     /// Lets go of the running engine and in-memory account state without
@@ -1223,7 +1453,9 @@ final class SharingController {
         let retry: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
         }
-        Task {
+        // Chain the first scheduled pass behind `engine.start()` so `syncNow`
+        // never races ahead of creating the inner `CKSyncEngine`.
+        runningSync = Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setAccountChangeHandler(accountChanged)
@@ -1390,7 +1622,8 @@ final class SharingController {
             syncPassesStarted += 1
             let pass = Task {
                 await previous?.value
-                await engine.syncNow(readZone: readZone)
+                let ran = await engine.syncNow(readZone: readZone)
+                self.lastSyncPassRan = ran
                 self.syncPassesEnded += 1
             }
             runningSync = pass
@@ -1598,6 +1831,39 @@ extension SharingController {
     func labReadUnknownField(tripID: String, field: String) async throws -> (value: String?, overrideName: String?, changeTag: String?) {
         guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
         return try await engine.labReadUnknownField(tripID: tripID, field: field)
+    }
+
+    /// The lab's "second device" switch: stops and forgets local sync state
+    /// and sharing settings (without touching iCloud), optionally removes
+    /// received shared records (like a partner's brand-new device), and runs a
+    /// fresh account check so `ShareRoleDiscovery` infers the role from iCloud.
+    func labResetLocalShareSettings(removeReceived: Bool = false) async throws {
+        guard cloud != nil else { throw SharingError.notReady }
+        accountCheckQueue.pause()
+        await runningAccountCheck?.value
+        let old = engine
+        engine = nil
+        engineContextID = nil
+        await old?.stop()
+        await settleReconcile()
+        await old?.forget()
+        if removeReceived {
+            try removeReceivedRecords()
+            unsyncedChanges = SyncLocalChanges()
+        }
+        try settingsStore?.reset()
+        settingsStore = nil
+        settings = SyncStateStore.Settings()
+        accounts = nil
+        sharedTripIDs = []
+        partnerJoinedAt = nil
+        sync = CloudSyncEngine.Status()
+        exitProblem = nil
+        accountProblem = nil
+        clearAccountCheckError()
+        phase = .checking
+        resumeAccountChecks()
+        await checkAccountAndWait(depth: .fetchUserID)
     }
 
     /// Ends whatever an earlier lab run left in iCloud: this account's

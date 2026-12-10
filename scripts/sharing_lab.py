@@ -508,6 +508,10 @@ class Scenario:
             ("share-more", "A second trip is shared / 再共享一个旅程", self.step_share_more),
             ("unshare", "The second trip is unshared / 取消共享这个旅程", self.step_unshare),
             ("private", "Unshared and own trips never cross / 没共享的不会过去", self.step_private),
+            ("owner-second-device", "Owner's second device: local share settings cleared, discovers owner role from iCloud and keeps syncing / 发起人的第二台设备：清空本地共享设置后从 iCloud 认出发起人角色并照常同步",
+             self.step_owner_second_device),
+            ("partner-second-device", "Partner's second device: local share settings cleared, discovers partner role from iCloud and sees shared trips / 参与人的第二台设备：清空本地共享设置后从 iCloud 认出参与人角色并看到共享旅程",
+             self.step_partner_second_device),
             ("full-owner", "Owner's iCloud full: his memory waits, then goes by itself / 你的 iCloud 满了：回忆先留着，有空间后自动补传",
              self.step_full_owner),
             ("full-partner", "Full while she writes: her memory waits, then goes by itself / 她写时空间满：回忆先留着，之后自动补传",
@@ -715,6 +719,84 @@ class Scenario:
         if problems:
             raise LabError("; ".join(problems))
         return ""
+
+    def step_owner_second_device(self) -> str:
+        """S2: owner's second device (or Mac after local sharing settings are
+        cleared). Without touching iCloud or re-inviting, clears local share
+        settings and sync state, runs a fresh account check, verifies the app
+        infers owner role and shared trips from iCloud, keeps the zone intact,
+        and exchanges memories both ways."""
+        self.owner.send("sync")
+        self.partner.send("sync")
+        result = self.owner.send("resetLocalShareSettings")
+        account = result.get("account") or {}
+        if result.get("phase") != "sharedOwner":
+            raise LabError(f"owner: did not rediscover owner role after clearing local settings "
+                           f"(phase {result.get('phase')}, error {result.get('lastError')})")
+        if account.get("engineRunning") is False:
+            raise LabError(f"owner: sync engine is not running after rediscovering owner role "
+                           f"(account {json.dumps(account)})")
+        shared_trips = result.get("sharedTrips", [])
+        if "lab-trip-1" not in shared_trips:
+            raise LabError(f"owner: lost Lab Trip 1 from sharedTrips after rediscovering owner role "
+                           f"(got {shared_trips})")
+        unexpected = [tid for tid in ("lab-trip-2", "lab-private") if tid in shared_trips]
+        if unexpected:
+            raise LabError(f"owner: unexpected trips {unexpected} in sharedTrips after rediscovering owner role")
+
+        hers = f"Lab memory from the partner after owner second device {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p2", text=hers)
+        self.wait_for(self.owner, "showing the partner's memory on the owner's second device",
+                      lambda s: wrote(s, "lab-trip-1-p2", hers, mine=False), reopen=True)
+        his = f"Lab memory from the owner second device {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p1", text=his)
+        partner_snap = self.wait_for(self.partner, "showing the owner's memory from the owner's second device",
+                                     lambda s: wrote(s, "lab-trip-1-p1", his, mine=False), reopen=True)
+        shared = trip(partner_snap, "lab-trip-1")
+        if not shared or len(shared.get("photos", [])) != 3:
+            raise LabError("partner: Lab Trip 1 did not stay intact after owner rediscovered role")
+        return "rediscovered sharedOwner with Lab Trip 1 and exchanged memories both ways"
+
+    def step_partner_second_device(self) -> str:
+        """S2: partner's second device (for example her iPhone or a new Mac).
+        Clears local share settings, sync state and previously received shared
+        trips without touching iCloud or re-accepting an invitation, runs a
+        fresh account check, verifies the app infers participant role from
+        iCloud, downloads the shared trip with previews and earlier memories,
+        and exchanges new memories both ways."""
+        self.owner.send("sync")
+        self.partner.send("sync")
+        result = self.partner.send("resetLocalShareSettings", removeReceived="true")
+        account = result.get("account") or {}
+        if result.get("phase") != "sharedPartner":
+            raise LabError(f"partner: did not rediscover partner role after clearing local settings "
+                           f"(phase {result.get('phase')}, error {result.get('lastError')})")
+        if account.get("engineRunning") is False:
+            raise LabError(f"partner: sync engine is not running after rediscovering partner role "
+                           f"(account {json.dumps(account)})")
+
+        earlier_owner_memory = f"Lab memory from the owner {self.run_id}"
+
+        def arrived_again(s: dict) -> bool:
+            t = trip(s, "lab-trip-1")
+            return (bool(t) and len(t["photos"]) == 3 and t["fromPartner"] == 3 and t["partnerPreviews"] == 3
+                    and wrote(s, "lab-trip-1-p1", earlier_owner_memory, mine=False))
+        self.wait_for(self.partner, "showing Lab Trip 1 and earlier memories on the partner's second device",
+                      arrived_again, reopen=True)
+
+        hers = f"Lab memory from the partner second device {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p2", text=hers)
+        self.wait_for(self.owner, "showing the partner's memory from the partner's second device",
+                      lambda s: wrote(s, "lab-trip-1-p2", hers, mine=False), reopen=True)
+        his = f"Lab memory from the owner after partner second device {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p1", text=his)
+        partner_snap = self.wait_for(self.partner, "showing the owner's memory on the partner's second device",
+                                     lambda s: wrote(s, "lab-trip-1-p1", his, mine=False), reopen=True)
+        if trip(partner_snap, "lab-partner-own") is None:
+            raise LabError("partner: own trip disappeared on the partner's second device")
+        if trip(self.owner.send("snapshot"), "lab-partner-own") is not None:
+            raise LabError("owner: partner's own trip crossed after partner rediscovered role")
+        return "rediscovered sharedPartner, downloaded Lab Trip 1 with previews, and exchanged memories both ways"
 
     def held_while_full(self, writer: Device, reader: Device, photo: str, text: str) -> str:
         """`writer` writes a memory while its iCloud is pretended full (no

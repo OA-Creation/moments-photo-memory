@@ -69,6 +69,14 @@ final class PhoneRouter {
         isShowingSettings = true
     }
 
+    /// Moves to the root of the Chapters tab so the joining banner and
+    /// arriving shared chapters appear right away.
+    func showChaptersForJoining() {
+        isShowingSettings = false
+        tab = .chapters
+        chaptersPath = []
+    }
+
     static func path(to link: PageLink, in shelf: ChapterShelf) -> [PhoneRoute]? {
         switch link {
         case .chapter(let chapterID):

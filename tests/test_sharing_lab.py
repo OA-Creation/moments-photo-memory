@@ -109,6 +109,7 @@ class FakeApp(threading.Thread):
         self.account_signed_out = False
         self.saved_phase = None
         self.account_problem = None
+        self.engine_missing = False
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
@@ -122,7 +123,7 @@ class FakeApp(threading.Thread):
         self.shared = set(old.shared)
         self.phase = old.phase
         self.counter = old.counter
-        if 'account-no-sync-after' in self.faults:
+        if 'account-no-sync-after' in self.faults or 'second-device-no-sync' in self.faults:
             self.stalled = old.stalled
         self.full_switch, self.storage_full, self.held = old.full_switch, old.storage_full, set(old.held)
         self.backups = old.backups
@@ -186,7 +187,7 @@ class FakeApp(threading.Thread):
 
     def status(self):
         phase = 'checking' if 'stuck-checking' in self.faults else self.phase
-        engine_running = phase in ('invited', 'sharedOwner', 'sharedPartner') and not self.account_signed_out
+        engine_running = phase in ('invited', 'sharedOwner', 'sharedPartner') and not self.account_signed_out and not self.engine_missing
         if 'account-engine-stays-running' in self.faults and self.account_signed_out:
             engine_running = True
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
@@ -345,6 +346,37 @@ class FakeApp(threading.Thread):
                         self.stalled = True
                     else:
                         self.launch_fetch = True
+            return self.status()
+        if op == 'resetLocalShareSettings':
+            remove_received = args.get('removeReceived', 'false')
+            if remove_received not in ('true', 'false'):
+                raise RuntimeError(f'refused: removeReceived is true or false, not {remove_received}')
+            self.shared = set()
+            self.trouble = None
+            self.engine_missing = False
+            if remove_received == 'true':
+                self.trips = {k: v for k, v in self.trips.items() if not v['partner']}
+                kept_photos = {p for t in self.trips.values() for p in t['photos']}
+                self.memories = {k: m for k, m in self.memories.items() if m['photo'] in kept_photos}
+            if 'second-device-no-role' in self.faults:
+                self.phase = 'notShared'
+            elif 'second-device-wrong-role' in self.faults:
+                self.phase = 'sharedPartner' if self.role == 'owner' else 'sharedOwner'
+            else:
+                with c.lock:
+                    if self.role == 'owner' and c.zone:
+                        self.phase = 'sharedOwner' if c.accepted else 'invited'
+                        self.shared = set() if 'second-device-drops-trips' in self.faults else set(c.trips.keys())
+                    elif self.role == 'partner' and c.zone and c.accepted:
+                        self.phase = 'sharedPartner'
+                    else:
+                        self.phase = 'notShared'
+                if 'second-device-no-engine' in self.faults:
+                    self.engine_missing = True
+                elif 'second-device-no-sync' in self.faults:
+                    self.stalled = True
+                else:
+                    self.launch_fetch = True
             return self.status()
         if op == 'retryStorage':
             if not self.storage_full:
@@ -1222,6 +1254,63 @@ class ScenarioTests(unittest.TestCase):
 
     def test_an_app_that_stops_syncing_after_reconnect_fails_the_account_step(self):
         self.account_step_fails("showing the partner's memory after signing back in", {'account-no-sync-after'})
+
+    def test_both_second_device_scenarios_pass_and_use_reset_command(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        steps = {s.name: s for s in report.steps}
+        self.assertEqual(steps['owner-second-device'].status, 'passed', steps['owner-second-device'].detail)
+        self.assertIn('rediscovered sharedOwner with Lab Trip 1', steps['owner-second-device'].detail)
+        self.assertEqual(steps['partner-second-device'].status, 'passed', steps['partner-second-device'].detail)
+        self.assertIn('rediscovered sharedPartner, downloaded Lab Trip 1', steps['partner-second-device'].detail)
+        self.assertIn('resetLocalShareSettings', [e['op'] for e in owner.transcript])
+        partner_resets = [e for e in partner.transcript if e['op'] == 'resetLocalShareSettings']
+        self.assertEqual(len(partner_resets), 1)
+        self.assertEqual(partner_resets[0]['args'].get('removeReceived'), 'true')
+
+    def second_device_step_fails(self, step_name, message, *, owner_faults=(), partner_faults=()):
+        owner, partner = self.start(owner_faults=owner_faults, partner_faults=partner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, step_name)
+        self.assertIn(message, failed.detail)
+
+    def test_owner_second_device_fails_when_role_is_not_rediscovered(self):
+        self.second_device_step_fails('owner-second-device', 'did not rediscover owner role',
+                                      owner_faults={'second-device-no-role'})
+
+    def test_owner_second_device_fails_when_wrong_role_is_inferred(self):
+        self.second_device_step_fails('owner-second-device', 'did not rediscover owner role',
+                                      owner_faults={'second-device-wrong-role'})
+
+    def test_owner_second_device_fails_when_shared_trips_are_dropped(self):
+        self.second_device_step_fails('owner-second-device', 'lost Lab Trip 1 from sharedTrips',
+                                      owner_faults={'second-device-drops-trips'})
+
+    def test_owner_second_device_fails_when_engine_does_not_start(self):
+        self.second_device_step_fails('owner-second-device', 'sync engine is not running',
+                                      owner_faults={'second-device-no-engine'})
+
+    def test_owner_second_device_fails_when_sync_does_not_resume(self):
+        self.second_device_step_fails('owner-second-device', "owner's second device",
+                                      owner_faults={'second-device-no-sync'})
+
+    def test_partner_second_device_fails_when_role_is_not_rediscovered(self):
+        self.second_device_step_fails('partner-second-device', 'did not rediscover partner role',
+                                      partner_faults={'second-device-no-role'})
+
+    def test_partner_second_device_fails_when_wrong_role_is_inferred(self):
+        self.second_device_step_fails('partner-second-device', 'did not rediscover partner role',
+                                      partner_faults={'second-device-wrong-role'})
+
+    def test_partner_second_device_fails_when_engine_does_not_start(self):
+        self.second_device_step_fails('partner-second-device', 'sync engine is not running',
+                                      partner_faults={'second-device-no-engine'})
+
+    def test_partner_second_device_fails_when_shared_trip_never_arrives_again(self):
+        self.second_device_step_fails('partner-second-device', "partner's second device",
+                                      partner_faults={'second-device-no-sync'})
+
 
 class FakeLab:
     """Stands in for the test users and their helpers: `launch` starts a

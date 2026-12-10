@@ -50,7 +50,7 @@ enum FolderLocations {
                 missing.append(Missing(id: location.id, name: location.name, diskNotConnected: true))
             }
         }
-        if refreshed { try? context.save() }
+        if refreshed { context.saveOrReport() }
         return missing
     }
 

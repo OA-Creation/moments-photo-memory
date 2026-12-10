@@ -122,7 +122,7 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
 | `mac-heartbeat.yml` | legacy (`macci` self-hosted runner removed) | legacy workflow pending retirement | legacy heartbeat for the removed `macci` self-hosted runner |
 | `mac-rescue.yml` | ubuntu (legacy; `macci` self-hosted runner removed) | legacy workflow pending retirement | legacy rescue for the removed `macci` self-hosted runner |
 | `main-batch.yml` | ubuntu (legacy batch gate) | merge to `main`, hourly or manual `force` | legacy batch gate (`scripts/main_batch_gate.py`) |
-| `release-mac.yml` | ubuntu (`validate`) + GitHub hosted `macos-latest` (`release`) | ONLY `push` of `v*` tags and manual `workflow_dispatch` (never `pull_request` or `merge_group`) | validates tag/version alignment and required signing secrets on Linux first; builds arm64 Release with Developer ID signing + Production CloudKit provisioning profile, verifies signature/entitlements/icon/`check_app_archs.sh`/`check_date_symbols.sh`, notarizes and staples, writes `Moments-<version>-<build>.zip`, `.sha256` and `BUILD-INFO.txt`, uploads workflow artifact and creates/updates a draft GitHub Release |
+| `release-mac.yml` | ubuntu (`validate`) + GitHub hosted `macos-latest` (`release`) | ONLY `push` of `v*` tags and manual `workflow_dispatch` (never `pull_request` or `merge_group`) | validates tag/version alignment and required signing secrets on Linux first; builds arm64 Release with Developer ID signing + Production CloudKit provisioning profile, verifies signature/entitlements/icon/`check_app_archs.sh`/`check_date_symbols.sh`, notarizes and staples, writes `Moments-<version>-<build>.zip`, `.sha256` and `BUILD-INFO.txt`, uploads workflow artifact and creates/updates a draft GitHub Release using `docs/release-notes/<version>.md` (when present) plus `BUILD-INFO.txt` |
 
 - A new push cancels the older run of the same PR, so each PR head is checked once.
 - **A PR's Mac checks are not repeated for the same change.** When a PR's own change to the files a Mac workflow uses (`.github/ci-paths/<workflow>.txt`) is the same as in an earlier passing run of that workflow on the PR (it only took in `main`, or settled a conflict in AGENTS.md, docs or other files the workflow does not use), `native` or the UI jobs are skipped, and the run's summary names the run that passed (`scripts/already_passed.py`).
@@ -408,7 +408,8 @@ The app build command used by CI is `xcodegen generate --spec macos/project.yml`
 - The release check also lays each approved mock-up (`docs/design/approved/`) beside the tour's shot of it (`mockups.md` and `mockups/` in the same folder).
   The thread running it compares them one by one and lists every difference for the owner with the two images.
 - Version: bug-fix releases bump the third number, features the second, a change in what the app fundamentally is the first.
-- Release notes are written for the app's two users in plain language, Chinese first, each item one or two sentences saying what it was like before and what it is like now.
+- Release notes live in `docs/release-notes/<version>.md` (for example `docs/release-notes/0.11.0.md`) and are written for the app's two users in plain language, Chinese first then English, each item one or two sentences saying what it was like before and what it is like now.
+  `release-mac.yml` loads `docs/release-notes/<version>.md` automatically (with `BUILD-INFO.txt` appended in a collapsible block) as the draft GitHub Release body when a `v*` tag is pushed.
   No implementation details; leave out problems introduced and fixed within the same cycle; merge pure UI polish into one line.
   State signing and notarization from the actual build, never copied from the previous release.
 

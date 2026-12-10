@@ -40,25 +40,16 @@ struct MediaMetadataReader {
 
         switch kind {
         case .photo, .live:
-            guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                throw MediaMetadataReaderError.unreadable(url)
-            }
-            let properties = (CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]) ?? [:]
-            let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-            let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-            let thumbnailOptions: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 64,
-                kCGImageSourceCreateThumbnailWithTransform: true
-            ]
             // Any bytes named .jpg open as an image source. One with no size,
             // or nothing to draw (not a photo, or damaged), is not imported:
             // Moments could only show a made-up picture for it.
-            guard pixelWidth > 0, pixelHeight > 0,
-                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbnailOptions as CFDictionary) else {
+            guard let decoded = ImageDecoding.propertiesAndThumbnail(at: url, maxPixelSize: 64) else {
                 throw MediaMetadataReaderError.unreadable(url)
             }
-            let perceptualHash = PerceptualHash.dHash(thumbnail)
+            let properties = decoded.properties
+            let pixelWidth = decoded.pixelWidth
+            let pixelHeight = decoded.pixelHeight
+            let perceptualHash = PerceptualHash.dHash(decoded.thumbnail)
             let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
             let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any]
             let parsedDate = Self.captureDate(from: exif)

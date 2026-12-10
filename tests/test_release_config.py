@@ -237,9 +237,17 @@ class ReleaseScriptTests(unittest.TestCase):
             "xcrun notarytool submit",
             "xcrun stapler staple",
             "BUILD-INFO.txt",
+            "docs/release-notes/${VERSION}.md",
+            "--notes-file",
             "--draft",
         ):
             self.assertIn(expected, workflow)
+
+    def test_release_notes_0_11_0_is_bilingual(self):
+        notes = (ROOT / "docs" / "release-notes" / "0.11.0.md").read_text(encoding="utf-8")
+        self.assertIn("## 中文", notes)
+        self.assertIn("## English", notes)
+        self.assertLess(notes.index("## 中文"), notes.index("## English"))
 
 
 def load_preflight():

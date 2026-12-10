@@ -484,20 +484,42 @@ jobs:
           zip_path="$RELEASE_STAGE/$RELEASE_ZIP_NAME"
           sha_path="$RELEASE_STAGE/${RELEASE_ZIP_NAME}.sha256"
           info_path="$RELEASE_STAGE/BUILD-INFO.txt"
+          release_notes="docs/release-notes/${VERSION}.md"
+          notes="$RUNNER_TEMP/draft-release-notes.md"
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$zip_path" "$sha_path" "$info_path" --clobber
+          if [[ -f "$release_notes" ]]; then
+            cat "$release_notes" > "$notes"
+            {
+              echo ""
+              echo "---"
+              echo ""
+              echo "<details>"
+              echo "<summary>构建与签名校验信息 / Build &amp; Signing Info (BUILD-INFO.txt)</summary>"
+              echo ""
+              echo '```'
+              cat "$info_path"
+              echo '```'
+              echo "</details>"
+            } >> "$notes"
+            echo "Using bilingual release notes from $release_notes."
           else
-            notes="$RUNNER_TEMP/draft-release-notes.md"
             {
               echo "Draft release built automatically on GitHub Actions from \`$RELEASE_TAG\`."
               echo ""
-              echo "Replace these notes with the reviewed bilingual release notes before publishing."
+              echo "Add \`$release_notes\` or replace these notes with the reviewed bilingual release notes before publishing."
               echo ""
               echo '```'
               cat "$info_path"
               echo '```'
             } > "$notes"
+          fi
+
+          if gh release view "$RELEASE_TAG" --json isDraft > "$RUNNER_TEMP/existing-release.json" 2>/dev/null; then
+            gh release upload "$RELEASE_TAG" "$zip_path" "$sha_path" "$info_path" --clobber
+            if [[ "$(jq -r '.isDraft' "$RUNNER_TEMP/existing-release.json")" == "true" ]]; then
+              gh release edit "$RELEASE_TAG" --notes-file "$notes"
+            fi
+          else
             gh release create "$RELEASE_TAG" \
               --draft \
               --title "Moments $RELEASE_TAG" \
