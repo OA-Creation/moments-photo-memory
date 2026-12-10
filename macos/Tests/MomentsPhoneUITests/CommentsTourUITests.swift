@@ -1,17 +1,40 @@
 import XCTest
 
-/// Release tour, the replies under a photo's memories (package U4). Until
-/// U4 gives the replies their own identifier, the stop is the photo page
-/// scrolled to its end, where they go.
+/// Release tour, the replies under a photo's memories (package U4):
+/// - `06-01`: indented replies under a memory with "Reply" (mock-up A4b)
+/// - `06-02`: arriving from a notification to reply right away (mock-up B6)
 final class CommentsTourUITests: PhoneTourCase {
     func test06Comments() {
-        begin("06", "留言", open: "memory/demo-memory-D0017-me")
-        if find("writing.memory.opened") != nil {
-            app.swipeUp()
-            shot("01", "回忆下面的留言")
+        begin("06", "留言", open: "photo/D0017")
+        if find("writing.memory") != nil, scrollTo("comments.row.demo-comment-1") != nil {
+            shot("01", "回忆下的留言")
         } else {
-            missing("01", "回忆下面的留言", "从回忆链接打开后没找到那条回忆")
+            missing("01", "回忆下的留言", "打开照片后没找到回忆下面缩进的留言")
+        }
+
+        relaunch(open: "memory/demo-memory-D0017-partner")
+        if find("writing.memory.opened") != nil,
+           scrollTo("comments.notificationCard") != nil,
+           find("comments.newDot", timeout: 5) != nil,
+           find("comments.composer.send", timeout: 5) != nil {
+            shot("02", "点通知进来回留言")
+        } else {
+            missing("02", "点通知进来回留言", "从对方回忆的通知链接打开后没出现新动态圆点或回复框")
         }
         finish()
+    }
+
+    private func scrollTo(_ identifier: String, maxSwipes: Int = 4) -> XCUIElement? {
+        if let found = find(identifier, timeout: 6), found.isHittable {
+            return found
+        }
+        for _ in 0..<maxSwipes {
+            app.swipeUp()
+            settle(0.3)
+            if let found = find(identifier, timeout: 2), found.isHittable {
+                return found
+            }
+        }
+        return find(identifier, timeout: 2)
     }
 }
