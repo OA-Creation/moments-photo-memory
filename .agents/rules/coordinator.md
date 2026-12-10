@@ -30,13 +30,15 @@ description: Antigravity coordinator workflow, model floor, verification tiers, 
 - 产品决定（增删功能、可见界面风格与交互取舍、任何用户可见文字变更、默认值、哪些数据离开设备）只问一次，提供带编号和名称的方案与推荐。
 - 打版本标签（tag）、正式发版、公证与生产环境变更始终必须等待维护者明确文字确认。
 - 每个 PR 均基于 `main` 开独立分支，只做一件事，混有产品决定的改动拆成独立 PR。
-- 迭代期间先开草稿 PR（只跑快速 Linux 与 guard 检查），待 Linux 全绿且自测通过后转为 ready 并开启 squash `auto-merge` 进合并队列，提交说明注明 `Antigravity 起草`。
+- 迭代期间可先开草稿 PR；日常开发与合并统一走「本机多 `git worktree` 并行 + 本地 `mac-ci-turn` 增量编译与无头单测（严禁弹窗抢焦点）→ 推 PR 仅过 GitHub Linux / Guard 3 项快速检查（`MomentsCore tests`、`Repository checks`、`Docs and design guard`，0 GitHub Mac CI，旧 `macci` 自托管运行器已删除）→ 直接开启 squash `auto-merge` 秒合入 `main`」，提交说明注明 `Antigravity 起草`。
+- 会抢焦点的真窗口 UI 测试暂不本机直跑，待 Tart 虚拟机就绪后迁入虚拟机执行。
+- 正式发新版本一律在维护者明确文字确认后 push `v*` tag，触发 GitHub 云端流水线完成编译、Developer ID 签名、公证、装订与出包，不再在本机编正式发版包。
 - 入合并队列后订阅事件或等待通知，绝不循环轮询盯守 CI。
 - 严禁为变绿修改或删除已有测试、严禁加 `skip`、严禁放宽检查基线或推空提交重跑 CI；测试与需求真有冲突时停下汇报。
 - 触及同步协议、数据结构与迁移、密钥与隐私三类高风险改动（及带 `high-risk` 标记的文件）合并前须完成严格独立 diff 审查与对应 UI 测试。
 
 ## 4. 验证分流与跨仓边界
 
-- 验证按最低成本逐级下沉：默认在 L1 云端 Linux 容器完成 `MomentsCore` 测试、脚本测试、隐私与设计规范检查；必须 Apple 平台构建与界面测试的在 L2 GitHub Actions 运行器完成；仅 L1 与 L2 物理上做不到的真机体验或本机凭据操作才写入交接单下沉到 L3（攒批交接，且禁止在维护者使用电脑时弹窗抢焦点）。
+- 验证按最低成本逐级下沉：L1 在云端 Linux / 本地完成 `MomentsCore` 测试、脚本测试、隐私与设计规范检查（即 PR 必过的 3 项快速检查）；L2 在本机多 `git worktree` 中通过 `mac-ci-turn` 做增量编译与无头单元测试（严禁弹窗抢焦点；真窗口 UI 测试暂不本机直跑，待迁入 Tart 虚拟机）；正式发版统一通过 push `v*` tag 在 GitHub 云端流水线编译、签名、公证、出包；仅自动化物理上做不到的真机体验、真资料库升级与正式发布确认才写入交接单下沉到 L3。
 - 严格遵守 `AGENTS.md` 的隐私红线：任何照片、视频、EXIF、真实 GPS、真实用户路径、个人回忆与密钥凭据永不进仓库或日志。
-- 同组织三仓业务代码互不依赖：自托管 Mac 运行器守护统一归 `OA-Creation/lantern` 维护，诊断上报共用 `OA-Creation/XL_Translator` 的反馈中转服务。
+- 同组织三仓业务代码互不依赖：旧 `macci` 自托管 Mac CI 运行器已删除；诊断上报共用 `OA-Creation/XL_Translator` 的反馈中转服务。
