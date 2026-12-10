@@ -293,12 +293,8 @@ struct OrganizedMedia: Equatable, Sendable {
     /// nil for daily life at a usual place (常驻地), which belongs to no trip.
     let tripID: String?
     let placeID: String?
-    let suggestedPlaceID: String?
-    let suggestedPlaceName: String?
     let localDayKey: String
     let timeZoneIdentifier: String?
-    let reasons: [ImportReviewReason]
-    let reviewDetail: String?
 }
 
 struct OrganizedTrip: Equatable, Sendable {
@@ -315,8 +311,6 @@ struct OrganizedImportPlan: Equatable, Sendable {
     let places: [OrganizedPlace]
     let collectionCount: Int
     let routeCount: Int
-    let flags: [ImportReviewFlag]
-    let conflicts: [ImportConflictEvent]
 }
 
 struct ImportOrganizer {
@@ -368,7 +362,7 @@ struct ImportOrganizer {
     ) async throws -> OrganizedImportPlan {
         let metadata = try await resolveCaptureDates(inputMetadata)
         guard !metadata.isEmpty else {
-            return OrganizedImportPlan(media: [], trips: [], places: [], collectionCount: 0, routeCount: 0, flags: [], conflicts: [])
+            return OrganizedImportPlan(media: [], trips: [], places: [], collectionCount: 0, routeCount: 0)
         }
 
         let ordered = metadata.sorted { lhs, rhs in
@@ -378,24 +372,9 @@ struct ImportOrganizer {
         var allMedia: [OrganizedMedia] = []
         var trips: [OrganizedTrip] = []
         var places: [OrganizedPlace] = []
-        var allFlags: [ImportReviewFlag] = []
-        let conflicts = ImportConflictDetector(configuration: configuration.conflictConfiguration).detect(metadata)
-        let conflictsByItemID = conflicts.reduce(into: [String: [ImportConflictEvent]]()) { result, event in
-            for itemID in event.itemIDs { result[itemID, default: []].append(event) }
-        }
-        let nearDuplicateIDs = nearDuplicateIDs(in: ordered)
-        let orderedIndex = Dictionary(ordered.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var outsideDateIDs = Set<String>()
-        for group in tripGroups {
-            guard let current = group.first, let index = orderedIndex[current.id], index > 0 else { continue }
-            let previous = ordered[index - 1]
-            if current.captureDate.timeIntervalSince(previous.captureDate) > configuration.captureDateConflictThreshold {
-                outsideDateIDs.insert(current.id)
-            }
-        }
 
         var undatedTripCount = 0
-        // Daily life at the usual places goes through the same place and review steps as
+        // Daily life at the usual places goes through the same place steps as
         // one group, without a trip.
         let groups = tripGroups.map { (items: $0, isTrip: true) } + (usualPlaceGroup.isEmpty ? [] : [(items: usualPlaceGroup, isTrip: false)])
         try await prefetchCityNames(groups: groups)
@@ -404,7 +383,6 @@ struct ImportOrganizer {
             try Task.checkCancellation()
             let tripID = isTrip ? stableID(prefix: "trip", ids: group.map(\.id)) : nil
             let isUndated = isTrip && group.allSatisfy { $0.captureDateSource == .fileDateFallback }
-            let locatedInGroup = group.filter { $0.latitude != nil && $0.longitude != nil }
             // Only a zone with confidence behind it may be lent to another photo:
             // `.zoneUnknown` already means `resolveCaptureDates` fell back to the
             // device zone, which says nothing about where the group was.
@@ -508,7 +486,7 @@ struct ImportOrganizer {
 
             // The trip's first and last moment, from the photos as stored.
             var tripDates: [Date] = []
-            for (groupIndex, groupItem) in group.enumerated() {
+            for groupItem in group {
                 let coordinate = groupItem.latitude.flatMap { latitude in
                     groupItem.longitude.map { longitude in GeoPoint(latitude: latitude, longitude: longitude) }
                 }
@@ -578,69 +556,20 @@ struct ImportOrganizer {
                     ?? borrowedZone
                     ?? seaZone
                     ?? TimeZone.autoupdatingCurrent.identifier
-                var reasons: [ImportReviewReason] = []
-                var detailParts: [String] = []
-                if coordinate == nil { reasons.append(.missingLocation) }
-                if item.timeConfidence == .zoneUnknown { reasons.append(.timeZoneUnknown) }
-                if item.captureDateSource == .fileDateFallback {
-                    reasons.append(.fileDateFallback)
-                    reasons.append(.needsDate)
-                }
-                if item.isAirDropLike {
-                    reasons.append(.airDropReceived)
-                    detailParts.append(String(localized: "The file name suggests a received/shared copy; check its date and place."))
-                }
-                if isGPSJump(item: item, in: ordered, index: orderedIndex) { reasons.append(.gpsJump) }
-                if isTrip, outsideDateIDs.contains(item.id) || isCaptureDateOutsideTrip(item: item, at: groupIndex, in: group) {
-                    reasons.append(.captureDateOutsideTrip)
-                }
-                if nearDuplicateIDs.contains(item.id) { reasons.append(.nearDuplicate) }
-                if let cityID = cityByStop[item.id]?.id, cityLookup.failed.contains(cityID) {
-                    reasons.append(.geocodingRetry)
-                }
-                for event in conflictsByItemID[item.id] ?? [] {
-                    switch event.kind {
-                    case .transport:
-                        reasons.append(.transportCandidate)
-                    case .noPhotosGap:
-                        reasons.append(.noPhotosGap)
-                    default:
-                        reasons.append(.timePlaceConflict)
-                    }
-                    detailParts.append(event.detail)
-                }
-                reasons = Array(Set(reasons)).sorted { $0.rawValue < $1.rawValue }
-                let suggested = nearestPlaceSuggestion(for: item, located: locatedInGroup, spotByStop: spotByStop)
-                let suggestedName = suggested.flatMap { placeByID[$0]?.name }
                 let dayKey = localDayKey(for: item, timeZoneIdentifier: timeZoneIdentifier)
                 let placeID = item.latitude.flatMap { latitude in
                     item.longitude.flatMap { longitude in
                         spotByStop[item.id]?.id ?? cityByStop[item.id]?.id
                     }
                 }
-                let reviewDetail = detailParts.isEmpty ? nil : Array(Set(detailParts)).joined(separator: " ")
                 allMedia.append(OrganizedMedia(
                     metadata: item,
                     timeConfidence: zoneUnknown ? .zoneUnknown : item.timeConfidence,
                     tripID: tripID,
                     placeID: placeID,
-                    suggestedPlaceID: placeID == nil ? suggested : nil,
-                    suggestedPlaceName: placeID == nil ? suggestedName : nil,
                     localDayKey: dayKey,
-                    timeZoneIdentifier: timeZoneIdentifier,
-                    reasons: reasons,
-                    reviewDetail: reviewDetail
+                    timeZoneIdentifier: timeZoneIdentifier
                 ))
-                if !reasons.isEmpty {
-                    allFlags.append(ImportReviewFlag(
-                        id: item.id,
-                        fileName: item.fileName,
-                        reasons: reasons,
-                        detail: reviewDetail,
-                        suggestedDayKey: dayKey,
-                        suggestedPlaceName: suggestedName
-                    ))
-                }
             }
             guard let tripID else { continue }
             trips.append(OrganizedTrip(
@@ -672,14 +601,12 @@ struct ImportOrganizer {
             trips: trips,
             places: places.sorted { $0.id < $1.id },
             collectionCount: collectionCount,
-            routeCount: routeCount,
-            flags: allFlags.sorted { $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending },
-            conflicts: conflicts
+            routeCount: routeCount
         )
     }
 
     /// Resolve offset-less EXIF wall-clock values before any ordering,
-    /// grouping, conflict detection, or Live Photo pairing uses them.
+    /// grouping or Live Photo pairing uses them.
     func resolveCaptureDates(_ metadata: [ImportedMediaMetadata]) async throws -> [ImportedMediaMetadata] {
         let unresolved = metadata.filter { wallClockDate(for: $0) != nil }
         guard !unresolved.isEmpty else { return metadata }
@@ -942,25 +869,6 @@ struct ImportOrganizer {
         return true
     }
 
-    private func isGPSJump(item: ImportedMediaMetadata, in ordered: [ImportedMediaMetadata], index orderedIndex: [String: Int]) -> Bool {
-        guard let index = orderedIndex[item.id] else { return false }
-        guard index > 0, index + 1 < ordered.count else { return false }
-        let before = ordered[index - 1]
-        let after = ordered[index + 1]
-        guard let first = coordinate(for: before), let middle = coordinate(for: item), let last = coordinate(for: after) else { return false }
-        let withinHour = abs(item.captureDate.timeIntervalSince(before.captureDate)) <= configuration.gpsJumpMaximumTimeGap
-            && abs(after.captureDate.timeIntervalSince(item.captureDate)) <= configuration.gpsJumpMaximumTimeGap
-        return withinHour && first.distance(to: middle) > configuration.gpsJumpDistanceMeters
-            && middle.distance(to: last) > configuration.gpsJumpDistanceMeters
-            && first.distance(to: last) <= configuration.gpsJumpDistanceMeters
-    }
-
-    private func isCaptureDateOutsideTrip(item: ImportedMediaMetadata, at index: Int, in group: [ImportedMediaMetadata]) -> Bool {
-        guard group.count > 1 else { return false }
-        let neighbours = [index > 0 ? group[index - 1] : nil, index + 1 < group.count ? group[index + 1] : nil].compactMap { $0 }
-        return neighbours.contains { abs(item.captureDate.timeIntervalSince($0.captureDate)) > configuration.captureDateConflictThreshold }
-    }
-
     private func localDayKey(for item: ImportedMediaMetadata, timeZoneIdentifier: String?) -> String {
         if let offset = item.timeZoneOffsetMinutes,
            let timeZone = TimeZone(secondsFromGMT: offset * 60) {
@@ -1072,25 +980,6 @@ struct ImportOrganizer {
         clusters.reduce(into: [:]) { result, cluster in
             for stopID in cluster.stopIDs { result[stopID] = cluster }
         }
-    }
-
-    private func nearDuplicateIDs(in ordered: [ImportedMediaMetadata]) -> Set<String> {
-        let groups = Dictionary(grouping: ordered) { item in
-            "\(item.captureDate.timeIntervalSinceReferenceDate)|\(item.width)x\(item.height)"
-        }
-        return groups.values
-            .filter { $0.count > 1 }
-            .flatMap { $0.map(\.id) }
-            .reduce(into: Set<String>()) { $0.insert($1) }
-    }
-
-    private func nearestPlaceSuggestion(
-        for item: ImportedMediaMetadata,
-        located: [ImportedMediaMetadata],
-        spotByStop: [String: PlaceCluster]
-    ) -> String? {
-        guard item.latitude == nil || item.longitude == nil else { return nil }
-        return Self.nearest(to: item, in: located).flatMap { spotByStop[$0.id]?.id }
     }
 
     /// The photo closest in time to `item` (the earlier one on a tie), by

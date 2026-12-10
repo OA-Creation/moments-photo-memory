@@ -133,8 +133,6 @@ private struct Stored: Equatable {
     let reasons: [String]
     let decision: String?
 
-    var asksAboutItsZone: Bool { reasons.contains(ImportReviewReason.timeZoneUnknown.rawValue) }
-
     static func all(in container: ModelContainer) throws -> [Stored] {
         let context = ModelContext(container)
         let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
@@ -240,7 +238,9 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
         for (index, wallClock) in wallClocks.enumerated() {
             XCTAssertEqual(offline[index].captureDate, ImportOrganizer.resolveWallClockDate(wallClock, in: oneHourOff))
             XCTAssertNotEqual(offline[index].captureDate, online[index].captureDate, "The built-in map is an hour off here")
-            XCTAssertTrue(offline[index].asksAboutItsZone, offline[index].key)
+            XCTAssertEqual(offline[index].confidence, .zoneUnknown, offline[index].key)
+            XCTAssertTrue(offline[index].reasons.isEmpty, offline[index].key)
+            XCTAssertNil(offline[index].decision, offline[index].key)
         }
 
         let named: Int = try await backfill(container, zone: zones.far.identifier)
@@ -252,8 +252,7 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(item.captureDate, online[index].captureDate, "\(item.key) is read again in Apple's zone")
             XCTAssertEqual(item.dayKey, online[index].dayKey, "\(item.key) lands on the day an online import puts it on")
             XCTAssertEqual(item.confidence, .exact, item.key)
-            XCTAssertFalse(item.asksAboutItsZone, "\(item.key) no longer asks about its zone")
-            XCTAssertEqual(item.reasons, online[index].reasons, "\(item.key) is left to review as an online import leaves it")
+            XCTAssertEqual(item.reasons, online[index].reasons, item.key)
             XCTAssertEqual(item.decision, online[index].decision, item.key)
         }
     }
@@ -276,7 +275,6 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             let wallClock: Date = try XCTUnwrap(camera.captureDate).addingTimeInterval(9 * 3_600)
             XCTAssertEqual(camera.zone, plusNine.identifier, camera.key)
             XCTAssertEqual(camera.confidence, .exact, camera.key)
-            XCTAssertFalse(camera.asksAboutItsZone, camera.key)
             XCTAssertEqual(Self.utc.component(.hour, from: wallClock), 12, "\(camera.key) is read at 12:xx in Tokyo")
         }
     }
@@ -300,7 +298,6 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(camera.zone, shanghai.identifier, camera.key)
             XCTAssertEqual(camera.confidence, .zoneUnknown, camera.key)
             XCTAssertEqual(camera.captureDate, ImportOrganizer.resolveWallClockDate(wallClock, in: shanghai), camera.key)
-            XCTAssertTrue(camera.asksAboutItsZone, camera.key)
         }
 
         _ = try await backfill(container, zone: tokyo.identifier)
@@ -316,11 +313,8 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(camera.zone, tokyo.identifier, camera.key)
             XCTAssertEqual(camera.confidence, .exact, camera.key)
             XCTAssertEqual(camera.captureDate, ImportOrganizer.resolveWallClockDate(wallClock, in: tokyo), camera.key)
-            XCTAssertFalse(camera.asksAboutItsZone, camera.key)
-            XCTAssertFalse(camera.reasons.contains(ImportReviewReason.geocodingRetry.rawValue), camera.key)
-            // Nothing left to review is accepted; anything else still waits.
-            let decision: ImportReviewDecision = camera.reasons.isEmpty ? .accepted : .pending
-            XCTAssertEqual(camera.decision, decision.rawValue, "\(camera.key): \(camera.reasons)")
+            XCTAssertTrue(camera.reasons.isEmpty, camera.key)
+            XCTAssertNil(camera.decision, camera.key)
         }
     }
 
@@ -392,7 +386,6 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(item.zone, zones.far.identifier, item.key)
             XCTAssertEqual(item.captureDate, ImportOrganizer.resolveWallClockDate(wallClock, in: zones.far), item.key)
             XCTAssertEqual(item.confidence, .exact, item.key)
-            XCTAssertFalse(item.asksAboutItsZone, item.key)
         }
 
         let off: [Stored] = try await importFolder(folder, geocoder: FirstLookupLost(zoneIdentifier: zones.far.identifier), switchOn: false, map: map)
@@ -401,7 +394,6 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(item.zone, zones.device.identifier, item.key)
             XCTAssertEqual(item.captureDate, ImportOrganizer.resolveWallClockDate(wallClock, in: zones.device), item.key)
             XCTAssertEqual(item.confidence, .zoneUnknown, "\(item.key): with the switch off the guess stays")
-            XCTAssertTrue(item.asksAboutItsZone, item.key)
         }
     }
 
@@ -428,26 +420,6 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(item.zone, nautical, item.key)
             XCTAssertEqual(item.captureDate, ImportOrganizer.resolveWallClockDate(wallClock, in: nauticalZone), item.key)
             XCTAssertEqual(item.confidence, .zoneUnknown, item.key)
-        }
-    }
-
-    /// The backfill takes the zone question away only as part of the switch:
-    /// without that, it settles the zone and leaves the question, as before.
-    func testWithoutClearingTheBackfillLeavesTheZoneQuestion() async throws {
-        let zones = try Zones()
-        let (folder, wallClocks) = try writeCameraFolder()
-        defer { SyntheticMediaFixture.removeFolder(folder) }
-        let container = try MomentsPersistence.makeContainer(inMemory: true)
-        _ = try await importFolder(folder, geocoder: OfflineGeocoder(), switchOn: true, map: .zone(zones.far.identifier), into: container)
-
-        _ = try await backfill(container, zone: zones.far.identifier, clearsZoneReviews: false)
-        let repaired: [Stored] = try Stored.all(in: container)
-        XCTAssertEqual(repaired.count, wallClocks.count)
-        for item in repaired {
-            XCTAssertEqual(item.zone, zones.far.identifier, item.key)
-            XCTAssertEqual(item.confidence, .exact, item.key)
-            XCTAssertTrue(item.asksAboutItsZone, "\(item.key) still asks, as before the switch")
-            XCTAssertEqual(item.decision, ImportReviewDecision.pending.rawValue, item.key)
         }
     }
 
@@ -593,12 +565,10 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
             XCTAssertEqual(item.captureDate, itemOff.captureDate, key)
             XCTAssertEqual(item.dayKey, itemOff.dayKey, key)
             XCTAssertEqual(item.confidence, itemOff.confidence, key)
-            XCTAssertEqual(item.asksAboutItsZone, itemOff.asksAboutItsZone, key)
         }
         let unlocated: Stored = try XCTUnwrap(on.first { (item: Stored) -> Bool in item.key == "c-unlocated.jpg" })
         XCTAssertEqual(unlocated.zone, plusNine.identifier)
         XCTAssertEqual(unlocated.confidence, .exact)
-        XCTAssertFalse(unlocated.asksAboutItsZone)
         XCTAssertEqual(unlocated.captureDate, midnight.addingTimeInterval(6 * 3_600 + 5 * 60), "15:05 in Tokyo")
     }
 
@@ -1043,15 +1013,12 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
         return try await organizer.organize(metadata).media
     }
 
-    /// Online again: Apple's lookup answers in `zone`, and a zone it settles
-    /// also settles the review question about it (the switch's part) unless
-    /// `clearsZoneReviews` is false.
-    private func backfill(_ container: ModelContainer, zone: String, clearsZoneReviews: Bool = true) async throws -> Int {
+    /// Online again: Apple's lookup answers in `zone`.
+    private func backfill(_ container: ModelContainer, zone: String) async throws -> Int {
         try await PlaceNameBackfill(
             geocoder: OnlineGeocoder(zoneIdentifier: zone),
             geocodeCache: ImportGeocodeCache(),
-            pace: {},
-            clearsZoneReviews: clearsZoneReviews
+            pace: {}
         ).run(container: container)
     }
 
