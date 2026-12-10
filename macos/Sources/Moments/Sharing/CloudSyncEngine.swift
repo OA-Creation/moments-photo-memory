@@ -72,6 +72,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var inFlight: [String: SyncPendingChange] = [:]
     private var onStatus: (@Sendable (Status) -> Void)?
     private var onShareEnded: (@Sendable () -> Void)?
+    private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
     /// False while this database is downloaded for the first time, so
     /// joining a share does not announce everything already in it.
@@ -211,6 +212,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// it was stopped on another of the owner's Macs.
     func setShareEndedHandler(_ handler: @escaping @Sendable () -> Void) {
         onShareEnded = handler
+    }
+
+    /// Called after the engine handles an iCloud account change
+    /// (`.signIn`, `.signOut`, `.switchAccounts`). `engineForgotten` is true
+    /// when the engine already stopped and forgot its sync state.
+    func setAccountChangeHandler(_ handler: @escaping @Sendable (_ engineForgotten: Bool) -> Void) {
+        onAccountChange = handler
     }
 
     /// Called after each fetch with what the other person newly wrote for
@@ -627,6 +635,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             case .signIn:
                 troubles.signedIn()
                 publishIfTroubleChanged()
+                onAccountChange?(false)
             case .signOut, .switchAccounts:
                 // Never mix two iCloud accounts' data: stop and forget sync
                 // state; the local library is left alone. The page says
@@ -634,6 +643,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 try? stopAndForget()
                 troubles.signedOut()
                 publish()
+                onAccountChange?(true)
             @unknown default:
                 break
             }
@@ -1419,6 +1429,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func labPretendBusy(_ busy: Bool) {
         labBusy = busy
+    }
+
+    /// The sharing lab's "signed out of iCloud" switch (docs/sharing-lab.md):
+    /// takes the exact same path `handleEvent` takes on
+    /// `.accountChange(.signOut)`, stopping and forgetting sync state and
+    /// calling the account-change handler.
+    func labPretendAccountSignedOut() {
+        guard !forgotten else { return }
+        try? stopAndForget()
+        troubles.signedOut()
+        publish()
+        onAccountChange?(true)
     }
 
     /// What happens when a full iCloud's wait is over, without the wait.

@@ -104,6 +104,11 @@ class FakeApp(threading.Thread):
         # Syncing never started again after a stop that kept the share
         # (only with the 'no-resume' fault); a reopen starts it.
         self.stalled = False
+        # The lab's "signed out of iCloud" switch: drops the engine and goes
+        # to signedOut until set back to real.
+        self.account_signed_out = False
+        self.saved_phase = None
+        self.account_problem = None
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
@@ -117,6 +122,8 @@ class FakeApp(threading.Thread):
         self.shared = set(old.shared)
         self.phase = old.phase
         self.counter = old.counter
+        if 'account-no-sync-after' in self.faults:
+            self.stalled = old.stalled
         self.full_switch, self.storage_full, self.held = old.full_switch, old.storage_full, set(old.held)
         self.backups = old.backups
         # What CloudKit is set to answer goes on with the role's next app.
@@ -179,11 +186,16 @@ class FakeApp(threading.Thread):
 
     def status(self):
         phase = 'checking' if 'stuck-checking' in self.faults else self.phase
+        engine_running = phase in ('invited', 'sharedOwner', 'sharedPartner') and not self.account_signed_out
+        if 'account-engine-stays-running' in self.faults and self.account_signed_out:
+            engine_running = True
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
                          'trouble': self.trouble,
                          'errorCode': 'CKErrorDomain/25' if self.storage_full else None,
                          'catchingUp': self.catching_up},
+                'account': {'phase': phase, 'accountProblem': self.account_problem,
+                            'engineRunning': engine_running},
                 'pid': self.pid,
                 'lastError': None, 'restore': self.restored, 'exitProblem': self.exit_problem,
                 'offline': self.offline}
@@ -313,6 +325,27 @@ class FakeApp(threading.Thread):
                 raise RuntimeError('refused: not syncing (no share on this Mac)')
             self.busy_switch = args['busy'] == 'true'
             return self.status()
+        if op == 'pretendAccount':
+            state = args['state']
+            if state not in ('signedOut', 'real'):
+                raise RuntimeError(f'refused: state is signedOut or real, not {state}')
+            if state == 'signedOut':
+                self.account_signed_out = True
+                if self.phase != 'signedOut':
+                    self.saved_phase = self.phase
+                if 'account-stays-shared' not in self.faults:
+                    self.phase = 'signedOut'
+                    self.trouble = None
+            else:
+                self.account_signed_out = False
+                if 'account-no-reconnect' not in self.faults:
+                    self.phase = self.saved_phase or 'sharedOwner'
+                    self.trouble = 'signedOut' if 'account-keeps-trouble' in self.faults else None
+                    if 'account-no-sync-after' in self.faults:
+                        self.stalled = True
+                    else:
+                        self.launch_fetch = True
+            return self.status()
         if op == 'retryStorage':
             if not self.storage_full:
                 raise RuntimeError('refused: nothing is waiting for space')
@@ -390,6 +423,8 @@ class FakeApp(threading.Thread):
         if op == 'wipeCloud':
             self.offline = False
             self.refuse_exit = False
+            if self.account_signed_out:
+                self.perform('pretendAccount', {'state': 'real'})
             if self.role == 'owner':
                 return self.perform('stopSharing', {})
             return self.perform('leave', {})
@@ -556,8 +591,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
-        self.assertEqual([s.name for s in report.steps][-6:],
-                         ['full-partner', 'busy', 'restore', 'offline-leave', 'leave', 'stop'])
+        self.assertEqual([s.name for s in report.steps][-7:],
+                         ['full-partner', 'busy', 'restore', 'account', 'offline-leave', 'leave', 'stop'])
         self.assertIn('✅', report.to_markdown())
         # Each app's process ID is kept for its lines in the system log; the
         # restore step reopens his app once (a restore runs at a launch), the
@@ -1148,6 +1183,45 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed.name, 'unknown-field')
         self.assertIn('kept the same change tag', failed.detail)
 
+    def test_owner_sign_out_and_back_in_reconnects_and_syncs_both_ways(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        names = [s.name for s in report.steps]
+        self.assertEqual(names.index('restore') + 1, names.index('account'))
+        self.assertEqual(names.index('account') + 1, names.index('offline-leave'))
+        step = next(s for s in report.steps if s.name == 'account')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertEqual([e['args'].get('state') for e in owner.transcript if e['op'] == 'pretendAccount'],
+                         ['signedOut', 'real'])
+        ops = [entry['op'] for entry in owner.transcript]
+        back = ops.index('pretendAccount', ops.index('pretendAccount') + 1)
+        # Reconnecting does not press Sync now on his Mac.
+        self.assertEqual(ops[back + 1], 'snapshot')
+
+    def account_step_fails(self, message, owner_faults):
+        owner, partner = self.start(owner_faults=owner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'account')
+        self.assertIn(message, failed.detail)
+        # The pretended sign-out is always turned back off even when the step fails.
+        self.assertEqual([e['args'].get('state') for e in owner.transcript if e['op'] == 'pretendAccount'],
+                         ['signedOut', 'real'])
+
+    def test_an_app_that_stays_shared_on_sign_out_fails_the_account_step(self):
+        self.account_step_fails('not signedOut', {'account-stays-shared'})
+
+    def test_an_app_that_keeps_an_engine_running_while_signed_out_fails_the_account_step(self):
+        self.account_step_fails('sync engine is still running while signed out', {'account-engine-stays-running'})
+
+    def test_an_app_that_does_not_reconnect_on_sign_in_fails_the_account_step(self):
+        self.account_step_fails('back to sharing with no trouble after signing in again', {'account-no-reconnect'})
+
+    def test_an_app_that_keeps_signed_out_trouble_after_reconnect_fails_the_account_step(self):
+        self.account_step_fails('back to sharing with no trouble after signing in again', {'account-keeps-trouble'})
+
+    def test_an_app_that_stops_syncing_after_reconnect_fails_the_account_step(self):
+        self.account_step_fails("showing the partner's memory after signing back in", {'account-no-sync-after'})
 
 class FakeLab:
     """Stands in for the test users and their helpers: `launch` starts a

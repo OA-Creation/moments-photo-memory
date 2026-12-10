@@ -41,6 +41,9 @@ The app's lab commands:
 - `pretendBusy`: `busy` true or false.
   While on, nothing is saved to or deleted from CloudKit: each change is refused the way CloudKit refuses it when iCloud is busy (`serviceUnavailable`), and the sync engine forgets it, as for a full iCloud.
   What the page says and when the change goes are the app's own: while the page says to wait, the app tries a pass by itself after 30 seconds, then longer each time, up to every 5 minutes.
+- `pretendAccount`: `state` `signedOut` or `real`.
+  `signedOut` makes every account check answer signed out and runs the sync engine's `.accountChange(.signOut)` path (including its account-change handler).
+  `real` ends the switch and runs a full account check as on `CKAccountChanged`.
 - `pretendNewerFormat`: `format` (default 2, at least the current format) is what this Mac's sync engine now reads and writes, as a newer app would.
   It writes its device entry and records in that format to the development zone, so the other Mac, on format 1, stops syncing and shows "Update Moments to keep syncing".
   Debug builds only; starting the app again ends it.
@@ -60,6 +63,7 @@ Every answer carries the app's status, with:
 - `offline`: the `pretendOffline` switch.
 - `sync.trouble`: what the Sharing page says went wrong (`offline`, `busy`, `signedOut`, `notSavedHere` or `other`), or nothing.
   `sync.errorCode` holds the error's domain and code for diagnostics, never CloudKit's own words.
+- `account`: `phase`, `accountProblem` (`offline`, `busy`, `other`, `restricted`, or nothing) and `engineRunning`.
 
 The scenario:
 
@@ -78,18 +82,19 @@ The scenario:
    What reached her after the backup stays with her and comes back to him (a memory he wrote, the shared trip's new name).
    The second trip, unshared after the backup, stays unshared, and a change only his Mac had (a private trip's new name) is undone.
    Each then writes once more and the other gets it.
-9. With no connection she writes, then tries to leave.
-   Leave first names the change not sent yet, and neither "Sync first, then leave" nor "Leave anyway" leaves while offline: each says she needs a connection, and the memory still waits.
-   Her app starts again, which ends the pretended offline: she is still in the share, and the memory reaches him from what her Mac kept on disk.
-   She writes into her memory on a photo already in the zone (from step 8), so an app that lost its sync state would fetch the zone's copy over that line instead.
-   Then iCloud refuses "Leave anyway" once: she stays, and her syncing goes on by itself, so the memory she writes next reaches him with nobody pressing Sync now.
-10. She writes once more and at once chooses "Sync first, then leave": that memory reaches him, she is out, and her words stay with him.
-11. Offline, stopping sharing changes nothing and says he needs a connection.
+9. He signs out of iCloud (`pretendAccount signedOut`) and signs back in (`pretendAccount real`): his page turns to "Sign in to iCloud first" with no engine running, then returns to sharing with no trouble and nobody pressing Sync now, and each writes a memory the other receives through the fresh engine.
+10. With no connection she writes, then tries to leave.
+    Leave first names the change not sent yet, and neither "Sync first, then leave" nor "Leave anyway" leaves while offline: each says she needs a connection, and the memory still waits.
+    Her app starts again, which ends the pretended offline: she is still in the share, and the memory reaches him from what her Mac kept on disk.
+    She writes into her memory on a photo already in the zone (from step 8), so an app that lost its sync state would fetch the zone's copy over that line instead.
+    Then iCloud refuses "Leave anyway" once: she stays, and her syncing goes on by itself, so the memory she writes next reaches him with nobody pressing Sync now.
+11. She writes once more and at once chooses "Sync first, then leave": that memory reaches him, she is out, and her words stay with him.
+12. Offline, stopping sharing changes nothing and says he needs a connection.
     Refused by iCloud it changes nothing either, and his syncing goes on: the memory he writes next is sent with nobody pressing Sync now.
     Then he stops sharing.
 
 Most steps sync both sides while they wait and record how long the other side took.
-The full-iCloud and busy-iCloud steps, and the tries iCloud refuses in steps 9 and 11, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.
+The full-iCloud and busy-iCloud steps, and the tries iCloud refuses in steps 10 and 12, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.
 Two steps always start an app again, with its library as it is: the restore (his), because a restore runs at the next launch, as after Restore… in Settings, and the offline step (hers), so that only what her Mac kept on disk can send what she wrote offline.
 With `--push-wait` above 0, a change from the other Mac that has not come within that long makes the lab reopen the app that should show it, once (see below); its detail, the notes and the result line then say so.
 It is off by default, and the owner seeing the partner join never reopens.
@@ -256,6 +261,7 @@ These stay on the owner's final check with the real accounts:
   a backup carries no sharing settings to a new Mac), and her Mac asking
   after her restore whether the share is still there (only which answers end
   sharing is tested);
+- really signing out of or back into iCloud, switching to another Apple Account, and the system's `CKAccountChanged` notification: the lab pretends sign-out and sign-in (`pretendAccount`) and only proves that the controller drops the forgotten engine, builds a fresh one when the account returns, and syncs both ways on real CloudKit;
 - the real accounts' regions and settings, and two separate Macs.
 
 Regions: Apple does not document whether CloudKit sharing works between every

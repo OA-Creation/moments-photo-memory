@@ -551,28 +551,6 @@
         }
       }
     },
-    "%@ · Near %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ · In der Nähe von %2$@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · Near %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ · %2$@附近"
-          }
-        }
-      }
-    },
     "%@ · Script" : {
       "localizations" : {
         "de" : {
@@ -1307,50 +1285,6 @@
         }
       }
     },
-    "%lld joined %lld chapters" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld zu %2$lld Kapiteln hinzugefügt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld joined %lld chapters"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$lld 张并进了 %2$lld 个篇章"
-          }
-        }
-      }
-    },
-    "%lld joined “%@”" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld zu „%@“ hinzugefügt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld joined “%@”"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 张并进了「%@」"
-          }
-        }
-      }
-    },
     "%lld km from %@" : {
       "localizations" : {
         "de" : {
@@ -1603,58 +1537,6 @@
         }
       }
     },
-    "%lld new photos from these days" : {
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld neues Foto von diesen Tagen"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld neue Fotos von diesen Tagen"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld new photo from these days"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld new photos from these days"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "variations" : {
-            "plural" : {
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "这几天还有 %lld 张新照片"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%lld new photos in Apple Photos" : {
       "localizations" : {
         "de" : {
@@ -1747,50 +1629,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%2$lld 张里有 %1$lld 张像在工作"
-          }
-        }
-      }
-    },
-    "%lld of them joined %lld chapters" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "davon %1$lld zu %2$lld Kapiteln hinzugefügt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld of them joined %lld chapters"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "其中 %1$lld 张并进了 %2$lld 个篇章"
-          }
-        }
-      }
-    },
-    "%lld of them joined “%@”" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "davon %lld zu „%@“ hinzugefügt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld of them joined “%@”"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "其中 %lld 张并进了「%@」"
           }
         }
       }
@@ -3950,28 +3788,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "之后"
-          }
-        }
-      }
-    },
-    "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach so vielen Tagen an einem Ort (mindestens %lld): Ein Aufenthalt, von dem du zurückgekommen bist, ist ein langer Aufenthalt; einer, an dem du geblieben bist (etwa ein neuer Arbeitsort), ist Alltag."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "住满这么多天（最少 %lld 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
           }
         }
       }
@@ -6398,6 +6214,28 @@
         }
       }
     },
+    "Check Again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut prüfen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Again"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再查一次"
+          }
+        }
+      }
+    },
     "Choose a Moments backup folder" : {
       "localizations" : {
         "de" : {
@@ -7330,6 +7168,28 @@
         }
       }
     },
+    "Couldn't check your iCloud account" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud-Account konnte nicht geprüft werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't check your iCloud account"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能确认 iCloud 账号"
+          }
+        }
+      }
+    },
     "Couldn't join the shared chapters" : {
       "localizations" : {
         "de" : {
@@ -7348,28 +7208,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没能加入结伴的篇章"
-          }
-        }
-      }
-    },
-    "Couldn't open the original" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Original konnte nicht geöffnet werden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn't open the original"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原图没能打开"
           }
         }
       }
@@ -8720,28 +8558,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "松开即可导入"
-          }
-        }
-      }
-    },
-    "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Änderst du die Namen einmal, nutzt auch „Erinnerungen als Text sichern“ sie."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"
           }
         }
       }
@@ -10254,6 +10070,50 @@
         }
       }
     },
+    "iCloud is busy right now. Check again in a moment." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud ist gerade ausgelastet. Prüfe es gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is busy right now. Check again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 现在太忙，过一会儿再查一次。"
+          }
+        }
+      }
+    },
+    "iCloud didn't answer. Check again in a moment." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud hat nicht geantwortet. Prüfe es gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud didn't answer. Check again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 没有回应，过一会儿再查一次。"
+          }
+        }
+      }
+    },
     "iCloud is busy right now. Moments tries again later." : {
       "localizations" : {
         "de" : {
@@ -10272,6 +10132,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iCloud 现在太忙，稍后自动重试。"
+          }
+        }
+      }
+    },
+    "iCloud is restricted on this Mac" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud ist auf diesem Mac eingeschränkt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud is restricted on this Mac"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 上的 iCloud 受到限制"
           }
         }
       }
@@ -13224,28 +13106,6 @@
         }
       }
     },
-    "Near %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In der Nähe von %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Near %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@附近"
-          }
-        }
-      }
-    },
     "Near your home town" : {
       "localizations" : {
         "de" : {
@@ -13824,6 +13684,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没联网。改动先存在这台 Mac 上，联网后自动同步。"
+          }
+        }
+      }
+    },
+    "No internet connection. Moments checks again by itself once this Mac is online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Internetverbindung. Moments prüft von selbst erneut, sobald dieser Mac online ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No internet connection. Moments checks again by itself once this Mac is online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网。联网后会自动再查。"
           }
         }
       }
@@ -14937,28 +14819,6 @@
         }
       }
     },
-    "Offline: new places named from the built-in map" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: Neue Orte nach der eingebauten Karte benannt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offline: new places named from the built-in map"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没联网，新地方先用 App 自带的地图起名"
-          }
-        }
-      }
-    },
     "OK" : {
       "localizations" : {
         "de" : {
@@ -15043,50 +14903,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正面写上"
-          }
-        }
-      }
-    },
-    "On the way · maybe on a plane" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unterwegs · vielleicht im Flugzeug"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On the way · maybe on a plane"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在路上 · 可能在飞机上"
-          }
-        }
-      }
-    },
-    "On the way · maybe on a plane (%@ → %@)" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unterwegs · vielleicht im Flugzeug (%1$@ → %2$@)"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "On the way · maybe on a plane (%@ → %@)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在路上 · 可能在飞机上（%1$@ → %2$@）"
           }
         }
       }
@@ -17199,28 +17015,6 @@
         }
       }
     },
-    "Put these photos back in chapters of their own" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diese Fotos wieder in eigene Kapitel legen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Put these photos back in chapters of their own"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "让这批照片回到它们自己的篇章"
-          }
-        }
-      }
-    },
     "Putting it together" : {
       "localizations" : {
         "de" : {
@@ -18854,6 +18648,28 @@
         }
       }
     },
+    "Screen Time or this Mac's management settings keep Moments from using iCloud, so sharing can't work here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bildschirmzeit oder die Verwaltung dieses Macs erlaubt Moments kein iCloud, darum funktioniert Teilen hier nicht."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen Time or this Mac's management settings keep Moments from using iCloud, so sharing can't work here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕使用时间或这台 Mac 的管理设置不让 Moments 用 iCloud，所以这里用不了共享。"
+          }
+        }
+      }
+    },
     "Screenshots" : {
       "localizations" : {
         "en" : {
@@ -19714,24 +19530,24 @@
         }
       }
     },
-    "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, then come back here." : {
+    "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, and this updates by itself when you come back here." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Geteilte Erinnerungen liegen in deiner eigenen iCloud, und nur ihr beide könnt sie sehen. Melde dich unter Systemeinstellungen > Apple Account an und komm dann hierher zurück."
+            "value" : "Geteilte Erinnerungen liegen in deiner eigenen iCloud, und nur ihr beide könnt sie sehen. Melde dich unter Systemeinstellungen > Apple Account an. Wenn du hierher zurückkommst, aktualisiert sich das von selbst."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, then come back here."
+            "value" : "Shared memories are kept in your own iCloud, and only the two of you can see them. Sign in under System Settings > Apple Account, and this updates by itself when you come back here."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共享的回忆存在你自己的 iCloud 里，只有你们两个人能看到。请在「系统设置 › Apple 账户」里登录，然后回到这里。"
+            "value" : "共享的回忆存在你自己的 iCloud 里，只有你们两个人能看到。请在「系统设置 › Apple 账户」里登录，回到这里会自动刷新。"
           }
         }
       }
@@ -24284,94 +24100,6 @@
         }
       }
     },
-    "Unknown place · %@° N, %@° E" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° N, %2$@° O"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° N, %@° E"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 北纬 %1$@°，东经 %2$@°"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° N, %@° W" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° N, %2$@° W"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° N, %@° W"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 北纬 %1$@°，西经 %2$@°"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° S, %@° E" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° S, %2$@° O"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° S, %@° E"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 南纬 %1$@°，东经 %2$@°"
-          }
-        }
-      }
-    },
-    "Unknown place · %@° S, %@° W" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unbekannter Ort · %1$@° S, %2$@° W"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown place · %@° S, %@° W"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知地点 · 南纬 %1$@°，西经 %2$@°"
-          }
-        }
-      }
-    },
     "Unnamed person" : {
       "localizations" : {
         "de" : {
@@ -27085,6 +26813,432 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「把回忆存成文字」会把你们俩写下的文字存成一个文本文件，不含照片，任何文本软件都能打开。"
+          }
+        }
+      }
+    },
+    "%@ · Near %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · In der Nähe von %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Near %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@附近"
+          }
+        }
+      }
+    },
+    "%lld joined %lld chapters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld zu %2$lld Kapiteln hinzugefügt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld joined %lld chapters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 张并进了 %2$lld 个篇章"
+          }
+        }
+      }
+    },
+    "%lld joined “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld zu „%@“ hinzugefügt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld joined “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 张并进了「%@」"
+          }
+        }
+      }
+    },
+    "%lld new photos from these days" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neues Foto von diesen Tagen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Fotos von diesen Tagen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new photo from these days"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new photos from these days"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "这几天还有 %lld 张新照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld of them joined %lld chapters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "davon %1$lld zu %2$lld Kapiteln hinzugefügt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of them joined %lld chapters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中 %1$lld 张并进了 %2$lld 个篇章"
+          }
+        }
+      }
+    },
+    "%lld of them joined “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "davon %lld zu „%@“ hinzugefügt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld of them joined “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中 %lld 张并进了「%@」"
+          }
+        }
+      }
+    },
+    "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach so vielen Tagen an einem Ort (mindestens %lld): Ein Aufenthalt, von dem du zurückgekommen bist, ist ein langer Aufenthalt; einer, an dem du geblieben bist (etwa ein neuer Arbeitsort), ist Alltag."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After this many days in one place (at least %lld): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "住满这么多天（最少 %lld 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
+          }
+        }
+      }
+    },
+    "Couldn't open the original" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Original konnte nicht geöffnet werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't open the original"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原图没能打开"
+          }
+        }
+      }
+    },
+    "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Änderst du die Namen einmal, nutzt auch „Erinnerungen als Text sichern“ sie."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "册子里每条回忆都会写明是谁写的。名字改一次，「把回忆存成文字」也用这一组。"
+          }
+        }
+      }
+    },
+    "Near %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Nähe von %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Near %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@附近"
+          }
+        }
+      }
+    },
+    "Offline: new places named from the built-in map" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline: Neue Orte nach der eingebauten Karte benannt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline: new places named from the built-in map"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没联网，新地方先用 App 自带的地图起名"
+          }
+        }
+      }
+    },
+    "On the way · maybe on a plane" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterwegs · vielleicht im Flugzeug"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the way · maybe on a plane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在路上 · 可能在飞机上"
+          }
+        }
+      }
+    },
+    "On the way · maybe on a plane (%@ → %@)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterwegs · vielleicht im Flugzeug (%1$@ → %2$@)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the way · maybe on a plane (%@ → %@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在路上 · 可能在飞机上（%1$@ → %2$@）"
+          }
+        }
+      }
+    },
+    "Put these photos back in chapters of their own" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Fotos wieder in eigene Kapitel legen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Put these photos back in chapters of their own"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让这批照片回到它们自己的篇章"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° N, %@° E" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° N, %2$@° O"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° N, %@° E"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 北纬 %1$@°，东经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° N, %@° W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° N, %2$@° W"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° N, %@° W"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 北纬 %1$@°，西经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° S, %@° E" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° S, %2$@° O"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° S, %@° E"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 南纬 %1$@°，东经 %2$@°"
+          }
+        }
+      }
+    },
+    "Unknown place · %@° S, %@° W" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unbekannter Ort · %1$@° S, %2$@° W"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown place · %@° S, %@° W"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知地点 · 南纬 %1$@°，西经 %2$@°"
           }
         }
       }

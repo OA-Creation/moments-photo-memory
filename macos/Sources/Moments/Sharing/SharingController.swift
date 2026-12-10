@@ -41,6 +41,10 @@ final class SharingController {
     static weak var current: SharingController?
 
     private(set) var phase: Phase = .checking
+    /// Why an iCloud account check could not confirm an account (offline,
+    /// busy, other), or why iCloud is restricted on this Mac. Kept apart from
+    /// `Phase` so iPhone's switches over `Phase` stay untouched.
+    private(set) var accountProblem: SharingAccountProblem?
     /// A trip someone pressed "Share" on before sharing was set up; the
     /// Sharing page starts with it chosen.
     private(set) var preselectedTripIDs: Set<String> = []
@@ -74,6 +78,11 @@ final class SharingController {
     /// next request of leaving or ending the share, as when it is busy,
     /// while syncing goes on as usual.
     @ObservationIgnored private var refusesNextExit = false
+    #if DEBUG
+    /// Only the sharing lab sets this (debug builds): every account check
+    /// sees iCloud as signed out until set back to real.
+    @ObservationIgnored private var pretendsAccountSignedOut = false
+    #endif
 
     enum Joining: Equatable {
         case inProgress
@@ -90,8 +99,20 @@ final class SharingController {
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
     private var activationObserver: NSObjectProtocol?
+    private var accountObserver: NSObjectProtocol?
     /// Whether the Mac's connection is watched (``observeNetwork()``).
     private var watchesNetwork = false
+    /// Whether `lastError`/`lastErrorCode` came from an account check (cleared
+    /// when a later check succeeds, leaving invite/exit errors alone).
+    @ObservationIgnored private var lastErrorFromAccountCheck = false
+    /// Runs at most one account check at a time and holds checks while
+    /// leaving, stopping, cleaning up an ended share, or accepting.
+    @ObservationIgnored private var accountCheckQueue = SharingAccountCheckQueue()
+    /// The account-check loop currently running, if any.
+    @ObservationIgnored private var runningAccountCheck: Task<Void, Never>?
+    /// Coming to the front reads the zone when the existing running engine
+    /// stays in place (kept across coalesced requests).
+    @ObservationIgnored private var readZoneAfterAccountCheck = false
     /// A pass asked to read the zone directly, kept when a later pass
     /// replaces it before it ran.
     private var readZoneOnNextPass = false
@@ -214,12 +235,35 @@ final class SharingController {
             sync = CloudSyncEngine.Status(pendingCount: 2, needsUpdate: true)
             return
         }
+        if let problem = Self.uiTestAccountProblem {
+            switch problem {
+            case "signedOut":
+                phase = .signedOut
+                accountProblem = nil
+                return
+            case "restricted":
+                phase = .signedOut
+                accountProblem = .restricted
+                return
+            default:
+                if let parsed = SharingAccountProblem(rawValue: problem), parsed != .restricted {
+                    phase = .checking
+                    accountProblem = parsed
+                    return
+                }
+            }
+        }
         #endif
         guard let identifier = Self.configuredContainerIdentifier else {
             phase = .unavailable
             return
         }
         cloud = CKContainer(identifier: identifier)
+        #if os(macOS)
+        observeActivation()
+        observeAccountChanges()
+        observeNetwork()
+        #endif
         Task {
             await refresh()
             if let invitation = Self.pendingInvitation {
@@ -244,40 +288,268 @@ final class SharingController {
     /// UI tests: the Sharing page as if the zone held a newer sync format than
     /// this build reads. Nothing talks to iCloud.
     static let uiTestNeedsUpdate = ProcessInfo.processInfo.arguments.contains("-MomentsUITestNeedsUpdate")
+    /// UI tests and the release tour: the Sharing page as if checking the
+    /// iCloud account gave this state (`-MomentsUITestAccountProblem signedOut|offline|busy|other|restricted`).
+    /// Nothing talks to iCloud.
+    static let uiTestAccountProblem: String? = UserDefaults.standard.string(forKey: "MomentsUITestAccountProblem")
     #endif
+
+    /// Maps a `CKAccountStatus` (and, when `.available`, the user record name)
+    /// into `SharingAccountAnswer`.
+    nonisolated static func accountAnswer(status: CKAccountStatus, userRecordName: String? = nil) -> SharingAccountAnswer {
+        switch status {
+        case .available:
+            if let userRecordName, !userRecordName.isEmpty {
+                return .signedIn(userRecordName)
+            }
+            return .couldNotTell(.other)
+        case .noAccount:
+            return .signedOut
+        case .restricted:
+            return .restricted
+        case .temporarilyUnavailable:
+            return .needsSignInAgain
+        case .couldNotDetermine:
+            return .couldNotTell(.other)
+        @unknown default:
+            return .couldNotTell(.other)
+        }
+    }
+
+    /// Maps an error thrown while checking the iCloud account into
+    /// `SharingAccountAnswer`, using `SyncTrouble.of(_:)`.
+    nonisolated static func accountAnswer(error: any Error) -> SharingAccountAnswer {
+        SharingAccountAnswer.from(error: error)
+    }
 
     /// Reads the iCloud account and the share, and starts syncing if there is
     /// something to sync.
     func refresh() async {
-        guard let cloud, let root = Self.stateRoot else {
+        guard cloud != nil, Self.stateRoot != nil else {
             phase = .unavailable
             return
         }
-        do {
-            guard try await cloud.accountStatus() == .available else {
-                phase = .signedOut
-                return
+        await checkAccountAndWait(depth: .fetchUserID)
+    }
+
+    #if os(macOS)
+    /// The Sharing section of Settings appeared: check account status first
+    /// (without re-fetching `userRecordID()` when an account is already settled).
+    func settingsOpened() {
+        guard cloud != nil else { return }
+        requestAccountCheck(.statusFirst)
+    }
+
+    /// The person pressed "Check Again" on the Sharing page: always ask iCloud
+    /// in full, including `userRecordID()`.
+    func checkAccountNow() {
+        guard cloud != nil else { return }
+        if phase == .checking { accountProblem = nil }
+        requestAccountCheck(.fetchUserID)
+    }
+
+    /// The Mac app came to the front: check account status first, and if the
+    /// existing running engine stays in place, read the zone directly as before.
+    func appBecameActive() {
+        guard cloud != nil else { return }
+        requestAccountCheck(.statusFirst, readZoneIfKept: true)
+    }
+    #endif
+
+    private func requestAccountCheck(_ depth: SharingAccountCheckQueue.Depth, readZoneIfKept: Bool = false) {
+        guard cloud != nil else { return }
+        if readZoneIfKept { readZoneAfterAccountCheck = true }
+        guard let startDepth = accountCheckQueue.request(depth) else { return }
+        launchAccountCheck(initialDepth: startDepth)
+    }
+
+    private func launchAccountCheck(initialDepth: SharingAccountCheckQueue.Depth) {
+        runningAccountCheck = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var next: SharingAccountCheckQueue.Depth? = initialDepth
+            while let depth = next {
+                let readZone = self.readZoneAfterAccountCheck
+                self.readZoneAfterAccountCheck = false
+                let deferred = await self.performAccountCheck(depth: depth, readZoneIfKept: readZone, allowWhilePaused: false)
+                next = self.accountCheckQueue.finish(deferredBecausePaused: deferred ? depth : nil)
             }
-            let userID = try await cloud.userRecordID().recordName
-            let folder = SyncStateStore.accountFolder(root: root, accountID: userID)
+            self.runningAccountCheck = nil
+        }
+    }
+
+    private func resumeAccountChecks() {
+        guard let startDepth = accountCheckQueue.resume() else { return }
+        launchAccountCheck(initialDepth: startDepth)
+    }
+
+    private func checkAccountAndWait(depth: SharingAccountCheckQueue.Depth) async {
+        requestAccountCheck(depth)
+        while let task = runningAccountCheck {
+            await task.value
+        }
+    }
+
+    /// Checks the iCloud account and applies `SharingAccountCheck.decide`.
+    /// Returns true when the check bailed out because checks were paused
+    /// mid-flight (leaving, stopping, share ended, or accepting).
+    private func performAccountCheck(
+        depth: SharingAccountCheckQueue.Depth,
+        readZoneIfKept: Bool,
+        allowWhilePaused: Bool
+    ) async -> Bool {
+        guard let cloud, let root = Self.stateRoot else {
+            phase = .unavailable
+            return false
+        }
+        #if DEBUG
+        if pretendsAccountSignedOut {
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            await dropAccount()
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            phase = .signedOut
+            accountProblem = nil
+            return false
+        }
+        #endif
+
+        let accountInUse = accounts?.currentAccountID
+        let hasRole = settings.role != nil
+        let engineRunning = engine != nil
+        let fetchUserID = SharingAccountCheck.shouldFetchUserRecordID(
+            depth: depth,
+            accountInUse: accountInUse,
+            hasRole: hasRole,
+            engineRunning: engineRunning
+        )
+
+        let answer: SharingAccountAnswer
+        var caughtError: (any Error)?
+        do {
+            let status = try await cloud.accountStatus()
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            if status == .available, !fetchUserID, let current = accountInUse {
+                // Already settled on this account: skip userRecordID() and
+                // refreshOwnerShare().
+                answer = .signedIn(current)
+            } else if status == .available {
+                let userID = try await cloud.userRecordID().recordName
+                if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+                answer = Self.accountAnswer(status: status, userRecordName: userID)
+            } else {
+                answer = Self.accountAnswer(status: status)
+            }
+        } catch {
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            caughtError = error
+            answer = Self.accountAnswer(error: error)
+        }
+
+        let liveAccount = accounts?.currentAccountID
+        let liveHasRole = settings.role != nil
+        let liveEngineRunning = engine != nil
+        let decision = SharingAccountCheck.decide(
+            answer: answer,
+            accountInUse: liveAccount,
+            hasRole: liveHasRole,
+            engineRunning: liveEngineRunning
+        )
+
+        switch decision {
+        case .keepRunning:
+            accountProblem = nil
+            clearAccountCheckError()
+            if readZoneIfKept, let engine {
+                await engine.readZoneDirectly()
+            }
+
+        case .keepNotShared:
+            accountProblem = nil
+            clearAccountCheckError()
+
+        case .reconnect(let accountID):
+            await loadAccount(accountID: accountID, root: root, allowWhilePaused: allowWhilePaused)
+
+        case .switchAccount(let accountID):
+            #if !os(macOS)
+            // On iPhone, PhoneSession owns account switches and moves the
+            // library aside first; never switch accounts inside SharingController.
+            if liveAccount != nil, liveAccount != accountID {
+                return false
+            }
+            #endif
+            if liveAccount != nil || engine != nil {
+                await dropAccount()
+                if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            }
+            await loadAccount(accountID: accountID, root: root, allowWhilePaused: allowWhilePaused)
+
+        case .signOut(let problem):
+            await dropAccount()
+            if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            phase = .signedOut
+            accountProblem = problem
+
+        case .keepCurrentAndNoteError:
+            noteAccountCheckDiagnosticOnly(caughtError)
+
+        case .showProblem(let problem):
+            phase = .checking
+            accountProblem = problem
+            noteAccountCheckFailure(caughtError)
+        }
+        return false
+    }
+
+    private func loadAccount(accountID: String, root: URL, allowWhilePaused: Bool) async {
+        let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
+        do {
             let store = try SyncStateStore(folder: folder)
             settingsStore = store
             settings = store.loadSettings()
-            accounts = SyncAccountMap(currentAccountID: userID, partnerAccountID: settings.partnerAccountID)
-            if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
+            accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
+            if case .selectedTrips(let ids) = settings.scope {
+                sharedTripIDs = ids
+            } else {
+                sharedTripIDs = []
+            }
             switch settings.role {
             case .owner?:
                 try await refreshOwnerShare()
-                try startEngine(folder: folder)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return }
+                if settings.role == .owner {
+                    try startEngine(folder: folder)
+                }
             case .participant?:
                 phase = .shared(isOwner: false)
                 try startEngine(folder: folder)
             case nil:
                 phase = .notShared
             }
+            accountProblem = nil
+            clearAccountCheckError()
         } catch {
-            noteFailure(error)
+            if phase == .checking, accountProblem == nil { accountProblem = .other }
+            noteAccountCheckFailure(error)
         }
+    }
+
+    /// Lets go of the running engine and in-memory account state without
+    /// forgetting or resetting any files on disk: each account keeps its own
+    /// sync folder so signing back in resumes where it left off.
+    private func dropAccount() async {
+        let old = engine
+        engine = nil
+        engineContextID = nil
+        await old?.stop()
+        await settleReconcile()
+        settingsStore = nil
+        settings = SyncStateStore.Settings()
+        accounts = nil
+        sharedTripIDs = []
+        partnerJoinedAt = nil
+        sync = CloudSyncEngine.Status()
+        exitProblem = nil
+        clearAccountCheckError()
     }
 
     /// How sharing and syncing stand, for "Send Diagnostics…": states,
@@ -316,10 +588,40 @@ final class SharingController {
         exitProblem = nil
         lastError = error.localizedDescription
         lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+        lastErrorFromAccountCheck = false
         #if DEBUG
         labLastFailure = error
         #endif
         MomentsLog.error(.sharing, "sharing-failed", error: error, file: file, line: line)
+    }
+
+    private func noteAccountCheckFailure(_ error: (any Error)?, file: StaticString = #fileID, line: UInt = #line) {
+        if let error {
+            noteFailure(error, file: file, line: line)
+        } else {
+            exitProblem = nil
+            lastErrorCode = "CKAccountStatus/couldNotDetermine"
+            MomentsLog.notice(.sharing, "account-status-could-not-determine", file: file, line: line)
+        }
+        lastErrorFromAccountCheck = true
+    }
+
+    private func noteAccountCheckDiagnosticOnly(_ error: (any Error)?, file: StaticString = #fileID, line: UInt = #line) {
+        if let error {
+            lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+            MomentsLog.error(.sharing, "account-check-failed", error: error, file: file, line: line)
+        } else {
+            lastErrorCode = "CKAccountStatus/couldNotDetermine"
+            MomentsLog.notice(.sharing, "account-status-could-not-determine", file: file, line: line)
+        }
+        lastErrorFromAccountCheck = true
+    }
+
+    private func clearAccountCheckError() {
+        guard lastErrorFromAccountCheck else { return }
+        lastError = nil
+        lastErrorCode = nil
+        lastErrorFromAccountCheck = false
     }
 
     // MARK: Owner
@@ -439,7 +741,11 @@ final class SharingController {
     func stopSharing() async {
         guard settings.role == .owner, !isExiting else { return }
         isExiting = true
-        defer { isExiting = false }
+        accountCheckQueue.pause()
+        defer {
+            isExiting = false
+            resumeAccountChecks()
+        }
         clearExitProblem()
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
         var refusal: (any Error)?
@@ -506,6 +812,8 @@ final class SharingController {
     /// iCloud has taken this Mac out of the share: its sync state goes, and
     /// on the partner's Mac what it received.
     private func forgetSyncing(removingReceived: Bool) async {
+        accountCheckQueue.pause()
+        defer { resumeAccountChecks() }
         // Why an earlier try left the person in the share no longer holds.
         if exitProblem != nil { clearExitProblem() }
         // Let go of the engine and stop it at once: a reconcile that wakes
@@ -608,9 +916,14 @@ final class SharingController {
             // Offline or busy: keep what was known (at launch, from the
             // saved settings), and let the engine start; it syncs once the
             // network is back.
-            guard settings.role == .owner, phase == .checking else { return }
-            phase = settings.partnerAccountID == nil ? .invited : .shared(isOwner: true)
-            return
+            guard settings.role == .owner else { return }
+            switch phase {
+            case .invited, .shared(isOwner: true):
+                return
+            default:
+                phase = settings.partnerAccountID == nil ? .invited : .shared(isOwner: true)
+                return
+            }
         }
         // Sharing may have been stopped while the share was read.
         guard settings.role == .owner else { return }
@@ -693,11 +1006,14 @@ final class SharingController {
     /// the shared zone.
     func accept(_ metadata: CKShare.Metadata) async {
         guard let cloud else { return }
+        accountCheckQueue.pause()
+        defer { resumeAccountChecks() }
+        await runningAccountCheck?.value
         lastInvitation = metadata
         joining = .inProgress
         do {
             _ = try await cloud.accept(metadata)
-            await refresh()
+            _ = await performAccountCheck(depth: .fetchUserID, readZoneIfKept: false, allowWhilePaused: true)
             guard let store = settingsStore, let accounts else {
                 joining = .failed(lastError)
                 return
@@ -731,7 +1047,11 @@ final class SharingController {
     func leave(sendingFirst: Bool = false) async {
         guard settings.role == .participant, let owner = settings.zoneOwnerName, !isExiting else { return }
         isExiting = true
-        defer { isExiting = false }
+        accountCheckQueue.pause()
+        defer {
+            isExiting = false
+            resumeAccountChecks()
+        }
         clearExitProblem()
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
@@ -875,6 +1195,14 @@ final class SharingController {
         let ended: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in await self?.shareEnded() }
         }
+        let accountChanged: @Sendable (Bool) -> Void = { [weak self, weak engine] forgotten in
+            Task { @MainActor in
+                #if os(macOS)
+                guard let self, let engine else { return }
+                self.engineAccountChanged(from: engine, forgotten: forgotten)
+                #endif
+            }
+        }
         let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
             Task { @MainActor in PartnerNotifier.post(arrivals) }
         }
@@ -898,6 +1226,7 @@ final class SharingController {
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
+            await engine.setAccountChangeHandler(accountChanged)
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
             await engine.setFetchCompletedHandler(completed)
@@ -936,8 +1265,8 @@ final class SharingController {
         }
     }
 
-    /// The app came to the front: read the zone, as Sync now does. The
-    /// engine fetches then too, but only zones a push marked as changed.
+    /// The app came to the front: check account status first (and read the
+    /// zone directly when the running engine stays in place).
     /// (The iPhone wires its own moments in when it adopts the engine.)
     private func observeActivation() {
         #if os(macOS)
@@ -946,19 +1275,44 @@ final class SharingController {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                // Only the read: a pass follows if it brought anything.
-                guard let engine = self?.engine else { return }
-                await engine.readZoneDirectly()
+                self?.appBecameActive()
             }
         }
         #endif
     }
 
+    /// CloudKit noticed the Mac's iCloud account changed: check in full.
+    private func observeAccountChanges() {
+        #if os(macOS)
+        guard accountObserver == nil else { return }
+        accountObserver = NotificationCenter.default.addObserver(
+            forName: .CKAccountChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.requestAccountCheck(.fetchUserID)
+            }
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
+        guard engine === source else { return }
+        if forgotten {
+            engine = nil
+            engineContextID = nil
+            pendingReconcile?.cancel()
+        }
+        requestAccountCheck(.fetchUserID)
+    }
+    #endif
+
     /// Back online while the page says there is no connection: a pass a
     /// moment later that reads the zone, so the line goes as soon as iCloud
     /// answers. CloudKit sends again by itself once online, but with nothing
     /// to send no pass would run, and the engine's own fetch asks the server
-    /// nothing without a push.
+    /// nothing without a push. Also retries an account check that failed
+    /// because this Mac was offline.
     private func observeNetwork() {
         #if os(macOS)
         guard !watchesNetwork else { return }
@@ -974,8 +1328,13 @@ final class SharingController {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if NetworkStatus.shared.isOnline, self.sync.trouble == .offline {
-                    self.scheduleSync(after: 2, readZone: true)
+                if NetworkStatus.shared.isOnline {
+                    if self.sync.trouble == .offline {
+                        self.scheduleSync(after: 2, readZone: true)
+                    }
+                    if self.phase == .checking, self.accountProblem == .offline {
+                        self.requestAccountCheck(.fetchUserID)
+                    }
                 }
                 self.watchNetwork()
             }
@@ -1184,6 +1543,33 @@ extension SharingController {
         await engine.labPretendBusy(busy)
     }
 
+    /// Whether the controller currently holds a live sync engine, for the
+    /// sharing lab's `account` snapshot.
+    var labEngineRunning: Bool { engine != nil }
+
+    /// The lab's "signed out of iCloud" switch: when signedOut is true, every
+    /// account check sees `.noAccount` and the running engine takes its real
+    /// `.accountChange(.signOut)` path; when false, the switch ends and a full
+    /// check runs as on `CKAccountChanged`.
+    func labPretendAccount(signedOut: Bool) async {
+        pretendsAccountSignedOut = signedOut
+        if signedOut {
+            if let current = engine {
+                await current.labPretendAccountSignedOut()
+                #if os(macOS)
+                engineAccountChanged(from: current, forgotten: true)
+                #endif
+            } else {
+                requestAccountCheck(.fetchUserID)
+            }
+            while let task = runningAccountCheck {
+                await task.value
+            }
+        } else {
+            await checkAccountAndWait(depth: .fetchUserID)
+        }
+    }
+
     /// Starts the pass a full iCloud's wait starts when it is over, without
     /// the wait; does not wait for the pass.
     func labRetryStorage() async throws {
@@ -1218,8 +1604,11 @@ extension SharingController {
     /// shared zone, and any share it joined.
     func labWipeCloud() async throws {
         // A run that stopped halfway may have left this Mac pretending to
-        // be offline, or iCloud set to refuse.
+        // be offline, signed out, or iCloud set to refuse.
         refusesNextExit = false
+        if pretendsAccountSignedOut {
+            await labPretendAccount(signedOut: false)
+        }
         try? await labPretendOffline(false)
         switch phase {
         case .invited, .shared(isOwner: true):
