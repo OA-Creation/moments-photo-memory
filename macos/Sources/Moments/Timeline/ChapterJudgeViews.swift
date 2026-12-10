@@ -94,18 +94,46 @@ enum ChapterJudgeText {
 
 // MARK: - Banners above the chapters
 
-/// While the judge looks at the chapters.
+/// While the judge looks at the chapters. While the service makes every
+/// question wait 10 seconds or more (`AIThrottleWatch`), a small line under
+/// it says for how long (the 12-06 throttling plan).
 struct ChapterJudgeProgressBanner: View {
     let done: Int
     let total: Int
+    /// Every question waits until then: the service asked to slow down.
+    var waitingUntil: Date?
+    /// Down to one question at a time and still refused.
+    var refusedAtOneLane = false
 
     var body: some View {
-        PaperBanner(symbol: "text.magnifyingglass", title: String(localized: "Looking at what each chapter was… \(done) of \(total)")) {
+        if let waitingUntil {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                banner(detail: Self.waitWords(until: waitingUntil, refusedAtOneLane: refusedAtOneLane, now: timeline.date))
+            }
+        } else {
+            banner(detail: nil)
+        }
+    }
+
+    private func banner(detail: String?) -> some View {
+        PaperBanner(symbol: "text.magnifyingglass", title: String(localized: "Looking at what each chapter was… \(done) of \(total)"), detail: detail) {
             ProgressView(value: Double(min(done, total)), total: Double(max(total, 1)))
                 .frame(width: 120)
                 .accessibilityHidden(true)
         }
         .accessibilityIdentifier("chapters.judge.progress")
+    }
+
+    /// The small line while the service makes every question wait: nil once
+    /// the wait is over. Refused even one at a time, the words a failed
+    /// request has for that (`AIFailure.Kind.rateLimited`).
+    static func waitWords(until: Date, refusedAtOneLane: Bool, now: Date) -> String? {
+        let seconds = Int(until.timeIntervalSince(now).rounded(.up))
+        guard seconds > 0 else { return nil }
+        if refusedAtOneLane {
+            return String(localized: "Too many requests too quickly. Trying again in \(seconds) seconds.")
+        }
+        return String(localized: "The service asked to slow down. Continuing in \(seconds) seconds.")
     }
 }
 

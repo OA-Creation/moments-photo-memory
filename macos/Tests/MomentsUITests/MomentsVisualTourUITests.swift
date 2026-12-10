@@ -1115,7 +1115,8 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
-    /// Notices: iCloud full on the Sharing rows, and a save that failed.
+    /// Notices: iCloud full on the Sharing rows, a save that failed, and
+    /// leaving the share with changes not sent yet and no connection.
     func test11Notices() {
         begin("11", "提示", arguments: ["-MomentsUITestStorageFull"])
         if let settings = openSettings() {
@@ -1144,6 +1145,47 @@ final class MomentsVisualTourUITests: XCTestCase {
             }
         } else {
             missing("02", "没保存上的提示", "「时刻」里没有篇章名")
+        }
+        app.terminate()
+
+        // The partner's page with 3 changes not sent yet, and no connection.
+        launch(["-MomentsUITestLeaveOffline"])
+        app.typeKey(",", modifierFlags: .command)
+        if find("settings.page", timeout: 20) != nil, let leave = find("sharing.leave", timeout: 6) {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            press(leave)
+            let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
+            let question: XCUIElement = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", alertTypes)).firstMatch
+            if question.waitForExistence(timeout: timeout) {
+                settle(0.6)
+                shot("03", "退出共享：还有改动没发出去", base: settings)
+                // The first button: "Sync first, then leave".
+                app.typeKey(.return, modifierFlags: [])
+                if find("sharing.exit-problem", timeout: timeout) != nil {
+                    settle(0.6)
+                    shot("04", "退出共享：要联网", base: settings)
+                } else {
+                    missing("04", "退出共享：要联网", "先同步再退出后没有说要联网")
+                }
+            } else {
+                missing("03", "退出共享：还有改动没发出去", "按「退出」没有问")
+                missing("04", "退出共享：要联网", "按「退出」没有问")
+            }
+        } else {
+            missing("03", "退出共享：还有改动没发出去", "设置里没有她那边的「退出」")
+            missing("04", "退出共享：要联网", "设置里没有她那边的「退出」")
+        }
+        app.terminate()
+
+        // The Sharing section when the zone holds a newer sync format.
+        launch(["-MomentsUITestNeedsUpdate"])
+        app.openSettings()
+        if find("settings.page", timeout: 20) != nil, find("sharing.needs-update", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.6)
+            shot("05", "设置：要更新才能同步", base: settings)
+        } else {
+            missing("05", "设置：要更新才能同步", "设置里没有提示要更新才能同步")
         }
         finish()
     }

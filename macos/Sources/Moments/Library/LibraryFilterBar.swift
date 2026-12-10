@@ -658,9 +658,31 @@ struct CompactLibraryFilters: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background { LibraryFilterPublisher() }
-            .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
+            .modifier(LibrarySearchField(query: $query))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { LibraryFilterToolbarButton() }
+            }
+    }
+}
+
+/// The toolbar's search field, on the Library and the pages that share its
+/// filters. It says "Search", as search fields do everywhere on the Mac: the
+/// list of what it finds did not fit, cut to "Search people, places," in a
+/// small window. Once clicked, a line under it says what it finds.
+struct LibrarySearchField: ViewModifier {
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        content
+            .searchable(text: $query, placement: .toolbar)
+            .searchSuggestions {
+                // Not a suggestion to pick: a line without a completion
+                // takes no clicks. Gone once something is typed.
+                if query.isEmpty {
+                    Text(String(localized: "Search people, places, chapters, years, memories and replies"))
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityIdentifier("search.hint")
+                }
             }
     }
 }

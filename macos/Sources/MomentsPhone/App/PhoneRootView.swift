@@ -21,6 +21,8 @@ struct PhoneRootView: View {
             PhoneSessionView(session: session, router: app.router)
                 .environment(session.shelf)
                 .environment(session.status)
+                .environment(session.thumbnails)
+                .environment(session.actions)
                 .environment(app.router)
         }
     }

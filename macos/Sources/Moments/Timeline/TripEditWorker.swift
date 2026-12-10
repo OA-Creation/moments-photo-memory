@@ -43,6 +43,18 @@ actor TripEditWorker {
         }
         return true
     }
+
+    /// Runs `work` on this context and returns what it hands back, or nil
+    /// when something it changed was not saved; nothing of it is kept here
+    /// then.
+    func run<Result: Sendable>(_ work: @Sendable (ModelContext) -> Result) -> Result? {
+        let result: Result = TripEditTimings.step("worker: whole job") { work(modelContext) }
+        guard !modelContext.hasChanges else {
+            modelContext.rollback()
+            return nil
+        }
+        return result
+    }
 }
 
 /// Queues edits for `TripEditWorker`: one at a time, in the order asked, so a
@@ -148,6 +160,25 @@ enum BackgroundTripEdits {
         }
         last = done
         return done
+    }
+
+    /// As `perform`, for work that hands back what it did (the joins after an
+    /// import, `SameTripImport.joinNewChapters`): queued after the edits
+    /// before it, run on the worker's context, and again on `container`'s
+    /// main context when the worker's save fails.
+    static func run<Result: Sendable>(container: ModelContainer, _ work: @escaping @Sendable (ModelContext) -> Result) async -> Result {
+        started()
+        defer { finished() }
+        let previous: Task<Void, Never>? = last
+        let task = Task.detached(priority: .userInitiated) { () -> Result? in
+            await previous?.value
+            let worker = TripEditWorker(modelContainer: container)
+            return await worker.run(work)
+        }
+        last = Task { _ = await task.value }
+        if let done = await task.value { return done }
+        MomentsLog.error(.trips, "trip-edit-worker-save-failed")
+        return work(container.mainContext)
     }
 }
 

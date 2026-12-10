@@ -29,6 +29,9 @@ struct HoldoutExamLibrary {
     /// The homes of the library: one, two for a person with two homes, or the
     /// old and the new home of a person who moved.
     let homes: [GeoPoint]
+    /// Where each photo that lost its location was taken (the place of its
+    /// day, without the jitter a located photo gets), by photo id.
+    let lostLocations: [String: GeoPoint]
 
     var scenario: SyntheticScenario { place.scenario }
     var isQuiet: Bool { scenario.truthTrips.isEmpty }
@@ -109,6 +112,8 @@ private struct HoldoutDraft {
     let seconds: Int
     let coordinate: GeoPoint?
     let truthTrip: String?
+    /// Where a photo without a location was taken.
+    var lostLocation: GeoPoint?
 }
 
 /// Builds one library: a day plan first, then the photos of every day.
@@ -184,7 +189,7 @@ private struct HoldoutBuilder {
         }
         if rng.chance(0.3) { addLayover() }
         let drafts: [HoldoutDraft] = photos()
-        let scenario: SyntheticScenario = Self.scenario(name: name, drafts: drafts)
+        let (scenario, lostLocations) = Self.scenario(name: name, drafts: drafts)
         let names: Set<String> = Set(scenario.truthTrips.compactMap { (trip: [String]) -> String? in
             scenario.photos.first { (photo: SyntheticPhoto) -> Bool in photo.id == trip.first }?.truthTrip
         })
@@ -195,7 +200,8 @@ private struct HoldoutBuilder {
         return HoldoutExamLibrary(
             place: SyntheticPlaceScenario(scenario: scenario, frequentGroups: groups),
             ingredients: ingredients,
-            homes: homes
+            homes: homes,
+            lostLocations: lostLocations
         )
     }
 
@@ -552,7 +558,7 @@ private struct HoldoutBuilder {
                 let burst: Int = rng.int(in: 1...4)
                 let second: Int = rng.int(in: 11...13) * 3_600
                 for index in 0..<burst {
-                    drafts.append(HoldoutDraft(day: day, seconds: second + index * 7, coordinate: nil, truthTrip: nil))
+                    drafts.append(HoldoutDraft(day: day, seconds: second + index * 7, coordinate: nil, truthTrip: nil, lostLocation: at))
                 }
                 burstDays.append(day)
                 ingredients.insert(.gpslessBurst)
@@ -570,14 +576,14 @@ private struct HoldoutBuilder {
     mutating func draft(day: Int, at place: GeoPoint, jitterKm: Double, trip: String?) -> HoldoutDraft {
         let seconds: Int = rng.int(in: (7 * 3_600)...(22 * 3_600))
         let coordinate: GeoPoint? = rng.chance(gpsLoss) ? nil : jittered(place, km: jitterKm)
-        return HoldoutDraft(day: day, seconds: seconds, coordinate: coordinate, truthTrip: trip)
+        return HoldoutDraft(day: day, seconds: seconds, coordinate: coordinate, truthTrip: trip, lostLocation: coordinate == nil ? place : nil)
     }
 
     mutating func jittered(_ point: GeoPoint, km: Double) -> GeoPoint {
         HoldoutExam.destination(from: point, bearing: rng.double(in: 0..<360), meters: rng.double(in: 0..<km) * 1_000)
     }
 
-    static func scenario(name: String, drafts: [HoldoutDraft]) -> SyntheticScenario {
+    static func scenario(name: String, drafts: [HoldoutDraft]) -> (SyntheticScenario, [String: GeoPoint]) {
         let ordered: [HoldoutDraft] = drafts.enumerated()
             .sorted { (left: (offset: Int, element: HoldoutDraft), right: (offset: Int, element: HoldoutDraft)) -> Bool in
                 let leftTime: Int = left.element.day * 86_400 + left.element.seconds
@@ -586,11 +592,14 @@ private struct HoldoutBuilder {
             }
             .map { (entry: (offset: Int, element: HoldoutDraft)) -> HoldoutDraft in entry.element }
         var photos: [SyntheticPhoto] = []
+        var lostLocations: [String: GeoPoint] = [:]
         photos.reserveCapacity(ordered.count)
         for (index, draft) in ordered.enumerated() {
             let offset: TimeInterval = TimeInterval(draft.day * 86_400 + draft.seconds)
+            let id: String = String(format: "%@-%05d", name, index)
+            if draft.coordinate == nil, let lostLocation: GeoPoint = draft.lostLocation { lostLocations[id] = lostLocation }
             photos.append(SyntheticPhoto(
-                id: String(format: "%@-%05d", name, index),
+                id: id,
                 date: SyntheticLibrary.baseDate.addingTimeInterval(offset),
                 coordinate: draft.coordinate,
                 perceptualHash: UInt64(index),
@@ -598,7 +607,7 @@ private struct HoldoutBuilder {
                 truthStack: nil
             ))
         }
-        return SyntheticScenario(name: name, photos: photos)
+        return (SyntheticScenario(name: name, photos: photos), lostLocations)
     }
 }
 

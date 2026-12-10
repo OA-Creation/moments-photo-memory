@@ -10,7 +10,8 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 
 /// Everything the sync layer must remember between launches, kept in one
 /// folder per iCloud account under the library's `Sync` folder
-/// (``accountFolder(root:accountID:)``):
+/// (``accountFolder(root:accountID:)``), beside this device's own ID file
+/// (``deviceIdentityFile(root:)``, never backed up or touched by a restore):
 ///
 /// - `settings.json`: the ``SharingScope``, which side of the share this
 ///   account is on, and the partner's account.
@@ -24,6 +25,9 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///   - `names.json`: the IDs behind hashed record names.
 ///   - `devices.json`: the zone's device list and sync format
 ///     (``SyncDeviceRegistry``, at ``deviceListFile``).
+///   - `zone-pending-deletion.json`: while the owner asked iCloud to delete
+///     the shared zone and has not yet heard that it succeeded
+///     (``isZonePendingDeletion``).
 ///   - `restored-from-backup.json`, while the engine catches up after the
 ///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``),
 ///     with `restored-keys.json`, which records of the share the restored
@@ -131,6 +135,13 @@ public final class SyncStateStore {
         root.appendingPathComponent("account-" + SyncDigest.hex(accountID), isDirectory: true)
     }
 
+    /// Where this device's sync ID lives, in the sync root beside the account
+    /// folders (``SyncDeviceIdentity``). Never backed up and never touched by
+    /// a restore, so each Mac or iPhone keeps its own ID.
+    public static func deviceIdentityFile(root: URL) -> URL {
+        root.appendingPathComponent("device-id")
+    }
+
     /// Where the sync engine for one side of the share keeps its state,
     /// inside an account folder.
     public static func engineFolder(accountFolder: URL, role: Role) -> URL {
@@ -143,6 +154,11 @@ public final class SyncStateStore {
     private static let restoredKeysFileName = "restored-keys.json"
     private static let takenOutFileName = "taken-out.json"
     private static let deletedHereFileName = "deleted-here.json"
+    private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
+
+    private struct ZoneDeletionMark: Codable {
+        var pending = true
+    }
 
     private struct RestoreMark: Codable {
         var restoredAt: Date
@@ -400,6 +416,22 @@ public final class SyncStateStore {
     /// start, which brings the device list back.
     public var deviceListFile: URL {
         folder.appendingPathComponent("devices.json")
+    }
+
+    /// Whether the owner asked iCloud to delete the shared zone and has not
+    /// yet heard that it succeeded. Kept on disk across launches so a lost
+    /// delete response never lets the engine recreate the deleted zone.
+    public var isZonePendingDeletion: Bool {
+        fileManager.fileExists(atPath: folder.appendingPathComponent(Self.zonePendingDeletionFileName).path)
+    }
+
+    public func setZonePendingDeletion(_ pending: Bool) throws {
+        let url = folder.appendingPathComponent(Self.zonePendingDeletionFileName)
+        if pending {
+            try save(ZoneDeletionMark(), to: Self.zonePendingDeletionFileName)
+        } else {
+            try removeIfPresent(url)
+        }
     }
 
     private func engineURL(_ scope: SyncDatabaseScope) -> URL {

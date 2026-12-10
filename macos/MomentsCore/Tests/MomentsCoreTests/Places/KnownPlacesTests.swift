@@ -196,11 +196,30 @@ final class KnownPlacesTests: XCTestCase {
         var book = KnownPlaceBook()
         XCTAssertEqual(book.effectiveLivedThereDays, 30)
         book.setLivedThereDays(3)
-        XCTAssertEqual(book.livedThereDays, 7)
+        XCTAssertEqual(book.livedThereDays, 21)
         book.setLivedThereDays(1_000)
         XCTAssertEqual(book.livedThereDays, 365)
         book.setLivedThereDays(30)
         XCTAssertNil(book.livedThereDays)
+    }
+
+    /// Below the shortest long stay the setting had no effect, so the range
+    /// starts there.
+    func testStayLengthStartsAtTheShortestLongStay() {
+        XCTAssertEqual(KnownPlaceBook.livedThereDaysRange.lowerBound, TripSegmenter().minimumLongStayDays)
+    }
+
+    /// A book saved when 7 to 20 days could be set reads as 21, and gives
+    /// the trip finder 21.
+    func testAStoredStayLengthBelowTheRangeCountsAsItsStart() {
+        var saved = KnownPlaceBook()
+        saved.livedThereDays = 10
+        let book = KnownPlaceBook.decode(saved.encoded())
+        XCTAssertEqual(book.livedThereDays, 10)
+        XCTAssertEqual(book.effectiveLivedThereDays, 21)
+        var segmenter = TripSegmenter()
+        book.apply(to: &segmenter)
+        XCTAssertEqual(segmenter.livedThereDays, 21)
     }
 
     func testStorageRoundTrip() {
