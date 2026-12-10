@@ -523,8 +523,10 @@ final class MomentsVisualTourUITests: XCTestCase {
         settle(0.8)
         shot("06", "篇章：往下翻（按天）")
 
-        if let day = findPrefix("trips.day.menu.") {
-            day.click()
+        let dayMenus = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.day.menu."))
+        if dayMenus.firstMatch.waitForExistence(timeout: timeout),
+           let day = dayMenus.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? Optional(dayMenus.firstMatch) {
+            press(day)
             if app.menus.firstMatch.waitForExistence(timeout: timeout) {
                 settle(0.3)
                 shot("07", "某一天的菜单")
@@ -933,7 +935,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         shot("01", "做动画：自己描述")
         find("film.start.go")?.click()
         if let look = find("film.banner.sample", timeout: 60) {
-            look.click()
+            press(look)
             if find("film.sample.take") != nil {
                 settle(0.8)
                 shot("02", "做动画：小样好了")
@@ -975,7 +977,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         if let look = find("film.banner.characters", timeout: 60) {
             settle(0.4)
             shot("02", "做动画：角色画好了（篇章页顶上）")
-            look.click()
+            press(look)
             if let approve = find("film.characters.approve") {
                 settle(0.6)
                 shot("03", "做动画：角色卡")
@@ -1007,7 +1009,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         if let read = find("film.banner.script", timeout: 60) {
             settle(0.4)
             shot("06", "做动画：剧本写好了")
-            read.click()
+            press(read)
             if let draw = find("film.script.draw") {
                 settle(0.8)
                 shot("07", "做动画：看剧本")
@@ -1024,7 +1026,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         if let poster = find("film.poster", timeout: 90) {
             settle(0.6)
             shot("08", "做动画：做好了的海报")
-            poster.click()
+            press(poster)
             if find("film.player.save") != nil {
                 settle(0.8)
                 shot("09", "做动画：播放（存成视频…）")
@@ -1078,7 +1080,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("12", "做动画：换回之前的版本", "改过的动画一直没做好")
             return
         }
-        poster.click()
+        press(poster)
         guard let versions = find("film.player.versions") else {
             missing("12", "做动画：换回之前的版本", "播放页没有版本菜单")
             return escapeAll()
@@ -1486,8 +1488,9 @@ final class MomentsVisualTourUITests: XCTestCase {
 
     private func crop(_ screenshot: XCUIScreenshot, to area: CGRect) -> Data? {
         let image: NSImage = screenshot.image
-        guard image.size.width > 0, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let scale: CGFloat = CGFloat(cgImage.width) / image.size.width
+        let screenWidth: CGFloat = NSScreen.main?.frame.width ?? image.size.width
+        guard screenWidth > 0, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let scale: CGFloat = CGFloat(cgImage.width) / screenWidth
         let wanted = CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale)
         let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
         let pixels: CGRect = wanted.integral.intersection(bounds)
