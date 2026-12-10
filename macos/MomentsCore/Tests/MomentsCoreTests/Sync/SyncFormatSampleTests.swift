@@ -56,7 +56,58 @@ final class SyncFormatSampleTests: XCTestCase {
 
     func testEveryRecordTypeIsInTheFirstSample() throws {
         let sample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.format1)
-        XCTAssertEqual(Set(sample.records.map(\.type)), Set(SyncRecordType.allCases.map(\.rawValue)))
+        let sharedTypes: Set<String> = Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }.map(\.rawValue))
+        XCTAssertEqual(Set(sample.records.map(\.type)), sharedTypes)
+    }
+
+    func testEveryOwnOnlyRecordTypeIsInTheOwnPeopleSampleAndRoundTripsOnlyInOwnZone() throws {
+        let sample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.ownPeopleFormat1)
+        let ownOnlyTypes: Set<String> = Set(SyncRecordType.allCases.filter { $0.spaces == [.own] }.map(\.rawValue))
+        XCTAssertEqual(Set(sample.records.map(\.type)), ownOnlyTypes)
+        XCTAssertEqual(Set(sample.fields.keys), ownOnlyTypes)
+        for (typeName, fields) in sample.fields {
+            let type: SyncRecordType = try XCTUnwrap(SyncRecordType(rawValue: typeName), typeName)
+            XCTAssertEqual(
+                Dictionary(uniqueKeysWithValues: type.spec.fields.map { ($0.name, $0.kind.rawValue) }),
+                fields,
+                typeName
+            )
+        }
+        let ownFolder = SyncFixtures.temporaryFolder()
+        let sharedFolder = SyncFixtures.temporaryFolder()
+        defer {
+            try? FileManager.default.removeItem(at: ownFolder)
+            try? FileManager.default.removeItem(at: sharedFolder)
+        }
+        let ownLocal = InMemorySyncLocalStore()
+        let ownCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: ownFolder),
+            database: .privateDatabase,
+            space: .own,
+            local: ownLocal
+        )
+        let sharedCoordinator = SyncCoordinator(
+            accounts: sample.ownerAccounts,
+            state: try SyncStateStore(folder: sharedFolder),
+            database: .privateDatabase,
+            space: .shared,
+            local: InMemorySyncLocalStore()
+        )
+        for entry in sample.records {
+            let wire: SyncRecord = try entry.wireRecord()
+            let ownerExpected: SyncRecord = try entry.ownerRecord()
+            // Shared coordinator refuses every own-only record.
+            XCTAssertNil(sharedCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil))
+            // Own coordinator round-trips every field identically.
+            _ = ownCoordinator.fetched(wire, recordName: entry.recordName, systemFields: nil)
+            XCTAssertTrue(ownCoordinator.isInZone(ownerExpected.key), entry.recordName)
+            XCTAssertEqual(ownLocal.record(for: ownerExpected.key), ownerExpected, entry.recordName)
+
+            var written: SyncRecord = sample.ownerAccounts.toWire(ownerExpected)
+            written.fields[SyncSchema.idField] = .string(written.id)
+            XCTAssertEqual(sample.knownFields(of: written).fields, sample.knownFields(of: wire).fields, entry.recordName)
+        }
     }
 
     func testTheSchemaStillListsEveryFieldOfEveryFormatWithTheSameKind() throws {

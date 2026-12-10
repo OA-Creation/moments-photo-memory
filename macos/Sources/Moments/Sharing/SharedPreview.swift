@@ -160,3 +160,173 @@ final class PreviewPresence: Sendable {
         }
     }
 }
+
+/// On-disk <=256 px metadata-free JPEG avatars for own-zone `OwnPerson`
+/// records, kept in `Application Support/<App>/PersonAvatars/` and excluded
+/// from device backups.
+struct PersonAvatarFiles: Sendable {
+    let folder: URL
+
+    /// Maximum long edge in pixels for synced person avatars.
+    static let maxPixelSize = 256
+
+    static var defaultFolder: URL? {
+        MomentsPersistence.defaultStoreFolder()
+            .appending(path: "PersonAvatars", directoryHint: .isDirectory)
+    }
+
+    static var standard: PersonAvatarFiles? {
+        defaultFolder.map { PersonAvatarFiles(folder: $0) }
+    }
+
+    /// Decodes raw face crop bytes, respects EXIF orientation without
+    /// upscaling, caps the long edge at ``maxPixelSize`` (256 px), and
+    /// re-encodes as metadata-free sRGB JPEG.
+    static func renderAvatar(fromCropData data: Data) -> SharedPreview.Rendered? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { // design-allow: image-decode 同步后台解码人脸裁剪图并缩放为 <=256 px 无 EXIF 头像
+            return nil
+        }
+        let image: CGImage?
+        if let dimensions = pixelDimensionsIfValid(source: source),
+           max(dimensions.width, dimensions.height) > 0 {
+            let targetMax = min(maxPixelSize, max(dimensions.width, dimensions.height))
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetMax
+            ]
+            image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+        } else {
+            image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+        guard let image else { return nil }
+        return SharedPreview.render(image, maxPixelSize: maxPixelSize)
+    }
+
+    func url(personID: String) -> URL {
+        folder.appending(path: OwnZonePeopleCodec.avatarRecordAssetHint(personID: personID) + ".jpg")
+    }
+
+    @discardableResult
+    func write(_ data: Data, personID: String) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Self.excludeFromBackup(folder)
+        let fileURL = url(personID: personID)
+        try data.write(to: fileURL, options: .atomic)
+        Self.excludeFromBackup(fileURL)
+        return fileURL
+    }
+
+    func data(personID: String) -> Data? {
+        try? Data(contentsOf: url(personID: personID))
+    }
+
+    func remove(personID: String) {
+        try? FileManager.default.removeItem(at: url(personID: personID))
+    }
+
+    /// Checksum, byte count and pixel size of the on-disk avatar, or nil when absent.
+    func assetRef(personID: String) -> SyncAssetRef? {
+        guard let bytes = data(personID: personID), !bytes.isEmpty else { return nil }
+        let size = Self.pixelDimensionsIfValid(of: bytes) ?? (width: 0, height: 0)
+        return SyncAssetRef(
+            sha256: SharedPreview.sha256(bytes),
+            byteCount: bytes.count,
+            pixelWidth: size.width,
+            pixelHeight: size.height
+        )
+    }
+
+    /// Resolves the on-disk avatar file for an outgoing `.person` record.
+    func assetFileURL(for record: SyncRecord, asset: SyncAssetRef) -> URL? {
+        guard record.type == .person else { return nil }
+        let fileURL = url(personID: record.id)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+        if !asset.sha256.isEmpty, let existing = try? Data(contentsOf: fileURL),
+           SharedPreview.sha256(existing) != asset.sha256 {
+            return nil
+        }
+        return fileURL
+    }
+
+    /// Stores a fetched `.person` avatar asset on disk, stripping metadata or
+    /// resizing if the incoming file exceeds ``maxPixelSize`` or carries EXIF.
+    func storeAsset(at sourceURL: URL, type: SyncRecordType, recordID: String) -> SyncAssetRef? {
+        guard type == .person, let raw = try? Data(contentsOf: sourceURL), !raw.isEmpty else {
+            return nil
+        }
+        if let dimensions = Self.pixelDimensionsIfValid(of: raw),
+           max(dimensions.width, dimensions.height) <= Self.maxPixelSize,
+           !Self.hasSensitiveMetadata(raw) {
+            guard (try? write(raw, personID: recordID)) != nil else { return nil }
+            return SyncAssetRef(
+                sha256: SharedPreview.sha256(raw),
+                byteCount: raw.count,
+                pixelWidth: dimensions.width,
+                pixelHeight: dimensions.height
+            )
+        }
+        guard let rendered = Self.renderAvatar(fromCropData: raw),
+              (try? write(rendered.data, personID: recordID)) != nil else {
+            return nil
+        }
+        return rendered.asset
+    }
+
+    private static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    private static func pixelDimensionsIfValid(of data: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil } // design-allow: image-decode 只读元数据
+        return pixelDimensionsIfValid(source: source)
+    }
+
+    private static func pixelDimensionsIfValid(source: CGImageSource) -> (width: Int, height: Int)? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else {
+            return nil
+        }
+        return (width, height)
+    }
+
+    static func hasSensitiveMetadata(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), // design-allow: image-decode 只读元数据
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+            return true
+        }
+        let alwaysSensitive: [CFString] = [
+            kCGImagePropertyGPSDictionary,
+            kCGImagePropertyIPTCDictionary,
+            kCGImagePropertyMakerAppleDictionary
+        ]
+        if alwaysSensitive.contains(where: { props[$0] != nil }) {
+            return true
+        }
+        if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            let benignExif: Set<CFString> = [
+                kCGImagePropertyExifColorSpace,
+                kCGImagePropertyExifPixelXDimension,
+                kCGImagePropertyExifPixelYDimension
+            ]
+            if exif.keys.contains(where: { !benignExif.contains($0) }) { return true }
+        }
+        if let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            let benignTiff: Set<CFString> = [
+                kCGImagePropertyTIFFOrientation,
+                kCGImagePropertyTIFFResolutionUnit,
+                kCGImagePropertyTIFFXResolution,
+                kCGImagePropertyTIFFYResolution
+            ]
+            if tiff.keys.contains(where: { !benignTiff.contains($0) }) { return true }
+        }
+        return false
+    }
+}

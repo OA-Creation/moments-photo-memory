@@ -14,6 +14,20 @@ struct SyncModelApplier {
     /// Place links whose target has not arrived yet (SwiftData keeps these
     /// two only as relationships, so the ID is remembered here).
     let orphans: SyncOrphanLinks
+    /// Person avatar files on disk; nil when avatars are not synced.
+    let avatars: PersonAvatarFiles?
+
+    init(
+        context: ModelContext,
+        accounts: SyncAccountMap,
+        orphans: SyncOrphanLinks,
+        avatars: PersonAvatarFiles? = nil
+    ) {
+        self.context = context
+        self.accounts = accounts
+        self.orphans = orphans
+        self.avatars = avatars
+    }
 
     func apply(_ record: SyncRecord) throws {
         switch record.type {
@@ -32,6 +46,10 @@ struct SyncModelApplier {
         case .photoNote: try applyPhotoNote(record)
         case .placeNote: try applyPlaceNote(record)
         case .collectionMemory: try applyCollectionMemory(record)
+        case .person: try applyPerson(record)
+        case .peopleGroup: try applyPeopleGroup(record)
+        case .knownPlaceBook: try applyKnownPlaceBook(record)
+        case .faceObservation: try applyFaceObservation(record)
         case .previewAsset: break
         }
     }
@@ -90,6 +108,10 @@ struct SyncModelApplier {
         case .photoNote: return try deleteModel(PhotoNote.self, #Predicate { $0.id == id }, key)
         case .placeNote: return try deleteModel(PlaceNote.self, #Predicate { $0.id == id }, key)
         case .collectionMemory: return try deleteModel(CollectionMemory.self, #Predicate { $0.id == id }, key)
+        case .person: return try deletePerson(id, key)
+        case .peopleGroup: return try deletePeopleGroup(id, key)
+        case .knownPlaceBook: return try deleteKnownPlaceBook(id, key)
+        case .faceObservation: return try deleteModel(FaceObservation.self, #Predicate { $0.id == id }, key)
         case .previewAsset: return []
         }
     }
@@ -400,6 +422,265 @@ struct SyncModelApplier {
         memory.createdAt = r.date("createdAt") ?? memory.createdAt
         memory.sourceNoteID = r.string("sourceNoteID")
         memory.updatedAt = r.date("updatedAt") ?? .now
+    }
+
+    private func applyPerson(_ r: SyncRecord) throws {
+        let id = r.id
+        let person = try find(Person.self, #Predicate { $0.id == id }) ?? insert(Person(id: id))
+        person.name = r.string("name")
+        person.hidden = r.bool("hidden") ?? false
+        person.ownerAccountID = local(r.string("ownerAccountID")) ?? SyncAccountMap.localAlias
+        person.createdAt = r.date("createdAt") ?? person.createdAt
+        person.updatedAt = r.date("updatedAt") ?? .now
+
+        let incomingRelation: PersonRelation? = r.string("relation").flatMap { PersonRelation(storedValue: $0) }
+        var relations = try SyncModelCoding.relations(in: context)
+        if relations.relation(of: id) != incomingRelation {
+            relations = relations.setting(incomingRelation, for: id)
+            try writeDecision(
+                key: PeopleDecisionKeys.relations,
+                value: relations.stored.isEmpty ? nil : relations.stored,
+                updatedAt: person.updatedAt
+            )
+        }
+
+        let incomingKeyFace: String? = r.string("keyFaceID").flatMap { $0.isEmpty ? nil : $0 }
+        var keyFaces = try SyncModelCoding.keyFaces(in: context)
+        if keyFaces[id] != incomingKeyFace {
+            keyFaces[id] = incomingKeyFace
+            try writeDecision(
+                key: PeopleDecisionKeys.keyFaces,
+                value: keyFaces.isEmpty ? nil : keyFaces,
+                updatedAt: person.updatedAt
+            )
+        }
+
+        if r["avatar"] == nil {
+            avatars?.remove(personID: id)
+        }
+    }
+
+    private func applyPeopleGroup(_ r: SyncRecord) throws {
+        let id = r.id
+        let name = r.string("name") ?? ""
+        let memberIDs = OwnZonePeopleCodec.decodeMemberIDs(r.string("memberPersonIDs"))
+        let stamp = SyncRecord.normalizedDate(r.date("updatedAt") ?? .now)
+
+        var groups = try readPeopleGroups()
+        var members = try readPeopleGroupMembers()
+        var meta = try readPeopleGroupMeta()
+
+        let sortOrder = r.int("sortOrder") ?? groups.count
+        if let index = groups.firstIndex(where: { $0.id == id }) {
+            groups[index].name = name
+        } else {
+            groups.append(PeopleGroup(id: id, name: name))
+        }
+        if memberIDs.isEmpty {
+            members.removeValue(forKey: id)
+        } else {
+            members[id] = memberIDs
+        }
+        let stampMs = (stamp.timeIntervalSince1970 * 1000).rounded()
+        meta[id] = [Double(sortOrder), stampMs]
+
+        groups.sort { left, right in
+            let leftOrder = meta[left.id]?.first ?? Double(Int.max)
+            let rightOrder = meta[right.id]?.first ?? Double(Int.max)
+            if leftOrder != rightOrder { return leftOrder < rightOrder }
+            return left.id < right.id
+        }
+
+        let latestStamp = latestMetaStamp(in: meta) ?? stamp
+        let latestMs = (latestStamp.timeIntervalSince1970 * 1000).rounded()
+        meta[SyncModelCoding.peopleGroupAppliedMarker] = [latestMs]
+
+        try writePeopleGroupState(groups: groups, members: members, meta: meta, updatedAt: latestStamp, markSeeded: true)
+    }
+
+    private func applyKnownPlaceBook(_ r: SyncRecord) throws {
+        let book = OwnZonePeopleCodec.decodeKnownPlaceBook(r.data("payloadData"))
+        let stamp = r.date("updatedAt") ?? .now
+        try writeDecision(key: KnownPlaceStore.key, value: book.encoded(), updatedAt: stamp)
+    }
+
+    /// Updates face metadata while preserving any locally computed `embedding`
+    /// and `cropData` on the Mac.
+    private func applyFaceObservation(_ r: SyncRecord) throws {
+        let id = r.id
+        let face: FaceObservation
+        if let existing = try find(FaceObservation.self, #Predicate { $0.id == id }) {
+            face = existing
+        } else {
+            face = insert(FaceObservation(
+                id: id,
+                mediaID: r.string("mediaID") ?? "",
+                rect: (
+                    x: r.double("rectX") ?? 0,
+                    y: r.double("rectY") ?? 0,
+                    w: r.double("rectWidth") ?? 0,
+                    h: r.double("rectHeight") ?? 0
+                ),
+                embedding: Data(),
+                cropData: Data(),
+                quality: r.double("quality") ?? 0
+            ))
+        }
+        if let mediaID = r.string("mediaID") { face.mediaID = mediaID }
+        face.personID = r.string("personID")
+        face.clusterID = r.string("clusterID")
+        if let x = r.double("rectX") { face.rectX = x }
+        if let y = r.double("rectY") { face.rectY = y }
+        if let w = r.double("rectWidth") { face.rectWidth = w }
+        if let h = r.double("rectHeight") { face.rectHeight = h }
+        if let quality = r.double("quality") { face.quality = quality }
+        face.confirmed = r.bool("confirmed") ?? false
+        face.rejectedPersonIDs = OwnZonePeopleCodec.encodeMemberIDs(
+            OwnZonePeopleCodec.decodeMemberIDs(r.string("rejectedPersonIDs"))
+        )
+        face.assignmentSource = r.string("assignmentSource") ?? (face.confirmed ? "user" : "auto")
+        face.createdAt = r.date("createdAt") ?? face.createdAt
+        face.updatedAt = r.date("updatedAt") ?? .now
+    }
+
+    private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
+        let existing = try find(Person.self, #Predicate { $0.id == id })
+        if let existing { context.delete(existing) }
+
+        var relations = try SyncModelCoding.relations(in: context)
+        if relations.relation(of: id) != nil {
+            relations = relations.setting(nil, for: id)
+            try writeDecision(
+                key: PeopleDecisionKeys.relations,
+                value: relations.stored.isEmpty ? nil : relations.stored,
+                updatedAt: .now
+            )
+        }
+        var keyFaces = try SyncModelCoding.keyFaces(in: context)
+        if keyFaces.removeValue(forKey: id) != nil {
+            try writeDecision(
+                key: PeopleDecisionKeys.keyFaces,
+                value: keyFaces.isEmpty ? nil : keyFaces,
+                updatedAt: .now
+            )
+        }
+        avatars?.remove(personID: id)
+        return existing != nil ? [key] : []
+    }
+
+    private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
+        var groups = try readPeopleGroups()
+        guard groups.contains(where: { $0.id == id }) else { return [] }
+        groups.removeAll { $0.id == id }
+        var members = try readPeopleGroupMembers()
+        members.removeValue(forKey: id)
+        var meta = try readPeopleGroupMeta()
+        meta.removeValue(forKey: id)
+        let latestStamp = latestMetaStamp(in: meta) ?? .now
+        if groups.isEmpty {
+            meta.removeAll()
+        } else {
+            meta[SyncModelCoding.peopleGroupAppliedMarker] = [(latestStamp.timeIntervalSince1970 * 1000).rounded()]
+        }
+        try writePeopleGroupState(groups: groups, members: members, meta: meta, updatedAt: latestStamp, markSeeded: false)
+        return [key]
+    }
+
+    private func deleteKnownPlaceBook(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
+        let decisionKey = KnownPlaceStore.key
+        guard id == OwnZonePeopleCodec.knownPlaceBookRecordID,
+              let row = try find(LocalDecision.self, #Predicate { $0.key == decisionKey }) else {
+            return []
+        }
+        context.delete(row)
+        return [key]
+    }
+
+    private func writeDecision(key: String, value: Any?, updatedAt: Date) throws {
+        let existing = try find(LocalDecision.self, #Predicate { $0.key == key })
+        guard let value else {
+            if let existing { context.delete(existing) }
+            return
+        }
+        guard let data = LibraryDecisions.encode(value) else { return }
+        if let existing {
+            existing.value = data
+            existing.updatedAt = updatedAt
+        } else {
+            context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
+        }
+    }
+
+    private func readPeopleGroups() throws -> [PeopleGroup] {
+        let key = PeopleDecisionKeys.groups
+        guard let row = try find(LocalDecision.self, #Predicate { $0.key == key }),
+              let data = LibraryDecisions.decode(row.value) as? Data,
+              let decoded = try? JSONDecoder().decode([PeopleGroup].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    private func readPeopleGroupMembers() throws -> [String: Set<String>] {
+        let key = PeopleDecisionKeys.groupMembers
+        guard let row = try find(LocalDecision.self, #Predicate { $0.key == key }),
+              let data = LibraryDecisions.decode(row.value) as? Data,
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+            return [:]
+        }
+        return decoded.mapValues { Set($0) }
+    }
+
+    private func readPeopleGroupMeta() throws -> [String: [Double]] {
+        let key = SyncModelCoding.peopleGroupMetaKey
+        guard let row = try find(LocalDecision.self, #Predicate { $0.key == key }),
+              let decoded = LibraryDecisions.decode(row.value) as? [String: [Double]] else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func latestMetaStamp(in meta: [String: [Double]]) -> Date? {
+        var latest: Date?
+        for (key, entry) in meta where key != SyncModelCoding.peopleGroupAppliedMarker && entry.count >= 2 {
+            let candidate = Date(timeIntervalSince1970: entry[1] / 1000)
+            if let current = latest {
+                if current < candidate { latest = candidate }
+            } else {
+                latest = candidate
+            }
+        }
+        return latest
+    }
+
+    private func writePeopleGroupState(
+        groups: [PeopleGroup],
+        members: [String: Set<String>],
+        meta: [String: [Double]],
+        updatedAt: Date,
+        markSeeded: Bool
+    ) throws {
+        if groups.isEmpty {
+            try writeDecision(key: PeopleDecisionKeys.groups, value: nil, updatedAt: updatedAt)
+        } else if let encoded = try? JSONEncoder().encode(groups) {
+            try writeDecision(key: PeopleDecisionKeys.groups, value: encoded, updatedAt: updatedAt)
+        }
+        if members.isEmpty {
+            try writeDecision(key: PeopleDecisionKeys.groupMembers, value: nil, updatedAt: updatedAt)
+        } else {
+            let sorted = members.mapValues { $0.sorted() }
+            if let encoded = try? JSONEncoder().encode(sorted) {
+                try writeDecision(key: PeopleDecisionKeys.groupMembers, value: encoded, updatedAt: updatedAt)
+            }
+        }
+        try writeDecision(
+            key: SyncModelCoding.peopleGroupMetaKey,
+            value: meta.isEmpty ? nil : meta,
+            updatedAt: updatedAt
+        )
+        if markSeeded {
+            try writeDecision(key: PeopleDecisionKeys.groupsSeeded, value: true, updatedAt: updatedAt)
+        }
     }
 
     // MARK: Helpers

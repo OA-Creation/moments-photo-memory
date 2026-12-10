@@ -1,14 +1,16 @@
 // high-risk: sharing: which saves can change what sharing sends
 import Foundation
+import MomentsCore
 import SwiftData
 
 /// Whether a save can change what sharing sends. Sharing reads the whole
 /// library a moment after a save; a save of only faces, scan records or
-/// other things that never leave this Mac changes nothing it sends, so it
-/// needn't start that read. After an import the face scan saves every few
-/// seconds for minutes, and none of it is shared.
+/// other things that never leave this Mac changes nothing the shared zone
+/// sends, so it needn't start that read. Own-zone callers opt into
+/// ``ownOnlyEntityNames`` via the space-aware overloads.
 enum SyncSaveFilter {
-    /// The models `SyncModelCoding.allRecords(in:)` turns into records.
+    /// The shared-zone models `SyncModelCoding.allRecords(in:)` turns into
+    /// records (never includes people, faces or local decisions).
     static let syncedEntityNames: Set<String> = [
         String(describing: Place.self),
         String(describing: Tag.self),
@@ -27,10 +29,35 @@ enum SyncSaveFilter {
         String(describing: CollectionMemory.self)
     ]
 
+    /// Own-zone-only models whose saves affect `.own` sync records (`Person`,
+    /// `FaceObservation` and `LocalDecision` for relations, key faces, people
+    /// groups and known places). Never includes `FaceScanRecord`.
+    static let ownOnlyEntityNames: Set<String> = [
+        String(describing: Person.self),
+        String(describing: FaceObservation.self),
+        String(describing: LocalDecision.self)
+    ]
+
+    static func entityNames(for spaces: Set<SyncSpace>) -> Set<String> {
+        var names = Set<String>()
+        if spaces.contains(.shared) || spaces.contains(.own) {
+            names.formUnion(syncedEntityNames)
+        }
+        if spaces.contains(.own) {
+            names.formUnion(ownOnlyEntityNames)
+        }
+        return names
+    }
+
     /// False only when the `didSave` notification lists what changed and
-    /// none of it is synced. A notification that lists nothing it can read,
-    /// or says everything changed, counts as touching the shared records.
+    /// none of it is synced for the shared zone.
     static func touchesSyncedRecords(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        touchesSyncedRecords(userInfo, spaces: [.shared])
+    }
+
+    /// Space-aware variant of ``touchesSyncedRecords(_:)``.
+    static func touchesSyncedRecords(_ userInfo: [AnyHashable: Any]?, spaces: Set<SyncSpace>) -> Bool {
+        let allowed = entityNames(for: spaces)
         var listedAny = false
         for (key, value) in userInfo ?? [:] {
             let name = String(describing: key).lowercased()
@@ -41,16 +68,19 @@ enum SyncSaveFilter {
             else if let set = value as? Set<PersistentIdentifier> { ids = Array(set) }
             else { return true }
             listedAny = true
-            if ids.contains(where: { syncedEntityNames.contains($0.entityName) }) { return true }
+            if ids.contains(where: { allowed.contains($0.entityName) }) { return true }
         }
         return !listedAny
     }
 
-    /// The synced rows one `didSave` notification lists, for sharing's
-    /// kept copy of the library (`SyncLibrarySnapshot`). A notification that
-    /// lists nothing it can read, or says everything changed, comes back
-    /// unknown: the next read is then a whole one.
+    /// The synced rows one `didSave` notification lists for the shared zone.
     static func changes(in userInfo: [AnyHashable: Any]?) -> SyncLocalChanges {
+        changes(in: userInfo, spaces: [.shared])
+    }
+
+    /// Space-aware variant of ``changes(in:)``.
+    static func changes(in userInfo: [AnyHashable: Any]?, spaces: Set<SyncSpace>) -> SyncLocalChanges {
+        let allowed = entityNames(for: spaces)
         var changes = SyncLocalChanges()
         var listedAny = false
         for (key, value) in userInfo ?? [:] {
@@ -62,7 +92,7 @@ enum SyncSaveFilter {
             else if let set = value as? Set<PersistentIdentifier> { ids = Array(set) }
             else { return .unknown }
             listedAny = true
-            for id in ids where syncedEntityNames.contains(id.entityName) {
+            for id in ids where allowed.contains(id.entityName) {
                 if name.contains("delete") {
                     changes.deleted.insert(id)
                     changes.saved.remove(id)
@@ -75,21 +105,21 @@ enum SyncSaveFilter {
     }
 
     /// Calls `handle` on the main actor after each save that can change what
-    /// sharing sends, with the rows it lists and the context that saved.
-    /// Registered with no queue, so the block runs on the saving thread: it
-    /// reads the notification there and the save goes on at once. On the
-    /// main queue the saving thread waited inside `save()` until the main
-    /// thread had run the block, so a save in the background stood still,
-    /// holding its context, for as long as the main thread was busy (for
-    /// example, waiting on MapKit's render thread). The hop keeps the main
-    /// thread's priority, as it had when it was made there: a task made on
-    /// a background save's thread would take that thread's (utility for an
-    /// import or the place-name backfill), and the sync it schedules with it.
+    /// the shared zone sends, with the rows it lists and the context that saved.
     static func observeSaves(_ handle: @escaping @MainActor @Sendable (SyncLocalChanges, ObjectIdentifier?) -> Void) -> NSObjectProtocol {
+        observeSaves(spaces: [.shared], handle)
+    }
+
+    /// Space-aware variant of ``observeSaves(_:)`` so own-zone controllers can
+    /// react to `Person`, `FaceObservation` and `LocalDecision` saves without
+    /// waking shared-zone-only observers.
+    static func observeSaves(
+        spaces: Set<SyncSpace>,
+        _ handle: @escaping @MainActor @Sendable (SyncLocalChanges, ObjectIdentifier?) -> Void
+    ) -> NSObjectProtocol {
         NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { note in
-            // Faces, scan records and the like never leave this Mac.
-            guard Self.touchesSyncedRecords(note.userInfo) else { return }
-            let listed: SyncLocalChanges = Self.changes(in: note.userInfo)
+            guard Self.touchesSyncedRecords(note.userInfo, spaces: spaces) else { return }
+            let listed: SyncLocalChanges = Self.changes(in: note.userInfo, spaces: spaces)
             let source: ObjectIdentifier? = note.object.map { ObjectIdentifier($0 as AnyObject) }
             Task(priority: .userInitiated) { @MainActor in handle(listed, source) }
         }

@@ -453,4 +453,101 @@ final class OwnZoneScopeTests: XCTestCase {
         view.settleDropped { (record: SyncRecord) -> Bool in ZoneSharedLocalStore.linkWasDeleted(record, zoneHolds: holds) }
         XCTAssertNotNil(local.record(for: tagOnM1.key))
     }
+
+    // MARK: Private people, groups, known places & face metadata
+
+    func testOwnOnlyPeopleAndFaceRecordsFollowOwnZoneScopeAndExcludePartnerPhotos() {
+        let ownPerson = SyncRecord(type: .person, id: "person-1", fields: [
+            "name": .string("Synthetic Person"),
+            "hidden": .bool(false),
+            "relation": .string("me"),
+            "keyFaceID": .string("face-own"),
+            "ownerAccountID": .string(me),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let partnerPerson = SyncRecord(type: .person, id: "person-other", fields: [
+            "name": .string("Other Account Person"),
+            "hidden": .bool(false),
+            "ownerAccountID": .string(other),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let peopleGroup = SyncRecord(type: .peopleGroup, id: "pg-1", fields: [
+            "name": .string("Family"),
+            "memberPersonIDs": .string("person-1"),
+            "sortOrder": .int(0),
+            "ownerAccountID": .string(me),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let knownBook = SyncRecord(type: .knownPlaceBook, id: OwnZonePeopleCodec.knownPlaceBookRecordID, fields: [
+            "payloadData": .data(Data("{}".utf8)),
+            "ownerAccountID": .string(me),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let faceOnOwnPhoto = SyncRecord(type: .faceObservation, id: "face-own", fields: [
+            "mediaID": .reference("m1"),
+            "personID": .reference("person-1"),
+            "rectX": .double(0.1), "rectY": .double(0.2), "rectWidth": .double(0.3), "rectHeight": .double(0.3),
+            "quality": .double(0.95),
+            "confirmed": .bool(true),
+            "rejectedPersonIDs": .string(""),
+            "assignmentSource": .string("user"),
+            "ownerAccountID": .string(me),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let faceOnPartnerPhoto = SyncRecord(type: .faceObservation, id: "face-on-hers", fields: [
+            "mediaID": .reference("h1"),
+            "personID": .reference("person-1"),
+            "rectX": .double(0.2), "rectY": .double(0.2), "rectWidth": .double(0.2), "rectHeight": .double(0.2),
+            "quality": .double(0.8),
+            "confirmed": .bool(true),
+            "rejectedPersonIDs": .string(""),
+            "assignmentSource": .string("user"),
+            "ownerAccountID": .string(me),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let faceWithoutMedia = SyncRecord(type: .faceObservation, id: "face-no-media", fields: [
+            "ownerAccountID": .string(me),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        let faceMissingPhoto = SyncRecord(type: .faceObservation, id: "face-missing-photo", fields: [
+            "mediaID": .reference("m-not-here"),
+            "ownerAccountID": .string(me),
+            "createdAt": .date(SyncFixtures.t0),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+
+        let records = hisLibrary + [
+            ownPerson, partnerPerson, peopleGroup, knownBook,
+            faceOnOwnPhoto, faceOnPartnerPhoto, faceWithoutMedia, faceMissingPhoto
+        ]
+        let scope = OwnZoneScope(accounts: accounts)
+        let ownKeys = scope.includedKeys(records: records)
+        XCTAssertEqual(ids(ownKeys, .person), ["person-1"])
+        XCTAssertEqual(ids(ownKeys, .peopleGroup), ["pg-1"])
+        XCTAssertEqual(ids(ownKeys, .knownPlaceBook), [OwnZonePeopleCodec.knownPlaceBookRecordID])
+        XCTAssertEqual(ids(ownKeys, .faceObservation), ["face-own"], "faces on partner photos or missing media never enter own zone")
+
+        let byKey = Dictionary(uniqueKeysWithValues: records.map { ($0.key, $0) })
+        let lookup: (SyncRecordKey) -> SyncRecord? = { byKey[$0] }
+        XCTAssertEqual(scope.verdict(for: ownPerson, lookup: lookup), .belongs)
+        XCTAssertEqual(scope.verdict(for: partnerPerson, lookup: lookup), .excluded)
+        XCTAssertEqual(scope.verdict(for: peopleGroup, lookup: lookup), .belongs)
+        XCTAssertEqual(scope.verdict(for: knownBook, lookup: lookup), .belongs)
+        XCTAssertEqual(scope.verdict(for: faceOnOwnPhoto, lookup: lookup), .belongs)
+        XCTAssertEqual(scope.verdict(for: faceOnPartnerPhoto, lookup: lookup), .excluded)
+        XCTAssertEqual(scope.verdict(for: faceWithoutMedia, lookup: lookup), .excluded)
+        XCTAssertEqual(scope.verdict(for: faceMissingPhoto, lookup: lookup), .undecided)
+
+        // None of the four private types ever enter the shared scope.
+        let sharedWhole = SharingScopeResolver.includedKeys(scope: .wholeLibrary, records: records)
+        for privateType: SyncRecordType in [.person, .peopleGroup, .knownPlaceBook, .faceObservation] {
+            XCTAssertEqual(privateType.spaces, [.own])
+            XCTAssertEqual(ids(sharedWhole, privateType), [], "\(privateType) must never enter shared scope")
+        }
+    }
 }

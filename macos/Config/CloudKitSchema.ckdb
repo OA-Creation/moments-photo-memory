@@ -702,3 +702,89 @@ RECORD TYPE OwnComment (
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
 );
+
+RECORD TYPE OwnPerson (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "name" ENCRYPTED STRING,
+    "hidden" ENCRYPTED INT64,
+    "relation" ENCRYPTED STRING,
+    "keyFaceID" ENCRYPTED STRING,
+    "avatar" ASSET,
+    "ownerAccountID" ENCRYPTED STRING,
+    "createdAt" ENCRYPTED TIMESTAMP,
+    "updatedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE OwnPeopleGroup (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "name" ENCRYPTED STRING,
+    "memberPersonIDs" ENCRYPTED STRING,
+    "sortOrder" ENCRYPTED INT64,
+    "ownerAccountID" ENCRYPTED STRING,
+    "updatedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE OwnKnownPlaceBook (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "payloadData" ENCRYPTED BYTES,
+    "ownerAccountID" ENCRYPTED STRING,
+    "updatedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE OwnFaceObservation (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "mediaID" ENCRYPTED STRING,
+    "personID" ENCRYPTED STRING,
+    "clusterID" ENCRYPTED STRING,
+    "rectX" ENCRYPTED DOUBLE,
+    "rectY" ENCRYPTED DOUBLE,
+    "rectWidth" ENCRYPTED DOUBLE,
+    "rectHeight" ENCRYPTED DOUBLE,
+    "quality" ENCRYPTED DOUBLE,
+    "confirmed" ENCRYPTED INT64,
+    "rejectedPersonIDs" ENCRYPTED STRING,
+    "assignmentSource" ENCRYPTED STRING,
+    "ownerAccountID" ENCRYPTED STRING,
+    "createdAt" ENCRYPTED TIMESTAMP,
+    "updatedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);

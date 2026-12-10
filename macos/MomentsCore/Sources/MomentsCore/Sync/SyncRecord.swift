@@ -204,7 +204,7 @@ extension SyncRecord {
         case .mediaItem:
             guard includingTrip else { return [] }
             return string("tripID").map { [SyncRecordKey(.trip, $0)] } ?? []
-        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote:
+        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .faceObservation:
             return string("mediaID").map { [SyncRecordKey(.mediaItem, $0)] } ?? []
         case .placeOverride:
             // Per photo, or (with no photo) a whole place.
@@ -217,7 +217,8 @@ extension SyncRecord {
             return string("memoryID").map { (value: String) -> [SyncRecordKey] in
                 types.map { SyncRecordKey($0, value) }
             } ?? []
-        case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory:
+        case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory,
+             .person, .peopleGroup, .knownPlaceBook:
             return []
         }
     }

@@ -42,10 +42,17 @@ final class SyncSchemaTests: XCTestCase {
     }
 
     func testFaceDataHasNoRecordType() {
-        let raw: Set<String> = Set(SyncRecordType.allCases.map(\.rawValue))
-        for type in ["Person", "FaceObservation", "FaceScanRecord", "ImportSource"] {
-            XCTAssertFalse(raw.contains(type))
+        let sharedRaw: Set<String> = Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }.map(\.rawValue))
+        for type in ["Person", "PeopleGroup", "KnownPlaceBook", "FaceObservation", "FaceScanRecord", "ImportSource"] {
+            XCTAssertFalse(sharedRaw.contains(type), "\(type) must never enter the shared zone")
         }
+        let allRaw: Set<String> = Set(SyncRecordType.allCases.map(\.rawValue))
+        for type in ["FaceScanRecord", "ImportSource"] {
+            XCTAssertFalse(allRaw.contains(type), "\(type) must never sync in any space")
+        }
+        let faceFields: Set<String> = SyncRecordType.faceObservation.spec.fieldNames
+        XCTAssertFalse(faceFields.contains("embedding"))
+        XCTAssertFalse(faceFields.contains("cropData"))
     }
 
     func testSanitizedDropsUnknownAndMistypedFields() {
