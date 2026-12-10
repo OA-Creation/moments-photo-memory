@@ -7,19 +7,14 @@
   "color-literal": {},
   "copy-punctuation": {},
   "core-import": {},
-  "corner-radius": {
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
-  },
-  "corner-style": {
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
-  },
+  "corner-radius": {},
+  "corner-style": {},
   "empty-state": {},
   "font-size": {
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1
   },
   "glossary": {},
   "image-decode": {
-   "macos/Sources/Moments/Import/MediaMetadataReader.swift": 1,
    "macos/Sources/Moments/Sharing/SharedPreviewProducer.swift": 1
   },
   "ios-shared": {},
@@ -30,22 +25,14 @@
   "phone-copy": {},
   "phone-data": {},
   "raw-spinner": {
-   "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
-   "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
-   "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2
   },
   "rounded-field": {},
   "shadow": {},
   "sheet-shell": {},
-  "silent-save": {
-   "macos/Sources/Moments/Import/FolderLocations.swift": 1,
-   "macos/Sources/Moments/Import/ScreenImageSweep.swift": 1
-  },
+  "silent-save": {},
   "spacing-scale": {},
-  "system-color": {
-   "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1
-  },
+  "system-color": {},
   "text-style": {},
   "ui-alert": {},
   "white-surface": {},

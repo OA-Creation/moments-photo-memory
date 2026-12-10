@@ -1365,15 +1365,14 @@ public struct PhotosImportStatusView: View {
                     if let fraction = controller.progress.fraction {
                         ProgressView(value: fraction)
                     } else {
-                        ProgressView().controlSize(.small)
+                        WaitingLine()
                     }
                     Button("Cancel") { controller.cancel() }
                 }
             } else if case .failed(let message) = controller.state {
                 // Why counting or importing failed. A failed import also
                 // stays in the window's status bar, with Try Again.
-                Text(message)
-                    .foregroundStyle(.red)
+                PaperStatus(.problem, message)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("photosImport.sheet.failure")
             }
