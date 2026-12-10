@@ -3,8 +3,9 @@
 set -euo pipefail
 
 # Builds Moments for installing on another Mac: a Release archive for Apple
-# silicon, re-signed with Developer ID, optionally notarized and stapled, and
-# zipped. Run it on the owner's Mac; CI never signs.
+# silicon, re-signed with Developer ID, packaged into a signed DMG, optionally
+# notarized and stapled, with a matching .dmg.sha256 checksum. Local reference
+# fallback for .github/workflows/release-mac.yml.
 #
 # Usage:
 #   scripts/release_mac.sh [--notarize] [--out DIR.noindex] [--preflight DIR] [--force] [--dry-run]
@@ -279,17 +280,37 @@ fi
 run "$root/scripts/check_app_archs.sh" "$app"
 run "$root/scripts/check_date_symbols.sh" "$app"
 
+dmg_root="$out/dmg-root"
+dmg_name="Moments_macOS_arm64_${version}.dmg"
+package="$out/$dmg_name"
+run rm -rf "$dmg_root" "$package"
+run mkdir -p "$dmg_root"
+run ditto "$app" "$dmg_root/Moments.app"
+run ln -s /Applications "$dmg_root/Applications"
+run hdiutil create -volname "Moments" -srcfolder "$dmg_root" -ov -format UDZO "$package"
+run rm -rf "$dmg_root"
+
+if [[ $dry_run -eq 1 ]]; then
+  signing_identity="Developer ID Application"
+else
+  signing_identity="$(security find-identity -v -p codesigning | awk -F '"' -v team="($team)" '/Developer ID Application/ && index($2, team) {print $2; exit}')"
+  if [[ -z "$signing_identity" ]]; then
+    echo "release: no 'Developer ID Application' signing identity found for team $team" >&2
+    exit 1
+  fi
+fi
+run codesign --force --sign "$signing_identity" --timestamp "$package"
+run codesign --verify --verbose=2 "$package"
+
 notarized=no
 if [[ $notarize -eq 1 ]]; then
-  upload="$out/Moments-notarize-upload.zip"
-  run ditto -c -k --keepParent "$app" "$upload"
   # On failure, `xcrun notarytool log <submission id> --keychain-profile ...`
   # prints Apple's reasons.
   if [[ $dry_run -eq 1 ]]; then
-    run xcrun notarytool submit "$upload" --keychain-profile "$profile" --wait --output-format json
+    run xcrun notarytool submit "$package" --keychain-profile "$profile" --wait --output-format json
   else
     # --wait can exit 0 on a rejected upload, so read the status itself.
-    submission="$(xcrun notarytool submit "$upload" --keychain-profile "$profile" --wait --output-format json || true)"
+    submission="$(xcrun notarytool submit "$package" --keychain-profile "$profile" --wait --output-format json || true)"
     status="$(plutil -extract status raw -o - - <<<"$submission" 2>/dev/null || true)"
     submission_id="$(plutil -extract id raw -o - - <<<"$submission" 2>/dev/null || true)"
     if [[ "$status" != "Accepted" ]]; then
@@ -298,17 +319,15 @@ if [[ $notarize -eq 1 ]]; then
       exit 1
     fi
   fi
-  run xcrun stapler staple "$app"
-  run xcrun stapler validate "$app"
-  run spctl --assess --type execute --verbose=4 "$app"
-  run rm -f "$upload"
+  run xcrun stapler staple "$package"
+  run xcrun stapler validate "$package"
   notarized=yes
 fi
 
-package="$out/Moments-$version-$build.zip"
-run ditto -c -k --keepParent "$app" "$package"
-
 if [[ $dry_run -eq 0 ]]; then
+  # Compute SHA-256 after stapling so it reflects the stapled DMG.
+  sha256="$(shasum -a 256 "$package" | awk '{print $1}')"
+  printf '%s  %s\n' "$sha256" "$dmg_name" > "${package}.sha256"
   {
     echo "Moments $version ($build)"
     echo "commit: $commit"
@@ -320,7 +339,8 @@ if [[ $dry_run -eq 0 ]]; then
     echo "notarized: $notarized"
     echo "preflight: $preflight_note"
     echo "architectures: arm64"
-    echo "sha256: $(shasum -a 256 "$package" | cut -d' ' -f1)"
+    echo "artifact: $dmg_name"
+    echo "sha256: $sha256"
   } > "$out/BUILD-INFO.txt"
   cat "$out/BUILD-INFO.txt"
 fi
