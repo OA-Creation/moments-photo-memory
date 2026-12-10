@@ -1,6 +1,9 @@
 import XCTest
 
 /// Release tour, a photo and its memories, where one writes (package U3).
+/// Part 2 adds B3 (AI settled + "About this place") and C10 (`EarlierVersionsSheet`);
+/// tour stops 05-05 and 05-06 join once `App/` (`PhoneActions` + `DemoSeeder`)
+/// seeds an AI place fix, a `PlaceNote`, and a `MemoryRevision` for the tour.
 final class WritingTourUITests: PhoneTourCase {
     func test05Writing() {
         begin("05", "写回忆", open: "memory/demo-memory-D0017-me")

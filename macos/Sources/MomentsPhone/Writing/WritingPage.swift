@@ -2,9 +2,9 @@ import MomentsCore
 import SwiftUI
 
 /// One photo full-screen with its memories, where this person writes theirs
-/// (mock-ups B1, B2, N4 and motion E1–E3; AI organizing and earlier versions
-/// arrive in part 2). A notification about a memory opens here with `memoryID`
-/// set; opening an unwritten photo lands straight in typing mode.
+/// (mock-ups B1–B3, C10, N4 and motion E1–E4). A notification about a memory
+/// opens here with `memoryID` set; opening an unwritten photo lands straight
+/// in typing mode.
 struct WritingPage: View {
     let photoID: String
     let memoryID: String?
@@ -12,10 +12,15 @@ struct WritingPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
+    @Environment(PhoneRouter.self) private var router
+    @Environment(\.writingSupplementary) private var writingSupplementary
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+
+    @Namespace private var aiBadgeNamespace
 
     @State private var mode: WritingPageMode = .reading
     @State private var didConfigureInitialMode = false
@@ -24,6 +29,9 @@ struct WritingPage: View {
     @State private var lastFinishedCount = 0
     @State private var sentPlaneTrigger = 0
     @State private var photoBrightness: Double?
+    @State private var isShowingPlaceDescription = false
+    @State private var skipNextPlaceAnimation = false
+    @State private var presentingVersions: WritingMemoryVersionHistory?
 
     @State private var backShown = false
     @State private var trailingShown = false
@@ -134,6 +142,9 @@ struct WritingPage: View {
         .task {
             await playEntrance()
         }
+        .sheet(item: $presentingVersions) { (history: WritingMemoryVersionHistory) in
+            EarlierVersionsSheet(history: history)
+        }
     }
 
     // MARK: Top glass controls
@@ -189,63 +200,64 @@ struct WritingPage: View {
         memories: [WritingMemoryItem],
         maxReadingHeight: CGFloat
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            metadataRow(photo: photo)
+        let supplementary: WritingSupplementaryData = writingSupplementary(photoID)
+        let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: photoID)
+        let placeState: WritingPlaceBannerState = WritingAIStateLayout.placeState(
+            photoID: photoID,
+            basePlace: photo.placeHint,
+            placeFixNoteID: fix?.noteID,
+            placeFixWrittenName: fix?.writtenName,
+            correctedFromOverride: supplementary.correctedFrom,
+            description: supplementary.placeDescription
+        )
+        let aiBadge: WritingAIStatusBadge = WritingAIStateLayout.statusBadge(
+            aiEnabled: aiEnabled,
+            isOrganizing: actions.isOrganizingMemory(for: photoID),
+            placeState: placeState
+        )
+        let aiReminder: WritingAIReminderPresentation? = WritingAIStateLayout.reminder(
+            aiEnabled: aiEnabled,
+            failure: actions.organizeReminder(for: photoID)
+        )
+        let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
+
+        return VStack(alignment: .leading, spacing: 10) {
+            WritingPlaceMetadataRow(
+                placeState: placeState,
+                dateText: dateText,
+                isShowingDescription: isShowingPlaceDescription && mode == .reading,
+                skipPlaceAnimation: skipNextPlaceAnimation,
+                badgeNamespace: aiBadgeNamespace,
+                onToggleDescription: togglePlaceDescription,
+                onUndoPlaceFix: undoAI
+            )
+
+            if mode == .reading, isShowingPlaceDescription, let description = placeState.description {
+                WritingPlaceDescriptionCard(
+                    description: description,
+                    onUndo: undoAI
+                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
 
             switch mode {
             case .typing:
                 typingEditor
             case .reading:
-                readingContent(memories: memories, maxHeight: maxReadingHeight)
+                readingContent(
+                    memories: memories,
+                    aiBadge: aiBadge,
+                    aiReminder: aiReminder,
+                    versionsByMemoryID: supplementary.versionsByMemoryID,
+                    maxHeight: maxReadingHeight
+                )
             }
         }
         .phoneGlassPanel(solid: mode == .reading)
+        .animation(skipNextPlaceAnimation ? nil : (reduceMotion ? Motion.fadeIn : Motion.move), value: aiBadge)
+        .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(mode == .typing ? "writing.panel.typing" : "writing.panel.reading")
-    }
-
-    @ViewBuilder
-    private func metadataRow(photo: TimelineItemSnapshot) -> some View {
-        let place: String = photo.placeHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
-        if !place.isEmpty || !dateText.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if !place.isEmpty {
-                        Text(place)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Paper.ink)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("writing.place")
-                    }
-                    if !dateText.isEmpty {
-                        Text(dateText)
-                            .font(.footnote)
-                            .monospacedDigit()
-                            .foregroundStyle(Paper.muted)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("writing.date")
-                    }
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    if !place.isEmpty {
-                        Text(place)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Paper.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("writing.place")
-                    }
-                    if !dateText.isEmpty {
-                        Text(dateText)
-                            .font(.footnote)
-                            .monospacedDigit()
-                            .foregroundStyle(Paper.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("writing.date")
-                    }
-                }
-            }
-        }
     }
 
     // MARK: Typing mode (B1, N4)
@@ -302,10 +314,21 @@ struct WritingPage: View {
         .overlay(shape.strokeBorder(Paper.ink.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5))
     }
 
-    // MARK: Reading mode (B2)
+    // MARK: Reading mode (B2, B3, C10)
 
-    private func readingContent(memories: [WritingMemoryItem], maxHeight: CGFloat) -> some View {
-        let stack = readingStack(memories: memories)
+    private func readingContent(
+        memories: [WritingMemoryItem],
+        aiBadge: WritingAIStatusBadge,
+        aiReminder: WritingAIReminderPresentation?,
+        versionsByMemoryID: [String: WritingMemoryVersionHistory],
+        maxHeight: CGFloat
+    ) -> some View {
+        let stack = readingStack(
+            memories: memories,
+            aiBadge: aiBadge,
+            aiReminder: aiReminder,
+            versionsByMemoryID: versionsByMemoryID
+        )
         return ViewThatFits(in: .vertical) {
             stack
             ScrollView(.vertical, showsIndicators: false) {
@@ -315,11 +338,16 @@ struct WritingPage: View {
         .frame(maxHeight: maxHeight, alignment: .top)
     }
 
-    private func readingStack(memories: [WritingMemoryItem]) -> some View {
+    private func readingStack(
+        memories: [WritingMemoryItem],
+        aiBadge: WritingAIStatusBadge,
+        aiReminder: WritingAIReminderPresentation?,
+        versionsByMemoryID: [String: WritingMemoryVersionHistory]
+    ) -> some View {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
         return VStack(alignment: .leading, spacing: 12) {
             ForEach(memories) { (item: WritingMemoryItem) in
-                memoryRow(item)
+                memoryRow(item, history: versionsByMemoryID[item.memoryID])
             }
 
             if !hasOwn {
@@ -341,32 +369,52 @@ struct WritingPage: View {
                 .accessibilityIdentifier("writing.prompt")
             }
 
+            if case .organizing = aiBadge {
+                WritingAIOrganizingBadge(badgeNamespace: aiBadgeNamespace)
+            }
+
+            if let aiReminder {
+                WritingAIReminderLine(reminder: aiReminder) {
+                    router.showSettings()
+                }
+            }
+
             CommentsSection(photoID: photoID)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func memoryRow(_ item: WritingMemoryItem) -> some View {
+    private func memoryRow(_ item: WritingMemoryItem, history: WritingMemoryVersionHistory?) -> some View {
         let identifier: String = item.isOpened
             ? "writing.memory.opened"
             : (item.isOwn ? "writing.memory.own" : "writing.memory.partner")
-        let textBlock = VStack(alignment: .leading, spacing: 4) {
+        let authorRow = HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(AuthorNames.label(isOwn: item.isOwn))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(item.isOwn ? Paper.accent : Paper.partner)
-            Text(item.text)
-                .font(PaperType.memory)
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            if let history, history.hasEarlierVersions {
+                Button("Earlier versions") {
+                    presentingVersions = history
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
 
         return VStack(alignment: .leading, spacing: 4) {
+            authorRow
+
             if item.isOwn {
                 Button {
                     startEditing()
                 } label: {
-                    textBlock
+                    Text(item.text)
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -375,8 +423,11 @@ struct WritingPage: View {
                 }
                 .accessibilityIdentifier(identifier)
             } else {
-                textBlock
-                    .accessibilityElement(children: .combine)
+                Text(item.text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier(identifier)
             }
 
@@ -436,10 +487,28 @@ struct WritingPage: View {
         actions.beginWriting(for: photoID)
         hasSavedDraftInSitting = (actions.draftSavedCount[photoID] ?? 0) > 0
         draftHasUnsavedEdits = false
+        isShowingPlaceDescription = false
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             mode = .typing
         }
         isEditorFocused = true
+    }
+
+    private func togglePlaceDescription() {
+        withAnimation(reduceMotion ? Motion.fadeIn : Motion.move) {
+            isShowingPlaceDescription.toggle()
+        }
+    }
+
+    private func undoAI(_ noteID: String) {
+        // Motion spec 6.5: Undo swaps back directly without animation.
+        skipNextPlaceAnimation = true
+        isShowingPlaceDescription = false
+        actions.undoAI(noteID: noteID)
+        Task { @MainActor in
+            await Task.yield()
+            skipNextPlaceAnimation = false
+        }
     }
 
     private func finishWriting() {
