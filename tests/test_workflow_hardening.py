@@ -19,10 +19,12 @@ WRITES = {
     'mac-rescue.yml': {'actions'},               # cancels and re-runs a run waiting for the Mac
 }
 # Jobs whose token may write, and why: the jobs that pick a Mac, as
-# scripts/mac_pick.py may start a heartbeat run (mac-heartbeat.yml).
+# scripts/mac_pick.py may start a heartbeat run (mac-heartbeat.yml), and
+# release-mac.yml's release job, which uploads signed assets to a draft Release.
 JOB_WRITES = {
     ('ios.yml', 'pick'): {'actions'},
     ('macos.yml', 'pick'): {'actions'},
+    ('release-mac.yml', 'release'): {'contents'},
     ('ui-tests.yml', 'plan'): {'actions'},
 }
 
