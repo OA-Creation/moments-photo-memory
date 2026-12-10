@@ -267,6 +267,20 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertIn("## English", notes)
         self.assertLess(notes.index("## 中文"), notes.index("## English"))
 
+    def test_current_release_notes_1_0_0_is_bilingual_and_plain_language(self):
+        project = (MACOS / "project.yml").read_text(encoding="utf-8")
+        match = re.search(r'MARKETING_VERSION:\s*"(\d+\.\d+\.\d+)"', project)
+        self.assertIsNotNone(match)
+        version = match.group(1)
+        notes = (ROOT / "docs" / "release-notes" / f"{version}.md").read_text(encoding="utf-8")
+        self.assertIn(f"# Moments {version}", notes)
+        self.assertIn("## 中文", notes)
+        self.assertIn("## English", notes)
+        self.assertLess(notes.index("## 中文"), notes.index("## English"))
+        self.assertIn(f"Moments_macOS_arm64_{version}.dmg", notes)
+        for jargon in ("SwiftData", "PhotoReplica", "CKSyncEngine", "HMAC", "LazyVStack"):
+            self.assertNotIn(jargon, notes)
+
 
 def load_preflight():
     spec = importlib.util.spec_from_file_location("preflight", ROOT / "scripts" / "preflight.py")
