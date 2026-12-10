@@ -29,10 +29,30 @@ final class PhoneSession {
     let demo: DemoSeeder.SharedChapters?
     #endif
 
+    /// Outcome of accepting a CloudKit share invitation.
+    enum AcceptOutcome: Equatable {
+        case accepted
+        case failed(String?)
+        case unavailable
+    }
+
+    typealias AcceptShare = @MainActor (ShareInvitation, SharingController) async -> AcceptOutcome
+
     private var library: PhoneLibrary?
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
+    private var acceptShare: AcceptShare = PhoneSession.acceptWithSharing
+    /// True only when a unit test supplied a stand-in acceptor instead of
+    /// CloudKit's `SharingController.accept`.
+    private var usesCustomAcceptor = false
+    /// An invitation link waiting for the iCloud account and sharing check
+    /// to finish before accepting.
+    private var pendingInvitation: ShareInvitation?
+    /// The last invitation handed to this session, kept for `retryJoining()`.
+    private(set) var lastInvitation: ShareInvitation?
+    private(set) var isAcceptingInvitation = false
+    private var acceptTask: Task<Void, Never>?
     /// A question to iCloud is out.
     private(set) var isAsking = false
     /// Something asked again while a question was out, whose answer may
@@ -112,7 +132,8 @@ final class PhoneSession {
     static func openOwn(
         library: PhoneLibrary,
         defaults: UserDefaults = .standard,
-        lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil
+        lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil,
+        acceptShare: AcceptShare? = nil
     ) async throws -> PhoneSession {
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
@@ -148,6 +169,10 @@ final class PhoneSession {
         session.library = library
         session.network = network
         session.lookUp = ask
+        if let acceptShare {
+            session.acceptShare = acceptShare
+            session.usesCustomAcceptor = true
+        }
         session.connectSharing(after: lookup)
         return session
     }
@@ -208,6 +233,7 @@ final class PhoneSession {
             // Nothing can sync: sharing only says so.
             status.connection = .connected
             sharing.configure(container: container)
+            drainPendingInvitation()
         case .signedIn(let mark):
             if library.owner == nil {
                 do {
@@ -220,8 +246,10 @@ final class PhoneSession {
             if LibraryOwnership.maySync(owner: library.owner, account: mark) {
                 status.connection = .connected
                 sharing.configure(container: container)
+                drainPendingInvitation()
             } else if status.connection != .otherAccount {
                 status.connection = .otherAccount
+                if status.invitationState == .pending { status.invitationState = .idle }
                 MomentsLog.notice(.sharing, "phone-library-of-another-account")
             }
         case .signedOut:
@@ -230,6 +258,129 @@ final class PhoneSession {
             if status.connection == .otherAccount { status.connection = .unknown }
         case .unknown:
             break
+        }
+    }
+
+    // MARK: Accepting share invitations
+
+    /// Accepts a CloudKit share invitation opened on this phone. If the
+    /// iCloud account or initial share check is still running, holds the
+    /// invitation until sharing connects so `SharingController.accept` never
+    /// runs before `configure(container:)` or into another account's library.
+    func acceptInvitation(_ invitation: ShareInvitation) {
+        guard sharing != nil else { return }
+        pendingInvitation = invitation
+        lastInvitation = invitation
+        if status.connection != .otherAccount, status.facts.account != .signedOut {
+            status.invitationState = .pending
+        }
+        askAgain()
+        drainPendingInvitation()
+    }
+
+    /// Retries accepting the last invitation after a failure.
+    func retryJoining() async {
+        if let lastInvitation {
+            acceptInvitation(lastInvitation)
+            await waitForInvitation()
+        } else {
+            await sharing?.retryJoining()
+        }
+    }
+
+    /// Waits for any invitation acceptance currently running to finish.
+    func waitForInvitation() async {
+        while let task = acceptTask {
+            await task.value
+            if acceptTask == nil { break }
+        }
+    }
+
+    /// Clears the post-accept joining state once shared chapters have
+    /// arrived and no sync pass is currently running.
+    func noteChaptersLoaded() {
+        guard case .awaitingFirstChapters = status.invitationState else { return }
+        let isSyncing: Bool = sharing?.sync.isSyncing ?? false
+        if shelf.mayHoldChapters && !isSyncing {
+            status.invitationState = .idle
+        }
+    }
+
+    private func drainPendingInvitation() {
+        guard let sharing, status.connection == .connected, pendingInvitation != nil, !isAcceptingInvitation else { return }
+        isAcceptingInvitation = true
+        acceptTask = Task { @MainActor [weak self] in
+            defer {
+                self?.isAcceptingInvitation = false
+                self?.acceptTask = nil
+            }
+            guard let self else { return }
+            while let invitation = self.pendingInvitation {
+                if !self.usesCustomAcceptor {
+                    let ready: Bool = await self.waitForInitialShareCheck(sharing: sharing)
+                    guard ready else {
+                        self.pendingInvitation = nil
+                        self.status.invitationState = .idle
+                        return
+                    }
+                    if sharing.phase == .unavailable {
+                        self.pendingInvitation = nil
+                        self.status.invitationState = .idle
+                        return
+                    }
+                    if sharing.phase == .signedOut {
+                        self.status.invitationState = .idle
+                        return
+                    }
+                }
+                self.pendingInvitation = nil
+                self.lastInvitation = invitation
+                self.status.invitationState = .inProgress
+                let syncBefore: Date? = sharing.sync.lastSync
+                let outcome: AcceptOutcome = await self.acceptShare(invitation, sharing)
+                switch outcome {
+                case .accepted:
+                    self.status.invitationState = .awaitingFirstChapters(syncBefore: syncBefore)
+                case .failed(let reason):
+                    self.status.invitationState = .failed(reason)
+                case .unavailable:
+                    self.status.invitationState = .idle
+                }
+            }
+        }
+    }
+
+    /// Waits for `SharingController.configure(container:)`'s initial
+    /// `refresh()` to finish so `accept` never races with it.
+    private func waitForInitialShareCheck(sharing: SharingController, limit: Duration = .seconds(30)) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline: ContinuousClock.Instant = clock.now + limit
+        while clock.now < deadline, sharing.phase == .checking && sharing.lastErrorCode == nil && sharing.accountProblem == nil {
+            do {
+                try await Task.sleep(for: .milliseconds(50))
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func acceptWithSharing(_ invitation: ShareInvitation, sharing: SharingController) async -> AcceptOutcome {
+        switch invitation {
+        case .cloudKit(let metadata):
+            guard sharing.phase != .unavailable else { return .unavailable }
+            await sharing.accept(metadata)
+            if case .failed(let reason) = sharing.joining {
+                return .failed(reason)
+            }
+            if sharing.phase == .unavailable {
+                return .unavailable
+            }
+            return .accepted
+        #if DEBUG
+        case .synthetic:
+            return .unavailable
+        #endif
         }
     }
 
@@ -264,11 +415,63 @@ final class PhoneSession {
         case .shared, .invited: break
         case .unavailable, .checking, .signedOut, .notShared: return false
         }
-        return await Self.waitForPass(
+        return await Self.runSyncPass(
             within: deadline - clock.now,
+            readsZone: readsZone,
             start: { sharing.scheduleSync(readZone: readsZone) },
-            passes: { (started: sharing.syncPassesStarted, ended: sharing.syncPassesEnded) }
+            passes: { (started: sharing.syncPassesStarted, ended: sharing.syncPassesEnded, lastRan: sharing.lastSyncPassRan) },
+            readZoneAfterPass: { await sharing.appBecameActive() }
         )
+    }
+
+    /// Runs one sync pass and requires an active engine to have run it (an
+    /// immediate no-engine return from `syncNow` does not count as a finished
+    /// pass). When `readsZone` is true and time remains, asks the engine to
+    /// read the zone directly once more after the pass: on a cold launch the
+    /// engine's startup fetch can cause the pre-pass direct read to skip
+    /// without consuming the rate-limit gate, whereas a warm refresh that
+    /// already read the zone returns at once from the gate.
+    static func runSyncPass(
+        within limit: Duration,
+        poll: Duration = .milliseconds(100),
+        readsZone: Bool,
+        start: () -> Bool,
+        passes: () -> (started: Int, ended: Int, lastRan: Bool),
+        readZoneAfterPass: @MainActor () async -> Void
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline: ContinuousClock.Instant = clock.now + limit
+        let ran: Bool = await waitForPass(
+            within: limit,
+            poll: poll,
+            start: start,
+            passes: passes
+        )
+        if ran, readsZone, clock.now < deadline, !Task.isCancelled {
+            await readZoneAfterPass()
+        }
+        return ran
+    }
+
+    /// Like `waitForPass`, also checking that the finished pass actually ran
+    /// on an active engine (`lastRan == true`) rather than returning at once
+    /// with no engine.
+    static func waitForPass(
+        within limit: Duration,
+        poll: Duration = .milliseconds(100),
+        start: () -> Bool,
+        passes: () -> (started: Int, ended: Int, lastRan: Bool)
+    ) async -> Bool {
+        let ended: Bool = await waitForPass(
+            within: limit,
+            poll: poll,
+            start: start,
+            passes: {
+                let current = passes()
+                return (started: current.started, ended: current.ended)
+            }
+        )
+        return ended && passes().lastRan
     }
 
     /// Asks for a pass and waits until it has ended. Passes run one after
@@ -378,9 +581,17 @@ final class PhoneApp {
     @ObservationIgnored let launch: PhoneLaunch
     /// The one opening of this launch, which later callers wait for.
     @ObservationIgnored private var opening: Task<Void, Never>?
+    /// A share invitation received before the session finished opening.
+    @ObservationIgnored private var pendingInvitation: ShareInvitation?
+    /// Stand-in session opener for tests; nil opens the real `PhoneSession`.
+    @ObservationIgnored private let openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)?
 
-    init(launch: PhoneLaunch) {
+    init(
+        launch: PhoneLaunch,
+        openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil
+    ) {
         self.launch = launch
+        self.openSession = openSession
         if let link = launch.link { router.hold(link) }
     }
 
@@ -399,10 +610,15 @@ final class PhoneApp {
             return
         }
         let launch: PhoneLaunch = launch
+        let opener: @MainActor (PhoneLaunch) async throws -> PhoneSession = openSession ?? { try await PhoneSession.open($0) }
         let task: Task<Void, Never> = Task { @MainActor [weak self] in
             do {
-                let session: PhoneSession = try await PhoneSession.open(launch)
+                let session: PhoneSession = try await opener(launch)
                 self?.state = .open(session)
+                if let invitation = self?.pendingInvitation {
+                    self?.pendingInvitation = nil
+                    session.acceptInvitation(invitation)
+                }
             } catch {
                 MomentsLog.error(.app, "phone-store-unavailable", error: error)
                 self?.state = .failed
@@ -410,6 +626,24 @@ final class PhoneApp {
         }
         opening = task
         await task.value
+    }
+
+    /// Hands a CloudKit share invitation to the session (or holds it until
+    /// the session finishes opening) and switches to the Chapters tab so the
+    /// joining state appears right away.
+    func acceptInvitation(_ invitation: ShareInvitation) {
+        router.showChaptersForJoining()
+        switch state {
+        case .open(let session):
+            session.acceptInvitation(invitation)
+        case .opening:
+            pendingInvitation = invitation
+        case .failed:
+            pendingInvitation = invitation
+            Task { @MainActor [weak self] in
+                await self?.reopenIfFailed()
+            }
+        }
     }
 
     /// A launch that could not open (in the background before the phone
@@ -423,13 +657,12 @@ final class PhoneApp {
     }
 
     /// The app came to the front: opens again if this launch could not,
-    /// and reads the zone, as Sync now and the Mac's coming to the front
-    /// do; the engine's own fetch asks the server nothing unless a push
-    /// came. With no engine (nothing shared, or the account not yet
-    /// confirmed) nothing is asked.
+    /// and reads the zone directly, as the Mac's coming to the front does
+    /// (a pass follows if it brought anything). With no engine (nothing
+    /// shared, or the account not yet confirmed) nothing is asked.
     func cameToFront() async {
         await reopenIfFailed()
-        session?.sharing?.scheduleSync(readZone: true)
+        await session?.sharing?.appBecameActive()
     }
 
     /// A background refresh the system grants now and then: books the

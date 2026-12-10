@@ -1,6 +1,71 @@
+import CloudKit
 import MomentsCore
 import UIKit
 import UserNotifications
+
+/// A CloudKit share invitation delivered by UIKit: either on cold launch
+/// (`UIScene.ConnectionOptions.cloudKitShareMetadata`) or while running
+/// (`UIWindowSceneDelegate.windowScene(_:userDidAcceptCloudKitShareWith:)`).
+enum ShareInvitation {
+    case cloudKit(CKShare.Metadata)
+    #if DEBUG
+    /// Stand-in for unit tests; never handed to CloudKit.
+    case synthetic(String)
+    #endif
+}
+
+/// Receives CloudKit share invitations for each connected scene and hands
+/// them to `PhoneApp`, which holds them until the session and iCloud account
+/// are ready and then calls `SharingController.accept`.
+@MainActor
+final class PhoneSceneDelegate: NSObject, UIWindowSceneDelegate {
+    /// The live app wired when `PhoneAppDelegate` connects a scene.
+    static weak var target: PhoneApp?
+    #if DEBUG
+    /// Counts scenes UIKit connected through this delegate, so tests can
+    /// verify the scene-delegate wiring at launch.
+    private(set) static var connectedScenesCount: Int = 0
+    #endif
+    private let deliver: (@MainActor (ShareInvitation) -> Void)?
+
+    override init() {
+        deliver = nil
+        super.init()
+    }
+
+    init(onInvitation: @escaping @MainActor (ShareInvitation) -> Void) {
+        deliver = onInvitation
+        super.init()
+    }
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        #if DEBUG
+        Self.connectedScenesCount += 1
+        #endif
+        if let metadata = connectionOptions.cloudKitShareMetadata {
+            receive(.cloudKit(metadata))
+        }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        userDidAcceptCloudKitShareWith cloudKitShareMetadata: CKShare.Metadata
+    ) {
+        receive(.cloudKit(cloudKitShareMetadata))
+    }
+
+    func receive(_ invitation: ShareInvitation) {
+        if let deliver {
+            deliver(invitation)
+        } else {
+            Self.target?.acceptInvitation(invitation)
+        }
+    }
+}
 
 /// Where the system's calls to the iPhone app arrive. It opens the session
 /// as early as a launch allows, also a launch the system makes in the
@@ -54,6 +119,17 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         guard !opensSelfCheck, !opensShowcase else { return true }
         openHoldingOn(application)
         return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        PhoneSceneDelegate.target = opensSelfCheck || opensShowcase ? nil : app
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = PhoneSceneDelegate.self
+        return configuration
     }
 
     /// Opens the session and takes in one sync pass, with time asked of the

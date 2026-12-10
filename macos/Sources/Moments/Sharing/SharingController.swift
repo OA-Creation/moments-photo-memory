@@ -134,6 +134,10 @@ final class SharingController {
     /// on (`PhoneSession.syncOnce`).
     @ObservationIgnored private(set) var syncPassesStarted = 0
     @ObservationIgnored private(set) var syncPassesEnded = 0
+    /// Whether the most recently finished pass actually ran on an active
+    /// `CKSyncEngine` (`CloudSyncEngine.syncNow` returned true). False when
+    /// `syncNow` returned immediately with no engine (stopped, needs update).
+    @ObservationIgnored private(set) var lastSyncPassRan = false
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -353,6 +357,14 @@ final class SharingController {
     func appBecameActive() {
         guard cloud != nil else { return }
         requestAccountCheck(.statusFirst, readZoneIfKept: true)
+    }
+    #else
+    /// The iPhone app came to the front (or finished a cold-launch refresh
+    /// pass): read the zone directly. With no engine (nothing shared, or the
+    /// account not yet confirmed) nothing is asked.
+    func appBecameActive() async {
+        guard let engine else { return }
+        await engine.readZoneDirectly()
     }
     #endif
 
@@ -1441,7 +1453,9 @@ final class SharingController {
         let retry: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
         }
-        Task {
+        // Chain the first scheduled pass behind `engine.start()` so `syncNow`
+        // never races ahead of creating the inner `CKSyncEngine`.
+        runningSync = Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setAccountChangeHandler(accountChanged)
@@ -1608,7 +1622,8 @@ final class SharingController {
             syncPassesStarted += 1
             let pass = Task {
                 await previous?.value
-                await engine.syncNow(readZone: readZone)
+                let ran = await engine.syncNow(readZone: readZone)
+                self.lastSyncPassRan = ran
                 self.syncPassesEnded += 1
             }
             runningSync = pass
