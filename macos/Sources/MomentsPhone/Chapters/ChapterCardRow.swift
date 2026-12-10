@@ -26,7 +26,7 @@ struct ChapterCardRow: View {
                     details(includeTopRow: false)
                 }
             } else {
-                HStack(alignment: .center, spacing: 16) {
+                HStack(alignment: .center, spacing: 12) {
                     ChapterPrintStack(photoIDs: card.coverPhotoIDs)
                     details(includeTopRow: true)
                 }
@@ -76,21 +76,22 @@ struct ChapterCardRow: View {
     }
 
     private var headerBadgeRow: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .top, spacing: 6) {
             if let dateLine = formattedDateLine {
                 Text(dateLine)
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(kindLabel != nil ? Paper.accent : Paper.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.82)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.smallChip, alignment: .leading)
             } else if let kindLabel {
                 Text(kindLabel)
                     .font(.caption)
                     .foregroundStyle(Paper.accent)
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.smallChip, alignment: .leading)
             } else {
                 Spacer(minLength: 0)
             }
@@ -214,8 +215,8 @@ private struct ChapterWriterAvatar: View {
 struct ChapterPrintStack: View {
     let photoIDs: [String]
 
-    private static let stackSize = CGSize(width: 118, height: 96)
-    private static let printSize = CGSize(width: 96, height: 74)
+    private static let stackSize = CGSize(width: 110, height: 92)
+    private static let printSize = CGSize(width: 90, height: 70)
     private static let paperBorder: CGFloat = 3.5
 
     var body: some View {

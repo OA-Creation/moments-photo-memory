@@ -19,6 +19,8 @@ struct WritingPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     @Namespace private var aiBadgeNamespace
 
@@ -32,6 +34,8 @@ struct WritingPage: View {
     @State private var isShowingPlaceDescription = false
     @State private var skipNextPlaceAnimation = false
     @State private var presentingVersions: WritingMemoryVersionHistory?
+    @State private var activeCommentTarget: CommentsComposerTarget?
+    @State private var focusedNotificationKey: String?
 
     @State private var backShown = false
     @State private var trailingShown = false
@@ -42,6 +46,7 @@ struct WritingPage: View {
     @State private var favoritePulse = false
 
     @FocusState private var isEditorFocused: Bool
+    @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
     var body: some View {
         let _ = shelf.cards
@@ -100,7 +105,7 @@ struct WritingPage: View {
                         bottomPanel(
                             photo: photo,
                             memories: memories,
-                            maxReadingHeight: max(180, proxy.size.height * 0.44)
+                            maxReadingHeight: max(180, proxy.size.height * 0.48)
                         )
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .padding(.bottom, 10)
@@ -150,22 +155,20 @@ struct WritingPage: View {
     // MARK: Top glass controls
 
     private func topBar(isFavorite: Bool) -> some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                PhoneGlassButton("Back", symbol: "chevron.left", glass: .onPhoto, iconOnly: true) {
-                    actions.leaveWriting(for: photoID)
-                    dismiss()
-                }
-                .accessibilityIdentifier("writing.back")
-                .scaleEffect(backShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
-                .opacity(backShown ? 1 : 0)
-
-                Spacer(minLength: 0)
-
-                trailingControl(isFavorite: isFavorite)
-                    .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
-                    .opacity(trailingShown ? 1 : 0)
+        HStack(spacing: 12) {
+            PhoneGlassButton("Back", symbol: "chevron.left", glass: .onPhoto, iconOnly: true) {
+                actions.leaveWriting(for: photoID)
+                dismiss()
             }
+            .accessibilityIdentifier("writing.back")
+            .scaleEffect(backShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+            .opacity(backShown ? 1 : 0)
+
+            Spacer(minLength: 0)
+
+            trailingControl(isFavorite: isFavorite)
+                .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+                .opacity(trailingShown ? 1 : 0)
         }
     }
 
@@ -245,6 +248,7 @@ struct WritingPage: View {
                 typingEditor
             case .reading:
                 readingContent(
+                    photo: photo,
                     memories: memories,
                     aiBadge: aiBadge,
                     aiReminder: aiReminder,
@@ -317,14 +321,22 @@ struct WritingPage: View {
     // MARK: Reading mode (B2, B3, C10)
 
     private func readingContent(
+        photo: TimelineItemSnapshot,
         memories: [WritingMemoryItem],
         aiBadge: WritingAIStatusBadge,
         aiReminder: WritingAIReminderPresentation?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory],
         maxHeight: CGFloat
     ) -> some View {
+        let arrival: CommentsNotificationArrival? = CommentsArrivalResolver.notificationArrival(
+            photo: photo,
+            openedMemoryID: memoryID,
+            router: router,
+            actions: actions
+        )
         let stack = readingStack(
             memories: memories,
+            arrival: arrival,
             aiBadge: aiBadge,
             aiReminder: aiReminder,
             versionsByMemoryID: versionsByMemoryID
@@ -336,10 +348,14 @@ struct WritingPage: View {
             }
         }
         .frame(maxHeight: maxHeight, alignment: .top)
+        .task(id: CommentsArrivalResolver.taskKey(photoID: photoID, arrival: arrival)) {
+            await focusNotificationArrivalIfNeeded(arrival)
+        }
     }
 
     private func readingStack(
         memories: [WritingMemoryItem],
+        arrival: CommentsNotificationArrival?,
         aiBadge: WritingAIStatusBadge,
         aiReminder: WritingAIReminderPresentation?,
         versionsByMemoryID: [String: WritingMemoryVersionHistory]
@@ -347,9 +363,19 @@ struct WritingPage: View {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
         return VStack(alignment: .leading, spacing: 12) {
             if !memories.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(memories) { (item: WritingMemoryItem) in
-                        memoryRow(item, history: versionsByMemoryID[item.memoryID])
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(memories.enumerated()), id: \.element.id) { (index: Int, item: WritingMemoryItem) in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(Paper.line)
+                                .frame(height: 0.5)
+                                .accessibilityHidden(true)
+                        }
+                        memoryRow(
+                            item,
+                            arrival: arrival?.memoryID == item.memoryID ? arrival : nil,
+                            history: versionsByMemoryID[item.memoryID]
+                        )
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -384,20 +410,26 @@ struct WritingPage: View {
                     router.showSettings()
                 }
             }
-
-            CommentsSection(photoID: photoID, openedMemoryID: memoryID)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func memoryRow(_ item: WritingMemoryItem, history: WritingMemoryVersionHistory?) -> some View {
+    @ViewBuilder
+    private func memoryRow(
+        _ item: WritingMemoryItem,
+        arrival: CommentsNotificationArrival?,
+        history: WritingMemoryVersionHistory?
+    ) -> some View {
         let identifier: String = item.isOpened
             ? "writing.memory.opened"
             : (item.isOwn ? "writing.memory.own" : "writing.memory.partner")
-        let authorRow = HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(AuthorNames.label(isOwn: item.isOwn))
+        let authorRow = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(AuthorNames.label(isOwn: item.isOwn, myName: myName, partnerName: partnerName))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(item.isOwn ? Paper.accent : Paper.partner)
+            if arrival?.highlight == .memory(item.memoryID) {
+                CommentNewDot()
+            }
             if let history, history.hasEarlierVersions {
                 Button("Earlier versions") {
                     presentingVersions = history
@@ -412,46 +444,85 @@ struct WritingPage: View {
             }
         }
 
-        return VStack(alignment: .leading, spacing: 4) {
-            authorRow
+        let content = VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
+                authorRow
 
-            if item.isOwn {
-                Button {
-                    startEditing()
-                } label: {
+                if item.isOwn {
+                    Button {
+                        startEditing()
+                    } label: {
+                        Text(item.text)
+                            .font(PaperType.memory)
+                            .foregroundStyle(Paper.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAction(named: Text("Edit")) {
+                        startEditing()
+                    }
+                    .accessibilityIdentifier(identifier)
+                } else {
                     Text(item.text)
                         .font(PaperType.memory)
                         .foregroundStyle(Paper.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .accessibilityIdentifier(identifier)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAction(named: Text("Edit")) {
-                    startEditing()
+
+                if item.isUnsent {
+                    HStack(spacing: 4) {
+                        Image(systemName: "icloud.slash")
+                            .accessibilityHidden(true)
+                        Text("Not synced yet")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .padding(.top, 2)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("writing.unsent")
                 }
-                .accessibilityIdentifier(identifier)
-            } else {
-                Text(item.text)
-                    .font(PaperType.memory)
-                    .foregroundStyle(Paper.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier(identifier)
             }
 
-            if item.isUnsent {
-                HStack(spacing: 4) {
-                    Image(systemName: "icloud.slash")
-                        .accessibilityHidden(true)
-                    Text("Not synced yet")
-                }
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
-                .padding(.top, 2)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("writing.unsent")
+            if !item.memoryID.isEmpty {
+                MemoryCommentsBlock(
+                    memoryID: item.memoryID,
+                    highlight: arrival?.highlight ?? .none,
+                    alwaysShowsComposer: arrival != nil,
+                    defaultComposerTarget: arrival?.composerTarget,
+                    activeTarget: $activeCommentTarget,
+                    focusedTarget: $focusedCommentTarget
+                )
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        if arrival != nil {
+            content
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("comments.notificationCard")
+        } else {
+            content
+        }
+    }
+
+    /// Focuses the inline reply field once when opening a photo from a
+    /// notification about a partner's new memory or reply (mock-up B6).
+    private func focusNotificationArrivalIfNeeded(_ arrival: CommentsNotificationArrival?) async {
+        guard mode == .reading, let arrival else { return }
+        let key: String = CommentsArrivalResolver.taskKey(photoID: photoID, arrival: arrival)
+        guard focusedNotificationKey != key else { return }
+        focusedNotificationKey = key
+        activeCommentTarget = arrival.composerTarget
+        guard arrival.highlight != .none else { return }
+        focusedCommentTarget = arrival.composerTarget
+        try? await Task.sleep(for: .milliseconds(200))
+        guard !Task.isCancelled, mode == .reading else { return }
+        if activeCommentTarget == arrival.composerTarget, focusedCommentTarget == nil {
+            focusedCommentTarget = arrival.composerTarget
         }
     }
 
@@ -493,6 +564,7 @@ struct WritingPage: View {
     }
 
     private func startEditing() {
+        focusedCommentTarget = nil
         actions.beginWriting(for: photoID)
         hasSavedDraftInSitting = (actions.draftSavedCount[photoID] ?? 0) > 0
         draftHasUnsavedEdits = false
