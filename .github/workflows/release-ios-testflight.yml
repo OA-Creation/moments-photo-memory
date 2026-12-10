@@ -1,0 +1,473 @@
+name: Release iOS TestFlight
+
+# Builds, automatically cloud-signs, verifies and uploads MomentsPhone to
+# internal TestFlight on GitHub's hosted macOS runner using a zero-certificate
+# App Store Connect API Key (Admin role). Triggered ONLY by pushing a v* tag
+# (after explicit owner confirmation) or manual workflow_dispatch — never on
+# pull_request or merge_group.
+#
+# Required repository secrets:
+#   APPLE_TEAM_ID     10-character Apple Developer Team ID
+#   ASC_KEY_ID        App Store Connect API Key ID (Admin role)
+#   ASC_ISSUER_ID     App Store Connect Issuer ID (UUID)
+#   ASC_KEY_P8        Full text of AuthKey_<ASC_KEY_ID>.p8
+#
+# Optional repository secret / variable:
+#   MOMENTS_FEEDBACK_HOST         Diagnostics relay host name (no https://)
+#   vars.IOS_TESTFLIGHT_INTERNAL_GROUP
+#                                 Internal TestFlight group name. When both
+#                                 inputs.internal_group and this variable are
+#                                 empty, the workflow uploads the IPA only and
+#                                 never assigns testers or external groups.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version X.Y.Z to verify against MomentsPhone MARKETING_VERSION in macos/project.yml (blank = use project.yml)'
+        required: false
+        default: ''
+      upload_testflight:
+        description: 'Validate and upload the signed IPA to internal TestFlight'
+        type: boolean
+        default: true
+      internal_group:
+        description: 'Optional internal TestFlight group name (blank = upload only, do not assign to any testers)'
+        required: false
+        default: ''
+
+# Never cancel a release build already underway.
+concurrency:
+  group: release-ios-testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+# Read-only repository token; TestFlight upload authenticates via ASC API key.
+permissions:
+  contents: read
+
+jobs:
+  # Fast pre-flight on Linux: validate tag/version alignment and verify that all
+  # required ASC and team secrets are configured BEFORE allocating a Mac.
+  validate:
+    name: Validate iOS release version and ASC secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      upload_testflight: ${{ steps.check.outputs.upload_testflight }}
+      internal_group: ${{ steps.check.outputs.internal_group }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: check
+        name: Check version alignment and required ASC secrets
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_UPLOAD_TESTFLIGHT: ${{ inputs.upload_testflight }}
+          INPUT_INTERNAL_GROUP: ${{ inputs.internal_group }}
+          VAR_INTERNAL_GROUP: ${{ vars.IOS_TESTFLIGHT_INTERNAL_GROUP }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          MOMENTS_FEEDBACK_HOST: ${{ secrets.MOMENTS_FEEDBACK_HOST }}
+        run: |
+          set -euo pipefail
+
+          # 1. Read MARKETING_VERSION from macos/project.yml (Mac and iPhone must match).
+          mac_version="$(awk '/^  Moments:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
+          phone_version="$(awk '/^  MomentsPhone:$/ { inside = 1; next } /^  [A-Za-z]+:$/ { inside = 0 } inside && /MARKETING_VERSION:/ { gsub(/[^0-9.]/, "", $2); print $2; exit }' macos/project.yml)"
+          if [[ -z "$mac_version" || -z "$phone_version" ]]; then
+            echo "::error::Could not read MARKETING_VERSION from macos/project.yml (Mac='$mac_version', iPhone='$phone_version')."
+            exit 1
+          fi
+          if [[ "$mac_version" != "$phone_version" ]]; then
+            echo "::error::Mac MARKETING_VERSION ($mac_version) does not match MomentsPhone MARKETING_VERSION ($phone_version) in macos/project.yml."
+            exit 1
+          fi
+
+          # 2. Validate tag or manual version input against MomentsPhone MARKETING_VERSION.
+          tag=""
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ "$GITHUB_REF_TYPE" != "tag" || ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Tag builds require a stable vX.Y.Z tag; got ref_type='$GITHUB_REF_TYPE' ref_name='$GITHUB_REF_NAME'."
+              exit 1
+            fi
+            tag="$GITHUB_REF_NAME"
+            if [[ "$tag" != "v${phone_version}" ]]; then
+              echo "::error::Tag $tag does not match MomentsPhone MARKETING_VERSION $phone_version in macos/project.yml."
+              exit 1
+            fi
+            upload_testflight="true"
+          else
+            upload_testflight="${INPUT_UPLOAD_TESTFLIGHT:-true}"
+            requested_version="${INPUT_VERSION#v}"
+            if [[ -n "$requested_version" ]]; then
+              if [[ ! "$requested_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+                echo "::error::Input version '$INPUT_VERSION' is not a valid X.Y.Z version."
+                exit 1
+              fi
+              if [[ "$requested_version" != "$phone_version" ]]; then
+                echo "::error::Input version '$requested_version' does not match MomentsPhone MARKETING_VERSION '$phone_version' in macos/project.yml."
+                exit 1
+              fi
+            fi
+          fi
+
+          # 3. Resolve optional internal group (input takes precedence over repository variable).
+          raw_group="${INPUT_INTERNAL_GROUP:-${VAR_INTERNAL_GROUP:-}}"
+          internal_group="$(printf '%s' "$raw_group" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+          # 4. Pre-flight check of required GitHub Secrets (fail fast on Linux).
+          missing_lines=""
+          [[ -n "$APPLE_TEAM_ID" ]] || missing_lines="${missing_lines}  - APPLE_TEAM_ID (10-character Apple Developer Team ID)"$'\n'
+          [[ -n "$ASC_KEY_ID" ]] || missing_lines="${missing_lines}  - ASC_KEY_ID (App Store Connect API Key ID)"$'\n'
+          [[ -n "$ASC_ISSUER_ID" ]] || missing_lines="${missing_lines}  - ASC_ISSUER_ID (App Store Connect Issuer ID UUID)"$'\n'
+          [[ -n "$ASC_KEY_P8" ]] || missing_lines="${missing_lines}  - ASC_KEY_P8 (full contents of AuthKey_<ASC_KEY_ID>.p8)"$'\n'
+
+          if [[ -n "$missing_lines" ]]; then
+            echo "::error::Missing required GitHub Secrets for cloud iOS TestFlight release:"
+            printf '%s' "$missing_lines"
+            echo ""
+            echo "Set them with 'gh secret set <NAME> -R $GITHUB_REPOSITORY' and re-run."
+            exit 1
+          fi
+
+          if [[ -n "$MOMENTS_FEEDBACK_HOST" ]]; then
+            echo "Optional secret MOMENTS_FEEDBACK_HOST is configured."
+          else
+            echo "Optional secret MOMENTS_FEEDBACK_HOST is not set; Send Diagnostics will offer Save as File only."
+          fi
+
+          echo "Validated MomentsPhone $phone_version (upload_testflight=$upload_testflight, internal_group=${internal_group:-none}, tag=${tag:-none})."
+          {
+            echo "version=$phone_version"
+            echo "upload_testflight=$upload_testflight"
+            echo "internal_group=$internal_group"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Build, cloud-sign and upload iOS TestFlight
+    needs: validate
+    # Use macos-latest (macOS 26 / Xcode 26+, Apple Silicon) to compile
+    # AppIcon.icon and target iOS 26+ cleanly.
+    runs-on: macos-latest
+    timeout-minutes: 75
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      UPLOAD_TESTFLIGHT: ${{ needs.validate.outputs.upload_testflight }}
+      INTERNAL_GROUP: ${{ needs.validate.outputs.internal_group }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      # Full history is required so `git rev-list --count HEAD` produces the
+      # monotonic build number aligned with Release Mac and scripts/release_ios.sh.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Confirm Apple Silicon runner, Xcode, iOS SDK and build number
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+          sw_vers
+          xcode_version="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+          echo "Xcode: $xcode_version"
+          xcodebuild -showsdks | grep -q iphoneos \
+            || { echo "::error::Xcode has no iphoneos SDK installed."; exit 1; }
+          node --version
+          build="$(git rev-list --count HEAD)"
+          commit="$(git rev-parse --short HEAD)"
+          echo "MomentsPhone $VERSION ($build, $commit)"
+          {
+            echo "build=$build"
+            echo "commit=$commit"
+            echo "xcode_version=$xcode_version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install temporary App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          key_dir="$HOME/.appstoreconnect/private_keys"
+          key_path="$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+          mkdir -p "$key_dir"
+          printf '%s\n' "$ASC_KEY_P8" > "$key_path"
+          chmod 600 "$key_path"
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+          echo "Installed temporary ASC API key at $key_path (mode 600)."
+
+      - name: Set up XcodeGen
+        uses: ./.github/actions/setup-xcodegen
+
+      - name: Generate Xcode project
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec macos/project.yml
+
+      - name: Archive and export iPhone app (automatic cloud signing)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          MOMENTS_FEEDBACK_HOST: ${{ secrets.MOMENTS_FEEDBACK_HOST }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/MomentsPhone-Builds.noindex/${VERSION}-${BUILD_NUMBER}"
+          archive="$out/MomentsPhone.xcarchive"
+          export_dir="$out/export"
+          export_options="$out/ExportOptions.plist"
+          mkdir -p "$out"
+
+          archive_args=(
+            archive
+            -project macos/Moments.xcodeproj
+            -scheme MomentsPhone
+            -configuration Release
+            -destination 'generic/platform=iOS'
+            -archivePath "$archive"
+            -derivedDataPath "$out/DerivedData"
+            -allowProvisioningUpdates
+            -authenticationKeyPath "$ASC_KEY_PATH"
+            -authenticationKeyID "$ASC_KEY_ID"
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+            CODE_SIGNING_ALLOWED=YES
+            CODE_SIGNING_REQUIRED=YES
+            CODE_SIGN_STYLE=Automatic
+            "CODE_SIGN_IDENTITY=Apple Development"
+            "DEVELOPMENT_TEAM=$APPLE_TEAM_ID"
+            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+            "MOMENTS_PHONE_BUNDLE_ID=com.momentsphotomemory.Moments"
+            "MOMENTS_PHONE_DISPLAY_NAME=Moments"
+            "MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements"
+            "MOMENTS_PHONE_ICLOUD_CONTAINER=iCloud.com.momentsphotomemory.Moments"
+            "MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production"
+            "MOMENTS_APS_ENVIRONMENT=production"
+          )
+          if [[ -n "${MOMENTS_FEEDBACK_HOST:-}" ]]; then
+            archive_args+=("MOMENTS_FEEDBACK_HOST=$MOMENTS_FEEDBACK_HOST")
+          fi
+
+          xcodebuild "${archive_args[@]}"
+
+          cat > "$export_options" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>$APPLE_TEAM_ID</string>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+
+          rm -rf "$export_dir"
+          xcodebuild -exportArchive \
+            -archivePath "$archive" \
+            -exportPath "$export_dir" \
+            -exportOptionsPlist "$export_options" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+          ipa="$export_dir/MomentsPhone.ipa"
+          if [[ ! -f "$ipa" ]]; then
+            ipa="$(find "$export_dir" -maxdepth 1 -name '*.ipa' | head -n 1)"
+          fi
+          if [[ -z "$ipa" || ! -f "$ipa" ]]; then
+            echo "::error::xcodebuild -exportArchive produced no .ipa file."
+            exit 1
+          fi
+          ls -lh "$ipa"
+          {
+            echo "RELEASE_OUT=$out"
+            echo "IPA_PATH=$ipa"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify exported IPA, signature, entitlements and icon
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle_id="com.momentsphotomemory.Moments"
+          display_name="Moments"
+          container="iCloud.com.momentsphotomemory.Moments"
+          unpacked="$RELEASE_OUT/unpacked"
+          rm -rf "$unpacked"
+          ditto -x -k "$IPA_PATH" "$unpacked"
+
+          app="$unpacked/Payload/MomentsPhone.app"
+          if [[ ! -d "$app" ]]; then
+            app="$(find "$unpacked/Payload" -maxdepth 1 -name '*.app' | head -n 1)"
+          fi
+          test -d "$app" || { echo "::error::No .app found inside exported IPA."; exit 1; }
+
+          info="$app/Info.plist"
+          plist_val() {
+            /usr/libexec/PlistBuddy -c "Print :$1" "$info" 2>/dev/null || true
+          }
+
+          [[ "$(plist_val CFBundleIdentifier)" == "$bundle_id" ]] \
+            || { echo "::error::CFBundleIdentifier is '$(plist_val CFBundleIdentifier)', expected '$bundle_id'."; exit 1; }
+          [[ "$(plist_val CFBundleDisplayName)" == "$display_name" ]] \
+            || { echo "::error::CFBundleDisplayName is '$(plist_val CFBundleDisplayName)', expected '$display_name'."; exit 1; }
+          [[ "$(plist_val CFBundleShortVersionString)" == "$VERSION" && "$(plist_val CFBundleVersion)" == "$BUILD_NUMBER" ]] \
+            || { echo "::error::Built version is $(plist_val CFBundleShortVersionString) ($(plist_val CFBundleVersion)), expected $VERSION ($BUILD_NUMBER)."; exit 1; }
+          [[ "$(plist_val ITSAppUsesNonExemptEncryption)" == "false" ]] \
+            || { echo "::error::ITSAppUsesNonExemptEncryption must be false."; exit 1; }
+          [[ "$(plist_val MomentsCloudKitContainerIdentifier)" == "$container" ]] \
+            || { echo "::error::MomentsCloudKitContainerIdentifier is '$(plist_val MomentsCloudKitContainerIdentifier)', expected '$container'."; exit 1; }
+          [[ -n "$(plist_val NSPhotoLibraryUsageDescription)" ]] \
+            || { echo "::error::NSPhotoLibraryUsageDescription is missing."; exit 1; }
+
+          test -f "$app/PrivacyInfo.xcprivacy" \
+            || { echo "::error::PrivacyInfo.xcprivacy is missing from app bundle."; exit 1; }
+          plutil -lint "$app/PrivacyInfo.xcprivacy"
+          test -f "$app/Assets.car" \
+            || { echo "::error::Compiled Assets.car (AppIcon) is missing from app bundle."; exit 1; }
+          test -f "$app/embedded.mobileprovision" \
+            || { echo "::error::embedded.mobileprovision is missing from app bundle."; exit 1; }
+
+          codesign --verify --deep --strict --verbose=2 "$app"
+          signature="$(codesign -dvv "$app" 2>&1)"
+          grep -q '^Authority=Apple Distribution' <<<"$signature" \
+            || { echo "::error::Exported IPA is not signed with Apple Distribution."; exit 1; }
+
+          codesign -d --entitlements - --xml "$app" > "$RELEASE_OUT/entitlements.plist"
+          entitlement() {
+            /usr/libexec/PlistBuddy -c "Print :$1" "$RELEASE_OUT/entitlements.plist" 2>/dev/null || true
+          }
+          grep -q "<string>$container</string>" "$RELEASE_OUT/entitlements.plist" \
+            || { echo "::error::Signed app does not include CloudKit container $container."; exit 1; }
+          signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
+          signed_aps_env="$(entitlement aps-environment)"
+          [[ "${signed_container_env:-Production}" == "Production" ]] \
+            || { echo "::error::Signed app uses CloudKit '${signed_container_env:-Production}', expected Production."; exit 1; }
+          [[ "$signed_aps_env" == "production" ]] \
+            || { echo "::error::Signed app uses aps-environment '$signed_aps_env', expected production."; exit 1; }
+          grep -q "<string>${APPLE_TEAM_ID}.${bundle_id}</string>" "$RELEASE_OUT/entitlements.plist" \
+            || { echo "::error::Signed app is missing keychain-access-groups entry ${APPLE_TEAM_ID}.${bundle_id}."; exit 1; }
+          [[ "$(entitlement get-task-allow)" != "true" ]] \
+            || { echo "::error::Signed app allows debugging (get-task-allow=true)."; exit 1; }
+
+          {
+            echo "SIGNED_CONTAINER_ENV=${signed_container_env:-Production}"
+            echo "SIGNED_APS_ENV=$signed_aps_env"
+          } >> "$GITHUB_ENV"
+
+      - name: Validate and upload IPA to TestFlight
+        if: env.UPLOAD_TESTFLIGHT == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun altool --validate-app --type ios \
+            --file "$IPA_PATH" \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+          xcrun altool --upload-app --type ios \
+            --file "$IPA_PATH" \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Assign build to internal TestFlight group (optional)
+        if: env.UPLOAD_TESTFLIGHT == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${INTERNAL_GROUP:-}" ]]; then
+            echo "IPA 已上传内部 TestFlight，当前未指定内部测试组，不会自动分发给任何测试员"
+            node scripts/asc_testflight.mjs assign-internal-group \
+              --bundle-id com.momentsphotomemory.Moments \
+              --build-number "$BUILD_NUMBER" \
+              --internal-group ""
+          else
+            node scripts/asc_testflight.mjs assign-internal-group \
+              --bundle-id com.momentsphotomemory.Moments \
+              --build-number "$BUILD_NUMBER" \
+              --internal-group "$INTERNAL_GROUP"
+          fi
+
+      - name: Write BUILD-INFO.txt
+        env:
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          COMMIT_SHORT: ${{ steps.meta.outputs.commit }}
+          XCODE_VERSION: ${{ steps.meta.outputs.xcode_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/ios-release-meta"
+          mkdir -p "$stage"
+          sha256="$(shasum -a 256 "$IPA_PATH" | cut -d' ' -f1)"
+          uploaded="no"
+          if [[ "$UPLOAD_TESTFLIGHT" == "true" ]]; then
+            uploaded="yes"
+          fi
+          {
+            echo "Moments for iPhone $VERSION ($BUILD_NUMBER)"
+            echo "commit: $COMMIT_SHORT"
+            echo "bundle identifier: com.momentsphotomemory.Moments"
+            echo "iCloud container: iCloud.com.momentsphotomemory.Moments (signed environment: $SIGNED_CONTAINER_ENV)"
+            echo "push environment: $SIGNED_APS_ENV"
+            echo "built with: $XCODE_VERSION"
+            echo "built on: GitHub Actions (macos-latest, $(sw_vers -productVersion))"
+            echo "signed: Apple Distribution (automatic cloud signing via ASC API key)"
+            echo "uploaded to TestFlight: $uploaded"
+            echo "internal group: ${INTERNAL_GROUP:-none (no testers assigned)}"
+            echo "ipa sha256: $sha256"
+          } > "$stage/BUILD-INFO.txt"
+          cat "$stage/BUILD-INFO.txt"
+          echo "RELEASE_META_STAGE=$stage" >> "$GITHUB_ENV"
+
+      - name: Upload build metadata artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MomentsPhone-TestFlight-${{ needs.validate.outputs.version }}-${{ steps.meta.outputs.build }}-meta
+          path: ${{ env.RELEASE_META_STAGE }}/BUILD-INFO.txt
+          if-no-files-found: error
+
+      - name: Clean up temporary App Store Connect API key
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${ASC_KEY_PATH:-}" ]]; then
+            rm -f "$ASC_KEY_PATH"
+          fi
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_"*.p8
+          rmdir "$HOME/.appstoreconnect/private_keys" 2>/dev/null || true
