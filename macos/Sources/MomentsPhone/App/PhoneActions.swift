@@ -115,6 +115,9 @@ final class PhoneActions {
     /// Bumped on local comment writes; paired with `store.writtenTextRevision`
     /// so views update on synced comments too.
     private(set) var commentsRevision = 0
+    /// Bumped when AI writes are undone so place descriptions and overrides
+    /// re-read immediately.
+    private(set) var aiRevision = 0
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
@@ -185,6 +188,92 @@ final class PhoneActions {
     /// untouched.
     func undoAI(noteID: String) {
         notes.undo(noteID: noteID, context: context)
+        aiRevision &+= 1
+    }
+
+    /// Original place name before a local override (such as an AI place fix)
+    /// changed it, matching the Mac's `PhotoNoteViews.correctedFrom`.
+    func placeCorrectionOrigin(for photoID: String) -> String? {
+        _ = store.photoPlaceRevision
+        _ = aiRevision
+        guard let item = liveItem(id: photoID),
+              let override = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !override.isEmpty,
+              let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
+              original != override else { return nil }
+        return original
+    }
+
+    /// Place description written for `placeName` (`PlaceNote`), joined across
+    /// matching rows with the newest local AI `sourceNoteID` for Undo.
+    func placeDescription(forPlace placeName: String?) -> WritingPlaceDescription? {
+        _ = store.writtenTextRevision
+        _ = aiRevision
+        guard let name = placeName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        let key: String = PlaceNote.key(for: name)
+        let descriptor = FetchDescriptor<PlaceNote>(
+            predicate: #Predicate<PlaceNote> { $0.placeKey == key },
+            sortBy: [SortDescriptor(\PlaceNote.updatedAt), SortDescriptor(\PlaceNote.id)]
+        )
+        let matching: [PlaceNote] = ((try? context.fetch(descriptor)) ?? []).filter { (note: PlaceNote) -> Bool in
+            !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !matching.isEmpty else { return nil }
+        let joined: String = matching.map(\.text).joined(separator: "\n")
+        let undoNoteID: String? = matching
+            .filter { (note: PlaceNote) -> Bool in AuthorNames.isLocal(note.authorAccountID) }
+            .compactMap(\.sourceNoteID)
+            .last
+        return WritingPlaceDescription(text: joined, undoNoteID: undoNoteID)
+    }
+
+    /// Read-only earlier version history for one memory (`MemoryRevision`),
+    /// sorted newest first via `WritingEarlierVersionLayout`.
+    func memoryVersionHistory(for memoryID: String) -> WritingMemoryVersionHistory? {
+        _ = store.writtenTextRevision
+        var descriptor = FetchDescriptor<Memory>(predicate: #Predicate<Memory> { $0.id == memoryID })
+        descriptor.fetchLimit = 1
+        guard let memory = try? context.fetch(descriptor).first else { return nil }
+        let revisions: [WritingEarlierVersion] = memory.revisions.map { (revision: MemoryRevision) -> WritingEarlierVersion in
+            WritingEarlierVersion(
+                id: revision.id,
+                text: revision.text,
+                editedAt: revision.editedAt,
+                reason: revision.reason ?? ""
+            )
+        }
+        return WritingEarlierVersionLayout.history(
+            memoryID: memory.id,
+            isOwn: memory.isOwn,
+            authorName: AuthorNames.label(isOwn: memory.isOwn),
+            currentText: memory.text,
+            currentUpdatedAt: memory.updatedAt,
+            revisions: revisions
+        )
+    }
+
+    /// Read-only supplementary data for `WritingPage` (exact pre-override
+    /// place origin, `PlaceNote` description, and per-memory earlier versions).
+    func writingSupplementary(for photoID: String) -> WritingSupplementaryData {
+        _ = store.photoPlaceRevision
+        _ = store.writtenTextRevision
+        _ = aiRevision
+        let item: MediaItem? = liveItem(id: photoID)
+        let origin: String? = placeCorrectionOrigin(for: photoID)
+        let activePlace: String? = placeFix(for: photoID)?.writtenName ?? item?.namedPlace
+        let description: WritingPlaceDescription? = placeDescription(forPlace: activePlace)
+        var versions: [String: WritingMemoryVersionHistory] = [:]
+        for memory in item?.memories ?? [] {
+            if let history = memoryVersionHistory(for: memory.id) {
+                versions[memory.id] = history
+            }
+        }
+        return WritingSupplementaryData(
+            correctedFrom: origin,
+            placeDescription: description,
+            versionsByMemoryID: versions
+        )
     }
 
     /// Starts (or resumes) a writing sitting for `photoID`. Calling this

@@ -346,8 +346,14 @@ struct WritingPage: View {
     ) -> some View {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
         return VStack(alignment: .leading, spacing: 12) {
-            ForEach(memories) { (item: WritingMemoryItem) in
-                memoryRow(item, history: versionsByMemoryID[item.memoryID])
+            if !memories.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(memories) { (item: WritingMemoryItem) in
+                        memoryRow(item, history: versionsByMemoryID[item.memoryID])
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("writing.memory")
             }
 
             if !hasOwn {
@@ -379,7 +385,7 @@ struct WritingPage: View {
                 }
             }
 
-            CommentsSection(photoID: photoID)
+            CommentsSection(photoID: photoID, openedMemoryID: memoryID)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

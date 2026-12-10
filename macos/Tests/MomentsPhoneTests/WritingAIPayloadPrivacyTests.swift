@@ -230,7 +230,8 @@ final class WritingAIPayloadPrivacyTests: XCTestCase {
         session.actions.undoAI(noteID: fix.noteID)
         XCTAssertNil(session.actions.placeFix(for: photoID))
         XCTAssertEqual(item.namedPlace, originalPlace)
-        XCTAssertTrue(try context.fetch(FetchDescriptor<PlaceNote>()).isEmpty)
+        let kamoKey = PlaceNote.key(for: "Kamo River")
+        XCTAssertTrue(try context.fetch(FetchDescriptor<PlaceNote>(predicate: #Predicate { $0.placeKey == kamoKey })).isEmpty)
         XCTAssertEqual(item.ownMemory?.text, ownWords, "Undo must never touch the user's own memory words")
     }
 
@@ -252,7 +253,7 @@ final class WritingAIPayloadPrivacyTests: XCTestCase {
         XCTAssertTrue(dropped)
         XCTAssertNil(sessionNoKey.actions.organizeReminder(for: "D0028"))
         XCTAssertEqual(sessionNoKey.actions.memoryText(for: "D0028"), "Saved even without AI setup.")
-        XCTAssertTrue(try sessionNoKey.container.mainContext.fetch(FetchDescriptor<PhotoNote>()).isEmpty)
+        XCTAssertTrue(try sessionNoKey.container.mainContext.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.mediaID == "D0028" })).isEmpty)
 
         // 2. Service rejects API key (HTTP 401): PhoneActions exposes the exact failure Mac shows.
         let badKeyService = PhotoNoteService(
@@ -319,6 +320,32 @@ final class WritingAIPayloadPrivacyTests: XCTestCase {
         XCTAssertEqual(history.currentText, memory.text)
         XCTAssertEqual(history.earlier.map(\.id), ["rev-conflict-2", "rev-edit-1"])
         XCTAssertEqual(history.earlier.map(\.isConflict), [true, false])
+    }
+
+    func testPhoneActionsWritingSupplementaryReadsPlaceNoteOriginAndEarlierVersions() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, autosaveDelay: .seconds(60))
+
+        // Seeded B3 photo (D0024): AI place fix + original place + "About this place" description.
+        let fix = try XCTUnwrap(session.actions.placeFix(for: "D0024"))
+        XCTAssertEqual(fix.writtenName, "Demo riverside")
+        let b3Data = session.actions.writingSupplementary(for: "D0024")
+        XCTAssertEqual(b3Data.correctedFrom, "Demo place 6")
+        XCTAssertEqual(b3Data.placeDescription?.text, "Synthetic place description: a quiet riverside walk after dusk.")
+        XCTAssertEqual(b3Data.placeDescription?.undoNoteID, fix.noteID)
+
+        // Undo clears placeFix, origin, and PlaceNote via PhoneActions.
+        session.actions.undoAI(noteID: fix.noteID)
+        XCTAssertNil(session.actions.placeFix(for: "D0024"))
+        let afterUndo = session.actions.writingSupplementary(for: "D0024")
+        XCTAssertNil(afterUndo.correctedFrom)
+        XCTAssertNil(afterUndo.placeDescription)
+
+        // Seeded C10 photo (D0003): read-only earlier conflict revision on own memory.
+        let c10Data = session.actions.writingSupplementary(for: "D0003")
+        let history = try XCTUnwrap(c10Data.versionsByMemoryID["demo-memory-D0003-me"])
+        XCTAssertTrue(history.isOwn)
+        XCTAssertEqual(history.earlier.map(\.id), ["demo-revision-D0003-me-1"])
+        XCTAssertEqual(history.earlier.map(\.isConflict), [true])
     }
 
     // MARK: Helpers

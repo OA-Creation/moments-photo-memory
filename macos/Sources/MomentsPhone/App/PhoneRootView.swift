@@ -23,6 +23,9 @@ struct PhoneRootView: View {
                 .environment(session.status)
                 .environment(session.thumbnails)
                 .environment(session.actions)
+                .environment(\.writingSupplementary) { (photoID: String) in
+                    session.actions.writingSupplementary(for: photoID)
+                }
                 .environment(app.router)
         }
     }

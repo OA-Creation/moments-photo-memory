@@ -154,6 +154,7 @@ final class PhoneSession {
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
         let notes = PhotoNoteService()
         notes.loadPlaceFixes(context: container.mainContext)
+        notes.start(context: container.mainContext)
         let store = LibraryStore()
         store.start(context: container.mainContext)
         let sharing = SharingController()
@@ -547,6 +548,7 @@ final class PhoneSession {
         }
         // Demo memories never go to a model unless a test supplies its own.
         let noteService: PhotoNoteService = notes ?? PhotoNoteService(makeOrganizers: { [] })
+        noteService.loadPlaceFixes(context: container.mainContext)
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
         let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
