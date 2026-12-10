@@ -65,8 +65,16 @@ struct WelcomePage: View {
 }
 
 /// The Chapters page when this account shares nothing yet and the library
-/// holds no chapter (mock-up C2).
+/// holds no chapter (mock-up C2). When own-zone sync is active, explains that
+/// personal chapters sync automatically from the Mac on the same iCloud
+/// account alongside partner invite links.
 struct NoSharedChaptersView: View {
+    @Environment(PhoneStatus.self) private var status: PhoneStatus?
+
+    private var showsOwnZoneGuidance: Bool {
+        status?.ownZoneActive == true
+    }
+
     var body: some View {
         GeometryReader { (proxy: GeometryProxy) in
             ScrollView {
@@ -74,12 +82,16 @@ struct NoSharedChaptersView: View {
                     Spacer(minLength: 24)
                     WelcomePaperPlane(animated: false, side: 108)
                     VStack(spacing: 10) {
-                        Text("No shared chapters yet")
+                        Text(showsOwnZoneGuidance ? "No chapters yet" : "No shared chapters yet")
                             .font(PaperType.title)
                             .foregroundStyle(Paper.ink)
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here.")
+                        Text(
+                            showsOwnZoneGuidance
+                                ? "Sign in to the same iCloud account in Moments on your Mac to sync your library here, or choose chapters to share."
+                                : "Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here."
+                        )
                             .font(.callout)
                             .foregroundStyle(Paper.muted)
                             .multilineTextAlignment(.center)

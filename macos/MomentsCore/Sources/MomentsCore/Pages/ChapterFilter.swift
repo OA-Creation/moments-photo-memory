@@ -48,19 +48,22 @@ public struct ChapterPhotoFilterFact: Equatable, Sendable {
     public let places: [String]
     public let hasWrittenMemory: Bool
     public let isFavorite: Bool
+    public let personIDs: Set<String>
 
     public init(
         id: String,
         date: Date? = nil,
         places: [String] = [],
         hasWrittenMemory: Bool = false,
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        personIDs: Set<String> = []
     ) {
         self.id = id
         self.date = date
         self.places = places
         self.hasWrittenMemory = hasWrittenMemory
         self.isFavorite = isFavorite
+        self.personIDs = personIDs
     }
 }
 
@@ -105,13 +108,15 @@ public struct ChapterFilterResult: Equatable, Sendable {
     }
 }
 
-/// The stage-1 filter criteria for the Chapters page: memory state,
-/// favorites only, month and place (people filtering arrives in stage 2).
+/// The filter criteria for the Chapters and Moments pages: people
+/// (multi-select), memory state, favorites only, month and place (A6).
 public struct ChapterFilter: Equatable, Hashable, Sendable {
     public var memory: ChapterMemoryFilter
     public var favoritesOnly: Bool
     public var date: ChapterDateScope?
     public var place: String?
+    /// Selected person IDs; a photo matches when all selected people appear in it.
+    public var personIDs: Set<String>
 
     public static let none = ChapterFilter()
 
@@ -119,17 +124,20 @@ public struct ChapterFilter: Equatable, Hashable, Sendable {
         memory: ChapterMemoryFilter = .all,
         favoritesOnly: Bool = false,
         date: ChapterDateScope? = nil,
-        place: String? = nil
+        place: String? = nil,
+        personIDs: Set<String> = []
     ) {
         self.memory = memory
         self.favoritesOnly = favoritesOnly
         self.date = date
         self.place = place
+        self.personIDs = personIDs
     }
 
     /// How many filter criteria are turned on, for the "Filter (N)" badge.
     public var activeCount: Int {
         var count = 0
+        if !personIDs.isEmpty { count += 1 }
         if memory != .all { count += 1 }
         if favoritesOnly { count += 1 }
         if date != nil { count += 1 }
@@ -173,6 +181,10 @@ public struct ChapterFilter: Equatable, Hashable, Sendable {
                 candidate.trimmingCharacters(in: .whitespacesAndNewlines) == target
             }
             if !found { return false }
+        }
+
+        if !personIDs.isEmpty && !personIDs.isSubset(of: photo.personIDs) {
+            return false
         }
 
         return true

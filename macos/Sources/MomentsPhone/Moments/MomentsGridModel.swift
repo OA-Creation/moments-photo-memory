@@ -29,6 +29,35 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
     let placeNames: [String]
     let memoryTexts: [String]
     let commentTexts: [String]
+    let personIDs: Set<String>
+
+    init(
+        id: String,
+        chapterID: String?,
+        chapterName: String,
+        title: String,
+        date: Date?,
+        isVideo: Bool,
+        isFavorite: Bool,
+        writers: PhoneWriters?,
+        placeNames: [String],
+        memoryTexts: [String],
+        commentTexts: [String],
+        personIDs: Set<String> = []
+    ) {
+        self.id = id
+        self.chapterID = chapterID
+        self.chapterName = chapterName
+        self.title = title
+        self.date = date
+        self.isVideo = isVideo
+        self.isFavorite = isFavorite
+        self.writers = writers
+        self.placeNames = placeNames
+        self.memoryTexts = memoryTexts
+        self.commentTexts = commentTexts
+        self.personIDs = personIDs
+    }
 
     var hasWrittenMemory: Bool { writers != nil }
 
@@ -40,7 +69,8 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
             date: date,
             places: placeNames,
             hasWrittenMemory: hasWrittenMemory,
-            isFavorite: isFavorite
+            isFavorite: isFavorite,
+            personIDs: personIDs
         )
     }
 }
@@ -76,6 +106,7 @@ enum MomentsGridProjection {
     static func inputs(
         from shelf: ChapterShelf,
         actions: PhoneActions,
+        personIDsByPhoto: [String: Set<String>] = [:],
         includeComments: Bool = true
     ) -> [MomentsSectionInput] {
         shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
@@ -134,7 +165,8 @@ enum MomentsGridProjection {
                             writers: writers,
                             placeNames: itemPlaces,
                             memoryTexts: memoryTexts,
-                            commentTexts: commentTexts
+                            commentTexts: commentTexts,
+                            personIDs: personIDsByPhoto[item.id] ?? []
                         ))
                     }
                 }

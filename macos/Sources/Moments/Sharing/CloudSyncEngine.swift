@@ -248,6 +248,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         excludedZoneIDs: Set<CKRecordZone.ID> = [],
         accounts: SyncAccountMap,
         previews: SharedPreviewFiles,
+        avatars: PersonAvatarFiles? = nil,
         deviceID: String? = nil,
         appVersion: String = CloudSyncEngine.appVersion,
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
@@ -261,6 +262,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             excludedZoneIDs: excludedZoneIDs,
             accounts: accounts,
             previews: previews,
+            avatars: avatars,
             deviceID: deviceID,
             appVersion: appVersion,
             extraAssetFile: extraAssetFile,
@@ -278,6 +280,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         excludedZoneIDs: Set<CKRecordZone.ID> = [],
         accounts: SyncAccountMap,
         previews: SharedPreviewFiles,
+        avatars: PersonAvatarFiles? = nil,
         deviceID: String? = nil,
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = nil,
         storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = nil
@@ -290,6 +293,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             excludedZoneIDs: excludedZoneIDs,
             accounts: accounts,
             previews: previews,
+            avatars: avatars,
             deviceID: deviceID,
             appVersion: CloudSyncEngine.appVersion,
             extraAssetFile: extraAssetFile,
@@ -306,6 +310,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         excludedZoneIDs: Set<CKRecordZone.ID>,
         accounts: SyncAccountMap,
         previews: SharedPreviewFiles,
+        avatars: PersonAvatarFiles?,
         deviceID: String?,
         appVersion: String,
         extraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)?,
@@ -327,11 +332,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         let orphanFolder = zones.first(where: { $0.space == .shared })?.stateFolder ?? zones[0].stateFolder
+        let ownAvatars = seenSpaces.contains(.own) ? avatars : nil
         let store = SwiftDataSyncStore(
             context: context,
             accounts: accounts,
             orphans: SyncOrphanLinks(file: orphanFolder.appending(path: "orphans.json")),
-            previews: previews
+            previews: previews,
+            avatars: ownAvatars
         )
 
         var builtSlots: [ZoneSlot] = []
@@ -348,6 +355,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             builtSlots.append(slot)
         }
 
+        let resolvedExtraAssetFile: (@Sendable (SyncRecord, SyncAssetRef) -> URL?)? = extraAssetFile ?? ownAvatars.map { avatarFiles in
+            { @Sendable record, asset in avatarFiles.assetFileURL(for: record, asset: asset) }
+        }
+        let resolvedStoreExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)? = storeExtraAsset ?? ownAvatars.map { avatarFiles in
+            { @Sendable url, type, recordID in avatarFiles.storeAsset(at: url, type: type, recordID: recordID) }
+        }
+
         self.database = database
         self.scope = scope
         self.excludedZoneIDs = excludedZoneIDs
@@ -357,8 +371,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.store = store
         self.accounts = accounts
         self.previews = previews
-        self.extraAssetFile = extraAssetFile
-        self.storeExtraAsset = storeExtraAsset
+        self.extraAssetFile = resolvedExtraAssetFile
+        self.storeExtraAsset = resolvedStoreExtraAsset
         self.slots = builtSlots
         self.slotsByZoneID = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.zoneID, $0) })
         self.slotsBySpace = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.space, $0) })

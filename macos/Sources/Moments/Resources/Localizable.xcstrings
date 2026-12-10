@@ -20288,6 +20288,28 @@
         }
       }
     },
+    "Sign in to the same iCloud account in Moments on your Mac to sync your library here, or choose chapters to share." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Melde dich in Moments auf deinem Mac mit demselben iCloud-Account an, um deine Mediathek hier zu synchronisieren, oder wähle Kapitel zum Teilen aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to the same iCloud account in Moments on your Mac to sync your library here, or choose chapters to share."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Mac 上用同一个 iCloud 账号打开 Moments 就能自动同步个人资料库，或挑选篇章与对方共享。"
+          }
+        }
+      }
+    },
     "Smaller thumbnails (⌘−)" : {
       "localizations" : {
         "de" : {

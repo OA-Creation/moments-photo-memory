@@ -1,34 +1,41 @@
 import MomentsCore
 import SwiftUI
 
-/// Liquid Glass filter sheet rising from the Chapters page (approved mock-ups
-/// A6 and N7). Stage 1 includes memory state, favorites only, date and place;
-/// people filtering arrives in stage 2.
+/// Liquid Glass filter sheet rising from the Chapters and Moments pages
+/// (approved mock-ups A6 and N7). Includes people multi-select (when synced
+/// people exist), memory state, favorites only, date and place.
 struct ChaptersFilterSheet: View {
     let entries: [ChapterFilterEntry]
+    let people: [PhonePeople.Entry]
     let initialFilter: ChapterFilter
     let onApply: (ChapterFilter) -> Void
     let onCancel: () -> Void
 
     private enum Pane: Equatable {
         case main
+        case people
         case date
         case place
     }
 
+    private static let maxInlinePeople = 5
+
     @State private var draft: ChapterFilter
     @State private var pane: Pane = .main
+    @Environment(PhonePeople.self) private var phonePeople: PhonePeople?
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         entries: [ChapterFilterEntry],
+        people: [PhonePeople.Entry] = [],
         initialFilter: ChapterFilter,
         onApply: @escaping (ChapterFilter) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.entries = entries
+        self.people = people
         self.initialFilter = initialFilter
         self.onApply = onApply
         self.onCancel = onCancel
@@ -53,6 +60,8 @@ struct ChaptersFilterSheet: View {
                 switch pane {
                 case .main:
                     mainPane
+                case .people:
+                    peoplePickerPane
                 case .date:
                     datePickerPane
                 case .place:
@@ -87,6 +96,7 @@ struct ChaptersFilterSheet: View {
     private var sheetTitle: LocalizedStringKey {
         switch pane {
         case .main: "Filter"
+        case .people: "People"
         case .date: "Date"
         case .place: "Place"
         }
@@ -96,6 +106,10 @@ struct ChaptersFilterSheet: View {
 
     private var mainPane: some View {
         VStack(alignment: .leading, spacing: 20) {
+            if !people.isEmpty {
+                peopleSection
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 Text("Memory")
                     .font(.footnote)
@@ -186,6 +200,148 @@ struct ChaptersFilterSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
+    }
+
+    // MARK: People row & picker pane (mock-up A6)
+
+    private var peopleSection: some View {
+        let visiblePeople: [PhonePeople.Entry] = Array(people.prefix(Self.maxInlinePeople))
+        let hasMore: Bool = people.count > Self.maxInlinePeople
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("People")
+                .font(.footnote)
+                .foregroundStyle(Paper.muted)
+                .padding(.horizontal, 4)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(visiblePeople) { (person: PhonePeople.Entry) in
+                        let selected: Bool = draft.personIDs.contains(person.id)
+                        Button {
+                            togglePerson(person.id)
+                        } label: {
+                            VStack(spacing: 6) {
+                                PhoneAvatar(
+                                    face: phonePeople?.avatarSwiftUIImage(for: person.id),
+                                    size: .row,
+                                    selected: selected
+                                )
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Paper.accent)
+                                            .background(Circle().fill(Paper.raised))
+                                            .offset(x: 2, y: 2)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                Text(person.name)
+                                    .font(.caption)
+                                    .foregroundStyle(selected ? Paper.accent : Paper.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .frame(width: 56)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(person.name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("chapters.filter.person.\(person.id)")
+                    }
+
+                    if hasMore {
+                        Button {
+                            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                                pane = .people
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Paper.well)
+                                        .frame(width: PhoneAvatar.Size.row.side, height: PhoneAvatar.Size.row.side)
+                                    Image(systemName: "ellipsis")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Paper.muted)
+                                }
+                                Text("More")
+                                    .font(.caption)
+                                    .foregroundStyle(Paper.muted)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 56)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chapters.filter.people.more")
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("chapters.filter.people")
+        }
+    }
+
+    private var peoplePickerPane: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 0) {
+                choiceRow(
+                    label: String(localized: "All"),
+                    selected: draft.personIDs.isEmpty,
+                    identifier: "chapters.filter.choice.all"
+                ) {
+                    draft.personIDs.removeAll()
+                }
+
+                ForEach(people) { (person: PhonePeople.Entry) in
+                    Divider()
+                        .padding(.leading, 16)
+                    let selected: Bool = draft.personIDs.contains(person.id)
+                    Button {
+                        togglePerson(person.id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            PhoneAvatar(
+                                face: phonePeople?.avatarSwiftUIImage(for: person.id),
+                                size: .chip,
+                                selected: selected
+                            )
+                            Text(person.name)
+                                .font(.body)
+                                .foregroundStyle(Paper.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Paper.accent)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("chapters.filter.choice.person.\(person.id)")
+                }
+            }
+            .phoneGroup()
+        }
+    }
+
+    private func togglePerson(_ id: String) {
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            if draft.personIDs.contains(id) {
+                draft.personIDs.remove(id)
+            } else {
+                draft.personIDs.insert(id)
+            }
+        }
     }
 
     // MARK: Date & place choice panes

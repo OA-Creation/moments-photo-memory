@@ -96,6 +96,8 @@ public enum PhoneSettingsRule {
         public var storageFull: Bool
         public var syncError: String?
         public var isSyncing: Bool
+        public var ownZoneActive: Bool
+        public var totalChapterCount: Int?
         public var appVersion: String
         public var buildNumber: String
 
@@ -107,6 +109,8 @@ public enum PhoneSettingsRule {
             storageFull: Bool = false,
             syncError: String? = nil,
             isSyncing: Bool = false,
+            ownZoneActive: Bool = false,
+            totalChapterCount: Int? = nil,
             appVersion: String = "0",
             buildNumber: String = "0"
         ) {
@@ -117,6 +121,8 @@ public enum PhoneSettingsRule {
             self.storageFull = storageFull
             self.syncError = syncError
             self.isSyncing = isSyncing
+            self.ownZoneActive = ownZoneActive
+            self.totalChapterCount = totalChapterCount
             self.appVersion = appVersion
             self.buildNumber = buildNumber
         }
@@ -154,7 +160,7 @@ public enum PhoneSettingsRule {
                 heading = .noSharedChapters
                 subtitle = .none
                 badge = .none
-                showsSyncRow = false
+                showsSyncRow = inputs.ownZoneActive
             case .invited:
                 heading = .invitationSent
                 subtitle = count > 0 ? .sharedChapters(count) : .none
@@ -299,6 +305,9 @@ public enum PhoneSettingsRule {
             return .upToDate(lastSync)
         }
         if inputs.facts.sharing == .joined && sharedChapterCount > 0 {
+            return .upToDate(nil)
+        }
+        if inputs.ownZoneActive && max(0, inputs.totalChapterCount ?? sharedChapterCount) > 0 {
             return .upToDate(nil)
         }
         return .waitingForFirstSync

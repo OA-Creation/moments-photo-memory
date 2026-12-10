@@ -212,7 +212,7 @@ screens from here together with the shared app files listed in
 <!-- directories: macos/Sources/MomentsPhone -->
 | Directory | What lives here |
 |---|---|
-| `macos/Sources/MomentsPhone/App` | Start-up and the system's calls (`PhoneAppDelegate`, the background refresh), the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing, status, thumbnails in `PhoneThumbnails`, local memory/comment/favorite actions in `PhoneActions`, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/App` | Start-up and the system's calls (`PhoneAppDelegate`, the background refresh), the one set every page reads (`PhoneSession`: the library and whose it is, iCloud's account, sharing and own-zone sync, status, on-demand own preview thumbnails in `PhoneThumbnails`, synced people and avatars in `PhonePeople`, local memory/comment/favorite actions in `PhoneActions`, the router, notification taps), the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
 | `macos/Sources/MomentsPhone/ChapterRead` | Reading one chapter (U2; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Chapters` | The Chapters tab, the shared chapters newest first (U1; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Comments` | Replies under a photo's memories (U4; a placeholder until then) |

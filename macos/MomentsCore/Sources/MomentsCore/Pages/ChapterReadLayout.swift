@@ -83,6 +83,7 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
     public let isFavorite: Bool
     public let hasOwnMemory: Bool
     public let hasPartnerMemory: Bool
+    public let personIDs: Set<String>
 
     public init(
         id: String,
@@ -90,7 +91,8 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
         placeName: String? = nil,
         isFavorite: Bool = false,
         hasOwnMemory: Bool = false,
-        hasPartnerMemory: Bool = false
+        hasPartnerMemory: Bool = false,
+        personIDs: Set<String> = []
     ) {
         self.id = id
         self.dayKey = dayKey
@@ -98,6 +100,7 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
         self.isFavorite = isFavorite
         self.hasOwnMemory = hasOwnMemory
         self.hasPartnerMemory = hasPartnerMemory
+        self.personIDs = personIDs
     }
 
     public var hasAnyMemory: Bool { hasOwnMemory || hasPartnerMemory }
@@ -107,8 +110,8 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
     }
 }
 
-/// In-chapter filter criteria (mock-up A6, stage 1: memory status, favorites,
-/// day and place; people joins in stage 2).
+/// In-chapter filter criteria (mock-up A6: people, memory status, favorites,
+/// day and place).
 public struct ChapterReadFilter: Equatable, Sendable {
     public enum MemoryMode: String, CaseIterable, Identifiable, Sendable {
         case all
@@ -122,23 +125,28 @@ public struct ChapterReadFilter: Equatable, Sendable {
     public var favoritesOnly: Bool
     public var dayKey: String?
     public var placeName: String?
+    /// Selected person IDs; a photo matches when all selected people appear in it.
+    public var personIDs: Set<String>
 
     public init(
         memory: MemoryMode = .all,
         favoritesOnly: Bool = false,
         dayKey: String? = nil,
-        placeName: String? = nil
+        placeName: String? = nil,
+        personIDs: Set<String> = []
     ) {
         self.memory = memory
         self.favoritesOnly = favoritesOnly
         self.dayKey = dayKey
         self.placeName = placeName
+        self.personIDs = personIDs
     }
 
     /// Number of active filter dimensions, shown on the top-right button
     /// ("Filter (2)").
     public var activeCount: Int {
         var count: Int = 0
+        if !personIDs.isEmpty { count += 1 }
         if memory != .all { count += 1 }
         if favoritesOnly { count += 1 }
         if dayKey != nil { count += 1 }
@@ -165,6 +173,9 @@ public struct ChapterReadFilter: Equatable, Sendable {
             return false
         }
         if let placeName, photo.placeName != placeName {
+            return false
+        }
+        if !personIDs.isEmpty && !personIDs.isSubset(of: photo.personIDs) {
             return false
         }
         return true

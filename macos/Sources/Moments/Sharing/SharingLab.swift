@@ -127,6 +127,8 @@ final class SharingLabRemote {
     private let originals: URL
     /// Where the partner's previews are; a temporary folder in tests.
     private let previews: SharedPreviewFiles?
+    /// Where own-zone person avatars live; a temporary folder in tests.
+    private let avatars: PersonAvatarFiles?
     /// The CloudKit environment of this build; tests set it.
     private let environment: () -> String
     /// The library the `backup` and `restoreBackup` steps work on: the
@@ -150,7 +152,8 @@ final class SharingLabRemote {
         let originals = URL.applicationSupportDirectory.appending(path: "Moments Sharing Lab/originals", directoryHint: .isDirectory)
         let remote = SharingLabRemote(
             mailbox: mailbox, sharing: sharing, container: container, originals: originals,
-            previews: SharedPreviewFiles.standard, environment: { SharingLab.cloudEnvironment },
+            previews: SharedPreviewFiles.standard, avatars: PersonAvatarFiles.standard,
+            environment: { SharingLab.cloudEnvironment },
             library: try? LibraryLocation.live()
         )
         current = remote
@@ -163,6 +166,7 @@ final class SharingLabRemote {
         container: ModelContainer,
         originals: URL,
         previews: SharedPreviewFiles?,
+        avatars: PersonAvatarFiles? = nil,
         environment: @escaping () -> String,
         library: LibraryLocation? = nil
     ) {
@@ -171,6 +175,7 @@ final class SharingLabRemote {
         self.container = container
         self.originals = originals
         self.previews = previews
+        self.avatars = avatars
         self.environment = environment
         self.library = library
     }
@@ -201,11 +206,31 @@ final class SharingLabRemote {
             return status()
         case "seed":
             return try seed(command)
+        case "seedOwnZone":
+            return try seedOwnZone(command)
         case "snapshot":
             return snapshot()
         case "writeMemory":
             try writeMemory(photoID: command.argument("photo"), text: command.argument("text"))
             return snapshot()
+        case "setFavorite":
+            let value = try command.argument("favorite")
+            guard value == "true" || value == "false" else {
+                throw SharingLabError.refused("favorite is true or false, not \(value)")
+            }
+            try setFavorite(photoID: command.argument("photo"), isFavorite: value == "true")
+            return snapshot()
+        case "deletePhoto":
+            try deletePhoto(photoID: command.argument("photo"))
+            return snapshot()
+        case "fetchOwnPreview":
+            try requireDevelopment()
+            let photoID = try command.argument("photo")
+            let fetched = await sharing.ownPreviewTransport?.fetchPreview(mediaID: photoID)
+            var result = snapshot()
+            result["fetched"] = .bool(fetched != nil)
+            result["photo"] = .string(photoID)
+            return result
         case "renameTrip":
             try renameTrip(command.argument("trip"), to: command.argument("name"))
             return snapshot()
@@ -438,12 +463,14 @@ final class SharingLabRemote {
 
     func status() -> [String: SharingLabValue] {
         let sync = sharing.sync
+        let ownSync = sharing.ownSync
         return [
             "phase": .string(Self.phaseName(sharing.phase)),
             "environment": .string(self.environment()),
             "bundle": .optional(Bundle.main.bundleIdentifier),
             "version": .optional(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
+            "ownZoneActive": .bool(sharing.isOwnZoneActive),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
             "lastError": .optional(sharing.lastError),
             // The script reads this Mac's own lines from the system log by
@@ -461,6 +488,16 @@ final class SharingLabRemote {
                 "storageFull": .bool(sync.storageFull),
                 "catchingUp": .bool(sync.catchingUp),
                 "needsUpdate": .bool(sync.needsUpdate),
+            ]),
+            "ownSync": .object([
+                "pending": .int(ownSync.pendingCount),
+                "syncing": .bool(ownSync.isSyncing),
+                "lastSync": .optional(ownSync.lastSync.map { ISO8601DateFormatter().string(from: $0) }),
+                "trouble": .optional(ownSync.trouble?.rawValue),
+                "errorCode": .optional(ownSync.lastErrorCode),
+                "storageFull": .bool(ownSync.storageFull),
+                "catchingUp": .bool(ownSync.catchingUp),
+                "needsUpdate": .bool(ownSync.needsUpdate),
             ]),
             "account": .object([
                 "phase": .string(Self.phaseName(sharing.phase)),
@@ -514,9 +551,63 @@ final class SharingLabRemote {
                 "mine": .bool(author == nil || author == MomentsAccount.localID),
             ])
         }
+        let people: [Person] = (try? context.fetch(FetchDescriptor<Person>())) ?? []
+        let faces: [FaceObservation] = (try? context.fetch(FetchDescriptor<FaceObservation>())) ?? []
+        let faceCountByPerson = Dictionary(grouping: faces.compactMap(\.personID), by: { $0 }).mapValues(\.count)
+        let decisions = (try? SyncModelCoding.decisionSnapshot(in: context)) ?? SyncModelCoding.DecisionSnapshot()
+        let avatarFiles = self.avatars
+        let peopleValues: [SharingLabValue] = people.sorted { $0.id < $1.id }.map { (person: Person) -> SharingLabValue in
+            let hasAvatar: Bool = avatarFiles.map { FileManager.default.fileExists(atPath: $0.url(personID: person.id).path) } ?? false
+            return .object([
+                "id": .string(person.id),
+                "name": .optional(person.name),
+                "relation": .optional(decisions.relations[person.id]),
+                "hasAvatar": .bool(hasAvatar),
+                "faceCount": .int(faceCountByPerson[person.id] ?? 0),
+            ])
+        }
+        let groupValues: [SharingLabValue] = decisions.peopleGroups.sorted { $0.id < $1.id }.map { (record: SyncRecord) -> SharingLabValue in
+            let members = OwnZonePeopleCodec.decodeMemberIDs(record.string("memberPersonIDs")).sorted()
+            return .object([
+                "id": .string(record.id),
+                "name": .optional(record.string("name")),
+                "members": .array(members.map { .string($0) }),
+            ])
+        }
+        let knownPlacesValues: [SharingLabValue] = {
+            guard let bookRecord = decisions.knownPlaceBook,
+                  let data = bookRecord.data("payloadData"),
+                  let text = String(data: data, encoding: .utf8) else { return [] }
+            let book = KnownPlaceBook.decode(text)
+            return book.places.sorted { $0.id < $1.id }.map { (place: KnownPlace) -> SharingLabValue in
+                .object([
+                    "id": .string(place.id),
+                    "name": .string(place.name),
+                    "role": .string(place.role.rawValue),
+                ])
+            }
+        }()
+        let favorites: [Favorite] = (try? context.fetch(FetchDescriptor<Favorite>())) ?? []
+        let favoritePhotoIDs: [String] = favorites
+            .filter { $0.isFavorite }
+            .compactMap(\.mediaID)
+            .sorted()
+        let allItems: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
+        let cachedPreviews: [String] = allItems
+            .filter { item in
+                guard item.deletedAt == nil, let previews else { return false }
+                return FileManager.default.fileExists(atPath: previews.url(mediaID: item.id).path)
+            }
+            .map(\.id)
+            .sorted()
         var result = status()
         result["trips"] = .array(tripValues)
         result["memories"] = .array(memoryValues)
+        result["people"] = .array(peopleValues)
+        result["peopleGroups"] = .array(groupValues)
+        result["knownPlaces"] = .array(knownPlacesValues)
+        result["favorites"] = .array(favoritePhotoIDs.map { .string($0) })
+        result["ownPreviewsCached"] = .array(cachedPreviews.map { .string($0) })
         return result
     }
 
@@ -639,6 +730,115 @@ final class SharingLabRemote {
         trip.updatedAt = .now
         trip.updatedBy = MomentsAccount.localID
         try context.save()
+    }
+
+    private func setFavorite(photoID: String, isFavorite: Bool) throws {
+        let context = container.mainContext
+        let id = photoID
+        guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("photo \(photoID)")
+        }
+        item.setFavorite(isFavorite, accountID: MomentsAccount.localID, context: context)
+        try context.save()
+    }
+
+    private func deletePhoto(photoID: String) throws {
+        let context = container.mainContext
+        let id = photoID
+        guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("photo \(photoID)")
+        }
+        context.delete(item)
+        try context.save()
+    }
+
+    /// Seeds synthetic own-zone-only records (a person with a synthetic face
+    /// crop and avatar, a people group, and a known place near 0,0) attached
+    /// to an existing photo so the `own-zone-mac-iphone` scenario can verify
+    /// encrypted own-zone sync and zero leakage into `moments-shared`.
+    private func seedOwnZone(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let photoID = try command.argument("photo")
+        let personID = (try? command.argument("person")) ?? "lab-person-1"
+        let personName = (try? command.argument("personName")) ?? "Lab Person 1"
+        let groupID = (try? command.argument("group")) ?? "lab-group-1"
+        let groupName = (try? command.argument("groupName")) ?? "Lab Family"
+        let placeID = (try? command.argument("knownPlace")) ?? "lab-home"
+        let placeName = (try? command.argument("knownPlaceName")) ?? "Lab Home"
+
+        let context = container.mainContext
+        guard try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })).first != nil else {
+            throw SharingLabError.notFound("photo \(photoID)")
+        }
+
+        let person: Person
+        if let existing = try context.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.id == personID })).first {
+            person = existing
+            person.name = personName
+            person.hidden = false
+            person.updatedAt = .now
+        } else {
+            person = Person(id: personID, name: personName, hidden: false, createdAt: .now, updatedAt: .now)
+            context.insert(person)
+        }
+
+        let cropURL = originals.appending(path: "\(personID)-crop.jpg")
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        try Self.writeImage(to: cropURL, hue: 0.35)
+        let cropData = try Data(contentsOf: cropURL)
+        let faceID = "\(personID)-face-\(photoID)"
+        if try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.id == faceID })).first == nil {
+            let face = FaceObservation(
+                id: faceID,
+                mediaID: photoID,
+                rect: (x: 0.25, y: 0.25, w: 0.4, h: 0.4),
+                embedding: Data(),
+                cropData: cropData,
+                quality: 0.95,
+                personID: personID,
+                confirmed: true,
+                assignmentSource: "manual"
+            )
+            context.insert(face)
+        }
+        if let rendered = PersonAvatarFiles.renderAvatar(fromCropData: cropData) {
+            _ = try avatars?.write(rendered.data, personID: personID)
+        }
+
+        let now = Date.now
+        try upsertDecision(key: PeopleDecisionKeys.relations, value: [personID: PersonRelation.kind(.partner).storedValue], now: now, in: context)
+        try upsertDecision(key: PeopleDecisionKeys.keyFaces, value: [personID: faceID], now: now, in: context)
+        let groupsData = try JSONEncoder().encode([PeopleGroup(id: groupID, name: groupName)])
+        let membersData = try JSONEncoder().encode([groupID: [personID]])
+        try upsertDecision(key: PeopleDecisionKeys.groups, value: groupsData, now: now, in: context)
+        try upsertDecision(key: PeopleDecisionKeys.groupMembers, value: membersData, now: now, in: context)
+        try upsertDecision(key: PeopleDecisionKeys.groupsSeeded, value: true, now: now, in: context)
+
+        var book = KnownPlaceBook()
+        book.places = [
+            KnownPlace(
+                id: placeID,
+                name: placeName,
+                role: .home,
+                centre: GeoPoint(latitude: 0.02, longitude: 0.02),
+                addedAt: now
+            )
+        ]
+        try upsertDecision(key: KnownPlaceStore.key, value: book.encoded(), now: now, in: context)
+
+        try context.save()
+        return snapshot()
+    }
+
+    private func upsertDecision(key: String, value: Any, now: Date, in context: ModelContext) throws {
+        guard let encoded = LibraryDecisions.encode(value) else {
+            throw SharingLabError.refused("could not encode decision \(key)")
+        }
+        if let existing = try context.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == key })).first {
+            existing.value = encoded
+            existing.updatedAt = now
+        } else {
+            context.insert(LocalDecision(key: key, value: encoded, updatedAt: now))
+        }
     }
 
     /// A diagonal two-colour gradient: different for every photo, so each

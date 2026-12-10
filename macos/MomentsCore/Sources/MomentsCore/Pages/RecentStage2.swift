@@ -61,19 +61,23 @@ public struct RecentPersonItem: Identifiable, Equatable, Hashable, Sendable {
     public let avatarPhotoID: String?
     /// Optional local PhotoKit asset ID when no shared library crop exists.
     public let avatarLocalAssetID: String?
+    /// Optional on-disk synced avatar JPEG (`PersonAvatarFiles`), preferred when present.
+    public let avatarFileURL: URL?
 
     public init(
         id: String,
         name: String,
         photoCount: Int = 0,
         avatarPhotoID: String? = nil,
-        avatarLocalAssetID: String? = nil
+        avatarLocalAssetID: String? = nil,
+        avatarFileURL: URL? = nil
     ) {
         self.id = id
         self.name = name
         self.photoCount = max(0, photoCount)
         self.avatarPhotoID = avatarPhotoID
         self.avatarLocalAssetID = avatarLocalAssetID
+        self.avatarFileURL = avatarFileURL
     }
 }
 
@@ -108,7 +112,8 @@ public struct RecentPeopleStripModel: Equatable, Hashable, Sendable {
                 name: trimmed,
                 photoCount: person.photoCount,
                 avatarPhotoID: person.avatarPhotoID,
-                avatarLocalAssetID: person.avatarLocalAssetID
+                avatarLocalAssetID: person.avatarLocalAssetID,
+                avatarFileURL: person.avatarFileURL
             )
         }
         let sorted: [RecentPersonItem] = cleaned.sorted { (lhs: RecentPersonItem, rhs: RecentPersonItem) -> Bool in

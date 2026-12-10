@@ -17,6 +17,7 @@ struct RecentPage: View {
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneRouter.self) private var router
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.recentPeople) private var injectedPeople
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.calendar) private var calendar
@@ -445,6 +446,7 @@ struct RecentPage: View {
                 hasOwnMemory: hasLibraryOwn || hasLocalOwn || asset.writers == .me || asset.writers == .both,
                 hasPartnerMemory: hasLibraryPartner || asset.writers == .partner || asset.writers == .both
             )
+            let syncedPeople: Set<String> = asset.libraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
             return RecentLocalPhoto(
                 id: asset.id,
                 localAssetID: asset.localIdentifier,
@@ -453,7 +455,7 @@ struct RecentPage: View {
                 chapterID: resolvedChapterID,
                 chapterName: resolvedChapterName,
                 writers: mergedWriters,
-                personIDs: asset.personIDs
+                personIDs: asset.personIDs.union(syncedPeople)
             )
         }
         return RecentStage2Feed.groupByDay(

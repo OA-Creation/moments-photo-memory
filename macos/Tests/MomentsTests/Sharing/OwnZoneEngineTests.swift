@@ -417,6 +417,97 @@ final class OwnZoneEngineTests: XCTestCase {
         let tripsAfterOwnDrop = try modelContainer.mainContext.fetch(FetchDescriptor<Trip>())
         XCTAssertTrue(tripsAfterOwnDrop.isEmpty, "when the last holding zone drops it via OwnTrip deletion, it leaves locally")
     }
+
+    @MainActor
+    func testOwnZoneEngineInjectsPersonAvatarFilesForRoundTripAndBlocksSharedLeakage() async throws {
+        let macContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let secondContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(macContainer)
+        containers.append(secondContainer)
+
+        let key = Data(repeating: 0x5A, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
+
+        let macAvatars = PersonAvatarFiles(folder: folder.appending(path: "mac-avatars", directoryHint: .isDirectory))
+        let secondAvatars = PersonAvatarFiles(folder: folder.appending(path: "second-avatars", directoryHint: .isDirectory))
+
+        // Seed a private trip, photo, person, face crop and relation on Mac.
+        let macContext = macContainer.mainContext
+        let trip = Trip(id: "t-avatar", name: "Private Avatar Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let photo = MediaItem(id: "m-avatar", captureDate: t0, kind: .photo, source: .file, tripID: "t-avatar", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        photo.trip = trip
+        let person = Person(id: "p-avatar", name: "Alex", hidden: false, createdAt: t0, updatedAt: t0)
+        let cropURL = folder.appending(path: "crop.jpg")
+        try SharingLabRemote.writeImage(to: cropURL, hue: 0.25)
+        let cropData = try Data(contentsOf: cropURL)
+        let face = FaceObservation(
+            id: "f-avatar",
+            mediaID: "m-avatar",
+            rect: (x: 0.2, y: 0.2, w: 0.4, h: 0.4),
+            embedding: Data(),
+            cropData: cropData,
+            quality: 0.9,
+            personID: "p-avatar",
+            confirmed: true,
+            assignmentSource: "manual"
+        )
+        macContext.insert(trip)
+        macContext.insert(photo)
+        macContext.insert(person)
+        macContext.insert(face)
+        try macContext.save()
+
+        let macEngine = try CloudSyncEngine.makeForTesting(
+            container: macContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "av-shared")),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "av-own"), recordNameKey: key),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "av-mac-previews")),
+            avatars: macAvatars
+        )
+
+        await macEngine.reconcile(sharingScope: .wholeLibrary)
+        let sharedBatch = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
+        let ownBatch = await macEngine.testBuildOutgoingRecords(for: .own, now: t0)
+
+        // Shared zone must NEVER contain Person or FaceObservation.
+        let sharedTypes = Set(sharedBatch.saves.map(\.recordType))
+        XCTAssertFalse(sharedTypes.contains("Person"))
+        XCTAssertFalse(sharedTypes.contains("OwnPerson"))
+        XCTAssertFalse(sharedTypes.contains("FaceObservation"))
+        XCTAssertFalse(sharedTypes.contains("OwnFaceObservation"))
+
+        // Own zone must contain OwnPerson with a CKAsset avatar backed by macAvatars.
+        let ownPersonRecord = try XCTUnwrap(ownBatch.saves.first { $0.recordType == "OwnPerson" })
+        XCTAssertTrue(OwnZoneRecordName.isKeyed(ownPersonRecord.recordID.recordName))
+        let uploadedAsset = try XCTUnwrap(ownPersonRecord["avatar"] as? CKAsset)
+        XCTAssertNotNil(uploadedAsset.fileURL)
+
+        // Second device fetches OwnPerson and automatically persists the avatar to secondAvatars.
+        let secondEngine = try CloudSyncEngine.makeForTesting(
+            container: secondContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "av-second-own"), phonePushOnly: true, recordNameKey: key),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "av-second-previews")),
+            avatars: secondAvatars
+        )
+        await secondEngine.testApplyFetched(modifications: ownBatch.saves)
+
+        let fetchedPeople = try secondContainer.mainContext.fetch(FetchDescriptor<Person>())
+        XCTAssertEqual(fetchedPeople.map(\.id), ["p-avatar"])
+        XCTAssertEqual(fetchedPeople.first?.name, "Alex")
+        let storedAvatarData = secondAvatars.data(personID: "p-avatar")
+        XCTAssertNotNil(storedAvatarData, "second device must persist OwnPerson CKAsset into PersonAvatarFiles")
+        XCTAssertFalse(PersonAvatarFiles.hasSensitiveMetadata(try XCTUnwrap(storedAvatarData)))
+    }
 }
 
 // MARK: - Test Doubles

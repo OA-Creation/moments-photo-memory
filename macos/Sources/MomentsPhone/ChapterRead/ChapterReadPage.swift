@@ -17,6 +17,7 @@ struct ChapterReadPage: View {
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
@@ -193,6 +194,7 @@ struct ChapterReadPage: View {
             ChapterReadFilterSheet(
                 initialFilter: filter,
                 photos: photoInputs,
+                people: chapterPeople(for: photoInputs),
                 dayOptions: dayFilterOptions(for: chapter),
                 placeOptions: placeFilterOptions(for: chapter)
             ) { (updated: ChapterReadFilter) in
@@ -280,9 +282,19 @@ struct ChapterReadPage: View {
                 placeName: placeNames[item.id] ?? item.placeHint,
                 isFavorite: actions.isFavorite(photoID: item.id),
                 hasOwnMemory: written.contains(where: \.isOwn),
-                hasPartnerMemory: written.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn }
+                hasPartnerMemory: written.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn },
+                personIDs: people?.personIDs(forPhoto: item.id) ?? []
             )
         }
+    }
+
+    private func chapterPeople(for photoInputs: [ChapterReadPhotoInput]) -> [PhonePeople.Entry] {
+        guard let allPeople = people?.people, !allPeople.isEmpty else { return [] }
+        let present = photoInputs.reduce(into: Set<String>()) { result, photo in
+            result.formUnion(photo.personIDs)
+        }
+        guard !present.isEmpty else { return [] }
+        return allPeople.filter { present.contains($0.id) }
     }
 
     private func filteredDays(of chapter: TimelineTrip, matchingIDs: Set<String>?) -> [TimelineDay] {

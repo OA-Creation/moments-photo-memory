@@ -27,6 +27,8 @@ struct PhoneRootView: View {
                 .environment(session.status)
                 .environment(session.thumbnails)
                 .environment(session.actions)
+                .environment(session.people)
+                .environment(\.recentPeople, session.people.recentPeople)
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)
                 }
@@ -65,13 +67,20 @@ private struct PhoneSessionView: View {
         .background {
             Color.clear
                 .task(id: session.shelf.buildKey) {
+                    session.syncSharedChapterIDs()
                     await session.shelf.refresh()
                     session.noteChaptersLoaded()
                     router.retryPending(in: session.shelf)
                 }
+                .task(id: session.people.buildKey) {
+                    session.people.refresh()
+                }
+                .onChange(of: session.sharing?.effectiveSharedTripIDs) { (_: Set<String>?, _: Set<String>?) in
+                    session.syncSharedChapterIDs()
+                }
         }
         .sheet(isPresented: $router.isShowingSettings) {
-            SettingsPage()
+            SettingsPage(partnerFace: session.people.partnerAvatarImage())
         }
         // Back from Settings, a sign-in made there shows without a relaunch.
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in

@@ -117,4 +117,18 @@ final class ChapterReadLayoutTests: XCTestCase {
         XCTAssertNil(ChapterReadFormatting.dayPlaceSummary(from: [nil, ""]))
         XCTAssertEqual(ChapterReadFormatting.dotJoin(["Nov 27 – Dec 1", "", "5 days", "86 photos"]), "Nov 27 – Dec 1 · 5 days · 86 photos")
     }
+
+    func testChapterReadFilterSupportsMultiPersonSelection() {
+        let photos = [
+            ChapterReadPhotoInput(id: "p1", personIDs: ["alex"]),
+            ChapterReadPhotoInput(id: "p2", personIDs: ["alex", "sam"]),
+            ChapterReadPhotoInput(id: "p3", personIDs: ["sam"]),
+        ]
+        var filter = ChapterReadFilter(personIDs: ["alex", "sam"])
+        XCTAssertEqual(filter.activeCount, 1)
+        XCTAssertEqual(filter.matchingIDs(in: photos), ["p2"])
+
+        filter.personIDs = ["sam"]
+        XCTAssertEqual(filter.matchingIDs(in: photos), ["p2", "p3"])
+    }
 }

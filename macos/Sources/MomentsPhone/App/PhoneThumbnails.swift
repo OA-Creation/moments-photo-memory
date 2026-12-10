@@ -14,11 +14,18 @@ final class PhoneThumbnails {
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let cache: ThumbnailCache
+    @ObservationIgnored private let fetchOwnPreview: (@Sendable (String) async -> URL?)?
 
-    init(store: LibraryStore, context: ModelContext, cache: ThumbnailCache) {
+    init(
+        store: LibraryStore,
+        context: ModelContext,
+        cache: ThumbnailCache,
+        fetchOwnPreview: (@Sendable (String) async -> URL?)? = nil
+    ) {
         self.store = store
         self.context = context
         self.cache = cache
+        self.fetchOwnPreview = fetchOwnPreview
     }
 
     /// How many times `photoID` was updated in Apple Photos, for `.task(id:)`.
@@ -39,11 +46,26 @@ final class PhoneThumbnails {
     }
 
     /// Loads or decodes a thumbnail off the main thread for `photoID` at
-    /// `width` × `height` pixels. Returns nil when the photo is not in the
-    /// library (or is in Recently Deleted) or the size is not positive.
+    /// `width` × `height` pixels. When an own-zone photo has no local original
+    /// and no cached preview yet, fetches its single preview on demand through
+    /// `fetchOwnPreview` (`OwnPreviewTransport.fetchPreview(mediaID:)`).
     func image(for photoID: String, width: Int, height: Int) async -> ThumbnailImage? {
-        guard width > 0, height > 0, let source: ThumbnailSource = source(for: photoID) else { return nil }
-        return await cache.image(for: source, width: width, height: height)
+        guard width > 0, height > 0, let item: MediaItem = liveItem(id: photoID) else { return nil }
+        var resolved = ThumbnailSource(item: item)
+        if resolved.sharedPreview == nil,
+           resolved.photosLocalIdentifier == nil,
+           resolved.bookmark == nil,
+           SyncModelCoding.isFromZone(item),
+           SyncModelCoding.isOwnPhoto(item),
+           let fetchedURL = await fetchOwnPreview?(photoID) {
+            resolved = ThumbnailSource(
+                id: resolved.id,
+                photosLocalIdentifier: resolved.photosLocalIdentifier,
+                bookmark: resolved.bookmark,
+                sharedPreview: fetchedURL
+            )
+        }
+        return await cache.image(for: resolved, width: width, height: height)
     }
 
     /// Loads a thumbnail sized for a view's point `size` and display `scale`.

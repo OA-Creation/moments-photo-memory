@@ -10,6 +10,7 @@ struct MomentsPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,6 +26,7 @@ struct MomentsPage: View {
             : MomentsGridProjection.inputs(
                 from: shelf,
                 actions: actions,
+                personIDsByPhoto: people?.personIDsByPhoto ?? [:],
                 includeComments: hasSearch
             )
         let totalLibraryPhotos: Int = inputs.reduce(0) { (sum: Int, input: MomentsSectionInput) -> Int in
@@ -93,6 +95,7 @@ struct MomentsPage: View {
         .sheet(isPresented: $isShowingFilter) {
             ChaptersFilterSheet(
                 entries: MomentsGridProjection.filterEntries(from: inputs),
+                people: people?.people ?? [],
                 initialFilter: filter,
                 onApply: { (next: ChapterFilter) in
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
