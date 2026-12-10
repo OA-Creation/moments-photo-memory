@@ -248,22 +248,30 @@ private struct PlaceRow: View {
                     .foregroundStyle(Paper.muted)
             }
             Spacer(minLength: 8)
-            Menu {
-                Picker(String(localized: "This place is"), selection: Binding(get: { place.role }, set: onRole)) {
-                    ForEach(roles, id: \.self) { Text($0.label).tag($0) }
+            TrailingMenuButton(
+                identifier: "settings.places.more",
+                accessibilityLabel: String(localized: "Change or remove \(place.name)"),
+                help: String(localized: "Change or remove"),
+                style: .borderless
+            ) {
+                TrailingMenuItem.sectionHeader(String(localized: "This place is"))
+                roles.map { role in
+                    TrailingMenuItem.action(
+                        title: role.label,
+                        isSelected: place.role == role
+                    ) {
+                        onRole(role)
+                    }
                 }
-                .pickerStyle(.inline)
-                Divider()
-                Button(String(localized: "Remove…"), role: .destructive, action: onRemove)
+                TrailingMenuItem.divider
+                TrailingMenuItem.action(
+                    title: String(localized: "Remove…"),
+                    isDestructive: true,
+                    action: onRemove
+                )
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(String(localized: "Change or remove"))
-            .accessibilityLabel(String(localized: "Change or remove \(place.name)"))
-            .accessibilityIdentifier("settings.places.more")
         }
         .accessibilityElement(children: .contain)
     }

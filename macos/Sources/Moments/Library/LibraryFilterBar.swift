@@ -187,28 +187,27 @@ struct LibraryFilterChips: View {
     }
 
     private var typeFilterMenu: some View {
-        menuChip(selected: selectedType != .all) {
-            Menu {
-                ForEach(Self.typeChoices, id: \.self) { type in
-                    Button {
-                        typeRaw = type.rawValue
-                    } label: {
-                        filterMenuLabel(typeLabel(type), selected: type == selectedType)
-                    }
+        let selected = selectedType != .all
+        return TrailingMenuButton(
+            identifier: "filter.type",
+            alignment: .leadingClamped,
+            style: .plain
+        ) {
+            Self.typeChoices.map { type in
+                TrailingMenuItem.action(
+                    title: typeLabel(type),
+                    isSelected: type == selectedType
+                ) {
+                    typeRaw = type.rawValue
                 }
-            } label: {
-                filterMenuTitle(
-                    selectedType == .all ? String(localized: "Type") : typeLabel(selectedType),
-                    systemImage: "photo.on.rectangle",
-                    selected: selectedType != .all,
-                    showsChevron: false
-                )
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            // Chip labels read as ink; the app accent would turn every chip red.
-            .tint(LibraryPalette.ink)
-            .accessibilityIdentifier("filter.type")
+        } label: {
+            filterMenuTitle(
+                selected ? typeLabel(selectedType) : String(localized: "Type"),
+                systemImage: "photo.on.rectangle",
+                selected: selected
+            )
+            .paperChip(selected: selected)
         }
     }
 
@@ -217,25 +216,37 @@ struct LibraryFilterChips: View {
             typeFilterMenu
 
             filterMenu(label: String(localized: "Place"), systemImage: "mappin.and.ellipse", identifier: "filter.place", selected: selectedPlaceName) {
-                Button(String(localized: "All places")) { placeFilterID = "" }
-                if !places.isEmpty { Divider() }
-                ForEach(places) { place in
-                    Button {
+                TrailingMenuItem.action(
+                    title: String(localized: "All places"),
+                    isSelected: placeFilterID.isEmpty
+                ) {
+                    placeFilterID = ""
+                }
+                if !places.isEmpty { TrailingMenuItem.divider }
+                places.map { place in
+                    TrailingMenuItem.action(
+                        title: place.name,
+                        isSelected: place.id == placeFilterID
+                    ) {
                         placeFilterID = place.id
-                    } label: {
-                        filterMenuLabel(place.name, selected: place.id == placeFilterID)
                     }
                 }
             }
 
             filterMenu(label: String(localized: "Chapter"), systemImage: "airplane.departure", identifier: "filter.trip", selected: selectedTripName) {
-                Button(String(localized: "All chapters")) { tripFilterKey = "" }
-                if !trips.isEmpty { Divider() }
-                ForEach(trips, id: \.self) { trip in
-                    Button {
+                TrailingMenuItem.action(
+                    title: String(localized: "All chapters"),
+                    isSelected: tripFilterKey.isEmpty
+                ) {
+                    tripFilterKey = ""
+                }
+                if !trips.isEmpty { TrailingMenuItem.divider }
+                trips.map { trip in
+                    TrailingMenuItem.action(
+                        title: selectedTripName(for: trip),
+                        isSelected: trip == tripFilterKey
+                    ) {
                         tripFilterKey = trip
-                    } label: {
-                        filterMenuLabel(selectedTripName(for: trip), selected: trip == tripFilterKey)
                     }
                 }
             }
@@ -248,18 +259,25 @@ struct LibraryFilterChips: View {
         }
     }
 
-    private func filterMenu<Content: View>(label: String, systemImage: String, identifier: String, selected: String?, @ViewBuilder content: () -> Content) -> some View {
-        menuChip(selected: selected != nil) {
-            Menu {
-                content()
-            } label: {
-                filterMenuTitle(selected.map(Self.chipTitle) ?? label, systemImage: systemImage, selected: selected != nil, showsChevron: false)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            // Chip labels read as ink; the app accent would turn every chip red.
-            .tint(LibraryPalette.ink)
-            .accessibilityIdentifier(identifier)
+    private func filterMenu(
+        label: String,
+        systemImage: String,
+        identifier: String,
+        selected: String?,
+        @TrailingMenuBuilder items: @escaping () -> [TrailingMenuItem]
+    ) -> some View {
+        TrailingMenuButton(
+            identifier: identifier,
+            alignment: .leadingClamped,
+            style: .plain,
+            items: items
+        ) {
+            filterMenuTitle(
+                selected.map(Self.chipTitle) ?? label,
+                systemImage: systemImage,
+                selected: selected != nil
+            )
+            .paperChip(selected: selected != nil)
         }
     }
 
@@ -267,10 +285,6 @@ struct LibraryFilterChips: View {
     /// the full name stays in the menu and in the active-filter chip below.
     static func chipTitle(_ name: String) -> String {
         name.count > 22 ? String(name.prefix(21)) + "…" : name
-    }
-
-    private func filterMenuLabel(_ text: String, selected: Bool) -> some View {
-        Label(text, systemImage: selected ? "checkmark" : "circle")
     }
 
     /// A calendar in a popover rather than a menu: picking a day must not
@@ -296,67 +310,62 @@ struct LibraryFilterChips: View {
     }
 
     private var memoryFilterMenu: some View {
-        menuChip(selected: selectedMemoryFilter != .all) {
-            Menu {
-                Button {
-                    memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-                } label: {
-                    filterMenuLabel(String(localized: "All memories"), selected: selectedMemoryFilter == .all)
-                }
-                Button {
-                    memoryFilterRaw = LibraryMemoryFilter.hasMemory.rawValue
-                } label: {
-                    filterMenuLabel(String(localized: "Written"), selected: selectedMemoryFilter == .hasMemory)
-                }
-                Button {
-                    memoryFilterRaw = LibraryMemoryFilter.noMemory.rawValue
-                } label: {
-                    filterMenuLabel(String(localized: "Not written yet"), selected: selectedMemoryFilter == .noMemory)
-                }
-            } label: {
-                filterMenuTitle(String(localized: "Memory"), systemImage: "quote.bubble", selected: selectedMemoryFilter != .all, showsChevron: false)
+        let selected = selectedMemoryFilter != .all
+        return TrailingMenuButton(
+            identifier: "filter.memory",
+            alignment: .leadingClamped,
+            style: .plain
+        ) {
+            TrailingMenuItem.action(
+                title: String(localized: "All memories"),
+                isSelected: selectedMemoryFilter == .all
+            ) {
+                memoryFilterRaw = LibraryMemoryFilter.all.rawValue
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            // Chip labels read as ink; the app accent would turn every chip red.
-            .tint(LibraryPalette.ink)
-            .accessibilityIdentifier("filter.memory")
+            TrailingMenuItem.action(
+                title: String(localized: "Written"),
+                isSelected: selectedMemoryFilter == .hasMemory
+            ) {
+                memoryFilterRaw = LibraryMemoryFilter.hasMemory.rawValue
+            }
+            TrailingMenuItem.action(
+                title: String(localized: "Not written yet"),
+                isSelected: selectedMemoryFilter == .noMemory
+            ) {
+                memoryFilterRaw = LibraryMemoryFilter.noMemory.rawValue
+            }
+        } label: {
+            filterMenuTitle(String(localized: "Memory"), systemImage: "quote.bubble", selected: selected)
+                .paperChip(selected: selected)
         }
     }
 
     private var personFilterMenu: some View {
-        menuChip(selected: !personFilterID.isEmpty) {
-            Menu {
-                Button { personFilterID = "" } label: {
-                    filterMenuLabel(String(localized: "All people"), selected: personFilterID.isEmpty)
-                }
-                if !visiblePeople.isEmpty { Divider() }
-                ForEach(visiblePeople, id: \.id) { person in
-                    Button { personFilterID = person.id } label: {
-                        filterMenuLabel(person.name ?? String(localized: "Unnamed person"), selected: person.id == personFilterID)
-                    }
-                }
-            } label: {
-                filterMenuTitle(String(localized: "Person"), systemImage: "person", selected: !personFilterID.isEmpty, showsChevron: false)
+        let selected = !personFilterID.isEmpty
+        return TrailingMenuButton(
+            identifier: "filter.person",
+            alignment: .leadingClamped,
+            style: .plain
+        ) {
+            TrailingMenuItem.action(
+                title: String(localized: "All people"),
+                isSelected: personFilterID.isEmpty
+            ) {
+                personFilterID = ""
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            // Chip labels read as ink; the app accent would turn every chip red.
-            .tint(LibraryPalette.ink)
-            .accessibilityIdentifier("filter.person")
+            if !visiblePeople.isEmpty { TrailingMenuItem.divider }
+            visiblePeople.map { person in
+                TrailingMenuItem.action(
+                    title: person.name ?? String(localized: "Unnamed person"),
+                    isSelected: person.id == personFilterID
+                ) {
+                    personFilterID = person.id
+                }
+            }
+        } label: {
+            filterMenuTitle(String(localized: "Person"), systemImage: "person", selected: selected)
+                .paperChip(selected: selected)
         }
-    }
-
-    private func menuChip<M: View>(selected: Bool, @ViewBuilder menu: () -> M) -> some View {
-        HStack(spacing: 4) {
-            menu()
-            Image(systemName: "chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(selected ? LibraryPalette.accent : LibraryPalette.ink)
-                .allowsHitTesting(false)
-        }
-        .fixedSize()
-        .paperChip(selected: selected)
     }
 
     private func filterMenuTitle(_ label: String, systemImage: String, selected: Bool, showsChevron: Bool = true) -> some View {
@@ -615,7 +624,7 @@ struct LibraryFilterToolbarButton: View {
     @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
     @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
     @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
-    @State private var showingFilters = false
+    @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
 
     private var activeCount: Int {
         [
@@ -630,7 +639,7 @@ struct LibraryFilterToolbarButton: View {
 
     var body: some View {
         Button {
-            showingFilters.toggle()
+            filterPopover?.toggle(triggerIdentifier: "toolbar.filter")
         } label: {
             Label(
                 activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount),
@@ -642,10 +651,33 @@ struct LibraryFilterToolbarButton: View {
         .help(String(localized: "Filter by place, chapter, date, memory or person"))
         .accessibilityValue(String(activeCount))
         .accessibilityIdentifier("toolbar.filter")
-        .popover(isPresented: $showingFilters, arrowEdge: .bottom) {
+    }
+}
+
+/// Hosts the center-first, window-clamped Filter bar popover inside the main
+/// window so it stays at least 16pt inside the window's edges while keeping
+/// its pointer arrow aimed straight at the toolbar Filter button.
+struct LibraryFilterPopoverOverlay: View {
+    @Environment(ClampedPopoverState.self) private var filterPopover
+    @Environment(SelectionModel.self) private var selection
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        ClampedPopoverOverlay(state: filterPopover) {
             LibraryFilterChips(scrolls: false)
                 .fixedSize()
                 .padding(16)
+                .environment(store)
+                .modelContext(modelContext)
+                .environment(\.locale, locale)
+        }
+        .onChange(of: selection.viewerRequest != nil) { _, opened in
+            if opened { filterPopover.dismiss() }
+        }
+        .onChange(of: selection.mapScope != nil) { _, _ in
+            filterPopover.dismiss()
         }
     }
 }

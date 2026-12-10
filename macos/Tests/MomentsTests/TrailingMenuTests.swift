@@ -1,0 +1,325 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Moments
+
+@MainActor
+final class TrailingMenuTests: XCTestCase {
+    // MARK: - TrailingMenuLayout
+
+    func testTrailingOriginFlippedPositionsRightEdgeFlushAndBelowButton() {
+        let buttonBounds = CGRect(x: 0, y: 0, width: 32, height: 28)
+        let menuSize = CGSize(width: 220, height: 180)
+
+        let origin = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: true,
+            layoutDirection: .leftToRight,
+            alignment: .trailing,
+            gap: 4
+        )
+
+        XCTAssertEqual(origin.x, buttonBounds.maxX - menuSize.width)
+        XCTAssertEqual(origin.y, buttonBounds.maxY + 4)
+        // Right edge of menu equals right edge of button.
+        XCTAssertEqual(origin.x + menuSize.width, buttonBounds.maxX)
+    }
+
+    func testTrailingOriginUnflippedPositionsRightEdgeFlushAndBelowButton() {
+        let buttonBounds = CGRect(x: 0, y: 0, width: 32, height: 28)
+        let menuSize = CGSize(width: 220, height: 180)
+
+        let origin = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: false,
+            layoutDirection: .leftToRight,
+            alignment: .trailing,
+            gap: 6
+        )
+
+        XCTAssertEqual(origin.x, buttonBounds.maxX - menuSize.width)
+        // Unflipped AppKit coordinates have +y pointing upward, so below minY is negative.
+        XCTAssertEqual(origin.y, buttonBounds.minY - 6)
+    }
+
+    func testTrailingOriginRTLExpandsInwardToRight() {
+        let buttonBounds = CGRect(x: 0, y: 0, width: 32, height: 28)
+        let menuSize = CGSize(width: 200, height: 120)
+
+        let origin = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: true,
+            layoutDirection: .rightToLeft,
+            alignment: .trailing,
+            gap: 4
+        )
+
+        // In RTL, AppKit treats location.x as the menu's top-right corner.
+        XCTAssertEqual(origin.x, buttonBounds.minX + menuSize.width)
+        XCTAssertEqual(origin.y, buttonBounds.maxY + 4)
+    }
+
+    func testTrailingOriginRespectsWindowLeadingEdgeAndStaysFlushAtRightEdge() {
+        let buttonBounds = CGRect(x: 0, y: 0, width: 32, height: 28)
+        let menuSize = CGSize(width: 240, height: 160)
+
+        // Button near window right edge (16pt from window maxX, plenty of room on left).
+        let nearRightWindow = CGRect(x: -1000, y: 0, width: 1048, height: 700)
+        let rightOrigin = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: true,
+            alignment: .trailing,
+            windowBoundsInView: nearRightWindow,
+            windowMargin: 12
+        )
+        XCTAssertEqual(rightOrigin.x, buttonBounds.maxX - menuSize.width)
+        XCTAssertLessThanOrEqual(rightOrigin.x + menuSize.width, nearRightWindow.maxX)
+
+        // Button near window left edge: clamps inward so menu never leaves window left edge.
+        let nearLeftWindow = CGRect(x: -40, y: 0, width: 900, height: 700)
+        let leftOrigin = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: true,
+            alignment: .trailing,
+            windowBoundsInView: nearLeftWindow,
+            windowMargin: 12
+        )
+        XCTAssertEqual(leftOrigin.x, nearLeftWindow.minX + 12)
+    }
+
+    func testLeadingClampedShiftsInwardOnlyWhenProtrudingPastWindowRightEdge() {
+        let buttonBounds = CGRect(x: 0, y: 0, width: 80, height: 26)
+        let menuSize = CGSize(width: 220, height: 140)
+
+        // Plenty of room on the right -> stays leading-aligned at buttonBounds.minX.
+        let wideWindow = CGRect(x: -200, y: 0, width: 900, height: 600)
+        let normal = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: true,
+            alignment: .leadingClamped,
+            windowBoundsInView: wideWindow,
+            windowMargin: 12
+        )
+        XCTAssertEqual(normal.x, buttonBounds.minX)
+
+        // Near window right edge (only 100pt left from button minX to window maxX) -> clamps inward.
+        let tightWindow = CGRect(x: -800, y: 0, width: 900, height: 600)
+        let clamped = TrailingMenuLayout.popUpOrigin(
+            buttonBounds: buttonBounds,
+            menuSize: menuSize,
+            isFlipped: true,
+            alignment: .leadingClamped,
+            windowBoundsInView: tightWindow,
+            windowMargin: 12
+        )
+        XCTAssertEqual(clamped.x, tightWindow.maxX - 12 - menuSize.width)
+        XCTAssertEqual(clamped.x + menuSize.width, tightWindow.maxX - 12)
+    }
+
+    // MARK: - NSMenu Construction, Submenus, Actions & Identifiers
+
+    func testMakeMenuPreservesIdentifiersStatesSectionHeadersDisabledItemsAndSubmenus() {
+        var exported = false
+        var merged = false
+        var subPicked = false
+
+        let menu = TrailingMenuPresenter.makeMenu(from: [
+            .action(title: "Make a Memory Book…", identifier: "trips.exportBook") { exported = true },
+            .divider,
+            .sectionHeader("Merge with"),
+            .action(title: "Morocco August 2026", isSelected: true, identifier: "trips.merge.m1") { merged = true },
+            .action(title: "Locked item", isEnabled: false, identifier: "trips.locked") {},
+            .submenu(
+                title: "More places",
+                items: [
+                    .action(title: "Casablanca", identifier: "place.casablanca") { subPicked = true },
+                ],
+                identifier: "menu.places"
+            ),
+        ])
+
+        XCTAssertFalse(menu.autoenablesItems)
+        XCTAssertEqual(menu.items.count, 6)
+
+        XCTAssertEqual(menu.items[0].title, "Make a Memory Book…")
+        XCTAssertEqual(menu.items[0].identifier?.rawValue, "trips.exportBook")
+        XCTAssertEqual(menu.items[0].accessibilityIdentifier(), "trips.exportBook")
+        XCTAssertTrue(menu.items[0].isEnabled)
+
+        XCTAssertTrue(menu.items[1].isSeparatorItem)
+        XCTAssertTrue(menu.items[2].isSectionHeader)
+        XCTAssertEqual(menu.items[2].title, "Merge with")
+
+        XCTAssertEqual(menu.items[3].state, .on)
+        XCTAssertEqual(menu.items[3].identifier?.rawValue, "trips.merge.m1")
+
+        XCTAssertFalse(menu.items[4].isEnabled)
+        XCTAssertEqual(menu.items[4].identifier?.rawValue, "trips.locked")
+
+        let submenuItem = menu.items[5]
+        XCTAssertEqual(submenuItem.identifier?.rawValue, "menu.places")
+        XCTAssertEqual(submenuItem.submenu?.items.count, 1)
+        XCTAssertEqual(submenuItem.submenu?.items[0].identifier?.rawValue, "place.casablanca")
+
+        // Verify sizing before popUp works and yields a positive width.
+        menu.update()
+        XCTAssertGreaterThan(menu.size.width, 0)
+
+        // Verify actions invoke cleanly via AppKit dispatch.
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: 3)
+        submenuItem.submenu?.performActionForItem(at: 0)
+        XCTAssertTrue(exported)
+        XCTAssertTrue(merged)
+        XCTAssertTrue(subPicked)
+    }
+
+    func testFindViewLocatesButtonByAccessibilityIdentifierInOffscreenWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: true
+        )
+        let button = NSButton(title: "More", target: nil, action: nil)
+        button.setAccessibilityIdentifier("trips.more")
+        button.frame = NSRect(x: 340, y: 240, width: 40, height: 28)
+        window.contentView?.addSubview(button)
+
+        let found = TrailingMenuPresenter.findView(identifier: "trips.more", in: window)
+        XCTAssertTrue(found === button)
+    }
+
+    // MARK: - ClampedPopoverLayout (Center-First + Clamp)
+
+    func testClampedPopoverCentersWhenSpaceIsSufficient() {
+        let placement = ClampedPopoverLayout.place(
+            triggerCenterX: 500,
+            triggerBottomY: 42,
+            popoverWidth: 540,
+            containerWidth: 1100,
+            margin: 16,
+            cornerRadius: PaperRadius.panel,
+            arrowHalfWidth: 9,
+            gap: 4
+        )
+
+        XCTAssertEqual(placement.originX, 500 - 270)
+        XCTAssertEqual(placement.originY, 46)
+        XCTAssertEqual(placement.arrowX, 270)
+        XCTAssertEqual(placement.arrowOffsetX, 0)
+    }
+
+    func testClampedPopoverShiftsInwardNearRightEdgeWith16ptMarginAndPointsArrowAtTrigger() {
+        // Reproduces Chapter detail where Filter sits near top-right of the detail column.
+        let containerWidth: CGFloat = 910
+        let popoverWidth: CGFloat = 550
+        let triggerCenterX: CGFloat = 780
+
+        let placement = ClampedPopoverLayout.place(
+            triggerCenterX: triggerCenterX,
+            triggerBottomY: 44,
+            popoverWidth: popoverWidth,
+            containerWidth: containerWidth,
+            margin: 16,
+            cornerRadius: PaperRadius.panel,
+            arrowHalfWidth: 9,
+            gap: 4
+        )
+
+        // Right edge stays exactly 16pt inside the container.
+        XCTAssertEqual(placement.originX, containerWidth - 16 - popoverWidth)
+        XCTAssertEqual(placement.originX + popoverWidth, containerWidth - 16)
+        // Arrow tip aligns straight with triggerCenterX.
+        XCTAssertEqual(placement.originX + placement.arrowX, triggerCenterX)
+        XCTAssertEqual(placement.arrowOffsetX, triggerCenterX - (placement.originX + popoverWidth / 2))
+    }
+
+    func testClampedPopoverShiftsInwardNearLeftEdgeWith16ptMarginAndPointsArrowAtTrigger() {
+        let placement = ClampedPopoverLayout.place(
+            triggerCenterX: 90,
+            triggerBottomY: 40,
+            popoverWidth: 540,
+            containerWidth: 1000,
+            margin: 16,
+            cornerRadius: PaperRadius.panel,
+            arrowHalfWidth: 9,
+            gap: 4
+        )
+
+        XCTAssertEqual(placement.originX, 16)
+        XCTAssertEqual(placement.originX + placement.arrowX, 90)
+        XCTAssertLessThan(placement.arrowOffsetX, 0)
+    }
+
+    func testClampedPopoverKeepsArrowAwayFromCornerRadii() {
+        let cornerRadius: CGFloat = 14
+        let arrowHalfWidth: CGFloat = 9
+        let popoverWidth: CGFloat = 500
+
+        let extremeRight = ClampedPopoverLayout.place(
+            triggerCenterX: 895,
+            triggerBottomY: 40,
+            popoverWidth: popoverWidth,
+            containerWidth: 900,
+            margin: 16,
+            cornerRadius: cornerRadius,
+            arrowHalfWidth: arrowHalfWidth
+        )
+        XCTAssertLessThanOrEqual(extremeRight.arrowX, popoverWidth - cornerRadius - arrowHalfWidth)
+
+        let extremeLeft = ClampedPopoverLayout.place(
+            triggerCenterX: 5,
+            triggerBottomY: 40,
+            popoverWidth: popoverWidth,
+            containerWidth: 900,
+            margin: 16,
+            cornerRadius: cornerRadius,
+            arrowHalfWidth: arrowHalfWidth
+        )
+        XCTAssertGreaterThanOrEqual(extremeLeft.arrowX, cornerRadius + arrowHalfWidth)
+    }
+
+    func testClampedPopoverTriggerGeometryHandlesFlippedAndUnflippedCoordinates() {
+        let container = CGRect(x: 0, y: 0, width: 900, height: 600)
+
+        let flipped = ClampedPopoverLayout.triggerGeometry(
+            triggerRect: CGRect(x: 740, y: 12, width: 80, height: 28),
+            containerBounds: container,
+            isFlipped: true
+        )
+        XCTAssertEqual(flipped.centerX, 780)
+        XCTAssertEqual(flipped.bottomY, 40)
+
+        // Same button in unflipped AppKit coords (y = 560..588 -> 12pt from top, bottom is 40pt from top).
+        let unflipped = ClampedPopoverLayout.triggerGeometry(
+            triggerRect: CGRect(x: 740, y: 560, width: 80, height: 28),
+            containerBounds: container,
+            isFlipped: false
+        )
+        XCTAssertEqual(unflipped.centerX, 780)
+        XCTAssertEqual(unflipped.bottomY, 40)
+    }
+
+    func testPopoverAccessibilityContainerExposesPopoverRoleAndChildren() {
+        let container = PopoverAccessibilityContainerView(frame: NSRect(x: 0, y: 0, width: 300, height: 60))
+        let hosting = NSHostingView(
+            rootView: Button("Type") {}
+                .accessibilityIdentifier("filter.type")
+        )
+        hosting.frame = container.bounds
+        container.addSubview(hosting)
+        container.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(container.isAccessibilityElement())
+        XCTAssertEqual(container.accessibilityRole(), .popover)
+        let children = container.accessibilityChildren() ?? []
+        XCTAssertFalse(children.isEmpty, "AXPopover container must expose hosted SwiftUI children")
+    }
+}

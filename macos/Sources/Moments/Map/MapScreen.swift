@@ -538,20 +538,23 @@ struct MapScreen: View {
     private func mapToolbar(_ fit: ToolbarFit) -> some View {
         HStack(spacing: 8) {
             if fit == .compact {
-                Menu {
-                    Picker("Map style", selection: $mapStyle) {
-                        ForEach(MapScreenStyle.allCases) { style in
-                            Text(style.title).tag(style)
+                TrailingMenuButton(
+                    accessibilityLabel: String(localized: "Map style"),
+                    help: String(localized: "Map style"),
+                    style: .borderless
+                ) {
+                    TrailingMenuItem.sectionHeader(String(localized: "Map style"))
+                    MapScreenStyle.allCases.map { style in
+                        TrailingMenuItem.action(
+                            title: style.localizedTitle,
+                            isSelected: mapStyle == style
+                        ) {
+                            mapStyle = style
                         }
                     }
-                    .pickerStyle(.inline)
                 } label: {
                     Image(systemName: "map")
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Map style")
             } else {
                 Picker("Map style", selection: $mapStyle) {
                     ForEach(MapScreenStyle.allCases) { style in
@@ -1400,6 +1403,13 @@ private enum MapScreenStyle: String, CaseIterable, Identifiable {
         switch self {
         case .satellite: return "Satellite"
         case .standard: return "Standard"
+        }
+    }
+
+    var localizedTitle: String {
+        switch self {
+        case .satellite: return String(localized: "Satellite")
+        case .standard: return String(localized: "Standard")
         }
     }
 

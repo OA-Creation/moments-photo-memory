@@ -3642,47 +3642,69 @@ private struct TripDetailView: View {
             }
             if let target {
                 ToolbarItem {
-                    Menu {
-                        Button(String(localized: "Make a Memory Book…")) { exportingBook = true }
-                            .accessibilityIdentifier("trips.exportBook")
-                        Divider()
+                    TrailingMenuButton(
+                        identifier: "trips.more",
+                        help: String(localized: "Merge, make a book or delete"),
+                        style: .toolbar
+                    ) {
+                        TrailingMenuItem.action(
+                            title: String(localized: "Make a Memory Book…"),
+                            identifier: "trips.exportBook"
+                        ) {
+                            exportingBook = true
+                        }
+                        TrailingMenuItem.divider
                         if let model, !otherTrips.isEmpty {
-                            Section(String(localized: "Merge with")) {
-                                ForEach(otherTrips) { other in
-                                    Button(other.name) { merge(other, into: model) }
-                                        .accessibilityIdentifier("trips.merge.\(other.id)")
+                            TrailingMenuItem.sectionHeader(String(localized: "Merge with"))
+                            otherTrips.map { other in
+                                TrailingMenuItem.action(
+                                    title: other.name,
+                                    identifier: "trips.merge.\(other.id)"
+                                ) {
+                                    merge(other, into: model)
                                 }
                             }
                         }
                         if let model, isReceived {
                             // Her photos go back to a trip of her own; his stay.
-                            Button(String(localized: "Take my photos out")) { actions.takeOutOwnPhotos(model) }
-                                .disabled(!model.items.contains { !SharedTripJoining.isOthers($0) })
-                                .accessibilityIdentifier("trips.takeOut")
-                            Divider()
+                            TrailingMenuItem.action(
+                                title: String(localized: "Take my photos out"),
+                                isEnabled: model.items.contains { !SharedTripJoining.isOthers($0) },
+                                identifier: "trips.takeOut"
+                            ) {
+                                actions.takeOutOwnPhotos(model)
+                            }
+                            TrailingMenuItem.divider
                         } else if let model {
-                            Button(String(localized: "This is not a trip…")) { actions.notTrip(model) }
-                                .accessibilityIdentifier("trips.nottrip")
-                            Divider()
+                            TrailingMenuItem.action(
+                                title: String(localized: "This is not a trip…"),
+                                identifier: "trips.nottrip"
+                            ) {
+                                actions.notTrip(model)
+                            }
+                            TrailingMenuItem.divider
                         }
                         if isReceived {
                             // Only the person who shared the trip deletes it.
-                            Button(String(localized: "\(AuthorNames.label(isOwn: false)) shared this chapter; only they can delete it")) {}
-                                .disabled(true)
-                                .accessibilityIdentifier("trips.delete")
+                            TrailingMenuItem.action(
+                                title: String(localized: "\(AuthorNames.label(isOwn: false)) shared this chapter; only they can delete it"),
+                                isEnabled: false,
+                                identifier: "trips.delete"
+                            )
                         } else {
-                            Button(String(localized: "Delete this chapter"), role: .destructive) {
+                            // The other person's chapter is theirs to delete (issue #28).
+                            TrailingMenuItem.action(
+                                title: String(localized: "Delete this chapter"),
+                                isEnabled: TripWindowTitle.isRenamable(target),
+                                isDestructive: true,
+                                identifier: "trips.delete"
+                            ) {
                                 actions.delete(target)
                             }
-                            // The other person's chapter is theirs to delete (issue #28).
-                            .disabled(!TripWindowTitle.isRenamable(target))
-                            .accessibilityIdentifier("trips.delete")
                         }
                     } label: {
                         Label(String(localized: "More"), systemImage: "ellipsis.circle")
                     }
-                    .help(String(localized: "Merge, make a book or delete"))
-                    .accessibilityIdentifier("trips.more")
                 }
             }
         }
@@ -3869,21 +3891,26 @@ struct TripDaySection: View {
                     .rollingDigits(day.media.photos + day.media.videos)
                     .foregroundStyle(Paper.muted)
                 if let dayActions {
-                    Menu {
-                        Button(String(localized: "Take this day out of the trip"), action: dayActions.remove)
+                    TrailingMenuButton(
+                        identifier: "trips.day.menu.\(day.memoryKey ?? day.id)",
+                        accessibilityLabel: String(localized: "Change this day"),
+                        help: String(localized: "Change this day"),
+                        style: .borderless
+                    ) {
+                        TrailingMenuItem.action(
+                            title: String(localized: "Take this day out of the trip"),
+                            action: dayActions.remove
+                        )
                         if let split = dayActions.split {
-                            Button(String(localized: "Start a new trip from this day"), action: split)
+                            TrailingMenuItem.action(
+                                title: String(localized: "Start a new trip from this day"),
+                                action: split
+                            )
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .foregroundStyle(Paper.muted)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help(String(localized: "Change this day"))
-                    .accessibilityLabel(String(localized: "Change this day"))
-                    .accessibilityIdentifier("trips.day.menu.\(day.memoryKey ?? day.id)")
                 }
             }
 
