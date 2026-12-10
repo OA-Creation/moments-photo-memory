@@ -697,11 +697,22 @@ final class LibraryViewState {
     /// a trip in its own body, which every refresh of the trips (after any
     /// save) would otherwise run again, and the whole grid with it.
     var tripNames: LibraryTripNames?
-    /// The day and trip memories, and the stack records, kept the same way.
+    /// The day and trip memories, stack records, people and place notes, kept
+    /// up to date by `LibraryRowsWatcher` so `LibraryView` itself holds zero
+    /// SwiftData `@Query` controllers.
     var sectionMemories: LibraryKeyedRows<CollectionMemory>?
     var stackRecords: LibraryKeyedRows<UserGroup>?
+    /// Read only inside `regroup()` for search; never observed by `LibraryView.body`.
+    @ObservationIgnored var people: LibraryKeyedRows<Person>?
+    var placeNotes: LibraryKeyedRows<PlaceNote>?
+    /// Last displayed regroup snapshot kept across sidebar switches so
+    /// returning to Library renders immediately on frame 1 when nothing moved.
+    @ObservationIgnored var lastDisplayedRegroup: LibraryDisplayedRegroup?
+    /// Signature of the last `selection.visibleItemIDs` published by the
+    /// Library, avoiding O(50,000) `Set ==` comparisons on unchanged regroups.
+    @ObservationIgnored var lastPublishedIDsKey: Int?
     /// How many windows' `LibraryRowsWatcher`s are on screen; with none, the
-    /// three above are dropped.
+    /// cached rows above are dropped.
     @ObservationIgnored var rowsWatcherCount = 0
     /// Your own memory on a photo while it is typed, by media ID, so
     /// switching views never loses the words before they are saved.
@@ -734,15 +745,27 @@ final class LibraryViewState {
     /// Shift-click ranges, arrow keys and paging in the viewer.
     var gridSections: [[String]] = [] {
         didSet {
+            guard !suppressingGridSectionsDidSet else { return }
             orderedItemIDs = gridSections.flatMap { $0 }
             // Screens without stacks (a group's page) page through what they show.
             viewerItemIDs = orderedItemIDs
         }
     }
+    @ObservationIgnored private var suppressingGridSectionsDidSet = false
     private(set) var orderedItemIDs: [String] = []
     /// Every photo the grid shows, each stack's shots in place of its cell,
     /// for the viewer, which folds them itself.
     @ObservationIgnored var viewerItemIDs: [String] = []
+
+    /// Sets `gridSections`, `orderedItemIDs` and `viewerItemIDs` together when
+    /// the flattened order was already computed off the main thread.
+    func setGridSections(_ sections: [[String]], orderedItemIDs: [String], viewerItemIDs: [String]) {
+        suppressingGridSectionsDidSet = true
+        gridSections = sections
+        suppressingGridSectionsDidSet = false
+        self.orderedItemIDs = orderedItemIDs
+        self.viewerItemIDs = viewerItemIDs
+    }
     /// Columns in the Library grid: its rows and the up and down arrows.
     var gridColumns = LibraryThumbnailSize.defaultColumns
     /// The window's width, for how many photos per row it has room for.

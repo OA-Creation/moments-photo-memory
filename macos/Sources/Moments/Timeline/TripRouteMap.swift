@@ -4,7 +4,7 @@ import SwiftUI
 /// around it, the cities as stamps where they lie, joined in visiting order
 /// by a dashed, slightly curved line, like a route pencilled into a travel
 /// journal. Stylized, not a street map: soft land on a paper sea, faint borders.
-struct TripRouteMap: View {
+struct TripRouteMap: View, Equatable {
     let stops: [TripRouteStop]
     var outline: WorldOutline = .shared
     /// False for places that are not one journey (every chapter's place, the
@@ -17,15 +17,61 @@ struct TripRouteMap: View {
     /// shows its coast or border.
     static let minimumSpan = 3.0
 
+    static func == (lhs: TripRouteMap, rhs: TripRouteMap) -> Bool {
+        lhs.stops == rhs.stops
+            && lhs.showsRoute == rhs.showsRoute
+            && lhs.inset == rhs.inset
+            && lhs.outline.rings.count == rhs.outline.rings.count
+    }
+
     var body: some View {
         Canvas { context, size in
-            let box = CGRect(origin: .zero, size: size).insetBy(dx: inset.width, dy: inset.height)
-            let projection = Self.projection(stops, in: box)
-            let points = Self.layout(stops, in: box)
-            if let projection { drawLand(&context, projection: projection, size: size) }
-            drawPaper(&context, size: size)
-            if showsRoute { drawRoute(&context, points: points) }
-            drawStamps(&context, points: points, size: size)
+            let prepared = TripRouteMapCache.prepared(
+                stops: stops,
+                outline: outline,
+                showsRoute: showsRoute,
+                inset: inset,
+                size: size
+            ) { (name: String, maxWidth: CGFloat) -> CGSize in
+                let label = context.resolve(
+                    Text(name)
+                        .font(.system(.caption, design: .rounded, weight: .medium))
+                        .foregroundColor(Paper.ink)
+                )
+                return label.measure(in: CGSize(width: maxWidth, height: 20))
+            }
+            if let land = prepared.landPath {
+                context.fill(land, with: .color(Paper.raised.opacity(0.92)))
+                context.stroke(land, with: .color(Paper.rule.opacity(0.9)), style: StrokeStyle(lineWidth: 0.8, lineJoin: .round))
+            }
+            context.fill(prepared.dotsPath, with: .color(Paper.rule.opacity(0.7)))
+            context.fill(prepared.arrowPath, with: .color(Paper.muted.opacity(0.55)))
+            if let route = prepared.routePath {
+                context.stroke(route, with: .color(Paper.accent.opacity(0.85)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 4.5]))
+            }
+            if !prepared.accentFillPath.isEmpty {
+                context.fill(prepared.accentFillPath, with: .color(Paper.accent))
+            }
+            if !prepared.raisedFillPath.isEmpty {
+                context.fill(prepared.raisedFillPath, with: .color(Paper.raised))
+            }
+            if !prepared.ringPath.isEmpty {
+                context.fill(prepared.ringPath, with: .color(Paper.raised))
+                context.stroke(prepared.ringPath, with: .color(Paper.accent), lineWidth: 1.4)
+            }
+            if let pinPoint = prepared.endPinPoint {
+                var pin = context.resolve(Image(systemName: "mappin"))
+                pin.shading = .color(Paper.accent)
+                context.draw(pin, at: CGPoint(x: pinPoint.x, y: pinPoint.y - 7))
+            }
+            for placed in prepared.placedLabels {
+                let label = context.resolve(
+                    Text(placed.name)
+                        .font(.system(.caption, design: .rounded, weight: .medium))
+                        .foregroundColor(Paper.ink)
+                )
+                context.draw(label, in: placed.rect)
+            }
         }
         .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
@@ -100,8 +146,8 @@ struct TripRouteMap: View {
         return raw.map { CGPoint(x: $0.x * scale + offsetX, y: $0.y * scale + offsetY) }
     }
 
-    /// Land a shade lighter than the paper sea, country borders as faint lines.
-    private func drawLand(_ context: inout GraphicsContext, projection: Projection, size: CGSize) {
+    /// Builds the land polygon path once for caching.
+    fileprivate static func buildLandPath(outline: WorldOutline, projection: Projection, size: CGSize) -> Path {
         let view = CGRect(origin: .zero, size: size).insetBy(dx: -4, dy: -4)
         let bounds = projection.bounds(of: view)
         var land = Path()
@@ -113,11 +159,10 @@ struct TripRouteMap: View {
             }
             land.closeSubpath()
         }
-        context.fill(land, with: .color(Paper.raised.opacity(0.92)))
-        context.stroke(land, with: .color(Paper.rule.opacity(0.9)), style: StrokeStyle(lineWidth: 0.8, lineJoin: .round))
+        return land
     }
 
-    private func drawPaper(_ context: inout GraphicsContext, size: CGSize) {
+    fileprivate static func buildPaperPaths(size: CGSize) -> (dots: Path, arrow: Path) {
         // A faint dot grid, like journal paper.
         var dots = Path()
         stride(from: 10.0, to: size.width, by: 14).forEach { x in
@@ -125,7 +170,6 @@ struct TripRouteMap: View {
                 dots.addEllipse(in: CGRect(x: x - 0.6, y: y - 0.6, width: 1.2, height: 1.2))
             }
         }
-        context.fill(dots, with: .color(Paper.rule.opacity(0.7)))
         // A little north arrow in the corner.
         let north = CGPoint(x: size.width - 14, y: 15)
         var arrow = Path()
@@ -134,11 +178,11 @@ struct TripRouteMap: View {
         arrow.addLine(to: CGPoint(x: north.x, y: north.y + 2))
         arrow.addLine(to: CGPoint(x: north.x - 3.5, y: north.y + 4))
         arrow.closeSubpath()
-        context.fill(arrow, with: .color(Paper.muted.opacity(0.55)))
+        return (dots, arrow)
     }
 
-    private func drawRoute(_ context: inout GraphicsContext, points: [CGPoint]) {
-        guard points.count > 1 else { return }
+    fileprivate static func buildRoutePath(points: [CGPoint]) -> Path? {
+        guard points.count > 1 else { return nil }
         var path = Path()
         path.move(to: points[0])
         for index in 1..<points.count {
@@ -149,66 +193,181 @@ struct TripRouteMap: View {
             let bend: CGFloat = index.isMultiple(of: 2) ? 0.18 : -0.18
             path.addQuadCurve(to: to, control: CGPoint(x: mid.x - dy * bend, y: mid.y + dx * bend))
         }
-        context.stroke(path, with: .color(Paper.accent.opacity(0.85)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 4.5]))
+        return path
+    }
+}
+
+/// Caches static vector paths and collision-resolved label rects for
+/// `TripRouteMap` so switching to/from Chapters (`Chapters`, `Chapters again`,
+/// `back to chapters`) reuses precomputed paths and avoids re-measuring and
+/// re-resolving colliding labels on every redraw.
+@MainActor
+private enum TripRouteMapCache {
+    struct PlacedLabel {
+        let name: String
+        let rect: CGRect
     }
 
-    private func drawStamps(_ context: inout GraphicsContext, points: [CGPoint], size: CGSize) {
-        // Without a route every place is its own, so each may have its name.
-        let labelled: Set<Int> = points.count <= 6 || !showsRoute ? Set(points.indices) : [0, points.count - 1]
-        // Stamps count as taken, so a label never covers another city's mark.
-        var placed: [CGRect] = points.map { CGRect(x: $0.x - 5, y: $0.y - 6, width: 10, height: 12) }
+    struct Prepared {
+        let landPath: Path?
+        let dotsPath: Path
+        let arrowPath: Path
+        let routePath: Path?
+        let accentFillPath: Path
+        let raisedFillPath: Path
+        let ringPath: Path
+        let endPinPoint: CGPoint?
+        let placedLabels: [PlacedLabel]
+    }
+
+    private struct MapKey: Hashable {
+        let stops: [TripRouteStop]
+        let showsRoute: Bool
+        let insetWidth: Int
+        let insetHeight: Int
+        let width: Int
+        let height: Int
+        let outlineRings: Int
+    }
+
+    private struct LabelKey: Hashable {
+        let name: String
+        let maxWidth: Int
+    }
+
+    private static var maps: [MapKey: Prepared] = [:]
+    private static var mapOrder: [MapKey] = []
+    private static let mapLimit = 64
+
+    private static var paperCache: [CGSizeKey: (dots: Path, arrow: Path)] = [:]
+    private static var labelSizes: [LabelKey: CGSize] = [:]
+    private static let labelSizeLimit = 512
+
+    private struct CGSizeKey: Hashable {
+        let width: Int
+        let height: Int
+    }
+
+    static func prepared(
+        stops: [TripRouteStop],
+        outline: WorldOutline,
+        showsRoute: Bool,
+        inset: CGSize,
+        size: CGSize,
+        measureLabel: (String, CGFloat) -> CGSize
+    ) -> Prepared {
+        let widthKey = Int((size.width * 2).rounded())
+        let heightKey = Int((size.height * 2).rounded())
+        let key = MapKey(
+            stops: stops,
+            showsRoute: showsRoute,
+            insetWidth: Int((inset.width * 2).rounded()),
+            insetHeight: Int((inset.height * 2).rounded()),
+            width: widthKey,
+            height: heightKey,
+            outlineRings: outline.rings.count
+        )
+        if let cached = maps[key] {
+            return cached
+        }
+
+        let box = CGRect(origin: .zero, size: size).insetBy(dx: inset.width, dy: inset.height)
+        let projection = TripRouteMap.projection(stops, in: box)
+        let points: [CGPoint]
+        if let projection {
+            points = stops.map { projection.point(longitude: $0.longitude, latitude: $0.latitude) }
+        } else {
+            points = TripRouteMap.layout(stops, in: box)
+        }
+
+        let landPath: Path? = projection.map { TripRouteMap.buildLandPath(outline: outline, projection: $0, size: size) }
+        let sizeKey = CGSizeKey(width: widthKey, height: heightKey)
+        let paper: (dots: Path, arrow: Path)
+        if let cachedPaper = paperCache[sizeKey] {
+            paper = cachedPaper
+        } else {
+            paper = TripRouteMap.buildPaperPaths(size: size)
+            if paperCache.count >= 32 { paperCache.removeAll(keepingCapacity: true) }
+            paperCache[sizeKey] = paper
+        }
+        let routePath: Path? = showsRoute ? TripRouteMap.buildRoutePath(points: points) : nil
+
+        var accentFillPath = Path()
+        var raisedFillPath = Path()
+        var ringPath = Path()
+        var endPinPoint: CGPoint?
         for (index, point) in points.enumerated() {
             let isEnd = showsRoute && index == points.count - 1 && points.count > 1
             if !showsRoute {
-                // Places, not a journey: every one the same filled stamp.
-                context.fill(Path(ellipseIn: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9)), with: .color(Paper.accent))
-                context.fill(Path(ellipseIn: CGRect(x: point.x - 1.8, y: point.y - 1.8, width: 3.6, height: 3.6)), with: .color(Paper.raised))
+                accentFillPath.addEllipse(in: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
+                raisedFillPath.addEllipse(in: CGRect(x: point.x - 1.8, y: point.y - 1.8, width: 3.6, height: 3.6))
             } else if index == 0 {
-                // The start: a filled stamp.
-                context.fill(Path(ellipseIn: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10)), with: .color(Paper.accent))
-                context.fill(Path(ellipseIn: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)), with: .color(Paper.raised))
+                accentFillPath.addEllipse(in: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
+                raisedFillPath.addEllipse(in: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4))
             } else if isEnd {
-                // The end: a pin.
-                var pin = context.resolve(Image(systemName: "mappin"))
-                pin.shading = .color(Paper.accent)
-                context.draw(pin, at: CGPoint(x: point.x, y: point.y - 7))
+                endPinPoint = point
             } else {
-                let ring = Path(ellipseIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8))
-                context.fill(ring, with: .color(Paper.raised))
-                context.stroke(ring, with: .color(Paper.accent), lineWidth: 1.4)
+                ringPath.addEllipse(in: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8))
             }
         }
-        guard !points.isEmpty else { return }
-        // Labels after the stamps, ends first, so they keep theirs when space runs out.
-        let order = points.count > 1 ? [0, points.count - 1] + Array(1..<(points.count - 1)) : [0]
-        for index in order {
-            let point = points[index]
-            let isEnd = showsRoute && index == points.count - 1 && points.count > 1
-            guard labelled.contains(index), index < stops.count, !stops[index].name.isEmpty else { continue }
-            let label = context.resolve(
-                Text(stops[index].name)
-                    .font(.system(.caption, design: .rounded, weight: .medium))
-                    .foregroundColor(Paper.ink)
-            )
-            let measured = label.measure(in: CGSize(width: size.width - 8, height: 20))
-            // Try below, above, right and left of the stamp; skip a label
-            // that would cover one already written.
-            let lift: CGFloat = isEnd ? 22 : 10
-            let candidates = [
-                CGRect(x: point.x - measured.width / 2, y: point.y + 9, width: measured.width, height: measured.height),
-                CGRect(x: point.x - measured.width / 2, y: point.y - lift - measured.height, width: measured.width, height: measured.height),
-                CGRect(x: point.x + 9, y: point.y - measured.height / 2, width: measured.width, height: measured.height),
-                CGRect(x: point.x - 9 - measured.width, y: point.y - measured.height / 2, width: measured.width, height: measured.height),
-            ].map { rect in
-                rect.offsetBy(
-                    dx: min(max(0, 4 - rect.minX), size.width - 4 - rect.maxX),
-                    dy: min(max(0, 4 - rect.minY), size.height - 4 - rect.maxY)
-                )
+
+        var placedLabels: [PlacedLabel] = []
+        if !points.isEmpty {
+            let labelled: Set<Int> = points.count <= 6 || !showsRoute ? Set(points.indices) : [0, points.count - 1]
+            var placed: [CGRect] = points.map { CGRect(x: $0.x - 5, y: $0.y - 6, width: 10, height: 12) }
+            let order = points.count > 1 ? [0, points.count - 1] + Array(1..<(points.count - 1)) : [0]
+            let maxLabelWidth: CGFloat = max(20, size.width - 8)
+            let maxWidthBucket = Int(maxLabelWidth.rounded())
+            for index in order {
+                let point = points[index]
+                let isEnd = showsRoute && index == points.count - 1 && points.count > 1
+                guard labelled.contains(index), index < stops.count, !stops[index].name.isEmpty else { continue }
+                let name = stops[index].name
+                let labelKey = LabelKey(name: name, maxWidth: maxWidthBucket)
+                let measured: CGSize
+                if let cachedSize = labelSizes[labelKey] {
+                    measured = cachedSize
+                } else {
+                    measured = measureLabel(name, maxLabelWidth)
+                    if labelSizes.count >= labelSizeLimit { labelSizes.removeAll(keepingCapacity: true) }
+                    labelSizes[labelKey] = measured
+                }
+                let lift: CGFloat = isEnd ? 22 : 10
+                let candidates = [
+                    CGRect(x: point.x - measured.width / 2, y: point.y + 9, width: measured.width, height: measured.height),
+                    CGRect(x: point.x - measured.width / 2, y: point.y - lift - measured.height, width: measured.width, height: measured.height),
+                    CGRect(x: point.x + 9, y: point.y - measured.height / 2, width: measured.width, height: measured.height),
+                    CGRect(x: point.x - 9 - measured.width, y: point.y - measured.height / 2, width: measured.width, height: measured.height),
+                ].map { rect in
+                    rect.offsetBy(
+                        dx: min(max(0, 4 - rect.minX), size.width - 4 - rect.maxX),
+                        dy: min(max(0, 4 - rect.minY), size.height - 4 - rect.maxY)
+                    )
+                }
+                let others = placed.enumerated().filter { $0.offset != index }.map(\.element)
+                guard let spot = candidates.first(where: { rect in !others.contains { $0.intersects(rect.insetBy(dx: -2, dy: -1)) } }) else { continue }
+                placed.append(spot)
+                placedLabels.append(PlacedLabel(name: name, rect: spot))
             }
-            let others = placed.enumerated().filter { $0.offset != index }.map(\.element)
-            guard let spot = candidates.first(where: { rect in !others.contains { $0.intersects(rect.insetBy(dx: -2, dy: -1)) } }) else { continue }
-            placed.append(spot)
-            context.draw(label, in: spot)
         }
+
+        let built = Prepared(
+            landPath: landPath,
+            dotsPath: paper.dots,
+            arrowPath: paper.arrow,
+            routePath: routePath,
+            accentFillPath: accentFillPath,
+            raisedFillPath: raisedFillPath,
+            ringPath: ringPath,
+            endPinPoint: endPinPoint,
+            placedLabels: placedLabels
+        )
+        maps[key] = built
+        mapOrder.append(key)
+        if mapOrder.count > mapLimit {
+            let evicted = mapOrder.removeFirst()
+            maps[evicted] = nil
+        }
+        return built
     }
 }

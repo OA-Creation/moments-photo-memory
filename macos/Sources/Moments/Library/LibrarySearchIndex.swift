@@ -36,6 +36,8 @@ enum LibrarySearchIndex {
         calendar: Calendar = .current
     ) -> Set<String>? {
         guard !SearchFolding.words(of: query).isEmpty else { return nil }
+        warmUpTask?.cancel()
+        warmUpTask = nil
         // Exact: the Library keeps what a regroup found under keys a later
         // slice does not move, so nothing it can answer now is left for one.
         let state: State = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar, exact: true)
@@ -75,14 +77,198 @@ enum LibrarySearchIndex {
             scheduleSlices(state)
             return
         }
-        // The first time: after the page has drawn.
+        // The first time: after the page has drawn, prepare all heavy
+        // written-text, tag, chapter and person-name indexes off the main
+        // thread so `search: prepare` never stalls launch.
         warmUpTask?.cancel()
+        let container: ModelContainer = context.container
         warmUpTask = Task { @MainActor [weak store] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let store else { return }
-            let state: State = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar, exact: false)
-            scheduleSlices(state)
+            await prepareInitialOffMainThread(
+                store: store,
+                people: people,
+                context: context,
+                container: container,
+                calendar: calendar
+            )
         }
+    }
+
+    #if DEBUG
+    /// Runs the off-main initial search warmup immediately without the 1 s
+    /// launch delay, so headless performance tests can measure main-thread
+    /// blocking directly.
+    static func warmUpNowForTests(
+        store: LibraryStore,
+        people: [Person],
+        context: ModelContext,
+        calendar: Calendar = .current
+    ) async {
+        await prepareInitialOffMainThread(
+            store: store,
+            people: people,
+            context: context,
+            container: context.container,
+            calendar: calendar
+        )
+    }
+    #endif
+
+    /// Heavy initial search state built off the main thread during `warmUp`,
+    /// avoiding a ~350 ms main-thread freeze on 50,000-photo libraries.
+    private struct PreparedInitialState: Sendable {
+        let tags: [String: [String]]
+        let memberships: [String: [String]]
+        let book: WrittenTextIndex.Book
+        let recordKeysByRow: [PersistentIdentifier: [String]]
+        let rowIDs: [PersistentIdentifier: String]
+        let rowsByEntity: [String: Set<PersistentIdentifier>]
+        let rowsRead: Int
+        let names: [String: [String]]
+        let pending: [String]
+        let pendingSet: Set<String>
+    }
+
+    private static func prepareInitialOffMainThread(
+        store: LibraryStore,
+        people: [Person],
+        context: ModelContext,
+        container: ModelContainer,
+        calendar: Calendar
+    ) async {
+        if let current = Self.state, current.belongs(to: store, calendar: calendar) {
+            _ = prepare(store: store, people: people, personIndex: store.personIDsByPhoto(), context: context, calendar: calendar, exact: false)
+            scheduleSlices(current)
+            return
+        }
+        // Snapshot lightweight revisions and ids on the main actor (< 1 ms).
+        let itemIDs: [String] = store.itemIDs
+        let photoRevision: Int = store.photoFaceRevision
+        let faceRevision: Int = store.faceFactsRevision
+        var placeHasher = Hasher()
+        placeHasher.combine(store.placeRevision)
+        placeHasher.combine(store.searchSourceRevision(of: placeOverrideEntity))
+        let placeKey: Int = placeHasher.finalize()
+        let replicaGen: Int? = store.photoReplica.isReady ? store.photoReplica.generation : nil
+        let tagKey: Int = revision(of: tagEntities, in: store)
+        let chapterKey: Int = revision(of: chapterEntities, in: store)
+        let writtenMark: LibraryStore.SearchSourceMark = store.searchSourceMark
+        var entityRevisions: [String: Int] = [:]
+        for entity in writtenEntities { entityRevisions[entity] = store.searchSourceRevision(of: entity) }
+        let relations: PersonRelations = PeopleRelationStore.relations()
+        let wordsKey: Int = PeopleRelationStore.searchKey(people: people, relations: relations)
+        let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
+        let personIndex: [String: Set<String>] = store.personIDsByPhoto()
+
+        #if DEBUG
+        let offMainStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        let prepared: PreparedInitialState = await Task.detached(priority: .utility) { () -> PreparedInitialState in
+            let bgContext = ModelContext(container)
+            let tags: [String: [String]] = tagsByPhoto(context: bgContext)
+            let memberships: [String: [String]] = chapterKeysByPhoto(context: bgContext)
+            var recordKeysByRow: [PersistentIdentifier: [String]] = [:]
+            var rowIDs: [PersistentIdentifier: String] = [:]
+            var rowsByEntity: [String: Set<PersistentIdentifier>] = [:]
+            var records: [String: WrittenTextIndex.Book.Record?] = [:]
+            var rowsRead = 0
+            for entity in writtenEntities {
+                let models: [any PersistentModel] = fetchAllWritten(entity, context: bgContext)
+                for model in models {
+                    guard let read = Self.records(of: model) else { continue }
+                    let row: PersistentIdentifier = model.persistentModelID
+                    rowsRead += 1
+                    let keys: [String] = read.records.map(\.0)
+                    for (key, record) in read.records { records[key] = record }
+                    recordKeysByRow[row] = keys
+                    rowIDs[row] = read.id
+                    rowsByEntity[row.entityName, default: []].insert(row)
+                }
+            }
+            var book = WrittenTextIndex.Book()
+            _ = book.set(records)
+
+            var names: [String: [String]] = [:]
+            names.reserveCapacity(personIndex.count)
+            for (photoID, peopleSet) in personIndex {
+                let found: [String] = peopleSet.flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }.sorted()
+                if !found.isEmpty { names[photoID] = found }
+            }
+
+            var pending: [String] = []
+            var pendingSet: Set<String> = []
+            pending.reserveCapacity(itemIDs.count)
+            pendingSet.reserveCapacity(itemIDs.count)
+            for id in itemIDs where pendingSet.insert(id).inserted {
+                pending.append(id)
+            }
+            return PreparedInitialState(
+                tags: tags,
+                memberships: memberships,
+                book: book,
+                recordKeysByRow: recordKeysByRow,
+                rowIDs: rowIDs,
+                rowsByEntity: rowsByEntity,
+                rowsRead: rowsRead,
+                names: names,
+                pending: pending,
+                pendingSet: pendingSet
+            )
+        }.value
+
+        guard !Task.isCancelled else { return }
+        // If a synchronous search already created state meanwhile, keep it.
+        if let current = Self.state, current.belongs(to: store, calendar: calendar) {
+            scheduleSlices(current)
+            return
+        }
+        #if DEBUG
+        let installStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        Self.state?.sliceTask?.cancel()
+        Self.state?.cancelMembershipsRead()
+        let state = State(store: store, calendar: calendar)
+        state.tags = prepared.tags
+        state.memberships = prepared.memberships
+        state.membershipsKey = chapterKey
+        state.book = prepared.book
+        state.recordKeysByRow = prepared.recordKeysByRow
+        state.rowIDs = prepared.rowIDs
+        state.rowsByEntity = prepared.rowsByEntity
+        state.rowsRead = prepared.rowsRead
+        state.writtenMark = writtenMark
+        state.sourceRevisions = entityRevisions
+        state.sourceRevisions["tags"] = tagKey
+        state.personIndex = personIndex
+        state.wordsByPerson = wordsByPerson
+        state.wordsKey = wordsKey
+        state.namesFaceRevision = faceRevision
+        state.names = prepared.names
+        state.pending = prepared.pending
+        state.pendingSet = prepared.pendingSet
+        state.photoRevision = photoRevision
+        state.placeKey = placeKey
+        state.replicaGeneration = replicaGen
+        Self.state = state
+        #if DEBUG
+        PageProbe.tally("search: prepare (off main)", seconds: CACurrentMediaTime() - offMainStarted)
+        PageProbe.job("search: prepare", since: installStarted)
+        #endif
+        // If anything changed while preparing off-main, pick up only the delta.
+        var currentPlaceHasher = Hasher()
+        currentPlaceHasher.combine(store.placeRevision)
+        currentPlaceHasher.combine(store.searchSourceRevision(of: placeOverrideEntity))
+        let revisionsMoved: Bool = store.photoFaceRevision != photoRevision
+            || store.faceFactsRevision != faceRevision
+            || currentPlaceHasher.finalize() != placeKey
+            || store.searchSourceMark != writtenMark
+            || revision(of: tagEntities, in: store) != tagKey
+            || revision(of: chapterEntities, in: store) != chapterKey
+        if revisionsMoved {
+            _ = prepare(store: store, people: people, personIndex: store.personIDsByPhoto(), context: context, calendar: calendar, exact: false)
+        }
+        scheduleSlices(state)
     }
 
     /// Drops the index; the next search starts again.
@@ -819,9 +1005,9 @@ enum LibrarySearchIndex {
         // photos whose people changed, or that show a person whose words did.
         let relations: PersonRelations = PeopleRelationStore.relations()
         let wordsKey: Int = PeopleRelationStore.searchKey(people: people, relations: relations)
-        if state.wordsKey != wordsKey || state.namesFaceRevision != store.photoFaceRevision
+        if state.wordsKey != wordsKey || state.namesFaceRevision != store.faceFactsRevision
             || state.personIndex.count != personIndex.count {
-            state.namesFaceRevision = store.photoFaceRevision
+            state.namesFaceRevision = store.faceFactsRevision
             touched.formUnion(state.updateNames(personIndex: personIndex, wordsKey: wordsKey) { () -> [String: [String]] in
                 PeopleRelationStore.searchWords(people: people, relations: relations)
             })
@@ -973,7 +1159,7 @@ enum LibrarySearchIndex {
     /// The records one row gives, by key: a memory, note, day or trip
     /// memory, comment or trip name gives one; a place note two when its
     /// stored key no longer matches its name.
-    private static func records(of model: any PersistentModel) -> (id: String, records: [(String, WrittenTextIndex.Book.Record)])? {
+    nonisolated private static func records(of model: any PersistentModel) -> (id: String, records: [(String, WrittenTextIndex.Book.Record)])? {
         switch model {
         case let memory as Memory:
             // Both people's memories, also one whose photo link is not set yet.
@@ -1026,18 +1212,22 @@ enum LibrarySearchIndex {
         state.rowsByEntity[row.entityName]?.remove(row)
     }
 
+    /// Reads every row of one kind of written record in `context`.
+    nonisolated private static func fetchAllWritten(_ entity: String, context: ModelContext) -> [any PersistentModel] {
+        switch entity {
+        case String(describing: Memory.self): return (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+        case String(describing: PhotoNote.self): return (try? context.fetch(FetchDescriptor<PhotoNote>())) ?? []
+        case String(describing: CollectionMemory.self): return (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
+        case String(describing: PlaceNote.self): return (try? context.fetch(FetchDescriptor<PlaceNote>())) ?? []
+        case String(describing: Comment.self): return (try? context.fetch(FetchDescriptor<Comment>())) ?? []
+        case String(describing: Trip.self): return (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        default: return []
+        }
+    }
+
     /// Reads every row of one kind of record again.
     private static func readAll(_ entity: String, state: State, context: ModelContext, into changes: inout [String: WrittenTextIndex.Book.Record?]) {
-        let models: [any PersistentModel]
-        switch entity {
-        case String(describing: Memory.self): models = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
-        case String(describing: PhotoNote.self): models = (try? context.fetch(FetchDescriptor<PhotoNote>())) ?? []
-        case String(describing: CollectionMemory.self): models = (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
-        case String(describing: PlaceNote.self): models = (try? context.fetch(FetchDescriptor<PlaceNote>())) ?? []
-        case String(describing: Comment.self): models = (try? context.fetch(FetchDescriptor<Comment>())) ?? []
-        case String(describing: Trip.self): models = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        default: return
-        }
+        let models: [any PersistentModel] = fetchAllWritten(entity, context: context)
         var gone: Set<PersistentIdentifier> = state.rowsByEntity[entity] ?? []
         for model in models {
             let row: PersistentIdentifier = model.persistentModelID
@@ -1096,7 +1286,7 @@ enum LibrarySearchIndex {
     }
 
     /// Each photo's tag names.
-    private static func tagsByPhoto(context: ModelContext) -> [String: [String]] {
+    nonisolated private static func tagsByPhoto(context: ModelContext) -> [String: [String]] {
         var result: [String: [String]] = [:]
         for mediaTag in (try? context.fetch(FetchDescriptor<MediaTag>())) ?? [] {
             guard let mediaID = mediaTag.mediaID ?? mediaTag.mediaItem?.id, let name = mediaTag.tag?.displayName else { continue }

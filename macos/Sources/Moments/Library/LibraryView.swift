@@ -138,22 +138,89 @@ extension LibraryKeyedRows where Row == UserGroup {
     }
 }
 
+extension LibraryKeyedRows where Row == Person {
+    /// People rows for search indexing, kept in `LibraryRowsWatcher` so
+    /// saving a person never triggers a full `LibraryView` body refresh.
+    @MainActor
+    init(people: [Person]) {
+        var hasher = Hasher()
+        hasher.combine(people.count)
+        for person in people {
+            hasher.combine(person.id)
+            hasher.combine(person.name)
+            hasher.combine(person.hidden)
+        }
+        self.init(key: hasher.finalize(), rows: people)
+    }
+
+    @MainActor
+    static func people(in context: ModelContext) -> LibraryKeyedRows<Person> {
+        let rows: [Person] = (try? context.fetch(FetchDescriptor<Person>(sortBy: [SortDescriptor(\Person.name)]))) ?? []
+        return LibraryKeyedRows<Person>(people: rows)
+    }
+}
+
+extension LibraryKeyedRows where Row == PlaceNote {
+    /// Place notes shown under photo rows, kept in `LibraryRowsWatcher`.
+    @MainActor
+    init(placeNotes notes: [PlaceNote]) {
+        var hasher = Hasher()
+        hasher.combine(notes.count)
+        for note in notes {
+            hasher.combine(note.id)
+            hasher.combine(note.placeKey)
+            hasher.combine(note.updatedAt)
+        }
+        self.init(key: hasher.finalize(), rows: notes)
+    }
+
+    @MainActor
+    static func placeNotes(in context: ModelContext) -> LibraryKeyedRows<PlaceNote> {
+        let notes: [PlaceNote] = (try? context.fetch(FetchDescriptor<PlaceNote>())) ?? []
+        return LibraryKeyedRows<PlaceNote>(placeNotes: notes)
+    }
+}
+
+/// Snapshot of the last displayed Library grid kept on `LibraryViewState`
+/// across sidebar switches, so returning to Library renders immediately on
+/// frame 1 when no photo was added or removed meanwhile.
+struct LibraryDisplayedRegroup {
+    let key: Int
+    let storeSerial: Int
+    let liveItemsGeneration: Int
+    let memoriesKey: Int
+    let personIndex: [String: Set<String>]
+    let itemByID: [String: MediaItem]
+    let sections: [LibrarySection]
+    let unfoldedSectionItems: [String: [String]]
+    let stackCounts: [String: Int]
+    let visibleCount: Int
+    let sectionItems: [String: [MediaItem]]
+    let sectionDayKeys: [String: Set<String>]
+    let sectionMemories: [String: [CollectionMemory]]
+}
+
 /// Keeps what the Library groups and labels its sections by in
-/// `LibraryViewState`: the trips' names, the day and trip memories and the
-/// stack records. It draws nothing. These queries are fetched again after
-/// almost every save (an import's, a face scan's) with nothing changed;
-/// reading them here rather than in the Library's body means such a refresh
-/// runs only this small body, and the Library's only when a key moved.
+/// `LibraryViewState`: the trips' names, the day and trip memories, the
+/// stack records, people and place notes. It draws nothing. These queries
+/// are fetched again after almost every save (an import's, a face scan's)
+/// with nothing changed; reading them here rather than in the Library's
+/// body means such a refresh runs only this small body, and the Library's
+/// only when a key moved.
 struct LibraryRowsWatcher: View {
     let state: LibraryViewState
     @Query(sort: \Trip.id) private var trips: [Trip]
     @Query(sort: \CollectionMemory.createdAt) private var memories: [CollectionMemory]
     @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sort: \UserGroup.id) private var stackRecords: [UserGroup]
+    @Query(sort: \Person.name) private var people: [Person]
+    @Query private var placeNotes: [PlaceNote]
 
     var body: some View {
         let names = LibraryTripNames(trips: trips)
         let sectionMemories = LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
         let records = LibraryKeyedRows<UserGroup>(stackRecords: stackRecords)
+        let peopleRows = LibraryKeyedRows<Person>(people: people)
+        let placeNoteRows = LibraryKeyedRows<PlaceNote>(placeNotes: placeNotes)
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
@@ -166,6 +233,12 @@ struct LibraryRowsWatcher: View {
             .onChange(of: records, initial: true) { _, rows in
                 if state.stackRecords != rows { state.stackRecords = rows }
             }
+            .onChange(of: peopleRows, initial: true) { _, rows in
+                if state.people != rows { state.people = rows }
+            }
+            .onChange(of: placeNoteRows, initial: true) { _, rows in
+                if state.placeNotes != rows { state.placeNotes = rows }
+            }
             // The state outlives windows. While none is open nothing keeps
             // these, and rows deleted meanwhile (by sync) must not be read
             // when one opens again: the Library then fetches them itself
@@ -176,6 +249,8 @@ struct LibraryRowsWatcher: View {
                 if state.tripNames == nil { state.tripNames = names }
                 if state.sectionMemories == nil { state.sectionMemories = sectionMemories }
                 if state.stackRecords == nil { state.stackRecords = records }
+                if state.people == nil { state.people = peopleRows }
+                if state.placeNotes == nil { state.placeNotes = placeNoteRows }
             }
             .onDisappear {
                 state.rowsWatcherCount = max(state.rowsWatcherCount - 1, 0)
@@ -183,6 +258,10 @@ struct LibraryRowsWatcher: View {
                 state.tripNames = nil
                 state.sectionMemories = nil
                 state.stackRecords = nil
+                state.people = nil
+                state.placeNotes = nil
+                state.lastDisplayedRegroup = nil
+                state.lastPublishedIDsKey = nil
             }
     }
 }
@@ -199,6 +278,7 @@ private struct LibraryRegroupModels: @unchecked Sendable {
     let sectionItems: [String: [MediaItem]]
     let unfoldedSectionItems: [String: [String]]
     let gridSections: [[String]]
+    let orderedItemIDs: [String]
     let viewerItemIDs: [String]
     let generation: Int
 
@@ -218,10 +298,12 @@ private struct LibraryRegroupModels: @unchecked Sendable {
         var unfolded: [String: [String]] = [:]
         unfolded.reserveCapacity(output.unfolded.count)
         for section in output.unfolded where unfolded[section.id] == nil { unfolded[section.id] = section.itemIDs }
+        let gridSections: [[String]] = output.sections.map { (section: LibrarySection) -> [String] in section.itemIDs }
         self.itemByID = itemByID
         self.sectionItems = sectionItems
         self.unfoldedSectionItems = unfolded
-        self.gridSections = output.sections.map { (section: LibrarySection) -> [String] in section.itemIDs }
+        self.gridSections = gridSections
+        self.orderedItemIDs = gridSections.flatMap { (ids: [String]) -> [String] in ids }
         self.viewerItemIDs = output.unfolded.flatMap { (section: LibrarySection) -> [String] in section.itemIDs }
         self.generation = lookup.generation
     }
@@ -281,16 +363,23 @@ struct LibraryView: View {
     @State private var rowsMemo = LibraryRowsMemo()
     private var memoryRecords: [Memory] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).memories }
     private var placeOverrides: [PlaceOverride] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).overrides }
-    @Query(sort: \Person.name) private var people: [Person]
+    /// People rows for search indexing, kept in `LibraryRowsWatcher` so
+    /// `LibraryView` holds no `@Query<Person>` controller.
+    private var people: [Person] {
+        (state.people ?? LibraryKeyedRows<Person>.people(in: modelContext)).rows
+    }
     /// What someone changed about bursts: covers, unstacked, photos taken
     /// out; kept by `LibraryRowsWatcher`.
     private var stackRecordRows: LibraryKeyedRows<UserGroup> {
         state.stackRecords ?? LibraryKeyedRows<UserGroup>.stackRecords(in: modelContext)
     }
     private var stackRecords: [UserGroup] { stackRecordRows.rows }
-    /// The place notes every section's photos show, queried once here
-    /// instead of by each section on screen.
-    @Query private var placeNotes: [PlaceNote]
+    /// The place notes every section's photos show, kept in
+    /// `LibraryRowsWatcher` so `LibraryView` holds no `@Query<PlaceNote>`.
+    private var placeNoteRows: LibraryKeyedRows<PlaceNote> {
+        state.placeNotes ?? LibraryKeyedRows<PlaceNote>.placeNotes(in: modelContext)
+    }
+    private var placeNotes: [PlaceNote] { placeNoteRows.rows }
     /// Day and trip memories, shown under the sections that match them; kept
     /// by `LibraryRowsWatcher`.
     private var sectionMemoryRows: LibraryKeyedRows<CollectionMemory> {
@@ -329,6 +418,10 @@ struct LibraryView: View {
     /// and again only when the memories themselves change, instead of by every
     /// section on each render.
     @State private var cachedSectionMemories: [String: [CollectionMemory]] = [:]
+    /// When pre-seeded from `state.lastDisplayedRegroup` on sidebar return,
+    /// guards against rendering stale models if `store.liveItemsGeneration`
+    /// or `store.serial` moved while away.
+    @State private var preseededIdentity: (storeSerial: Int, liveItemsGeneration: Int, key: Int, memoriesKey: Int)?
 
     /// What one full `regroup()` computes from its inputs, as plain values, so
     /// a later visit can show the same result without walking the photos again.
@@ -340,6 +433,7 @@ struct LibraryView: View {
         let stackCounts: [String: Int]
         let visibleCount: Int
         let gridSections: [[String]]
+        let orderedItemIDs: [String]
         let viewerItemIDs: [String]
         let sectionItems: [String: [MediaItem]]
         let sectionDayKeys: [String: Set<String>]
@@ -384,6 +478,24 @@ struct LibraryView: View {
     init(state: LibraryViewState, firstLaunchCompleted: Binding<Bool> = .constant(true)) {
         self.state = state
         self._firstLaunchCompleted = firstLaunchCompleted
+        if let saved = state.lastDisplayedRegroup {
+            _cachedSections = State(initialValue: saved.sections)
+            _cachedUnfoldedSectionItems = State(initialValue: saved.unfoldedSectionItems)
+            _cachedStackCounts = State(initialValue: saved.stackCounts)
+            _cachedItemByID = State(initialValue: saved.itemByID)
+            _cachedVisibleCount = State(initialValue: saved.visibleCount)
+            _hasGrouped = State(initialValue: true)
+            _cachedPersonIndex = State(initialValue: saved.personIndex)
+            _cachedSectionDayKeys = State(initialValue: saved.sectionDayKeys)
+            _cachedSectionItems = State(initialValue: saved.sectionItems)
+            _cachedSectionMemories = State(initialValue: saved.sectionMemories)
+            _preseededIdentity = State(initialValue: (
+                storeSerial: saved.storeSerial,
+                liveItemsGeneration: saved.liveItemsGeneration,
+                key: saved.key,
+                memoriesKey: saved.memoriesKey
+            ))
+        }
     }
 
     /// One person's or one place's photos (a face or a place name was
@@ -439,9 +551,10 @@ struct LibraryView: View {
     /// Screenshots are imported but stay out of the Library's photos.
     private var items: [MediaItem] { regularItems }
 
-    private var allItems: [MediaItem] {
-        regularItems + screenshotItems
-    }
+    /// All live photos (`regularItems + screenshotItems`), read directly from
+    /// `store.items` to avoid allocating and ARC-retaining 50,000 references
+    /// on every regroup.
+    private var allItems: [MediaItem] { store.items }
 
     /// What the stack model is handed, without hashing each photo: the
     /// store's running key over exactly the live photos this page passes
@@ -493,6 +606,8 @@ struct LibraryView: View {
         defer { PageProbe.job("library: grouping key", since: probeStarted) }
         #endif
         var hasher = Hasher()
+        hasher.combine(store.serial)
+        hasher.combine(store.isInitialLoadInProgress)
         combineFilters(into: &hasher)
         hasher.combine(selection.libraryScope?.itemIDs)
         // All photos and faces the pages group by, as one revision.
@@ -597,7 +712,7 @@ struct LibraryView: View {
         let _ = LibraryRegroupProbe.noteBody()
         #endif
         Group {
-            if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
+            if !store.isInitialLoadInProgress && LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
                 FirstLaunchImportView {
                     importController.chooseFolder()
                 }
@@ -621,10 +736,32 @@ struct LibraryView: View {
         }
         #endif
         .task(id: groupingKey) {
+            if store.isInitialLoadInProgress { return }
             #if DEBUG
             let probeToken = PageProbe.phaseToken
             PageProbe.tally(LibraryRegroupProbe.bodyUpdatePending ? "library: regroup task started inside the update" : "library: regroup task started on its own turn")
             #endif
+            // Fast path when returning via the sidebar with an already
+            // pre-seeded grid that matches `groupingKey` and the live store.
+            let currentKey: Int = groupingKey
+            if let preseeded = preseededIdentity,
+               preseeded.key == currentKey,
+               preseeded.storeSerial == store.serial,
+               preseeded.liveItemsGeneration == store.liveItemsGeneration,
+               preseeded.memoriesKey == memoriesKey {
+                preseededIdentity = nil
+                Self.lastSeenQuery = query
+                if let cached = Self.recentRegroups.first(where: { (entry: (key: Int, result: LibraryRegroupResult)) -> Bool in entry.key == currentKey }) {
+                    Self.lastRegroup = cached
+                    publishSelectionIfNeeded(result: cached.result, key: currentKey)
+                }
+                restoreScrollAfterLeavingScope()
+                #if DEBUG
+                PageProbe.tally("regroup step: reused last regroup", seconds: 0)
+                PageProbe.contentReady(token: probeToken)
+                #endif
+                return
+            }
             // While someone types, a pass starts only once they pause: each
             // letter cancels the wait of the one before. Noted at once, so a
             // pass cancelled before it runs still counts its letter.
@@ -697,6 +834,7 @@ struct LibraryView: View {
                 memories: collectionMemories
             )
             applySectionMemories(memories)
+            if hasGrouped { recordDisplayedRegroup(key: groupingKey) }
         }
     }
 
@@ -715,7 +853,7 @@ struct LibraryView: View {
             MissingFolderRows()
                 .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.bottom, 7)
-            if !hasGrouped {
+            if !hasGrouped || (preseededIdentity != nil && (preseededIdentity?.storeSerial != store.serial || preseededIdentity?.liveItemsGeneration != store.liveItemsGeneration)) {
                 Spacer()
             } else if cachedSections.isEmpty {
                 emptyState
@@ -931,7 +1069,7 @@ struct LibraryView: View {
             Self.lastRegroup = cached
             // Nothing changed since the last finished regroup: show it at
             // once, without the filter passes or the sections.
-            show(cached.result)
+            show(cached.result, key: key)
             #if DEBUG
             PageProbe.tally("regroup step: reused last regroup", seconds: 0)
             #endif
@@ -956,15 +1094,11 @@ struct LibraryView: View {
         if searchMatches == nil {
             LibrarySearchIndex.warmUp(store: store, people: people, personIndex: personIndex, context: modelContext)
         }
-        // The page's first grid is built at once on the main thread, as the
-        // window opens: a grid that turns up later, after the window has
-        // given the keyboard to the sidebar, never keeps it after a click,
-        // so Delete, Esc and the arrows would go nowhere. It is built from the
-        // same photo facts as the background passes, read at once
-        // (`regroupFirstGridFromFacts`), from the photo replica's records when
-        // it is current; only filters those facts do not cover read every
-        // photo's model (`regroupOnMainThread`).
-        if hasGrouped,
+        // Small libraries build their first grid synchronously on the main
+        // thread as the window opens so frame-1 keyboard focus lands in the
+        // grid. Large libraries (> 2,000 photos) always build off the main
+        // thread so launch never stalls for 500+ ms on the first regroup.
+        if (hasGrouped || store.regularIDs.count > 2_000),
            await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
             return
         }
@@ -1014,7 +1148,8 @@ struct LibraryView: View {
     /// Shows a finished regroup: the reused one, or one the background pass
     /// just built. What does not come from the result is rebuilt exactly as
     /// the full path does.
-    private func show(_ result: LibraryRegroupResult) {
+    private func show(_ result: LibraryRegroupResult, key: Int) {
+        preseededIdentity = nil
         cachedPersonIndex = result.personIndex
         cachedItemByID = result.itemByID
         let slide: Animation? = removalSlide(to: result.sections)
@@ -1025,8 +1160,7 @@ struct LibraryView: View {
         }
         cachedUnfoldedSectionItems = result.unfoldedSectionItems
         cachedVisibleCount = result.visibleCount
-        state.gridSections = result.gridSections
-        state.viewerItemIDs = result.viewerItemIDs
+        state.setGridSections(result.gridSections, orderedItemIDs: result.orderedItemIDs, viewerItemIDs: result.viewerItemIDs)
         hasGrouped = true
         Self.gridGeneration &+= 1
         // The stack model is shared with the other pages, so it is handed
@@ -1048,7 +1182,24 @@ struct LibraryView: View {
             memories: collectionMemories
         )
         applySectionMemories(memories)
-        if selection.visibleItemIDs != result.publishedIDs { selection.visibleItemIDs = result.publishedIDs }
+        recordDisplayedRegroup(key: key)
+        publishSelectionIfNeeded(result: result, key: key)
+    }
+
+    /// Publishes `selection.visibleItemIDs` only when the published set
+    /// actually changed, avoiding an O(50,000) `Set ==` comparison when
+    /// returning to the same unfiltered library.
+    private func publishSelectionIfNeeded(result: LibraryRegroupResult, key: Int) {
+        var pubHasher = Hasher()
+        pubHasher.combine(store.serial)
+        pubHasher.combine(result.photoFaceRevision)
+        combineFilters(into: &pubHasher)
+        pubHasher.combine(result.publishedIDs.count)
+        let publishedKey: Int = pubHasher.finalize()
+        if state.lastPublishedIDsKey != publishedKey || selection.visibleItemIDs == nil {
+            if selection.visibleItemIDs != result.publishedIDs { selection.visibleItemIDs = result.publishedIDs }
+            state.lastPublishedIDsKey = publishedKey
+        }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
         trimSelectionToVisible()
         if let focus = selection.focusedItemID,
@@ -1056,6 +1207,24 @@ struct LibraryView: View {
            !selection.shouldRevealSelectionInLibrary {
             selection.focusedItemID = selection.selectedItemIDs.first
         }
+    }
+
+    private func recordDisplayedRegroup(key: Int) {
+        state.lastDisplayedRegroup = LibraryDisplayedRegroup(
+            key: key,
+            storeSerial: store.serial,
+            liveItemsGeneration: store.liveItemsGeneration,
+            memoriesKey: memoriesKey,
+            personIndex: cachedPersonIndex,
+            itemByID: cachedItemByID,
+            sections: cachedSections,
+            unfoldedSectionItems: cachedUnfoldedSectionItems,
+            stackCounts: cachedStackCounts,
+            visibleCount: cachedVisibleCount,
+            sectionItems: cachedSectionItems,
+            sectionDayKeys: cachedSectionDayKeys,
+            sectionMemories: cachedSectionMemories
+        )
     }
 
     /// The person index for the store's faces, worked out again only when
@@ -1193,7 +1362,7 @@ struct LibraryView: View {
             photoFaceRevision: photoFaceRevision,
             models: lookedUp
         )
-        show(result)
+        show(result, key: key)
         Self.lastRegroup = (key: key, result: result)
         #if DEBUG
         step("show")
@@ -1263,6 +1432,7 @@ struct LibraryView: View {
             stackCounts: output.stackCounts,
             visibleCount: output.visibleIDs.count,
             gridSections: models.gridSections,
+            orderedItemIDs: models.orderedItemIDs,
             viewerItemIDs: models.viewerItemIDs,
             sectionItems: models.sectionItems,
             sectionDayKeys: output.sectionDayKeys,
@@ -1336,7 +1506,7 @@ struct LibraryView: View {
         step("pass")
         #endif
         let result: LibraryRegroupResult = makeResult(output, personIndex: personIndex, baseKey: baseKey, photoFaceRevision: photoFaceRevision)
-        show(result)
+        show(result, key: key)
         Self.lastRegroup = (key: key, result: result)
         #if DEBUG
         step("show")
@@ -1430,8 +1600,11 @@ struct LibraryView: View {
         }
         cachedUnfoldedSectionItems = Dictionary(unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first })
         cachedVisibleCount = visible.count
-        state.gridSections = cachedSections.map(\.itemIDs)
-        state.viewerItemIDs = unfolded.flatMap(\.itemIDs)
+        let gridSections: [[String]] = cachedSections.map(\.itemIDs)
+        let orderedItemIDs: [String] = gridSections.flatMap { $0 }
+        let viewerItemIDs: [String] = unfolded.flatMap(\.itemIDs)
+        state.setGridSections(gridSections, orderedItemIDs: orderedItemIDs, viewerItemIDs: viewerItemIDs)
+        preseededIdentity = nil
         hasGrouped = true
         Self.gridGeneration &+= 1
         #if DEBUG
@@ -1492,8 +1665,9 @@ struct LibraryView: View {
             unfoldedSectionItems: cachedUnfoldedSectionItems,
             stackCounts: cachedStackCounts,
             visibleCount: cachedVisibleCount,
-            gridSections: cachedSections.map(\.itemIDs),
-            viewerItemIDs: unfolded.flatMap(\.itemIDs),
+            gridSections: gridSections,
+            orderedItemIDs: orderedItemIDs,
+            viewerItemIDs: viewerItemIDs,
             sectionItems: sectionItemsByID,
             sectionDayKeys: sectionDayKeys,
             publishedIDs: passes.publishedIDs,
@@ -1503,6 +1677,7 @@ struct LibraryView: View {
             photoFaceRevision: photoFaceRevision,
             stackGeneration: stacks.generation
         )
+        recordDisplayedRegroup(key: key)
         Self.lastRegroup = (key: key, result: result)
     }
 
@@ -1578,9 +1753,10 @@ struct LibraryView: View {
         withSlide(slide) { cachedStackCounts = folded.stackCounts }
         cachedVisibleCount = old.visibleCount
         let gridSections: [[String]] = folded.sections.map(\.itemIDs)
+        let orderedItemIDs: [String] = gridSections.flatMap { $0 }
         let viewerItemIDs: [String] = patch.sections.flatMap(\.itemIDs)
-        state.gridSections = gridSections
-        state.viewerItemIDs = viewerItemIDs
+        state.setGridSections(gridSections, orderedItemIDs: orderedItemIDs, viewerItemIDs: viewerItemIDs)
+        preseededIdentity = nil
         hasGrouped = true
         Self.gridGeneration &+= 1
         var sectionItemsByID: [String: [MediaItem]] = old.sectionItems
@@ -1622,6 +1798,7 @@ struct LibraryView: View {
             stackCounts: folded.stackCounts,
             visibleCount: old.visibleCount,
             gridSections: gridSections,
+            orderedItemIDs: orderedItemIDs,
             viewerItemIDs: viewerItemIDs,
             sectionItems: sectionItemsByID,
             sectionDayKeys: sectionDayKeys,
@@ -1632,6 +1809,7 @@ struct LibraryView: View {
             photoFaceRevision: photoFaceRevision,
             stackGeneration: stacks.generation
         )
+        recordDisplayedRegroup(key: key)
         Self.lastRegroup = (key: key, result: result)
         #if DEBUG
         // The count in the milliseconds column: one "ms" per patched photo.

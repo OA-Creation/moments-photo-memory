@@ -2401,6 +2401,13 @@ private struct TripShelfView: View {
 
     var body: some View {
         let shownTrips: [TimelineTrip] = self.shownTrips
+        let tripMemoryByID: [String: String] = {
+            var map: [String: String] = [:]
+            for memory in memories where memory.scope == .trip && map[memory.scopeKey] == nil {
+                map[memory.scopeKey] = memory.text
+            }
+            return map
+        }()
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .center, spacing: 20) {
@@ -2451,9 +2458,9 @@ private struct TripShelfView: View {
                                 trip: trip,
                                 target: target(trip.id),
                                 covers: covers(for: trip),
-                                hasPhotosToPick: trip.orderedItems.lazy.filter { (item: TimelineItemSnapshot) -> Bool in itemByID[item.id] != nil }.prefix(2).count == 2,
+                                hasPhotosToPick: trip.hasAtLeastTwoItems(in: itemByID),
                                 photos: { [itemByID] () -> [MediaItem] in trip.orderedItems.compactMap { itemByID[$0.id] } },
-                                memory: memories.first { $0.scope == .trip && $0.scopeKey == trip.id }?.text,
+                                memory: tripMemoryByID[trip.id],
                                 companions: companions[trip.id] ?? [],
                                 joinOffer: joinOffers[trip.id],
                                 newPhotoOffer: newPhotoOffers[trip.id],
@@ -2495,7 +2502,7 @@ private struct TripShelfView: View {
             .task(id: companionsKey) {
                 var sets: [String: Set<String>] = [:]
                 for trip in trips where !trip.isUnsorted {
-                    sets[trip.id] = Set(trip.orderedItems.map { (item: TimelineItemSnapshot) -> String in item.id })
+                    sets[trip.id] = trip.itemIDSet
                 }
                 // Grouped off the main thread from the store's people index.
                 let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(
@@ -2559,7 +2566,7 @@ private struct TripShelfView: View {
     static func coverItems(for trip: TimelineTrip, chosen: [String: String], itemByID: [String: MediaItem]) -> [MediaItem] {
         let automatic = trip.covers.compactMap { itemByID[$0.id] }
         guard let chosenID = chosen[trip.id],
-              trip.orderedItems.contains(where: { $0.id == chosenID }),
+              trip.containsItem(id: chosenID),
               let chosenItem = itemByID[chosenID] else { return automatic }
         return [chosenItem] + automatic.filter { $0.id != chosenID }.prefix(2)
     }

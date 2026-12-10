@@ -249,6 +249,7 @@ struct PlaceRecord: Sendable, Equatable {
     let parentID: String?
     let latitude: Double?
     let longitude: Double?
+    let updatedAt: Date
     /// `Place.correctedName`: this person's rename of it.
     let correctedName: String?
     /// `PlaceDisplayName.ownName(of:)`: that rename, else a real name of its
@@ -271,6 +272,7 @@ struct PlaceRecord: Sendable, Equatable {
         parentID = place.parent?.id
         latitude = place.latitude
         longitude = place.longitude
+        updatedAt = place.updatedAt
         self.correctedName = correctedName
         ownName = PlaceDisplayName.ownName(name: place.name, placeID: place.id, correctedName: correctedName)
         resolvedName = nil

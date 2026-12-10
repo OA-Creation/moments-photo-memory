@@ -174,6 +174,19 @@ final class LibraryStore {
     @ObservationIgnored private(set) var itemIDs: [String] = []
     @ObservationIgnored private(set) var regularIDs: [String] = []
     @ObservationIgnored private(set) var screenshotIDs: [String] = []
+    /// The persistent ids of `regularItems` and `screenshotItems`, in the
+    /// same order, so off-main readers can look up each photo's replica record
+    /// directly by row without touching its SwiftData model.
+    var regularItemPIDs: [PersistentIdentifier] { regularPIDs }
+    var screenshotItemPIDs: [PersistentIdentifier] { photoLanes.screenshots.pids }
+    /// True while a large library's initial launch hydration is running off
+    /// the main thread through `PhotoReplica`; pages wait instead of flashing
+    /// an empty-library state.
+    private(set) var isInitialLoadInProgress = false
+    /// Libraries with more photos than this defer their initial load off the
+    /// main thread when `PhotoReplica.isEnabled` and `takesNewRowsFromRecords`
+    /// are on. Small libraries (and unit tests) stay synchronous.
+    static var asyncLaunchPhotoThreshold = 500
     /// Photos in Recently Deleted, most recently deleted first.
     private(set) var deletedItems: [MediaItem] = []
     /// Every face, by id.
@@ -431,6 +444,15 @@ final class LibraryStore {
     /// options built from those answers would keep them: the edit log and
     /// the revisions move here, as after a save that changed these photos.
     private func noteReplicaCorrected(_ ids: Set<String>) {
+        if hydratedFromSnapshot {
+            let pids: [PersistentIdentifier] = ids.compactMap { (id: String) -> PersistentIdentifier? in pidByPhotoID[id] }
+            if !pids.isEmpty {
+                var changes = SavedChanges()
+                changes.updated = pids
+                changes.isKnown = true
+                saved(changes, fromOwnContext: true)
+            }
+        }
         for id in ids { notePhotoEdited(id) }
         photoFaceRevision &+= 1
         let described: Set<String>? = ids.count <= Self.photoChangeLogMaximumIDs ? ids : nil
@@ -594,6 +616,12 @@ final class LibraryStore {
     /// Saves not applied yet, merged into one batch.
     @ObservationIgnored private var pendingChanges: SavedChanges?
     @ObservationIgnored private var firstPendingSave: Date?
+    /// Saves that arrived before an async launch hydration completed, applied
+    /// right after the initial tables land.
+    @ObservationIgnored private var deferredInitialChanges: SavedChanges?
+    /// True when the store hydrated from the replica's launch snapshot, so
+    /// any photo corrected by the background full read is refreshed here too.
+    @ObservationIgnored private var hydratedFromSnapshot = false
     /// True while `pendingTask` will apply on the next main-actor turn because
     /// a person made the edit.
     @ObservationIgnored private var pendingImmediately = false
@@ -713,6 +741,9 @@ final class LibraryStore {
     @ObservationIgnored private var faceByFaceID: [String: FaceObservation] = [:]
     /// Moves whenever any face's facts may have changed.
     @ObservationIgnored private var faceFactsGeneration = 0
+    /// Exposed for caches (such as `LibrarySearchIndex`) that track people-in-photo
+    /// assignments so photo-only edits do not re-diff every photo's people.
+    var faceFactsRevision: Int { faceFactsGeneration }
     /// The people each face was said not to be, for the faces that have any
     /// (few), read with the face's facts, so a merge finds them without
     /// reading every face.
@@ -726,9 +757,10 @@ final class LibraryStore {
     /// A save that could not say what it touched is waiting: every face is
     /// read from its model until the full fetch, as before.
     @ObservationIgnored private var unappliedFacesUnknown = false
-    /// The person ids in each photo, over every face, for one state of the
-    /// faces (`faceFactsGeneration`).
-    @ObservationIgnored private var personIDsByPhotoCache: (generation: Int, index: [String: Set<String>])?
+    /// The person ids in each photo, maintained incrementally on every face
+    /// upsert/remove so `personIDsByPhoto()` is O(1) when settled instead of
+    /// scanning every face in the library after a single face edit.
+    @ObservationIgnored private var settledPersonIDsByPhoto: [String: Set<String>] = [:]
     /// The live photos that are not screen images, as a set, built when
     /// first asked after the photo lists were rebuilt.
     @ObservationIgnored private var shownPhotoIDSetCache: Set<String>?
@@ -787,9 +819,7 @@ final class LibraryStore {
         guard self.context == nil else { return }
         self.context = context
         self.container = context.container
-        refreshNow()
         photoReplica.onSnapshotCorrected = { [weak self] (ids: Set<String>) in self?.noteReplicaCorrected(ids) }
-        photoReplica.start(container: context.container)
         // No queue: with one (`.main`), a save on another thread waited
         // inside `save()` until the main thread had run this, so a main
         // thread held up (by a long job, or for example by MapKit waiting on
@@ -808,6 +838,458 @@ final class LibraryStore {
                 }
             }
             if Thread.isMainThread { take() } else { DispatchQueue.main.async(execute: take) }
+        }
+        let isOnDisk: Bool = !(context.container.configurations.first?.isStoredInMemoryOnly ?? true)
+        let photoCount: Int = (isOnDisk && PhotoReplica.isEnabled && Self.takesNewRowsFromRecords)
+            ? ((try? context.fetchCount(FetchDescriptor<MediaItem>())) ?? 0)
+            : 0
+        if isOnDisk && PhotoReplica.isEnabled && Self.takesNewRowsFromRecords && photoCount > Self.asyncLaunchPhotoThreshold {
+            isInitialLoadInProgress = true
+            photoReplica.preparesInitialHydration = true
+            photoReplica.onInitialHydration = { [weak self] (hydration: InitialHydration?) in
+                self?.applyInitialHydration(hydration)
+            }
+            photoReplica.start(container: context.container)
+            return
+        }
+        refreshNow()
+        photoReplica.start(container: context.container)
+    }
+
+    /// Prepared startup state built off the main thread from `PhotoReplica`'s
+    /// tables (launch snapshot + parallel lightweight face read, or initial
+    /// full read), so installing a 50,000-photo library on the main actor only
+    /// registers lightweight placeholder faults instead of fetching every row.
+    struct InitialHydration: Sendable {
+        struct PreparedLane: Sendable {
+            let pids: [PersistentIdentifier]
+            let ids: [String]
+            let times: [Double]
+        }
+
+        let itemHash: [PersistentIdentifier: Int]
+        let layoutHash: [PersistentIdentifier: Int]
+        let stackHash: [PersistentIdentifier: Int]
+        let stackPhotoByPID: [PersistentIdentifier: StackPhoto]
+        let effectiveDateByPID: [PersistentIdentifier: Date]
+        let itemKeys: [PersistentIdentifier: PhotoKeys]
+        let pidByPhotoID: [String: PersistentIdentifier]
+        let itemSum: Int
+        let layoutSum: Int
+        let stackSum: Int
+        let stackLiveSum: Int
+        let stackLiveCount: Int
+        let live: PreparedLane
+        let regular: PreparedLane
+        let screenshots: PreparedLane
+        let gone: PreparedLane
+        let totalPhotoCount: Int
+
+        let faceHash: [PersistentIdentifier: Int]
+        let faceSum: Int
+        let faceIDs: [PersistentIdentifier: String]
+        let faceFacts: [PersistentIdentifier: FaceFacts]
+        let facePIDsByPhoto: [String: Set<PersistentIdentifier>]
+        let faceRejections: [PersistentIdentifier: Set<String>]
+        let settledPersonIDsByPhoto: [String: Set<String>]
+        let sortedFacePIDs: [PersistentIdentifier]
+        let sortedFaceIDs: [String]
+
+        let placePIDs: [PersistentIdentifier]
+        let placeHash: [PersistentIdentifier: Int]
+        let placeSum: Int
+
+        let changedPhotoRows: Set<PersistentIdentifier>
+        let fromSnapshot: Bool
+
+        nonisolated init(
+            tables: ReplicaTables,
+            faceRecords: [PersistentIdentifier: FaceRecord]?,
+            changedPhotoRows: Set<PersistentIdentifier>,
+            fromSnapshot: Bool
+        ) {
+            let photoCount: Int = tables.recordByRow.count
+            var itemHash: [PersistentIdentifier: Int] = [:]
+            var layoutHash: [PersistentIdentifier: Int] = [:]
+            var stackHash: [PersistentIdentifier: Int] = [:]
+            var stackPhotoByPID: [PersistentIdentifier: StackPhoto] = [:]
+            var effectiveDateByPID: [PersistentIdentifier: Date] = [:]
+            var itemKeys: [PersistentIdentifier: PhotoKeys] = [:]
+            var pidByPhotoID: [String: PersistentIdentifier] = [:]
+            itemHash.reserveCapacity(photoCount)
+            layoutHash.reserveCapacity(photoCount)
+            stackHash.reserveCapacity(photoCount)
+            stackPhotoByPID.reserveCapacity(photoCount)
+            effectiveDateByPID.reserveCapacity(photoCount)
+            itemKeys.reserveCapacity(photoCount)
+            pidByPhotoID.reserveCapacity(photoCount)
+
+            var itemSum = 0
+            var layoutSum = 0
+            var stackSum = 0
+            var stackLiveSum = 0
+            var stackLiveCount = 0
+
+            var liveKeys: [PhotoKeys] = []
+            var livePIDs: [PersistentIdentifier] = []
+            var goneKeys: [PhotoKeys] = []
+            var gonePIDs: [PersistentIdentifier] = []
+            liveKeys.reserveCapacity(photoCount)
+            livePIDs.reserveCapacity(photoCount)
+            var screenshotCount = 0
+
+            for (pid, record) in tables.recordByRow {
+                let read = PhotoRead(record: record)
+                let hash: Int = read.hash
+                let layout: Int = read.layoutHash
+                let fields: StackFields = read.stackFields
+                let stack: Int = fields.hash
+                let keys: PhotoKeys = read.keys
+                itemHash[pid] = hash
+                layoutHash[pid] = layout
+                stackHash[pid] = stack
+                stackPhotoByPID[pid] = fields.photo
+                effectiveDateByPID[pid] = fields.captureDate
+                itemKeys[pid] = keys
+                itemSum &+= hash
+                layoutSum &+= layout
+                stackSum &+= stack
+                if read.deletedAt == nil {
+                    pidByPhotoID[read.id] = pid
+                    stackLiveSum &+= stack
+                    stackLiveCount += 1
+                    liveKeys.append(keys)
+                    livePIDs.append(pid)
+                    if keys.isScreenshot { screenshotCount += 1 }
+                } else {
+                    if pidByPhotoID[read.id] == nil { pidByPhotoID[read.id] = pid }
+                    goneKeys.append(keys)
+                    gonePIDs.append(pid)
+                }
+            }
+
+            let liveTimes: [Double] = liveKeys.map { (keys: PhotoKeys) -> Double in LibraryStore.listTime(of: keys) }
+            let liveOrder: [Int] = LibraryStore.order(times: liveTimes, keys: liveKeys, newestFirst: false)
+            let goneTimes: [Double] = goneKeys.map { (keys: PhotoKeys) -> Double in LibraryStore.listTime(of: keys) }
+            let goneOrder: [Int] = LibraryStore.order(times: goneTimes, keys: goneKeys, newestFirst: true)
+
+            var orderedLivePIDs: [PersistentIdentifier] = []
+            var orderedLiveIDs: [String] = []
+            var orderedLiveTimes: [Double] = []
+            orderedLivePIDs.reserveCapacity(liveOrder.count)
+            orderedLiveIDs.reserveCapacity(liveOrder.count)
+            orderedLiveTimes.reserveCapacity(liveOrder.count)
+
+            var orderedRegularPIDs: [PersistentIdentifier] = []
+            var orderedRegularIDs: [String] = []
+            var orderedRegularTimes: [Double] = []
+            orderedRegularPIDs.reserveCapacity(liveOrder.count - screenshotCount)
+            orderedRegularIDs.reserveCapacity(liveOrder.count - screenshotCount)
+            orderedRegularTimes.reserveCapacity(liveOrder.count - screenshotCount)
+
+            var orderedScreenPIDs: [PersistentIdentifier] = []
+            var orderedScreenIDs: [String] = []
+            var orderedScreenTimes: [Double] = []
+            orderedScreenPIDs.reserveCapacity(screenshotCount)
+            orderedScreenIDs.reserveCapacity(screenshotCount)
+            orderedScreenTimes.reserveCapacity(screenshotCount)
+
+            for index in liveOrder {
+                let keys: PhotoKeys = liveKeys[index]
+                let pid: PersistentIdentifier = livePIDs[index]
+                let time: Double = liveTimes[index]
+                orderedLivePIDs.append(pid)
+                orderedLiveIDs.append(keys.id)
+                orderedLiveTimes.append(time)
+                if keys.isScreenshot {
+                    orderedScreenPIDs.append(pid)
+                    orderedScreenIDs.append(keys.id)
+                    orderedScreenTimes.append(time)
+                } else {
+                    orderedRegularPIDs.append(pid)
+                    orderedRegularIDs.append(keys.id)
+                    orderedRegularTimes.append(time)
+                }
+            }
+
+            var orderedGonePIDs: [PersistentIdentifier] = []
+            var orderedGoneIDs: [String] = []
+            var orderedGoneTimes: [Double] = []
+            orderedGonePIDs.reserveCapacity(goneOrder.count)
+            orderedGoneIDs.reserveCapacity(goneOrder.count)
+            orderedGoneTimes.reserveCapacity(goneOrder.count)
+            for index in goneOrder {
+                orderedGonePIDs.append(gonePIDs[index])
+                orderedGoneIDs.append(goneKeys[index].id)
+                orderedGoneTimes.append(goneTimes[index])
+            }
+
+            // Faces: either from the parallel face read (snapshot path) or from `tables.faceByRow` (full read).
+            let faceCount: Int = faceRecords?.count ?? tables.faceByRow.count
+            var faceHash: [PersistentIdentifier: Int] = [:]
+            var faceIDs: [PersistentIdentifier: String] = [:]
+            var faceFacts: [PersistentIdentifier: FaceFacts] = [:]
+            var facePIDsByPhoto: [String: Set<PersistentIdentifier>] = [:]
+            var faceRejections: [PersistentIdentifier: Set<String>] = [:]
+            var settledPersonIDsByPhoto: [String: Set<String>] = [:]
+            var keyedFaces: [(id: String, pid: PersistentIdentifier)] = []
+            faceHash.reserveCapacity(faceCount)
+            faceIDs.reserveCapacity(faceCount)
+            faceFacts.reserveCapacity(faceCount)
+            keyedFaces.reserveCapacity(faceCount)
+            var faceSum = 0
+
+            func recordFace(_ pid: PersistentIdentifier, _ record: FaceRecord) {
+                let facts: FaceFacts = record.facts
+                let hash: Int = LibraryStore.hash(of: facts)
+                let rejected: Set<String> = LibraryStore.personIDSet(record.rejectedPersonIDs)
+                if !rejected.isEmpty { faceRejections[pid] = rejected }
+                faceIDs[pid] = facts.id
+                faceFacts[pid] = facts
+                facePIDsByPhoto[facts.mediaID, default: []].insert(pid)
+                if let personID = facts.personID {
+                    settledPersonIDsByPhoto[facts.mediaID, default: []].insert(personID)
+                }
+                faceHash[pid] = hash
+                faceSum &+= hash
+                keyedFaces.append((id: facts.id, pid: pid))
+            }
+            if let faceRecords {
+                for (pid, record) in faceRecords { recordFace(pid, record) }
+            } else {
+                for (pid, record) in tables.faceByRow { recordFace(pid, record) }
+            }
+            keyedFaces.sort { (lhs: (id: String, pid: PersistentIdentifier), rhs: (id: String, pid: PersistentIdentifier)) -> Bool in
+                if lhs.id != rhs.id { return lhs.id < rhs.id }
+                return lhs.pid < rhs.pid
+            }
+            let sortedFacePIDs: [PersistentIdentifier] = keyedFaces.map(\.pid)
+            let sortedFaceIDs: [String] = keyedFaces.map(\.id)
+
+            // Places: sorted by `id` matching `SortDescriptor(\Place.id)`.
+            var keyedPlaces: [(id: String, pid: PersistentIdentifier, hash: Int)] = []
+            keyedPlaces.reserveCapacity(tables.placeTable.byRow.count)
+            var placeHash: [PersistentIdentifier: Int] = [:]
+            placeHash.reserveCapacity(tables.placeTable.byRow.count)
+            var placeSum = 0
+            for (pid, record) in tables.placeTable.byRow {
+                let hash: Int = PlaceRead(record: record).hash
+                placeHash[pid] = hash
+                placeSum &+= hash
+                keyedPlaces.append((id: record.id, pid: pid, hash: hash))
+            }
+            keyedPlaces.sort { (lhs: (id: String, pid: PersistentIdentifier, hash: Int), rhs: (id: String, pid: PersistentIdentifier, hash: Int)) -> Bool in
+                if lhs.id != rhs.id { return lhs.id < rhs.id }
+                return lhs.pid < rhs.pid
+            }
+
+            self.itemHash = itemHash
+            self.layoutHash = layoutHash
+            self.stackHash = stackHash
+            self.stackPhotoByPID = stackPhotoByPID
+            self.effectiveDateByPID = effectiveDateByPID
+            self.itemKeys = itemKeys
+            self.pidByPhotoID = pidByPhotoID
+            self.itemSum = itemSum
+            self.layoutSum = layoutSum
+            self.stackSum = stackSum
+            self.stackLiveSum = stackLiveSum
+            self.stackLiveCount = stackLiveCount
+            self.live = PreparedLane(pids: orderedLivePIDs, ids: orderedLiveIDs, times: orderedLiveTimes)
+            self.regular = PreparedLane(pids: orderedRegularPIDs, ids: orderedRegularIDs, times: orderedRegularTimes)
+            self.screenshots = PreparedLane(pids: orderedScreenPIDs, ids: orderedScreenIDs, times: orderedScreenTimes)
+            self.gone = PreparedLane(pids: orderedGonePIDs, ids: orderedGoneIDs, times: orderedGoneTimes)
+            self.totalPhotoCount = photoCount
+            self.faceHash = faceHash
+            self.faceSum = faceSum
+            self.faceIDs = faceIDs
+            self.faceFacts = faceFacts
+            self.facePIDsByPhoto = facePIDsByPhoto
+            self.faceRejections = faceRejections
+            self.settledPersonIDsByPhoto = settledPersonIDsByPhoto
+            self.sortedFacePIDs = sortedFacePIDs
+            self.sortedFaceIDs = sortedFaceIDs
+            self.placePIDs = keyedPlaces.map(\.pid)
+            self.placeHash = placeHash
+            self.placeSum = placeSum
+            self.changedPhotoRows = changedPhotoRows
+            self.fromSnapshot = fromSnapshot
+        }
+    }
+
+    /// Installs the launch hydration prepared off the main thread, registering
+    /// lightweight placeholder models via `context.model(for:)` instead of
+    /// fetching every row synchronously. Falls back to `refreshNow()` if the
+    /// background read failed or any placeholder could not be resolved.
+    private func applyInitialHydration(_ hydration: InitialHydration?) {
+        guard isInitialLoadInProgress, let context else { return }
+        guard let hydration else {
+            refreshNow()
+            return
+        }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        PageProbe.memoryStep("store: before reading")
+        #endif
+
+        // Resolve lightweight placeholder models for live and trashed photos.
+        var byPID: [PersistentIdentifier: MediaItem] = [:]
+        byPID.reserveCapacity(hydration.totalPhotoCount)
+
+        var liveLane = PhotoLane()
+        liveLane.reserve(Self.withHeadroom(hydration.live.pids.count))
+        var regularLane = PhotoLane()
+        regularLane.reserve(Self.withHeadroom(hydration.regular.pids.count))
+        var screenshotLane = PhotoLane()
+        screenshotLane.reserve(Self.withHeadroom(hydration.screenshots.pids.count))
+        var goneLane = PhotoLane()
+        goneLane.reserve(Self.withHeadroom(hydration.gone.pids.count))
+
+        for index in hydration.live.pids.indices {
+            let pid: PersistentIdentifier = hydration.live.pids[index]
+            guard let model = context.model(for: pid) as? MediaItem else {
+                refreshNow()
+                return
+            }
+            byPID[pid] = model
+            let id: String = hydration.live.ids[index]
+            let time: Double = hydration.live.times[index]
+            liveLane.append(model, id: id, pid: pid, time: time)
+            if hydration.itemKeys[pid]?.isScreenshot == true {
+                screenshotLane.append(model, id: id, pid: pid, time: time)
+            } else {
+                regularLane.append(model, id: id, pid: pid, time: time)
+            }
+        }
+        for index in hydration.gone.pids.indices {
+            let pid: PersistentIdentifier = hydration.gone.pids[index]
+            guard let model = context.model(for: pid) as? MediaItem else {
+                refreshNow()
+                return
+            }
+            byPID[pid] = model
+            goneLane.append(model, id: hydration.gone.ids[index], pid: pid, time: hydration.gone.times[index])
+        }
+        #if DEBUG
+        PageProbe.memoryStep("store: photo rows read (\(hydration.totalPhotoCount))")
+        #endif
+
+        var resolvedFaces: [FaceObservation] = []
+        resolvedFaces.reserveCapacity(hydration.sortedFacePIDs.count)
+        var faceMapByPID: [PersistentIdentifier: FaceObservation] = [:]
+        faceMapByPID.reserveCapacity(hydration.sortedFacePIDs.count)
+        var faceMapByID: [String: FaceObservation] = [:]
+        faceMapByID.reserveCapacity(hydration.sortedFacePIDs.count)
+        var placeholders: Set<PersistentIdentifier> = []
+        placeholders.reserveCapacity(hydration.sortedFacePIDs.count)
+        for index in hydration.sortedFacePIDs.indices {
+            let pid: PersistentIdentifier = hydration.sortedFacePIDs[index]
+            guard let model = context.model(for: pid) as? FaceObservation else {
+                refreshNow()
+                return
+            }
+            resolvedFaces.append(model)
+            faceMapByPID[pid] = model
+            faceMapByID[hydration.sortedFaceIDs[index]] = model
+            placeholders.insert(pid)
+        }
+        #if DEBUG
+        PageProbe.memoryStep("store: face rows read (\(resolvedFaces.count))")
+        #endif
+
+        var resolvedPlaces: [Place] = []
+        resolvedPlaces.reserveCapacity(hydration.placePIDs.count)
+        var placeMapByPID: [PersistentIdentifier: Place] = [:]
+        placeMapByPID.reserveCapacity(hydration.placePIDs.count)
+        for pid in hydration.placePIDs {
+            guard let model = context.model(for: pid) as? Place else {
+                refreshNow()
+                return
+            }
+            resolvedPlaces.append(model)
+            placeMapByPID[pid] = model
+        }
+
+        // Install all maps and lists atomically.
+        photoEditGeneration &+= 1
+        photoEditLog = []
+        photoEditLogStart = 0
+
+        itemByPID = byPID
+        itemHash = hydration.itemHash
+        layoutHash = hydration.layoutHash
+        stackHash = hydration.stackHash
+        stackPhotoByPID = hydration.stackPhotoByPID
+        effectiveDateByPID = hydration.effectiveDateByPID
+        itemKeys = hydration.itemKeys
+        pidByPhotoID = hydration.pidByPhotoID
+        itemSum = hydration.itemSum
+        layoutSum = hydration.layoutSum
+        stackSum = hydration.stackSum
+        stackLiveSum = hydration.stackLiveSum
+        stackLiveCount = hydration.stackLiveCount
+
+        faceByPID = faceMapByPID
+        faceHash = hydration.faceHash
+        faceSum = hydration.faceSum
+        faceIDs = hydration.faceIDs
+        faceFacts = hydration.faceFacts
+        faceByFaceID = faceMapByID
+        facePIDsByPhoto = hydration.facePIDsByPhoto
+        faceRejections = hydration.faceRejections
+        settledPersonIDsByPhoto = hydration.settledPersonIDsByPhoto
+        placeholderFaces = placeholders
+        faceFactsGeneration &+= 1
+        unappliedFaces = []
+        unappliedGoneFaces = []
+        unappliedFacesUnknown = false
+
+        places = resolvedPlaces
+        placeByPID = placeMapByPID
+        placeHash = hydration.placeHash
+        placeSum = hydration.placeSum
+
+        #if DEBUG
+        PageProbe.memoryStep("store: photo and face maps filled")
+        #endif
+
+        let lanes = PhotoLanes(live: liveLane, regular: regularLane, screenshots: screenshotLane, gone: goneLane)
+        var byID: [String: MediaItem] = [:]
+        byID.reserveCapacity(Self.withHeadroom(lanes.live.ids.count))
+        for (index, id) in lanes.live.ids.enumerated() where byID[id] == nil {
+            byID[id] = lanes.live.models[index]
+        }
+        show(lanes, byID: byID, touched: nil)
+        photoLanesBuilt = true
+        faces = resolvedFaces
+
+        #if DEBUG
+        PageProbe.memoryStep("store: lists built")
+        PageProbe.job("store: hydrate from replica", since: probeStarted)
+        #endif
+
+        hydratedFromSnapshot = hydration.fromSnapshot
+        isInitialLoadInProgress = false
+        refreshCount += 1
+        favoriteRevision &+= 1
+        bumpRevisionIfNeeded()
+
+        var followUp: SavedChanges? = deferredInitialChanges
+        deferredInitialChanges = nil
+        if !hydration.changedPhotoRows.isEmpty {
+            var changed = SavedChanges()
+            changed.updated = Array(hydration.changedPhotoRows)
+            changed.isKnown = true
+            if var existing = followUp {
+                existing.merge(changed)
+                followUp = existing
+            } else {
+                followUp = changed
+            }
+        }
+        if let followUp {
+            mergePending(followUp)
+            applyPending()
         }
     }
 
@@ -903,6 +1385,11 @@ final class LibraryStore {
         sliceTask?.cancel()
         sliceTask = nil
         sliceTouched = nil
+        isInitialLoadInProgress = false
+        hydratedFromSnapshot = false
+        deferredInitialChanges = nil
+        photoReplica.onInitialHydration = nil
+        photoReplica.preparesInitialHydration = false
         guard let context else { return }
         // Every photo is read again, so caches of photo fields start over.
         photoEditGeneration &+= 1
@@ -980,6 +1467,7 @@ final class LibraryStore {
         faceByFaceID = [:]
         facePIDsByPhoto = [:]
         faceRejections = [:]
+        settledPersonIDsByPhoto = [:]
         placeholderFaces = []
         faceSum = 0
         faceFactsGeneration &+= 1
@@ -998,6 +1486,9 @@ final class LibraryStore {
             faceFacts[id] = facts
             faceByFaceID[facts.id] = face
             facePIDsByPhoto[facts.mediaID, default: []].insert(id)
+            if let personID = facts.personID {
+                settledPersonIDsByPhoto[facts.mediaID, default: []].insert(personID)
+            }
             faceHash[id] = hash
             faceSum &+= hash
         }
@@ -1063,6 +1554,15 @@ final class LibraryStore {
         // A save of something the store does not list changes nothing here.
         // (Autosave fires often with nothing changed.)
         if changes.isKnown && changes.isEmpty { return }
+        if isInitialLoadInProgress {
+            if var deferred = deferredInitialChanges {
+                deferred.merge(changes)
+                deferredInitialChanges = deferred
+            } else {
+                deferredInitialChanges = changes
+            }
+            return
+        }
         mergePending(changes)
         scheduleSettledApply(own: own)
     }
@@ -1111,7 +1611,7 @@ final class LibraryStore {
         #endif
         // A running slice task applies its own batch. Saves that arrived
         // meanwhile stay pending and are applied right after the last slice.
-        if sliceTask != nil { return }
+        if sliceTask != nil || isInitialLoadInProgress { return }
         guard let changes = pendingChanges else { return }
         pendingChanges = nil
         guard changes.isKnown else {
@@ -1667,7 +2167,8 @@ final class LibraryStore {
         faceByFaceID[facts.id] = model
         // A save that touched the face without changing what the people
         // surfaces read keeps the index.
-        let oldPhotoID: String? = faceFacts[id]?.mediaID
+        let oldFacts: FaceFacts? = faceFacts[id]
+        let oldPhotoID: String? = oldFacts?.mediaID
         if oldPhotoID != facts.mediaID {
             // A face's photo is set when it is made and never changes; the
             // lookup stays right even if one did, though an open info column
@@ -1675,9 +2176,15 @@ final class LibraryStore {
             if let oldPhotoID { forgetFace(id, inPhoto: oldPhotoID) }
             facePIDsByPhoto[facts.mediaID, default: []].insert(id)
         }
-        if faceFacts[id] != facts {
+        if oldFacts != facts {
             faceFacts[id] = facts
             faceFactsGeneration &+= 1
+            if let oldPhotoID, oldPhotoID != facts.mediaID {
+                refreshSettledPersonIDs(forPhoto: oldPhotoID)
+            }
+            if oldPhotoID != facts.mediaID || oldFacts?.personID != facts.personID {
+                refreshSettledPersonIDs(forPhoto: facts.mediaID)
+            }
         }
         if !existed { touched.faces = true }
     }
@@ -1701,7 +2208,7 @@ final class LibraryStore {
     }
 
     /// `FaceObservation.rejectedPersonIDSet` for the stored string.
-    private static func personIDSet(_ stored: String) -> Set<String> {
+    nonisolated private static func personIDSet(_ stored: String) -> Set<String> {
         Set(stored.split(separator: ",").map(String.init).filter { (id: String) -> Bool in !id.isEmpty })
     }
 
@@ -1713,9 +2220,24 @@ final class LibraryStore {
         if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         if let facts = faceFacts.removeValue(forKey: id) {
             forgetFace(id, inPhoto: facts.mediaID)
+            if facts.personID != nil { refreshSettledPersonIDs(forPhoto: facts.mediaID) }
             faceFactsGeneration &+= 1
         }
         if model != nil { touched.faces = true }
+    }
+
+    /// Recomputes `settledPersonIDsByPhoto[photoID]` from that single photo's
+    /// faces (typically 1–5 faces), keeping the whole map O(1) incremental.
+    private func refreshSettledPersonIDs(forPhoto photoID: String) {
+        guard let pids = facePIDsByPhoto[photoID], !pids.isEmpty else {
+            settledPersonIDsByPhoto[photoID] = nil
+            return
+        }
+        var people: Set<String> = []
+        for pid in pids {
+            if let personID = faceFacts[pid]?.personID { people.insert(personID) }
+        }
+        settledPersonIDsByPhoto[photoID] = people.isEmpty ? nil : people
     }
 
     private func forgetFace(_ id: PersistentIdentifier, inPhoto photoID: String) {
@@ -1883,16 +2405,54 @@ final class LibraryStore {
     /// face's person under its photo), without reading a model.
     /// `cached` false builds it again, for timing.
     func personIDsByPhoto(cached: Bool = true) -> [String: Set<String>] {
-        let settled: Bool = cached && unappliedFaces.isEmpty && unappliedGoneFaces.isEmpty && !unappliedFacesUnknown
-        if settled, let cached = personIDsByPhotoCache, cached.generation == faceFactsGeneration {
+        if cached, !unappliedFacesUnknown {
             _ = photoFaceRevision
-            return cached.index
+            if unappliedFaces.isEmpty && unappliedGoneFaces.isEmpty {
+                return settledPersonIDsByPhoto
+            }
+            // Only a few faces saved this turn: patch just their photos in a
+            // copy-on-write snapshot instead of scanning every face in the store.
+            let changed: Set<PersistentIdentifier> = unappliedFaces
+            let gone: Set<PersistentIdentifier> = unappliedGoneFaces
+            if changed.count + gone.count <= 64 {
+                loadPlaceholderFaces(changed.intersection(placeholderFaces).subtracting(gone))
+                var affectedPhotos: Set<String> = []
+                var unappliedModelByPID: [PersistentIdentifier: (mediaID: String, personID: String?)] = [:]
+                for pid in gone {
+                    if let facts = faceFacts[pid] { affectedPhotos.insert(facts.mediaID) }
+                }
+                for pid in changed where !gone.contains(pid) {
+                    if let facts = faceFacts[pid] { affectedPhotos.insert(facts.mediaID) }
+                    if let model = faceByPID[pid] {
+                        let mediaID: String = model.mediaID
+                        affectedPhotos.insert(mediaID)
+                        unappliedModelByPID[pid] = (mediaID: mediaID, personID: model.personID)
+                    }
+                }
+                var patched: [String: Set<String>] = settledPersonIDsByPhoto
+                for photoID in affectedPhotos {
+                    var people: Set<String> = []
+                    for pid in facePIDsByPhoto[photoID] ?? [] {
+                        if gone.contains(pid) { continue }
+                        if let live = unappliedModelByPID[pid] {
+                            if live.mediaID == photoID, let personID = live.personID { people.insert(personID) }
+                        } else if !changed.contains(pid), let personID = faceFacts[pid]?.personID {
+                            people.insert(personID)
+                        }
+                    }
+                    // A face moved onto `photoID` in the unapplied save.
+                    for (pid, live) in unappliedModelByPID where live.mediaID == photoID && !(facePIDsByPhoto[photoID]?.contains(pid) ?? false) {
+                        if let personID = live.personID { people.insert(personID) }
+                    }
+                    patched[photoID] = people.isEmpty ? nil : people
+                }
+                return patched
+            }
         }
         var index: [String: Set<String>] = [:]
         for row in currentFaceRows(sorted: false, where: { (facts: FaceFacts, _: Set<String>) -> Bool in facts.personID != nil }) {
             if let personID = row.facts.personID { index[row.facts.mediaID, default: []].insert(personID) }
         }
-        if settled { personIDsByPhotoCache = (faceFactsGeneration, index) }
         return index
     }
 
@@ -1961,7 +2521,13 @@ final class LibraryStore {
         peopleIndexBuild = (key, task)
         let index: PeopleFaceIndex = await task.value
         if peopleIndexBuild?.key == key { peopleIndexBuild = nil }
-        if peopleIndexKey == key { peopleIndexCache = (key, index) }
+        if peopleIndexKey == key {
+            let previous = peopleIndexCache?.index
+            peopleIndexCache = (key, index)
+            if let previous {
+                Task.detached(priority: .background) { () -> Void in _ = previous }
+            }
+        }
         #if DEBUG
         PageProbe.tally("people index built (off main)", seconds: ProcessInfo.processInfo.systemUptime - probeStarted)
         #endif
@@ -2359,13 +2925,13 @@ final class LibraryStore {
 
     // MARK: - Rebuilding the public lists
 
-    private struct PhotoKeys: Equatable {
+    struct PhotoKeys: Equatable, Sendable {
         let id: String
         let captureDate: Date?
         let deletedAt: Date?
         let isScreenshot: Bool
 
-        init(id: String, captureDate: Date?, deletedAt: Date?, isScreenshot: Bool) {
+        nonisolated init(id: String, captureDate: Date?, deletedAt: Date?, isScreenshot: Bool) {
             self.id = id
             self.captureDate = captureDate
             self.deletedAt = deletedAt
@@ -2538,7 +3104,7 @@ final class LibraryStore {
 
     /// The time a photo is sorted by in its list: when it was taken (a live
     /// photo), when it was deleted (one in the trash).
-    private static func listTime(of keys: PhotoKeys) -> Double {
+    nonisolated private static func listTime(of keys: PhotoKeys) -> Double {
         let date: Date? = keys.deletedAt == nil ? keys.captureDate : keys.deletedAt
         return (date ?? .distantPast).timeIntervalSinceReferenceDate
     }
@@ -2915,7 +3481,7 @@ final class LibraryStore {
     /// Positions of `keys` sorted by `times` (oldest first, or newest first),
     /// then by string id. Only integers move; the comparator reads the times
     /// and ids in place.
-    private static func order(times: [Double], keys: [PhotoKeys], newestFirst: Bool) -> [Int] {
+    nonisolated private static func order(times: [Double], keys: [PhotoKeys], newestFirst: Bool) -> [Int] {
         var order: [Int] = Array(times.indices)
         let ids: [String] = keys.map { (keys: PhotoKeys) -> String in keys.id }
         times.withUnsafeBufferPointer { (times: UnsafeBufferPointer<Double>) -> Void in
@@ -3254,7 +3820,7 @@ final class LibraryStore {
 
         /// The same fields from the photo replica's record, which reads each
         /// as the model property it is named after.
-        init(record: PhotoRecord) {
+        nonisolated init(record: PhotoRecord) {
             id = record.id
             captureDate = record.captureDate
             effectiveCaptureDate = record.effectiveCaptureDate
@@ -3273,7 +3839,7 @@ final class LibraryStore {
         /// Everything pages group or filter by for one photo. `isFavorite` is
         /// left out on purpose: it walks a relation for every photo, and
         /// `setFavorite` already changes `updatedAt`.
-        var hash: Int {
+        nonisolated var hash: Int {
             var hasher = Hasher()
             hasher.combine(id)
             hasher.combine(effectiveCaptureDate)
@@ -3291,7 +3857,7 @@ final class LibraryStore {
 
         /// The same fields as `hash` without `updatedAt`: the layout a page
         /// groups by, and nothing that a favorite or a rename moves.
-        var layoutHash: Int {
+        nonisolated var layoutHash: Int {
             var hasher = Hasher()
             hasher.combine(id)
             hasher.combine(effectiveCaptureDate)
@@ -3307,7 +3873,7 @@ final class LibraryStore {
         }
 
         /// What `LibraryStore.stackFields(of:)` gives for the same model.
-        var stackFields: StackFields {
+        nonisolated var stackFields: StackFields {
             LibraryStore.stackFields(
                 id: id,
                 captureDate: effectiveCaptureDate,
@@ -3319,7 +3885,7 @@ final class LibraryStore {
             )
         }
 
-        var keys: PhotoKeys {
+        nonisolated var keys: PhotoKeys {
             PhotoKeys(id: id, captureDate: captureDate, deletedAt: deletedAt, isScreenshot: isScreenshot)
         }
     }
@@ -3398,7 +3964,7 @@ final class LibraryStore {
         )
     }
 
-    private static func hash(of face: FaceFacts) -> Int {
+    nonisolated private static func hash(of face: FaceFacts) -> Int {
         var hasher = Hasher()
         hasher.combine(face.id)
         hasher.combine(face.mediaID)
@@ -3437,7 +4003,17 @@ final class LibraryStore {
             updatedAt = place.updatedAt
         }
 
-        var hash: Int {
+        nonisolated init(record: PlaceRecord) {
+            id = record.id
+            name = record.name
+            correctedName = record.correctedName
+            latitude = record.latitude
+            longitude = record.longitude
+            parentID = record.parentID
+            updatedAt = record.updatedAt
+        }
+
+        nonisolated var hash: Int {
             var hasher = Hasher()
             hasher.combine(id)
             hasher.combine(name)

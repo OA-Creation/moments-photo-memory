@@ -133,8 +133,9 @@ struct ContentView: View {
             // After a correction to dates, places or people: what changed, and
             // Undo. In the detail column, not over the whole split view, where
             // it is drawn but does not get clicks; the viewer shows its own.
+            // Isolated so opening/closing the viewer never re-runs ContentView.
             .overlay(alignment: .bottom) {
-                if shared.viewerRequest == nil { CorrectionUndoBar() }
+                DetailCorrectionUndoOverlay()
             }
             #if DEBUG
             // The page probe presses Back the way the toolbar button does.
@@ -142,19 +143,10 @@ struct ContentView: View {
             #endif
             .toolbar {
                 // One back button for the whole window, where Finder and
-                // Photos have theirs: it returns to where the last click into
-                // a person, a place, a chapter or the large map came from,
-                // else one level up. Only while there is somewhere to go.
-                if shared.backTarget != nil {
-                    ToolbarItem(placement: .navigation) {
-                        Button(action: goBack) {
-                            Label(String(localized: "Back"), systemImage: "chevron.left")
-                        }
-                        .help(String(localized: "Back"))
-                        .keyboardShortcut("[", modifiers: .command)
-                        .accessibilityIdentifier("window.back")
-                    }
-                }
+                // Photos have theirs: isolated in its own ToolbarContent so
+                // `shared.backTarget` (which can inspect `viewerRequest` when
+                // the back stack is non-empty) never re-runs ContentView.body.
+                WindowBackToolbarContent(action: goBack)
                 // Each page's + adds that page's thing: photos in the
                 // Library; Chapters brings its own.
                 if (selection ?? .library) == .library && shared.mapScope == nil {
@@ -195,41 +187,21 @@ struct ContentView: View {
             if libraryState.windowWidth != width { libraryState.windowWidth = width }
         }
         // The large photo view is a card over the whole window, sidebar included.
+        // Hosted in its own child view so changing `shared.viewerRequest` never
+        // re-evaluates `ContentView.body` or invalidates the underlying `LibraryView`.
         .overlay {
-            if let request = shared.viewerRequest {
-                PhotoViewer(request: request, libraryState: libraryState)
-                    // The card fades in under the photo like a sheet of paper
-                    // slid beneath it, growing very slightly; the photo itself
-                    // flies out of its cell (see `ViewerFlight`). Under Reduce
-                    // Motion it fades in place without scaling.
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
-            }
+            PhotoViewerOverlay(libraryState: libraryState)
         }
-        .animation(
-            shared.viewerRequest == nil ? Motion.fadeOut : Motion.fadeIn,
-            value: shared.viewerRequest == nil
-        )
         .overlay { ViewerFlightLayer() }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             if ViewerFlight.forcesMotion { ViewerFlightTraceProbe() }
         }
         #endif
-        .onChange(of: shared.viewerRequest == nil) { _, closed in
-            if closed {
-                viewerFlight.viewerClosed()
-            } else if let id = shared.viewerRequest?.itemID {
-                viewerFlight.open(id, reduceMotion: reduceMotion)
-            }
-        }
         // "3 moved to Recently Deleted · Undo", over the viewer too.
         .overlay(alignment: .bottom) {
-            DeletionUndoBar()
+            DeletionUndoOverlay()
         }
-        .animation(
-            reduceMotion ? (shared.lastDeletion == nil ? Motion.fadeOut : Motion.fadeIn) : Motion.quick,
-            value: shared.lastDeletion == nil
-        )
         // "Couldn't save your latest changes", under everything, the viewer
         // included: below the pages, not over them, so it always takes clicks.
         .safeAreaInset(edge: .bottom, spacing: 0) { SaveProblemStrip() }
@@ -257,7 +229,6 @@ struct ContentView: View {
         // chapter, a person, a photo): the map stays shut.
         .onChange(of: shared.openTripID) { _, _ in mapZoom.cancel() }
         .onChange(of: shared.libraryScope) { _, _ in mapZoom.cancel() }
-        .onChange(of: shared.viewerRequest == nil) { _, _ in mapZoom.cancel() }
         .onChange(of: selection) { _, section in
             mapZoom.cancel()
             chapterFlight.cancel()
@@ -357,6 +328,85 @@ struct ContentView: View {
         Label(title, systemImage: icon)
             .tag(section)
             .accessibilityIdentifier(identifier)
+    }
+}
+
+/// Isolates `shared.backTarget` observation from `ContentView.body` so
+/// toggling `viewerRequest` never re-evaluates the underlying page even when
+/// the back stack is non-empty.
+private struct WindowBackToolbarContent: ToolbarContent {
+    let action: () -> Void
+    @Environment(SelectionModel.self) private var shared
+
+    var body: some ToolbarContent {
+        if shared.backTarget != nil {
+            ToolbarItem(placement: .navigation) {
+                Button(action: action) {
+                    Label(String(localized: "Back"), systemImage: "chevron.left")
+                }
+                .help(String(localized: "Back"))
+                .keyboardShortcut("[", modifiers: .command)
+                .accessibilityIdentifier("window.back")
+            }
+        }
+    }
+}
+
+/// Isolates `shared.viewerRequest` observation from `ContentView.body` so
+/// opening or closing `PhotoViewer` never re-evaluates the underlying page.
+private struct PhotoViewerOverlay: View {
+    let libraryState: LibraryViewState
+    @Environment(SelectionModel.self) private var shared
+    @Environment(ViewerFlight.self) private var viewerFlight
+    @Environment(MapZoom.self) private var mapZoom
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isClosed: Bool = shared.viewerRequest == nil
+        ZStack {
+            if let request = shared.viewerRequest {
+                PhotoViewer(request: request, libraryState: libraryState)
+                    // The card fades in under the photo like a sheet of paper
+                    // slid beneath it, growing very slightly; the photo itself
+                    // flies out of its cell (see `ViewerFlight`). Under Reduce
+                    // Motion it fades in place without scaling.
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
+            }
+        }
+        .animation(isClosed ? Motion.fadeOut : Motion.fadeIn, value: isClosed)
+        .onChange(of: isClosed) { _, closed in
+            mapZoom.cancel()
+            if closed {
+                viewerFlight.viewerClosed()
+            } else if let id = shared.viewerRequest?.itemID {
+                viewerFlight.open(id, reduceMotion: reduceMotion)
+            }
+        }
+    }
+}
+
+/// Isolates the detail column's correction undo bar from `ContentView.body`
+/// so toggling `shared.viewerRequest` does not invalidate `ContentView`.
+private struct DetailCorrectionUndoOverlay: View {
+    @Environment(SelectionModel.self) private var shared
+
+    var body: some View {
+        if shared.viewerRequest == nil { CorrectionUndoBar() }
+    }
+}
+
+/// Isolates `shared.lastDeletion` animation observation from `ContentView.body`.
+private struct DeletionUndoOverlay: View {
+    @Environment(SelectionModel.self) private var shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let isHidden: Bool = shared.lastDeletion == nil
+        DeletionUndoBar()
+            .animation(
+                reduceMotion ? (isHidden ? Motion.fadeOut : Motion.fadeIn) : Motion.quick,
+                value: isHidden
+            )
     }
 }
 
