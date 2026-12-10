@@ -92,6 +92,9 @@ public struct AISettings: Equatable, Sendable {
     private static func chosenStore() -> UserDefaults {
         #if DEBUG
         if underUITests, let suite = UserDefaults(suiteName: testSuiteName) {
+            if !ProcessInfo.processInfo.arguments.contains("-MomentsUITestKeepAISettings") {
+                suite.removePersistentDomain(forName: testSuiteName)
+            }
             return suite
         }
         #endif

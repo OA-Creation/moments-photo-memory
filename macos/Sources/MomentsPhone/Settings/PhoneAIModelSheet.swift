@@ -125,6 +125,7 @@ struct PhoneAIModelSheet: View {
             fieldRow("Address") {
                 TextField("Address", text: edited($baseURL, as: .address), prompt: Text(verbatim: "https://example.com/v1"))
                     .textFieldStyle(.plain)
+                    .textContentType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -158,6 +159,9 @@ struct PhoneAIModelSheet: View {
                     }
                 ))
                 .textFieldStyle(.plain)
+                // Prevent iOS AutoFill from treating an API key as a login
+                // password and showing a "Save Password?" prompt on dismiss.
+                .textContentType(.oneTimeCode)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.body)
@@ -320,6 +324,10 @@ struct PhoneAIModelSheet: View {
 
     private func commitAndDismiss() {
         commitEdits()
+        // Clear the SecureField before dismissing so iOS AutoFill does not
+        // mistake an API key for a login password and show "Save Password?".
+        apiKey = ""
+        keyEdited = false
         dismiss()
     }
 
