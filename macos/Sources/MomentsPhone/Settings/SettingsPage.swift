@@ -2,14 +2,18 @@ import MomentsCore
 import SwiftUI
 
 /// Settings, opened from the avatar at the top right of every tab (mock-up A7,
-/// package U7). Three sections: recording together & sync status, AI organizing
-/// (placeholder for S5), and about & diagnostics. Reads only from the shared
-/// environment (`PhoneStatus`, `ChapterShelf`); presentation rules live in
-/// `PhoneSettingsRule`.
+/// packages U7 and S5). Three sections: recording together & sync status, AI
+/// organizing (toggle + model configuration sheet synced via iCloud Keychain),
+/// and about & diagnostics. Reads only from the shared environment
+/// (`PhoneStatus`, `ChapterShelf`) and shared `AISettings`; presentation rules
+/// live in `PhoneSettingsRule`.
 struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
+    @State private var showsAIModel = false
     @State private var shownDiagnostics: ShownDiagnosticsReport?
 
     /// Optional partner face image; nil until the app wiring supplies it.
@@ -42,7 +46,7 @@ struct SettingsPage: View {
         PhoneSheet("Settings") {
             VStack(alignment: .leading, spacing: 24) {
                 sharingSection(model)
-                aiPlaceholderSection
+                aiSection
                 aboutSection(model)
             }
         } leading: {
@@ -56,6 +60,13 @@ struct SettingsPage: View {
         .phoneSheetFillsScreen()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings")
+        .onAppear {
+            AISettings.tieKeptKey()
+            AISettings.syncWithKeychain()
+        }
+        .sheet(isPresented: $showsAIModel) {
+            PhoneAIModelSheet()
+        }
         .sheet(item: $shownDiagnostics) { (shown: ShownDiagnosticsReport) in
             PhoneSendDiagnosticsSheet(report: shown.report)
         }
@@ -211,42 +222,80 @@ struct SettingsPage: View {
         }
     }
 
-    /// AI organizing section: heading and placeholder row only (real controls
-    /// belong to package S5).
-    private var aiPlaceholderSection: some View {
+    /// AI organizing section (mock-up A7, package S5): green iOS 26 toggle,
+    /// model picker row opening the synced/manual configuration sheet, and the
+    /// privacy explanation footer.
+    private var aiSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("Organize with AI")
 
             VStack(alignment: .leading, spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Text("Organize memories with AI after you write")
-                            .font(.body)
-                            .foregroundStyle(Paper.muted)
-                        Spacer(minLength: 8)
-                        Text("not set up yet")
-                            .font(.subheadline)
-                            .foregroundStyle(Paper.muted)
-                            .lineLimit(1)
+                Toggle("Organize memories with AI after you write", isOn: $aiEnabled)
+                    .font(.body)
+                    .foregroundStyle(Paper.ink)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .accessibilityIdentifier("settings.ai-enabled")
+
+                if aiEnabled {
+                    rowDivider
+
+                    Button {
+                        showsAIModel = true
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text("Model")
+                                    .font(.body)
+                                    .foregroundStyle(Paper.ink)
+                                Spacer(minLength: 8)
+                                Text(aiModelSummary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Paper.muted)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Paper.muted)
+                                    .accessibilityHidden(true)
+                            }
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Model")
+                                        .font(.body)
+                                        .foregroundStyle(Paper.ink)
+                                    Text(aiModelSummary)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Paper.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Paper.muted)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Organize memories with AI after you write")
-                            .font(.body)
-                            .foregroundStyle(Paper.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("not set up yet")
-                            .font(.subheadline)
-                            .foregroundStyle(Paper.muted)
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.ai-model")
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("settings.ai.placeholder")
             }
             .phoneGroup()
 
             sectionFooter("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+        }
+    }
+
+    private var aiModelSummary: String {
+        let engine = AIEngine(rawValue: aiEngineRaw) ?? AISettings.defaultEngine
+        switch engine {
+        case .onDevice:
+            return String(localized: "On-device model")
+        case .cloud:
+            return String(localized: "Custom")
         }
     }
 

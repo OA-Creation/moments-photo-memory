@@ -1,7 +1,7 @@
 import XCTest
 
-/// Settings (mock-up A7, package U7): partner and sync rows, AI placeholder,
-/// version, and the Send Diagnostics preview and failure handling.
+/// Settings (mock-up A7, packages U7 and S5): partner and sync rows, AI toggle
+/// and model row, version, and the Send Diagnostics preview and failure handling.
 final class SettingsUITests: PhoneUITestCase {
     func testSettingsShowsPartnerSyncAndAbout() {
         launch()
@@ -30,7 +30,8 @@ final class SettingsUITests: PhoneUITestCase {
             "expected up-to-date status in sync row, got: \(sync.label)"
         )
 
-        _ = expect("settings.ai.placeholder", "the AI placeholder row is missing")
+        _ = expect("settings.ai-enabled", "the AI organize toggle is missing")
+        _ = expect("settings.ai-model", "the AI model row is missing")
         _ = expect("settings.version", "the version row is missing")
         _ = expect("settings.sendDiagnostics", "the Send Diagnostics row is missing")
 

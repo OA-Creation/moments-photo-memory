@@ -557,9 +557,10 @@ private struct SharingLibrarySections: View {
 
     // MARK: Data
 
-    /// Trips made on this Mac (a received trip cannot be shared onward).
+    /// Trips holding this person's own photos (a partner-only trip cannot be
+    /// shared onward).
     private var ownTrips: [Trip] {
-        trips.filter { trip in !trip.isSuggestion && !trip.items.isEmpty && !trip.items.allSatisfy { $0.sourceRaw == SyncModelCoding.sharedSourceRaw } }
+        trips.filter { trip in !trip.isSuggestion && !trip.items.isEmpty && trip.items.contains(where: SyncModelCoding.isOwnPhoto) }
     }
 
     private var sharedTrips: [Trip] {
@@ -567,7 +568,7 @@ private struct SharingLibrarySections: View {
     }
 
     private var receivedTrips: [Trip] {
-        trips.filter { trip in trip.items.contains { $0.sourceRaw == SyncModelCoding.sharedSourceRaw } }
+        trips.filter { trip in trip.items.contains { !SyncModelCoding.isOwnPhoto($0) } }
     }
 
     private var partnerName: String {

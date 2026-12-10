@@ -13,9 +13,29 @@ import SwiftData
 // and is linked when the parent arrives.
 
 enum SyncModelCoding {
-    /// The `MediaItem.sourceRaw` of a photo that came from the other person's
-    /// Mac: it has no original here, only the shared preview.
+    /// The `MediaItem.sourceRaw` of a photo that came from a sync zone: it has
+    /// no local original on this device, only the shared preview (whether it
+    /// belongs to the partner or to this person on another device such as
+    /// their iPhone).
     static let sharedSourceRaw = "shared"
+
+    /// Whether `item` came from a sync zone (no local original here; uses the
+    /// shared preview).
+    static func isFromZone(_ item: MediaItem) -> Bool {
+        item.sourceRaw == sharedSourceRaw
+    }
+
+    /// Whether `item` belongs to this device's person by `ownerAccountID`, as
+    /// opposed to the partner's photo. A zone photo (`sourceRaw == "shared"`)
+    /// is this person's when its `ownerAccountID` is `local-me` (for example
+    /// their own photo on their iPhone); a legacy photo with no
+    /// `ownerAccountID` falls back to whether it was imported locally.
+    static func isOwnPhoto(_ item: MediaItem) -> Bool {
+        if let owner = item.ownerAccountID {
+            return owner == MomentsAccount.localID
+        }
+        return !isFromZone(item)
+    }
 
     // MARK: Encoding
 

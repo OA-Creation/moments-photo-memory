@@ -117,9 +117,28 @@ final class SharingController {
     /// replaces it before it ran.
     private var readZoneOnNextPass = false
     private var pendingReconcile: Task<Void, Never>?
+    /// True on the iPhone app: syncs push-only through `PhoneSyncWriter`, never
+    /// reconciling or creating a zone.
+    @ObservationIgnored let phonePushOnly: Bool
     /// Synced rows saved since the last reconcile was handed its changes,
     /// so the engine reads only those again.
     private var unsyncedChanges = SyncLocalChanges()
+    /// Explicit local saves and hand deletions reported by the iPhone app
+    /// (`PhoneActions`) since the last phone sync pass.
+    private var pendingPhoneSaved = Set<SyncRecordKey>()
+    private var pendingPhoneDeleted = Set<SyncRecordKey>()
+
+    init(phonePushOnly: Bool = SharingController.defaultPhonePushOnly) {
+        self.phonePushOnly = phonePushOnly
+    }
+
+    nonisolated private static var defaultPhonePushOnly: Bool {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }
     /// The sync under way, if any.
     private var runningSync: Task<Void, Never>?
     /// Reconciles of ``scheduleSync(after:)`` inside the engine: one that a
@@ -1337,10 +1356,29 @@ final class SharingController {
         let changes = unsyncedChanges
         unsyncedChanges = SyncLocalChanges()
         reconcilesInFlight += 1
-        await engine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
+        if phonePushOnly {
+            let saved = pendingPhoneSaved
+            let deleted = pendingPhoneDeleted
+            pendingPhoneSaved.removeAll()
+            pendingPhoneDeleted.removeAll()
+            await engine.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+        } else {
+            await engine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
+        }
         reconcilesInFlight -= 1
         await reconcilesFinished()
         return await engine.status.pendingCount
+    }
+
+    /// Explicit local saves and hand deletions from the iPhone's action layer
+    /// (`PhoneActions`), handed to `PhoneSyncWriter.saved(_:deleted:)`.
+    func notePhoneSave(saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) {
+        guard phonePushOnly, !saved.isEmpty || !deleted.isEmpty else { return }
+        pendingPhoneSaved.subtract(deleted)
+        pendingPhoneDeleted.formUnion(deleted)
+        pendingPhoneDeleted.subtract(saved)
+        pendingPhoneSaved.formUnion(saved)
+        scheduleSync(after: 2)
     }
 
     /// The share ended elsewhere: the owner stopped sharing, or (on the
@@ -1411,7 +1449,8 @@ final class SharingController {
             accounts: accounts,
             stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role),
             previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews")),
-            deviceID: deviceID
+            deviceID: deviceID,
+            phonePushOnly: phonePushOnly
         )
         self.engine = engine
         engineContextID = engine.contextID
@@ -1611,7 +1650,15 @@ final class SharingController {
             let changes = self.unsyncedChanges
             self.unsyncedChanges = SyncLocalChanges()
             self.reconcilesInFlight += 1
-            await engine.reconcile(sharingScope: scope, localChanges: changes)
+            if self.phonePushOnly {
+                let saved = self.pendingPhoneSaved
+                let deleted = self.pendingPhoneDeleted
+                self.pendingPhoneSaved.removeAll()
+                self.pendingPhoneDeleted.removeAll()
+                await engine.phoneSyncPrepare(saved: saved, deleted: deleted, localChanges: changes)
+            } else {
+                await engine.reconcile(sharingScope: scope, localChanges: changes)
+            }
             self.reconcilesInFlight -= 1
             guard !Task.isCancelled else { return }
             // Taken only now: a pass that replaced this one meanwhile reads

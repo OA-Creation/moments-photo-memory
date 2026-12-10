@@ -88,6 +88,17 @@ public final class SyncCoordinator {
     /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
     /// edit is sent.
     public var pushOnly: ((SyncRecord) -> Bool)?
+    /// Set by ``PhoneSyncWriter``: refuses ``reconcile(localRecords:)`` and
+    /// ``updateSharedKeys(_:)``, treats deletions reaching
+    /// ``localRecordDeleted(_:)`` as hand deletions (skipping `letGo`), leaves
+    /// a delete tombstone when an in-flight save is deleted, re-checks
+    /// ``pushOnly`` when a batch leaves, and preserves queued local words if a
+    /// fetched deletion cascades through SwiftData.
+    public internal(set) var isPhoneMode = false
+    /// Saves handed out by ``outgoingBatch(limit:now:markInFlight:)`` in phone
+    /// mode that have not settled yet, with the local record sent so a hand
+    /// deletion while the first save is on its way leaves a delete tombstone.
+    private var savesInFlight: [SyncRecordKey: (sequence: Int, record: SyncRecord)] = [:]
     /// The zone's device list and sync format (``SyncDeviceRegistry``).
     /// When set, nothing leaves unless it ``SyncDeviceRegistry/maySend``,
     /// every save leaves stamped with the format it is written in, and a
@@ -288,24 +299,7 @@ public final class SyncCoordinator {
 
     /// What a record hangs off: its trip, photo or memory.
     private func anchorKeys(of record: SyncRecord) -> [SyncRecordKey] {
-        switch record.type {
-        case .mediaItem:
-            return ref(record, "tripID").map { [SyncRecordKey(.trip, $0)] } ?? []
-        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote:
-            return ref(record, "mediaID").map { [SyncRecordKey(.mediaItem, $0)] } ?? []
-        case .placeOverride:
-            // Per photo, or (with no photo) a whole place.
-            if let mediaID = ref(record, "mediaID") { return [SyncRecordKey(.mediaItem, mediaID)] }
-            return ref(record, "placeID").map { [SyncRecordKey(.place, $0)] } ?? []
-        case .comment:
-            return ref(record, "memoryID").map { [SyncRecordKey(.memory, $0)] } ?? []
-        case .memoryRevision:
-            let id = ref(record, "memoryID")
-            let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory]
-            return id.map { value in types.map { SyncRecordKey($0, value) } } ?? []
-        case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory:
-            return []
-        }
+        record.anchorKeys(includingTrip: true)
     }
 
     private func ref(_ record: SyncRecord, _ field: String) -> String? {
@@ -389,7 +383,7 @@ public final class SyncCoordinator {
         guard database == .privateDatabase else { return false }
         var current = base
         for _ in 0..<8 {
-            let up = anchorKeys(of: current).filter { $0.type != .trip }
+            let up = current.anchorKeys(includingTrip: false)
             guard !up.isEmpty else { return false }
             guard let next = up.lazy.compactMap({ self.state.base(for: $0) }).first else {
                 // A place or tag gone from the zone is not a photo taken out.
@@ -512,11 +506,15 @@ public final class SyncCoordinator {
         deferred.remove(key)
         if let pushOnly, let base = state.base(for: key), !pushOnly(base) { return }
         if keepsTripInZone(key) { return }
-        if let base = state.base(for: key), isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { local.record(for: $0) != nil }) {
+        if !isPhoneMode, let base = state.base(for: key), isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { local.record(for: $0) != nil }) {
             if !leftTheShareHere(base) { letGo(key) }
             return
         }
         if state.baseEntry(for: key) != nil {
+            pending.enqueueDelete(key)
+        } else if isPhoneMode, savesInFlight[key] != nil {
+            // The first save is already on its way up: leave a delete
+            // tombstone so the deletion goes out once the save lands.
             pending.enqueueDelete(key)
         } else {
             // Never reached the server: forget the unsent save. While
@@ -526,12 +524,40 @@ public final class SyncCoordinator {
         }
     }
 
+    /// The record currently in flight for `key`, if its first save is on its
+    /// way up in phone mode.
+    func inFlightSaveRecord(for key: SyncRecordKey) -> SyncRecord? {
+        savesInFlight[key]?.record
+    }
+
+    /// Drops an unsent save without leaving a delete tombstone (for example a
+    /// record that left the phone together with a photo it rests on).
+    func discardUnsentSave(_ key: SyncRecordKey) {
+        deferred.remove(key)
+        if state.baseEntry(for: key) == nil {
+            pending.discard(key)
+        }
+    }
+
+    /// Resolves a phone's older-stamped local copy against the zone's newer
+    /// copy as a conflict: the zone's words win on the phone and the phone's
+    /// words are kept as an earlier version.
+    func resolveOlderLocalCopy(_ mine: SyncRecord, against zoneBase: SyncRecord) {
+        let result = SyncMerger.merge(base: nil, local: mine, server: zoneBase)
+        local.apply(result.merged)
+        keep(result.keptRevisions)
+        if result.needsUpload, pushOnly?(result.merged) ?? true {
+            pending.enqueueSave(mine.key)
+        }
+    }
+
     /// Compares a full snapshot of this device's records with what the
     /// server last held and queues the differences: records changed or added
     /// since, and records deleted here. The app calls it a moment after its
     /// saves settle (and at launch), so it needs no per-edit hooks and also
     /// catches edits made while sync was off. Records are in local spelling.
     public func reconcile(localRecords: [SyncRecord]) {
+        guard !isPhoneMode else { return }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
         var present = Set<SyncRecordKey>()
         present.reserveCapacity(localRecords.count)
@@ -603,6 +629,7 @@ public final class SyncCoordinator {
     /// resolver never placed (for example a note about a place name the
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
+        guard !isPhoneMode else { return }
         if state.isCatchingUpAfterRestore {
             // After a restore: the zone is not all here yet, and the restored
             // library may hold what was taken out of it since the backup.
@@ -934,7 +961,7 @@ public final class SyncCoordinator {
     private func hangsOffWhatIsHere(_ record: SyncRecord, present: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) -> Bool {
         var current: SyncRecord = record
         for _ in 0..<8 {
-            let up: [SyncRecordKey] = anchorKeys(of: current).filter { (key: SyncRecordKey) -> Bool in key.type != .trip }
+            let up: [SyncRecordKey] = current.anchorKeys(includingTrip: false)
             guard !up.isEmpty else { return true }
             if up.contains(where: { (key: SyncRecordKey) -> Bool in deleted.contains(key) }) { return true }
             let next: SyncRecord? = up.lazy.filter { (key: SyncRecordKey) -> Bool in present.contains(key) }
@@ -1295,7 +1322,7 @@ public final class SyncCoordinator {
 
     // MARK: Sending
 
-    public func outgoingBatch(limit: Int = 200, now: Date = Date()) -> [SyncOutgoing] {
+    public func outgoingBatch(limit: Int = 200, now: Date = Date(), markInFlight: Bool = true) -> [SyncOutgoing] {
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -1305,8 +1332,16 @@ public final class SyncCoordinator {
         }
         var batch: [SyncOutgoing] = []
         // A save waiting for the catch-up after a restore stays queued
-        // (``waitsForCatchUp(_:)``).
-        for change in pending.nextBatch(limit: limit, holding: { waitsForCatchUp($0) }) {
+        // (``waitsForCatchUp(_:)``). In phone mode, words go before comments
+        // and earlier versions so re-checking the rule drops children whose
+        // parent is no longer allowed either.
+        var queued = pending.nextBatch(limit: limit, holding: { waitsForCatchUp($0) })
+        if isPhoneMode {
+            let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
+            let deletes = queued.filter { $0.operation == .delete }
+            queued = saves + deletes
+        }
+        for change in queued {
             switch change.operation {
             case .save:
                 guard var record = local.record(for: change.key) else {
@@ -1329,11 +1364,21 @@ public final class SyncCoordinator {
                         record = kept
                     }
                 }
+                // In phone mode, re-check the rule as the batch leaves: what
+                // the words rested on may have left the zone since they were
+                // queued. The words stay on the phone, unsent.
+                if isPhoneMode, let pushOnly, !pushOnly(record) {
+                    pending.discard(change.key)
+                    continue
+                }
                 let wire = accounts.toWire(record)
                 var named = wire
                 named.fields[SyncSchema.idField] = .string(wire.id)
                 if let format { named = SyncFormat.stamped(named, format: format) }
                 let entry = state.baseEntry(for: change.key)
+                if isPhoneMode, markInFlight {
+                    savesInFlight[change.key] = (sequence: change.sequence, record: record)
+                }
                 batch.append(.save(
                     named,
                     recordName: SyncRecordName.make(type: wire.type, id: wire.id),
@@ -1341,6 +1386,10 @@ public final class SyncCoordinator {
                     change: change
                 ))
             case .delete:
+                if isPhoneMode, let base = state.base(for: change.key), let pushOnly, !pushOnly(base) {
+                    pending.discard(change.key)
+                    continue
+                }
                 let entry = state.baseEntry(for: change.key)
                 let wireID = accounts.wireID(change.key.id, type: change.key.type)
                 batch.append(.delete(
@@ -1355,11 +1404,15 @@ public final class SyncCoordinator {
 
     /// The server stored the record. `serverRecord` is what it now holds.
     public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?) {
+        if savesInFlight[change.key]?.sequence == change.sequence {
+            savesInFlight.removeValue(forKey: change.key)
+        }
         pending.markSent(change)
         state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields)
     }
 
     public func didDelete(_ change: SyncPendingChange) {
+        savesInFlight.removeValue(forKey: change.key)
         pending.markSent(change)
         state.removeBase(change.key)
     }
@@ -1377,6 +1430,9 @@ public final class SyncCoordinator {
         // The server's copy is in a format this build cannot read: nothing
         // is merged, and the change stays queued for the updated build.
         if let formats, !formats.admits(serverRecord) { return nil }
+        if savesInFlight[change.key]?.sequence == change.sequence {
+            savesInFlight.removeValue(forKey: change.key)
+        }
         let server = accounts.fromWire(decodeID(serverRecord))
         guard server.key == change.key else {
             // Another record holds this name; never merge two different
@@ -1386,6 +1442,10 @@ public final class SyncCoordinator {
         }
         let base = state.base(for: change.key)
         state.setBase(server, recordName: recordName, systemFields: systemFields)
+        if pending.pending(change.key)?.operation == .delete {
+            // Deleted while the save was on its way up: keep the delete queued.
+            return nil
+        }
         guard let mine = local.record(for: change.key) else {
             local.apply(server)
             pending.discard(change.key)
@@ -1422,12 +1482,16 @@ public final class SyncCoordinator {
     /// problem). Drop it from the queue so it is not retried forever; the
     /// next edit of the record queues it again.
     public func sendRefused(_ change: SyncPendingChange) {
+        if savesInFlight[change.key]?.sequence == change.sequence {
+            savesInFlight.removeValue(forKey: change.key)
+        }
         pending.markSent(change)
     }
 
     /// The record is gone on the server. Never re-create it: an offline
     /// device must not bring back what the other person deleted.
     public func saveFailedBecauseRecordIsGone(_ change: SyncPendingChange) {
+        savesInFlight.removeValue(forKey: change.key)
         pending.discard(change.key)
         state.removeBase(change.key)
         noteTakenOutByTheZone(local.applyDeletion(change.key))
@@ -1599,10 +1663,32 @@ public final class SyncCoordinator {
         guard let key = localKey(type: type, recordName: recordName),
               state.baseEntry(for: key) != nil else { return }
         pending.discard(key)
+        savesInFlight.removeValue(forKey: key)
         state.removeBase(key)
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
-        noteTakenOutByTheZone(local.applyDeletion(key))
+        // On a phone, deleting a photo in SwiftData cascades to its memories
+        // (and a memory to its earlier versions). Snapshot any queued saves of
+        // this person's own words first, and put back any that went with it so
+        // held-back words are never lost when a fetch runs before a send.
+        let rescued: [SyncRecord] = isPhoneMode ? pendingSavesToRescue(excluding: key) : []
+        let left: Set<SyncRecordKey> = local.applyDeletion(key)
+        var restoredKeys = Set<SyncRecordKey>()
+        for record in rescued where left.contains(record.key) || local.record(for: record.key) == nil {
+            local.apply(record)
+            restoredKeys.insert(record.key)
+        }
+        noteTakenOutByTheZone(left.subtracting(restoredKeys))
+    }
+
+    private func pendingSavesToRescue(excluding deletedKey: SyncRecordKey) -> [SyncRecord] {
+        let keys: [SyncRecordKey] = pending.keys(for: .save)
+            .filter { $0 != deletedKey }
+            .sorted(by: PhoneWriteRule.wordsFirst)
+        return keys.compactMap { (candidate: SyncRecordKey) -> SyncRecord? in
+            guard let record = local.record(for: candidate), accounts.canEdit(record) else { return nil }
+            return record
+        }
     }
 
     /// The local key for a record name from the server.
@@ -1656,7 +1742,9 @@ public final class SyncCoordinator {
     private func keep(_ revisions: [SyncRecord]) {
         for revision in revisions where local.record(for: revision.key) == nil {
             local.apply(revision)
-            pending.enqueueSave(revision.key)
+            if pushOnly?(revision) ?? true {
+                pending.enqueueSave(revision.key)
+            }
         }
     }
 

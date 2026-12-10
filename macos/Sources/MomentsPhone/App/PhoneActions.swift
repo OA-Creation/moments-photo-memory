@@ -88,9 +88,10 @@ struct PhoneCommentThread: Identifiable, Equatable, Sendable {
 /// through the shared `PhotoNoteService`), adding comments, and toggling
 /// favorites — plus the read-only state pages show alongside `ChapterShelf`.
 ///
-/// Stage 1 keeps every phone write local in SwiftData (`context.saveOrReport()`)
-/// and never sends to iCloud; S3 part 2 wires `PhoneSyncWriter` on top of
-/// these saves.
+/// Every write persists in SwiftData (`context.saveOrReport()`) and reports
+/// its saved or hand-deleted `SyncRecordKey`s through `onLocalSave` so the
+/// iPhone's push-only sync (`PhoneSyncWriter.saved(_:deleted:)`) queues only
+/// this person's own words and choices.
 @MainActor
 @Observable
 final class PhoneActions {
@@ -115,11 +116,15 @@ final class PhoneActions {
     /// Bumped on local comment writes; paired with `store.writtenTextRevision`
     /// so views update on synced comments too.
     private(set) var commentsRevision = 0
+    /// Bumped when AI writes are undone so place descriptions and overrides
+    /// re-read immediately.
+    private(set) var aiRevision = 0
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let notes: PhotoNoteService
     @ObservationIgnored private let autosaveDelay: Duration
+    @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
 
     private struct WritingSession {
@@ -138,12 +143,14 @@ final class PhoneActions {
         store: LibraryStore,
         context: ModelContext,
         notes: PhotoNoteService,
-        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) {
         self.store = store
         self.context = context
         self.notes = notes
         self.autosaveDelay = autosaveDelay
+        self.onLocalSave = onLocalSave
     }
 
     // MARK: Writing memories
@@ -185,6 +192,92 @@ final class PhoneActions {
     /// untouched.
     func undoAI(noteID: String) {
         notes.undo(noteID: noteID, context: context)
+        aiRevision &+= 1
+    }
+
+    /// Original place name before a local override (such as an AI place fix)
+    /// changed it, matching the Mac's `PhotoNoteViews.correctedFrom`.
+    func placeCorrectionOrigin(for photoID: String) -> String? {
+        _ = store.photoPlaceRevision
+        _ = aiRevision
+        guard let item = liveItem(id: photoID),
+              let override = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !override.isEmpty,
+              let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
+              original != override else { return nil }
+        return original
+    }
+
+    /// Place description written for `placeName` (`PlaceNote`), joined across
+    /// matching rows with the newest local AI `sourceNoteID` for Undo.
+    func placeDescription(forPlace placeName: String?) -> WritingPlaceDescription? {
+        _ = store.writtenTextRevision
+        _ = aiRevision
+        guard let name = placeName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        let key: String = PlaceNote.key(for: name)
+        let descriptor = FetchDescriptor<PlaceNote>(
+            predicate: #Predicate<PlaceNote> { $0.placeKey == key },
+            sortBy: [SortDescriptor(\PlaceNote.updatedAt), SortDescriptor(\PlaceNote.id)]
+        )
+        let matching: [PlaceNote] = ((try? context.fetch(descriptor)) ?? []).filter { (note: PlaceNote) -> Bool in
+            !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !matching.isEmpty else { return nil }
+        let joined: String = matching.map(\.text).joined(separator: "\n")
+        let undoNoteID: String? = matching
+            .filter { (note: PlaceNote) -> Bool in AuthorNames.isLocal(note.authorAccountID) }
+            .compactMap(\.sourceNoteID)
+            .last
+        return WritingPlaceDescription(text: joined, undoNoteID: undoNoteID)
+    }
+
+    /// Read-only earlier version history for one memory (`MemoryRevision`),
+    /// sorted newest first via `WritingEarlierVersionLayout`.
+    func memoryVersionHistory(for memoryID: String) -> WritingMemoryVersionHistory? {
+        _ = store.writtenTextRevision
+        var descriptor = FetchDescriptor<Memory>(predicate: #Predicate<Memory> { $0.id == memoryID })
+        descriptor.fetchLimit = 1
+        guard let memory = try? context.fetch(descriptor).first else { return nil }
+        let revisions: [WritingEarlierVersion] = memory.revisions.map { (revision: MemoryRevision) -> WritingEarlierVersion in
+            WritingEarlierVersion(
+                id: revision.id,
+                text: revision.text,
+                editedAt: revision.editedAt,
+                reason: revision.reason ?? ""
+            )
+        }
+        return WritingEarlierVersionLayout.history(
+            memoryID: memory.id,
+            isOwn: memory.isOwn,
+            authorName: AuthorNames.label(isOwn: memory.isOwn),
+            currentText: memory.text,
+            currentUpdatedAt: memory.updatedAt,
+            revisions: revisions
+        )
+    }
+
+    /// Read-only supplementary data for `WritingPage` (exact pre-override
+    /// place origin, `PlaceNote` description, and per-memory earlier versions).
+    func writingSupplementary(for photoID: String) -> WritingSupplementaryData {
+        _ = store.photoPlaceRevision
+        _ = store.writtenTextRevision
+        _ = aiRevision
+        let item: MediaItem? = liveItem(id: photoID)
+        let origin: String? = placeCorrectionOrigin(for: photoID)
+        let activePlace: String? = placeFix(for: photoID)?.writtenName ?? item?.namedPlace
+        let description: WritingPlaceDescription? = placeDescription(forPlace: activePlace)
+        var versions: [String: WritingMemoryVersionHistory] = [:]
+        for memory in item?.memories ?? [] {
+            if let history = memoryVersionHistory(for: memory.id) {
+                versions[memory.id] = history
+            }
+        }
+        return WritingSupplementaryData(
+            correctedFrom: origin,
+            placeDescription: description,
+            versionsByMemoryID: versions
+        )
     }
 
     /// Starts (or resumes) a writing sitting for `photoID`. Calling this
@@ -313,6 +406,8 @@ final class PhoneActions {
         )
 
         var savedMemory: Memory?
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
         defer {
             session.keptPreviousText = LibraryMemoryPersistence.previousTextKept(after: decision, alreadyKept: session.keptPreviousText)
             if writingSessions[photoID] != nil {
@@ -326,49 +421,61 @@ final class PhoneActions {
             return true
         case .conflict:
             guard let memory, stored?.isAuthoredByCurrentUser == true else { return true }
-            context.insert(MemoryRevision(
+            let revision = MemoryRevision(
                 text: memory.text,
                 editedBy: memory.updatedBy ?? MomentsAccount.localID,
                 baseRevision: memory.revision,
                 reason: "conflict",
                 memory: memory
-            ))
+            )
+            context.insert(revision)
             memory.text = newText
             memory.updatedAt = .now
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory
+            savedKeys.insert(SyncRecordKey(.memory, memory.id))
+            savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
         case .delete:
             guard let memory else { return true }
+            deletedKeys.insert(SyncRecordKey(.memory, memory.id))
+            for revision in memory.revisions {
+                deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+            }
             context.delete(memory)
         case .update:
             guard let memory else { return true }
             if session.baseline != nil,
                LibraryMemoryPersistence.keepsPreviousText(previous: memory.text, new: newText, alreadyKept: session.keptPreviousText) {
-                context.insert(MemoryRevision(
+                let revision = MemoryRevision(
                     text: memory.text,
                     editedBy: memory.updatedBy ?? MomentsAccount.localID,
                     editedAt: memory.updatedAt,
                     baseRevision: memory.revision,
                     reason: "edit",
                     memory: memory
-                ))
+                )
+                context.insert(revision)
+                savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
                 session.keptPreviousText = true
             }
             if session.baseline == nil, memory.text != newText {
-                context.insert(MemoryRevision(
+                let revision = MemoryRevision(
                     text: memory.text,
                     editedBy: memory.updatedBy ?? MomentsAccount.localID,
                     baseRevision: memory.revision,
                     reason: "late-arriving-memory",
                     memory: memory
-                ))
+                )
+                context.insert(revision)
+                savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }
             memory.text = newText
             memory.updatedAt = .now
             memory.updatedBy = MomentsAccount.localID
             memory.revision += 1
             savedMemory = memory
+            savedKeys.insert(SyncRecordKey(.memory, memory.id))
         case .insert:
             let newMemory = Memory(
                 text: newText,
@@ -379,12 +486,16 @@ final class PhoneActions {
             )
             context.insert(newMemory)
             savedMemory = newMemory
+            savedKeys.insert(SyncRecordKey(.memory, newMemory.id))
         }
 
         // The change is in the context either way, so it is the new baseline;
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
         guard context.saveOrReport() else { return false }
+        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
+            onLocalSave(savedKeys, deletedKeys)
+        }
         if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
         return true
     }
@@ -458,6 +569,7 @@ final class PhoneActions {
             context.delete(comment)
             return nil
         }
+        onLocalSave([SyncRecordKey(.comment, comment.id)], [])
         commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
         commentsRevision &+= 1
         return PhoneComment(comment)
@@ -473,6 +585,7 @@ final class PhoneActions {
               AuthorNames.isLocal(comment.authorAccountID) else { return false }
         context.delete(comment)
         guard context.saveOrReport() else { return false }
+        onLocalSave([], [SyncRecordKey(.comment, commentID)])
         commentsRevision &+= 1
         return true
     }
@@ -494,6 +607,8 @@ final class PhoneActions {
         if item.isFavorite == value { return true }
         item.setFavorite(value, accountID: MomentsAccount.localID, context: context)
         guard context.saveOrReport() else { return false }
+        let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: MomentsAccount.localID)
+        onLocalSave([SyncRecordKey(.favorite, favoriteID)], [])
         favoritesRevision &+= 1
         return true
     }

@@ -1,33 +1,602 @@
 import MomentsCore
 import SwiftUI
 
-/// One photo with its memories, where this person writes theirs (mock-ups
-/// B1 to B6, built in package U3). A notification about a memory opens
-/// here with `memoryID` set. The photo and its memories come from the
-/// shelf (`ChapterShelf.photo(id:)`); writing goes through the shared
-/// memory service. Placeholder until U3: the memories' words, then the
-/// replies.
+/// One photo full-screen with its memories, where this person writes theirs
+/// (mock-ups B1–B3, C10, N4 and motion E1–E4). A notification about a memory
+/// opens here with `memoryID` set; opening an unwritten photo lands straight
+/// in typing mode.
 struct WritingPage: View {
     let photoID: String
     let memoryID: String?
+
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
+    @Environment(PhoneActions.self) private var actions
+    @Environment(PhoneRouter.self) private var router
+    @Environment(\.writingSupplementary) private var writingSupplementary
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
+
+    @Namespace private var aiBadgeNamespace
+
+    @State private var mode: WritingPageMode = .reading
+    @State private var didConfigureInitialMode = false
+    @State private var draftHasUnsavedEdits = false
+    @State private var hasSavedDraftInSitting = false
+    @State private var lastFinishedCount = 0
+    @State private var sentPlaneTrigger = 0
+    @State private var photoBrightness: Double?
+    @State private var isShowingPlaceDescription = false
+    @State private var skipNextPlaceAnimation = false
+    @State private var presentingVersions: WritingMemoryVersionHistory?
+
+    @State private var backShown = false
+    @State private var trailingShown = false
+    @State private var panelShown = false
+
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var crossedCloseThreshold = false
+    @State private var favoritePulse = false
+
+    @FocusState private var isEditorFocused: Bool
 
     var body: some View {
+        let _ = shelf.cards
         let photo: TimelineItemSnapshot? = shelf.photo(id: photoID)
-        List {
-            ForEach(photo?.memories ?? []) { (memory: TimelineMemorySnippet) in
-                VStack(alignment: .leading) {
-                    Text(memory.text)
-                    if status.unsentMemoryIDs.contains(memory.memoryID) {
-                        Label("Not synced yet", systemImage: "icloud.slash")
+        let memories: [WritingMemoryItem] = orderedMemories(for: photo)
+        let isFavorite: Bool = actions.isFavorite(photoID: photoID)
+        let dragScale: CGFloat = reduceMotion ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
+        let dragOpacity: Double = PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
+
+        ZStack {
+            // Full-screen photo backdrop and sent paper plane: ignore safe area
+            // and keyboard so the photo never shifts or reloads when typing.
+            GeometryReader { (proxy: GeometryProxy) in
+                ZStack {
+                    Paper.canvas
+                        .opacity(1 - dragOpacity)
+
+                    if photo != nil {
+                        WritingPhotoBackdrop(
+                            photoID: photoID,
+                            screenSize: proxy.size,
+                            onBrightnessChange: { (brightness: Double?) in
+                                photoBrightness = brightness
+                            }
+                        )
+                        .scaleEffect(dragScale)
+                        .offset(y: dragTranslationY)
+                        .gesture(dismissDragGesture)
+                        .onTapGesture {
+                            if mode == .typing {
+                                isEditorFocused = false
+                            }
+                        }
+
+                        PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
+                    } else {
+                        Paper.canvas
+                        WaitingIndicator()
                     }
                 }
-                .accessibilityIdentifier(memory.memoryID == memoryID ? "writing.memory.opened" : "writing.memory")
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
-            CommentsSection(photoID: photoID)
+            .ignoresSafeArea()
+
+            // Foreground glass chrome: respects safe area and floats the typing
+            // panel cleanly above the system keyboard.
+            GeometryReader { (proxy: GeometryProxy) in
+                VStack(spacing: 0) {
+                    topBar(isFavorite: isFavorite)
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .padding(.top, 8)
+
+                    Spacer(minLength: 0)
+
+                    if let photo {
+                        bottomPanel(
+                            photo: photo,
+                            memories: memories,
+                            maxReadingHeight: max(180, proxy.size.height * 0.44)
+                        )
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .padding(.bottom, 10)
+                        .offset(y: panelShown || reduceMotion ? 0 : 48)
+                        .opacity(panelShown ? 1 : 0)
+                        .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
+                    }
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+            }
         }
-        .navigationTitle(photo?.title ?? "")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .tint(Paper.accent)
+        .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
+        .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
+        .onAppear {
+            configureIfNeeded(photo: shelf.photo(id: photoID))
+        }
+        .onChange(of: shelf.photo(id: photoID)?.id) {
+            configureIfNeeded(photo: shelf.photo(id: photoID))
+        }
+        .onDisappear {
+            actions.leaveWriting(for: photoID)
+        }
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase != .active {
+                actions.saveDraft(for: photoID)
+            }
+        }
+        .onChange(of: actions.draftSavedCount[photoID] ?? 0) { (old: Int, new: Int) in
+            if new > old {
+                withAnimation(Motion.fadeIn) {
+                    draftHasUnsavedEdits = false
+                    hasSavedDraftInSitting = true
+                }
+            }
+        }
+        .task {
+            await playEntrance()
+        }
+        .sheet(item: $presentingVersions) { (history: WritingMemoryVersionHistory) in
+            EarlierVersionsSheet(history: history)
+        }
+    }
+
+    // MARK: Top glass controls
+
+    private func topBar(isFavorite: Bool) -> some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                PhoneGlassButton("Back", symbol: "chevron.left", glass: .onPhoto, iconOnly: true) {
+                    actions.leaveWriting(for: photoID)
+                    dismiss()
+                }
+                .accessibilityIdentifier("writing.back")
+                .scaleEffect(backShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+                .opacity(backShown ? 1 : 0)
+
+                Spacer(minLength: 0)
+
+                trailingControl(isFavorite: isFavorite)
+                    .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+                    .opacity(trailingShown ? 1 : 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func trailingControl(isFavorite: Bool) -> some View {
+        switch mode {
+        case .typing:
+            PhoneGlassButton("Done", glass: .prominent) {
+                finishWriting()
+            }
+            .accessibilityIdentifier("writing.done")
+        case .reading:
+            let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
+            PhoneGlassButton(
+                favoriteKey,
+                symbol: isFavorite ? "heart.fill" : "heart",
+                glass: .onPhoto,
+                iconOnly: true
+            ) {
+                toggleFavorite()
+            }
+            .scaleEffect(favoritePulse && !reduceMotion ? 1.15 : 1)
+            .accessibilityIdentifier("writing.favorite")
+            .accessibilityAddTraits(isFavorite ? .isSelected : [])
+        }
+    }
+
+    // MARK: Bottom glass panel
+
+    private func bottomPanel(
+        photo: TimelineItemSnapshot,
+        memories: [WritingMemoryItem],
+        maxReadingHeight: CGFloat
+    ) -> some View {
+        let supplementary: WritingSupplementaryData = writingSupplementary(photoID)
+        let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: photoID)
+        let placeState: WritingPlaceBannerState = WritingAIStateLayout.placeState(
+            photoID: photoID,
+            basePlace: photo.placeHint,
+            placeFixNoteID: fix?.noteID,
+            placeFixWrittenName: fix?.writtenName,
+            correctedFromOverride: supplementary.correctedFrom,
+            description: supplementary.placeDescription
+        )
+        let aiBadge: WritingAIStatusBadge = WritingAIStateLayout.statusBadge(
+            aiEnabled: aiEnabled,
+            isOrganizing: actions.isOrganizingMemory(for: photoID),
+            placeState: placeState
+        )
+        let aiReminder: WritingAIReminderPresentation? = WritingAIStateLayout.reminder(
+            aiEnabled: aiEnabled,
+            failure: actions.organizeReminder(for: photoID)
+        )
+        let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
+
+        return VStack(alignment: .leading, spacing: 10) {
+            WritingPlaceMetadataRow(
+                placeState: placeState,
+                dateText: dateText,
+                isShowingDescription: isShowingPlaceDescription && mode == .reading,
+                skipPlaceAnimation: skipNextPlaceAnimation,
+                badgeNamespace: aiBadgeNamespace,
+                onToggleDescription: togglePlaceDescription,
+                onUndoPlaceFix: undoAI
+            )
+
+            if mode == .reading, isShowingPlaceDescription, let description = placeState.description {
+                WritingPlaceDescriptionCard(
+                    description: description,
+                    onUndo: undoAI
+                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
+
+            switch mode {
+            case .typing:
+                typingEditor
+            case .reading:
+                readingContent(
+                    memories: memories,
+                    aiBadge: aiBadge,
+                    aiReminder: aiReminder,
+                    versionsByMemoryID: supplementary.versionsByMemoryID,
+                    maxHeight: maxReadingHeight
+                )
+            }
+        }
+        .phoneGlassPanel(solid: mode == .reading)
+        .animation(skipNextPlaceAnimation ? nil : (reduceMotion ? Motion.fadeIn : Motion.move), value: aiBadge)
+        .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(mode == .typing ? "writing.panel.typing" : "writing.panel.reading")
+    }
+
+    // MARK: Typing mode (B1, N4)
+
+    private var showsDraftSaved: Bool {
+        hasSavedDraftInSitting && !draftHasUnsavedEdits
+    }
+
+    private var draftBinding: Binding<String> {
+        Binding(
+            get: { actions.memoryText(for: photoID) },
+            set: { (newText: String) in
+                guard newText != actions.memoryText(for: photoID) else { return }
+                draftHasUnsavedEdits = true
+                actions.updateDraft(newText, for: photoID)
+            }
+        )
+    }
+
+    private var typingEditor: some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField("Write a memory…", text: draftBinding, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(PaperType.memory)
+                .foregroundStyle(Paper.ink)
+                .tint(Paper.accent)
+                .lineLimit(3...6)
+                .focused($isEditorFocused)
+                .accessibilityIdentifier("writing.editor")
+                .task {
+                    await Task.yield()
+                    guard !Task.isCancelled, mode == .typing else { return }
+                    isEditorFocused = true
+                }
+
+            if showsDraftSaved {
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    Image(systemName: "checkmark")
+                        .accessibilityHidden(true)
+                    Text("Draft saved")
+                }
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("writing.draftSaved")
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Paper.raised.opacity(colorScheme == .dark ? 0.65 : 0.85), in: shape)
+        .overlay(shape.strokeBorder(Paper.ink.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5))
+    }
+
+    // MARK: Reading mode (B2, B3, C10)
+
+    private func readingContent(
+        memories: [WritingMemoryItem],
+        aiBadge: WritingAIStatusBadge,
+        aiReminder: WritingAIReminderPresentation?,
+        versionsByMemoryID: [String: WritingMemoryVersionHistory],
+        maxHeight: CGFloat
+    ) -> some View {
+        let stack = readingStack(
+            memories: memories,
+            aiBadge: aiBadge,
+            aiReminder: aiReminder,
+            versionsByMemoryID: versionsByMemoryID
+        )
+        return ViewThatFits(in: .vertical) {
+            stack
+            ScrollView(.vertical, showsIndicators: false) {
+                stack
+            }
+        }
+        .frame(maxHeight: maxHeight, alignment: .top)
+    }
+
+    private func readingStack(
+        memories: [WritingMemoryItem],
+        aiBadge: WritingAIStatusBadge,
+        aiReminder: WritingAIReminderPresentation?,
+        versionsByMemoryID: [String: WritingMemoryVersionHistory]
+    ) -> some View {
+        let hasOwn: Bool = memories.contains(where: \.isOwn)
+        return VStack(alignment: .leading, spacing: 12) {
+            if !memories.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(memories) { (item: WritingMemoryItem) in
+                        memoryRow(item, history: versionsByMemoryID[item.memoryID])
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("writing.memory")
+            }
+
+            if !hasOwn {
+                Button {
+                    startEditing()
+                } label: {
+                    Text("Write a memory…")
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            Paper.well.opacity(colorScheme == .dark ? 0.55 : 0.70),
+                            in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("writing.prompt")
+            }
+
+            if case .organizing = aiBadge {
+                WritingAIOrganizingBadge(badgeNamespace: aiBadgeNamespace)
+            }
+
+            if let aiReminder {
+                WritingAIReminderLine(reminder: aiReminder) {
+                    router.showSettings()
+                }
+            }
+
+            CommentsSection(photoID: photoID, openedMemoryID: memoryID)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func memoryRow(_ item: WritingMemoryItem, history: WritingMemoryVersionHistory?) -> some View {
+        let identifier: String = item.isOpened
+            ? "writing.memory.opened"
+            : (item.isOwn ? "writing.memory.own" : "writing.memory.partner")
+        let authorRow = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(AuthorNames.label(isOwn: item.isOwn))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(item.isOwn ? Paper.accent : Paper.partner)
+            if let history, history.hasEarlierVersions {
+                Button("Earlier versions") {
+                    presentingVersions = history
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: 4) {
+            authorRow
+
+            if item.isOwn {
+                Button {
+                    startEditing()
+                } label: {
+                    Text(item.text)
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAction(named: Text("Edit")) {
+                    startEditing()
+                }
+                .accessibilityIdentifier(identifier)
+            } else {
+                Text(item.text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier(identifier)
+            }
+
+            if item.isUnsent {
+                HStack(spacing: 4) {
+                    Image(systemName: "icloud.slash")
+                        .accessibilityHidden(true)
+                    Text("Not synced yet")
+                }
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .padding(.top, 2)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("writing.unsent")
+            }
+        }
+    }
+
+    // MARK: Actions & lifecycle
+
+    private func orderedMemories(for photo: TimelineItemSnapshot?) -> [WritingMemoryItem] {
+        let stored: [WritingMemoryInput] = (photo?.memories ?? []).map { (snippet: TimelineMemorySnippet) in
+            WritingMemoryInput(memoryID: snippet.memoryID, text: snippet.text, isOwn: snippet.isOwn)
+        }
+        return WritingPageLayout.orderedMemories(
+            from: stored,
+            ownMemoryText: actions.memoryText(for: photoID),
+            unsentMemoryIDs: status.unsentMemoryIDs,
+            openedMemoryID: memoryID
+        )
+    }
+
+    private func configureIfNeeded(photo: TimelineItemSnapshot?) {
+        guard !didConfigureInitialMode, let photo else { return }
+        didConfigureInitialMode = true
+        lastFinishedCount = actions.memoryFinishedCount[photoID] ?? 0
+        let hasActiveDraft: Bool = actions.isWriting(photoID: photoID) || actions.memoryDrafts[photoID] != nil
+        let hasOwnMemory: Bool = !actions.memoryText(for: photoID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || photo.memories.contains { (snippet: TimelineMemorySnippet) in
+                snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        let initial: WritingPageMode = WritingPageLayout.initialMode(
+            openedMemoryID: memoryID,
+            hasActiveDraft: hasActiveDraft,
+            hasOwnMemory: hasOwnMemory
+        )
+        mode = initial
+        if initial == .typing {
+            actions.beginWriting(for: photoID)
+            hasSavedDraftInSitting = (actions.draftSavedCount[photoID] ?? 0) > 0
+            draftHasUnsavedEdits = false
+            isEditorFocused = true
+        }
+    }
+
+    private func startEditing() {
+        actions.beginWriting(for: photoID)
+        hasSavedDraftInSitting = (actions.draftSavedCount[photoID] ?? 0) > 0
+        draftHasUnsavedEdits = false
+        isShowingPlaceDescription = false
+        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+            mode = .typing
+        }
+        isEditorFocused = true
+    }
+
+    private func togglePlaceDescription() {
+        withAnimation(reduceMotion ? Motion.fadeIn : Motion.move) {
+            isShowingPlaceDescription.toggle()
+        }
+    }
+
+    private func undoAI(_ noteID: String) {
+        // Motion spec 6.5: Undo swaps back directly without animation.
+        skipNextPlaceAnimation = true
+        isShowingPlaceDescription = false
+        actions.undoAI(noteID: noteID)
+        Task { @MainActor in
+            await Task.yield()
+            skipNextPlaceAnimation = false
+        }
+    }
+
+    private func finishWriting() {
+        let saved: Bool = actions.finishWriting(for: photoID)
+        guard saved else { return }
+        isEditorFocused = false
+        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+            mode = .reading
+        }
+        let finishedNow: Int = actions.memoryFinishedCount[photoID] ?? 0
+        if finishedNow > lastFinishedCount {
+            lastFinishedCount = finishedNow
+            sentPlaneTrigger += 1
+        }
+    }
+
+    private func toggleFavorite() {
+        guard actions.toggleFavorite(for: photoID) != nil else { return }
+        guard !reduceMotion else { return }
+        withAnimation(Motion.pop) {
+            favoritePulse = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
+            withAnimation(Motion.quick) {
+                favoritePulse = false
+            }
+        }
+    }
+
+    // MARK: Pull-down dismiss & entrance motion (motion.md 6.1)
+
+    private var dismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { (value: DragGesture.Value) in
+                let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                dragTranslationY = down
+                crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
+            }
+            .onEnded { (value: DragGesture.Value) in
+                let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                let velocityY = Double(value.velocity.height)
+                crossedCloseThreshold = false
+                if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
+                    actions.leaveWriting(for: photoID)
+                    dismiss()
+                } else {
+                    withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                        dragTranslationY = 0
+                    }
+                }
+            }
+    }
+
+    private func playEntrance() async {
+        if reduceMotion {
+            withAnimation(Motion.fadeIn) {
+                backShown = true
+                trailingShown = true
+                panelShown = true
+            }
+            return
+        }
+        // Motion spec 6.1: back button 0.12 s, trailing 0.17 s (glass),
+        // panel 0.14 s (rises 48 pt, move).
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return }
+        withAnimation(Animation.tempo(.glass)) {
+            backShown = true
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        guard !Task.isCancelled else { return }
+        withAnimation(Motion.move) {
+            panelShown = true
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        guard !Task.isCancelled else { return }
+        withAnimation(Animation.tempo(.glass)) {
+            trailingShown = true
+        }
     }
 }
