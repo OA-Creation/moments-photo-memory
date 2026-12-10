@@ -1,0 +1,318 @@
+import MomentsCore
+import SwiftUI
+
+/// One chapter card on the Chapters page (approved mock-ups A3 and N2):
+/// three staggered white-bordered prints on the left, date (and optional kind),
+/// serif title with a dashed paper rule, cities, photo count, both people's
+/// memory counts, and the small glass "Shared" mark in the top trailing corner.
+struct ChapterCardRow: View {
+    let card: ChapterCard
+    /// When a filter is active, how many photos in this chapter match it.
+    let matchingPhotoCount: Int?
+    /// Non-trip chapter kind label (e.g. Celebration / Daily life), if any.
+    var kindLabel: String? = nil
+
+    @Environment(\.locale) private var locale
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let stackedVertically: Bool = dynamicTypeSize >= .xxLarge
+        Group {
+            if stackedVertically {
+                VStack(alignment: .leading, spacing: 14) {
+                    headerBadgeRow
+                    ChapterPrintStack(photoIDs: card.coverPhotoIDs)
+                    details(includeTopRow: false)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 16) {
+                    ChapterPrintStack(photoIDs: card.coverPhotoIDs)
+                    details(includeTopRow: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .phoneCard(padding: 16)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilitySummary)
+    }
+
+    @ViewBuilder
+    private func details(includeTopRow: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if includeTopRow {
+                headerBadgeRow
+            }
+            Text(card.name)
+                .font(PaperType.title)
+                .foregroundStyle(Paper.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ChapterDashedRule()
+                .padding(.vertical, 2)
+
+            if let cities = ChapterCardPresentation.citiesLine(card.cityNames) {
+                Text(cities)
+                    .font(.subheadline)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Text(countText)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Paper.muted)
+                .lineLimit(1)
+
+            if card.ownMemoryCount > 0 || card.partnerMemoryCount > 0 {
+                memoryCountsRow
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var headerBadgeRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            if let dateLine = formattedDateLine {
+                Text(dateLine)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(kindLabel != nil ? Paper.accent : Paper.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let kindLabel {
+                Text(kindLabel)
+                    .font(.caption)
+                    .foregroundStyle(Paper.accent)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
+            }
+
+            if card.isShared {
+                PhoneGlassChip("Shared", symbol: "person.2", size: .small)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private var memoryCountsRow: some View {
+        HStack(spacing: 6) {
+            if card.ownMemoryCount > 0 {
+                HStack(spacing: 4) {
+                    ChapterWriterAvatar(isOwn: true)
+                    Text(verbatim: "\(card.ownMemoryCount)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                }
+            }
+            if card.partnerMemoryCount > 0 {
+                HStack(spacing: 4) {
+                    ChapterWriterAvatar(isOwn: false)
+                    Text(verbatim: "\(card.partnerMemoryCount)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                }
+            }
+            Text("memories")
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .lineLimit(1)
+        }
+    }
+
+    private var formattedDateLine: String? {
+        guard let start = card.startDate else { return nil }
+        let end: Date = card.endDate ?? start
+        let range: String = ChapterDateRange.text(from: start, to: end, locale: locale, calendar: calendar)
+        if let kindLabel {
+            return "\(kindLabel) · \(range)"
+        }
+        return range
+    }
+
+    private var displayedPhotoCount: Int {
+        matchingPhotoCount ?? card.photoCount
+    }
+
+    private var countText: String {
+        if matchingPhotoCount != nil {
+            return String(localized: "\(displayedPhotoCount) photos")
+        }
+        var parts: [String] = []
+        if card.photoCount > 0 || card.videoCount == 0 {
+            parts.append(String(localized: "\(card.photoCount) photos"))
+        }
+        if card.videoCount > 0 {
+            parts.append(String(localized: "\(card.videoCount) videos"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var accessibilitySummary: String {
+        var parts: [String] = [card.name]
+        if let dateLine = formattedDateLine {
+            parts.append(dateLine)
+        }
+        if let cities = ChapterCardPresentation.citiesLine(card.cityNames) {
+            parts.append(cities)
+        }
+        parts.append(countText)
+        if card.ownMemoryCount > 0 || card.partnerMemoryCount > 0 {
+            parts.append(String(localized: "you \(card.ownMemoryCount) memories, your partner \(card.partnerMemoryCount)"))
+        }
+        if card.isShared {
+            parts.append(String(localized: "Shared"))
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// Subtle dashed notebook rule beneath the chapter title, matching mock-up A3.
+private struct ChapterDashedRule: View {
+    var body: some View {
+        GeometryReader { (proxy: GeometryProxy) in
+            Path { (path: inout Path) in
+                path.move(to: CGPoint(x: 0, y: 0.5))
+                path.addLine(to: CGPoint(x: proxy.size.width, y: 0.5))
+            }
+            .stroke(Paper.rule.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        }
+        .frame(height: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Small inline writer avatar on the card's memory count line. Stage 1 has no
+/// People face crops in the environment yet, so `PhoneAvatar` carries a subtle
+/// person glyph tinted in `Paper.accent` (me) or `Paper.partner` (partner).
+private struct ChapterWriterAvatar: View {
+    let isOwn: Bool
+
+    var body: some View {
+        PhoneAvatar(face: nil, size: .inline)
+            .overlay {
+                Image(systemName: "person.fill")
+                    .font(.caption2)
+                    .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
+                    .accessibilityHidden(true)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Up to three stacked paper prints for a chapter's cover (`ChapterCard.coverPhotoIDs`),
+/// framed in `Paper.printPaper` with warm/night shadows and staggered angles.
+struct ChapterPrintStack: View {
+    let photoIDs: [String]
+
+    private static let stackSize = CGSize(width: 118, height: 96)
+    private static let printSize = CGSize(width: 96, height: 74)
+    private static let paperBorder: CGFloat = 3.5
+
+    var body: some View {
+        let covers: [String] = Array(photoIDs.prefix(3))
+        let placements: [ChapterCardPresentation.PrintPlacement] = ChapterCardPresentation.printPlacements(count: covers.count)
+
+        ZStack {
+            if placements.isEmpty {
+                placeholderPrint
+            } else {
+                ForEach(Array(placements.enumerated()), id: \.offset) { (_: Int, placement: ChapterCardPresentation.PrintPlacement) in
+                    let photoID: String = covers[placement.coverIndex]
+                    let size = CGSize(
+                        width: Self.printSize.width * placement.widthScale,
+                        height: Self.printSize.height * placement.heightScale
+                    )
+                    ChapterPrintThumbnail(photoID: photoID, size: size)
+                        .padding(Self.paperBorder)
+                        .background(Paper.printPaper)
+                        .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
+                        .shadow(color: Paper.shadow.opacity(0.18), radius: 6, y: 3)
+                        .rotationEffect(.degrees(placement.rotationDegrees))
+                        .offset(x: placement.offsetX, y: placement.offsetY)
+                }
+            }
+        }
+        .frame(width: Self.stackSize.width, height: Self.stackSize.height)
+        .accessibilityHidden(true)
+    }
+
+    private var placeholderPrint: some View {
+        Paper.well
+            .overlay {
+                Image(systemName: "book.pages")
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+            }
+            .frame(width: Self.printSize.width, height: Self.printSize.height)
+            .padding(Self.paperBorder)
+            .background(Paper.printPaper)
+            .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
+            .shadow(color: Paper.shadow.opacity(0.16), radius: 5, y: 3)
+            .rotationEffect(.degrees(-1.5))
+    }
+}
+
+/// Decodes one cover thumbnail through the shared `PhoneThumbnails` loader:
+/// shows the in-memory cached image on the first frame, otherwise fades in on
+/// arrival (motion spec section 6.4).
+private struct ChapterPrintThumbnail: View {
+    let photoID: String
+    let size: CGSize
+
+    @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded: ThumbnailImage?
+
+    var body: some View {
+        let cached: ThumbnailImage? = thumbnails.cachedImage(for: photoID, size: size, scale: displayScale)
+        let picture: ThumbnailImage? = loaded ?? cached
+        let loadKey: String = "\(photoID)|\(thumbnails.edition(of: photoID))|\(Int(displayScale))"
+
+        ZStack {
+            Paper.well
+            if let picture {
+                Image(uiImage: picture)
+                    .resizable()
+                    .scaledToFill()
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .task(id: loadKey) {
+            if let immediate = thumbnails.cachedImage(for: photoID, size: size, scale: displayScale) {
+                loaded = immediate
+                return
+            }
+            let fetched: ThumbnailImage? = await thumbnails.image(for: photoID, size: size, scale: displayScale)
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                loaded = fetched
+            }
+        }
+    }
+}
+
+/// Gently scales a chapter card to 0.975 on touch-down with `Motion.press`
+/// (motion spec section 6.2; static under Reduce Motion).
+struct ChapterCardButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed: Bool = configuration.isPressed && !reduceMotion
+        configuration.label
+            .scaleEffect(pressed ? 0.975 : 1)
+            .animation(Motion.animation(Motion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
+}

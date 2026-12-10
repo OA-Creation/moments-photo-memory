@@ -1,0 +1,15 @@
+# iPhone · 篇章列表和筛选
+
+maple 2026-12-03 23:14 认可手机样稿 v2，2026-12-04 00:24 全部定稿。
+样稿：/mnt/project-files/design/iphone-mock-2026-12-03/v2/iphone-mock-v2.html。
+文案以 `docs/design/copy.md` 第 4 节的现行叫法为准（样稿上的「图库」「评论」「修改历史」「一起记录」已经改名）。
+
+<!-- approved: macos/Sources/MomentsPhone/Chapters/*.swift -->
+
+| 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
+|---|---|---|---|---|---|---|
+| iphone-chapters.list | 阶段 1 · 篇章列表 | 大标题「篇章」+ 旁边小字「N 个篇章」；每个篇章一张卡：左边三张照片叠放（白边相纸、错开旋转），右边日期（纪念日、日常这类前面带类型，赤陶色）、篇章名、城市（多城「京都 → 大阪」）、「N 张照片」、两个头像各跟一个数字 +「条回忆」；共享的右上角一枚玻璃小标「共享中」 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A3-chapters.png | 03-01 | `MomentsPhoneUITests/ChaptersUITests/testChaptersListShowsCardsAndOpensChapter` |
+| iphone-chapters.dark | 阶段 1 · 深色 | 叠放的白边相纸像放在深色桌面上 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/N2-dark-chapters.png | 03-01 | — 外观由发版巡检深色图人看 |
+| iphone-chapters.filter | 阶段 1 · 筛选面板 | 点右上「筛选」从下面升起一块玻璃面板，后面的页面隐约可见；左上 ×、中间「筛选」、右上赤陶色 ✓；「回忆」一行三段：全部 / 还没写的 / 写过的；「其他」：只看收藏（开关）、日期（全部 ›）、地点（全部 ›）；底部一个大按钮「显示 N 张照片」；用了筛选后按钮变「筛选（2）」 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A6-filter.png | 03-03 | `MomentsPhoneUITests/ChaptersUITests/testFilterSheetFiltersChaptersAndUpdatesBadge` |
+| iphone-chapters.filter-people | 阶段 2 · 筛选按人 | 筛选面板里「人物」一行头像，可多选，选中的带 ✓，最后是「更多」 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A6-filter.png | — 阶段 2 | — 阶段 2 |
+| iphone-chapters.filter-dark | 阶段 1 · 筛选深色 | 深色玻璃面板，后面的篇章隐约可见 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/N7-dark-filter.png | 03-03 | — 外观由发版巡检深色图人看 |
