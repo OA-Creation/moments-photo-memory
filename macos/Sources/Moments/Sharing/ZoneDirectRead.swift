@@ -49,8 +49,25 @@ enum ZoneDirectRead {
         )
     }
 
+    /// Lists every record name currently present in `zoneID` using system
+    /// fields only (`desiredKeys: []`), never downloading assets.
+    static func listPresentRecordNames(
+        in database: CKDatabase,
+        zoneID: CKRecordZone.ID
+    ) async throws -> Set<String> {
+        var token: CKServerChangeToken?
+        var present = Set<String>()
+        while true {
+            let page = try await page(in: database, zoneID: zoneID, since: token, desiredKeys: [])
+            present.formUnion(page.presentIDs.map(\.recordName))
+            token = page.token
+            if !page.moreComing { break }
+        }
+        return present
+    }
+
     /// What a failed read means.
-    enum Failure: Equatable {
+    enum Failure: Equatable, Sendable {
         /// The zone is gone: on the partner's Mac, the owner stopped sharing
         /// or took her out.
         case zoneGone
