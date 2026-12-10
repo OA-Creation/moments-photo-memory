@@ -27,6 +27,30 @@ enum ImageDecoding {
         ] as CFDictionary)
     }
 
+    /// Reads image metadata and, when the image has positive pixel dimensions,
+    /// decodes a small transformed thumbnail from the same image source.
+    static func propertiesAndThumbnail(
+        at url: URL,
+        maxPixelSize: Int
+    ) -> (properties: [CFString: Any], pixelWidth: Int, pixelHeight: Int, thumbnail: CGImage)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let pixelHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        guard pixelWidth > 0, pixelHeight > 0,
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCache: false,
+              ] as CFDictionary) else {
+            return nil
+        }
+        return (properties, pixelWidth, pixelHeight, thumbnail)
+    }
+
     private static func decoded(_ source: CGImageSource) -> CGImage? {
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         return CGImageSourceCreateImageAtIndex(source, 0, options)

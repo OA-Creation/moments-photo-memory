@@ -241,12 +241,8 @@ struct AISettingsSections: View {
             Text(String(localized: "Fill in the address, model name and API key.")).foregroundStyle(Paper.muted)
                 .accessibilityIdentifier("settings.ai-status")
         case .testing:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text(String(localized: "Testing…")).foregroundStyle(Paper.muted)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("settings.ai-status")
+            WaitingLine(text: String(localized: "Testing…"))
+                .accessibilityIdentifier("settings.ai-status")
         case .connected:
             PaperStatus(.done, String(localized: "Connected."))
                 .accessibilityIdentifier("settings.ai-status")

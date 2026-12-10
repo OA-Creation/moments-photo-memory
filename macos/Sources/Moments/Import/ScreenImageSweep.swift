@@ -191,7 +191,7 @@ enum ScreenImageSweep {
                 hidden.append(item.id)
             }
             if context.hasChanges {
-                guard (try? context.save()) != nil else { return nil }
+                guard context.saveOrReport() else { return nil }
             }
             if !hidden.isEmpty {
                 ScreenImageRecordStore.change(defaults: decisions) { $0.noteHidden(hidden) }
