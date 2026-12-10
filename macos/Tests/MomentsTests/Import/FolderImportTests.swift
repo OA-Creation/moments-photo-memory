@@ -71,18 +71,14 @@ final class FolderImportTests: XCTestCase {
             geocodeCache: ImportGeocodeCache()
         )
         let summary = try await importer.importFolder(folder, container: container)
-        let reasons = Dictionary(uniqueKeysWithValues: summary.flags.map { ($0.fileName, Set($0.reasons)) })
 
         XCTAssertGreaterThanOrEqual(summary.tripCount, 2)
-        XCTAssertTrue(reasons["no-gps.jpg"]?.contains(.missingLocation) == true)
-        XCTAssertTrue(reasons["file-date.jpg"]?.contains(.fileDateFallback) == true)
         let importedItems = try container.mainContext.fetch(FetchDescriptor<MediaItem>())
         let fallbackItem = try XCTUnwrap(importedItems.first(where: { $0.title == "file-date.jpg" }))
         XCTAssertNil(fallbackItem.captureDate)
         XCTAssertEqual(fallbackItem.timeConfidence, .low)
-        XCTAssertTrue(reasons["jump.jpg"]?.contains(.gpsJump) == true)
-        XCTAssertTrue(reasons["far-date.jpg"]?.contains(.captureDateOutsideTrip) == true)
-        XCTAssertNotNil(summary.flags.first(where: { $0.fileName == "no-gps.jpg" })?.suggestedPlaceName)
+        // Review item 28: imports leave both review fields empty.
+        XCTAssertTrue(importedItems.allSatisfy { $0.importReviewReasonsRaw == nil && $0.reviewDecisionRaw == nil })
     }
 
     func testAirDropAndNearDuplicateCandidatesKeepEveryExactSourceReference() async throws {
@@ -100,14 +96,11 @@ final class FolderImportTests: XCTestCase {
             geocoder: SyntheticGeocoder(result: ImportGeocodeResult(city: "Synthetic City")),
             geocodeCache: ImportGeocodeCache()
         )
-        let summary = try await importer.importFolder(folder, container: container)
-        let byName = Dictionary(uniqueKeysWithValues: summary.flags.map { ($0.fileName, Set($0.reasons)) })
+        _ = try await importer.importFolder(folder, container: container)
         let items = try container.mainContext.fetch(FetchDescriptor<MediaItem>())
 
         XCTAssertEqual(items.count, 3)
-        XCTAssertTrue(byName["AirDrop-received.jpg"]?.contains(.airDropReceived) == true)
-        XCTAssertTrue(byName["AirDrop-received.jpg"]?.contains(.missingLocation) == true)
-        XCTAssertTrue(byName["near.jpg"]?.contains(.nearDuplicate) == true)
+        XCTAssertTrue(items.allSatisfy { $0.importReviewReasonsRaw == nil && $0.reviewDecisionRaw == nil })
         let duplicate = try XCTUnwrap(items.first { item in
             guard let data = item.sourceReferencesRaw?.data(using: .utf8),
                   let references = try? JSONDecoder().decode([ImportedSourceReference].self, from: data) else { return false }
@@ -116,7 +109,7 @@ final class FolderImportTests: XCTestCase {
         XCTAssertNotNil(duplicate.originalContentHash)
     }
 
-    func testFolderImportAfterApplePhotosFlagsTheSamePhotoWithoutLocation() async throws {
+    func testFolderImportAfterApplePhotosNeverMergesTheSamePhotoWithoutLocation() async throws {
         let folder = try SyntheticMediaFixture.makeFolder()
         defer { SyntheticMediaFixture.removeFolder(folder) }
         let date = Date(timeIntervalSince1970: 1_767_225_600)
@@ -139,20 +132,14 @@ final class FolderImportTests: XCTestCase {
             geocoder: SyntheticGeocoder(result: ImportGeocodeResult(city: "Synthetic City")),
             geocodeCache: ImportGeocodeCache()
         )
-        let summary = try await importer.importFolder(folder, container: container)
-        let duplicateFlags = summary.flags.filter { $0.reasons.contains(.nearDuplicate) }.map(\.fileName)
+        _ = try await importer.importFolder(folder, container: container)
         let files = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.source == .file }
-        let byName = Dictionary(uniqueKeysWithValues: files.map { ($0.title, $0) })
 
-        XCTAssertEqual(duplicateFlags, ["same.jpg"])
-        XCTAssertEqual(files.count, 3, "flagged, never merged")
-        XCTAssertTrue(byName["same.jpg"]?.importReviewReasons.contains(.nearDuplicate) == true)
-        XCTAssertEqual(byName["same.jpg"]?.reviewDecisionRaw, ImportReviewDecision.pending.rawValue)
-        XCTAssertFalse(byName["burst.jpg"]?.importReviewReasons.contains(.nearDuplicate) == true)
-        XCTAssertFalse(byName["other.jpg"]?.importReviewReasons.contains(.nearDuplicate) == true)
+        XCTAssertEqual(files.count, 3, "never merged")
+        XCTAssertTrue(files.allSatisfy { $0.importReviewReasonsRaw == nil && $0.reviewDecisionRaw == nil })
     }
 
-    func testFolderImportAfterApplePhotosFlagsTheSamePhotoWithLocation() async throws {
+    func testFolderImportAfterApplePhotosNeverMergesTheSamePhotoWithLocation() async throws {
         let folder = try SyntheticMediaFixture.makeFolder()
         defer { SyntheticMediaFixture.removeFolder(folder) }
         let date = Date(timeIntervalSince1970: 1_767_225_600)
@@ -170,9 +157,10 @@ final class FolderImportTests: XCTestCase {
             geocoder: SyntheticGeocoder(result: ImportGeocodeResult(city: "Synthetic City", timeZoneIdentifier: "UTC")),
             geocodeCache: ImportGeocodeCache()
         )
-        let summary = try await importer.importFolder(folder, container: container)
+        _ = try await importer.importFolder(folder, container: container)
+        let files = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.source == .file }
 
-        XCTAssertEqual(summary.flags.filter { $0.reasons.contains(.nearDuplicate) }.map(\.fileName), ["near.jpg"])
+        XCTAssertEqual(files.count, 2, "never merged")
     }
 
     func testSyntheticImportUsesLocalExifOffsetForDayBoundary() async throws {
@@ -222,16 +210,15 @@ final class FolderImportTests: XCTestCase {
             geocodeDelay: { true },
             timeZoneDelay: {}
         )
-        let summary = try await importer.importFolder(folder, container: container)
+        _ = try await importer.importFolder(folder, container: container)
         let items = try container.mainContext.fetch(FetchDescriptor<MediaItem>()).sorted { $0.captureDate! < $1.captureDate! }
         let wallClock = try XCTUnwrap(items.first(where: { $0.title == "wall-clock.jpg" }))
         XCTAssertEqual(items.map(\.title), ["wall-clock.jpg", "offset.jpg"])
         XCTAssertEqual(wallClock.localDayKey, "2026-01-01")
         XCTAssertEqual(wallClock.timeConfidence, .exact)
-        XCTAssertTrue(summary.flags.allSatisfy { !$0.reasons.contains(.timeZoneUnknown) })
     }
 
-    func testOffsetlessExifWithoutZoneUsesLowConfidenceAndReviewReason() async throws {
+    func testOffsetlessExifWithoutZoneUsesLowConfidence() async throws {
         let folder = try SyntheticMediaFixture.makeFolder()
         defer { SyntheticMediaFixture.removeFolder(folder) }
         try SyntheticMediaFixture.writeJPEG(
@@ -242,11 +229,12 @@ final class FolderImportTests: XCTestCase {
         )
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = FolderImporter(geocoder: SyntheticGeocoder(result: ImportGeocodeResult()), geocodeCache: ImportGeocodeCache(), geocodeDelay: { true }, timeZoneDelay: {})
-        let summary = try await importer.importFolder(folder, container: container)
+        _ = try await importer.importFolder(folder, container: container)
         let item = try XCTUnwrap(try container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
         XCTAssertEqual(item.timeConfidence, .zoneUnknown)
-        XCTAssertTrue(summary.flags.first?.reasons.contains(.timeZoneUnknown) == true)
         XCTAssertNotNil(item.captureDate)
+        XCTAssertNil(item.importReviewReasonsRaw)
+        XCTAssertNil(item.reviewDecisionRaw)
     }
 
     func testGeocodingFailureLeavesPlaceUnnamedAndContinuesImport() async throws {
@@ -267,7 +255,6 @@ final class FolderImportTests: XCTestCase {
         XCTAssertEqual(summary.importedCount, 2)
         XCTAssertTrue(places.contains { $0.name == "Synthetic City" })
         XCTAssertTrue(places.contains { $0.name.isEmpty })
-        XCTAssertTrue(summary.flags.contains { $0.reasons.contains(.geocodingRetry) })
     }
 
     func testOneThousandFiveHundredSyntheticFilesFinishUnderSixtySeconds() async throws {

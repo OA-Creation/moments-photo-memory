@@ -209,7 +209,7 @@ struct DeletionUndoBar: View {
                 Text(String(localized: "\(notice.itemIDs.count) moved to Recently Deleted"))
                     .foregroundStyle(Paper.ink)
                 Button(String(localized: "Undo")) {
-                    withAnimation(reduceMotion ? nil : Motion.settle) {
+                    withAnimation(reduceMotion ? Motion.fadeOut : Motion.settle) {
                         PhotoDeletion.undo(notice, selection: selection, context: modelContext, undoManager: undoManager)
                     }
                 }
@@ -230,7 +230,7 @@ struct DeletionUndoBar: View {
             .task(id: notice.id) {
                 try? await Task.sleep(for: .seconds(6))
                 guard !Task.isCancelled, selection.lastDeletion == notice else { return }
-                withAnimation(reduceMotion ? nil : Motion.settle) { selection.lastDeletion = nil }
+                withAnimation(reduceMotion ? Motion.fadeOut : Motion.settle) { selection.lastDeletion = nil }
             }
         }
     }

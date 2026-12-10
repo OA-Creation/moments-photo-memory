@@ -1,10 +1,35 @@
 import XCTest
 
-/// Release tour, reading a chapter (package U2).
+/// Release tour, reading a chapter (package U2): cover header, scrolled
+/// reading state with collapsed title and replies, and the in-chapter filter
+/// sheet.
 final class ChapterReadTourUITests: PhoneTourCase {
     func test04ChapterRead() {
-        begin("04", "读篇章", open: "chapter/journeyA")
-        shot("01", "打开一个篇章", when: "chapter.photo", else: "打开篇章后没有照片")
+        begin("04", "读篇章", open: "chapter/journeyB")
+        shot("01", "打开一个篇章", when: "chapter.cover", else: "打开篇章后没有封面")
+
+        let scrollView: XCUIElement = app.scrollViews.firstMatch
+        if scrollView.waitForExistence(timeout: 5) {
+            for _ in 0..<4 {
+                scrollView.swipeUp()
+                settle(0.3)
+                if find("chapter.comment", timeout: 1) != nil && find("chapter.bar.title", timeout: 1) != nil {
+                    break
+                }
+            }
+        }
+        shot("02", "往下读篇章", when: "chapter.bar.title", else: "往下滑后顶栏没有收起篇章标题")
+
+        if let filterButton = find("chapter.filter", timeout: 5) {
+            filterButton.tap()
+            shot("03", "篇章筛选", when: "chapter.filterSheet", else: "点筛选后没有弹出筛选面板")
+            if let closeButton = find("chapter.filter.close", timeout: 5) {
+                closeButton.tap()
+            }
+        } else {
+            missing("03", "篇章筛选", "篇章页顶栏没有筛选按钮")
+        }
+
         finish()
     }
 }

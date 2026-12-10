@@ -110,7 +110,6 @@ struct PlaceNameBackfill: Sendable {
                 }
                 guard let result else { continue }
                 apply(result, to: city)
-                clearRetryFlags(under: city)
                 repairZones(under: city, named: result, at: coordinate)
                 named += 1
                 // Trips seen so far get their place names as they arrive, but
@@ -231,25 +230,10 @@ struct PlaceNameBackfill: Sendable {
         }
     }
 
-    /// Photos in a city that just got its name no longer need a place retry.
-    private func clearRetryFlags(under city: Place) {
-        let retry = ImportReviewReason.geocodingRetry.rawValue
-        for item in items(under: city) {
-            guard let raw = item.importReviewReasonsRaw, raw.contains(retry) else { continue }
-            let reasons = raw
-                .split(separator: ",")
-                .map(String.init)
-                .filter { $0 != retry }
-            item.importReviewReasonsRaw = reasons.joined(separator: ",")
-            if reasons.isEmpty, item.reviewDecisionRaw == ImportReviewDecision.pending.rawValue {
-                item.reviewDecisionRaw = ImportReviewDecision.accepted.rawValue
-            }
-        }
-    }
-
     /// Photos under a city whose zone the import could only guess because the
-    /// city was still unnamed got the device zone and `.zoneUnknown`. Now that
-    /// the city has a name (and usually its zone), they get the real one: the
+    /// city was still unnamed got the device zone (with `ImportZoneFromBuiltInMap`
+    /// on, the built-in map's) and `.zoneUnknown`. Now that the city has a
+    /// name (and usually its zone), they get the real one: the
     /// zone identifier, the day key in that zone and, for a folder photo whose
     /// EXIF wall-clock time was read in the wrong zone, the capture date
     /// resolved again from that wall-clock value. A city the lookup answered

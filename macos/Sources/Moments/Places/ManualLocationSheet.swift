@@ -182,10 +182,15 @@ struct ManualLocationSheet: View {
         .accessibilityIdentifier("location.photos")
     }
 
+    private var searchFailed: Bool {
+        if case .failed = search { return true }
+        return false
+    }
+
     private var searchSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("", text: $query, prompt: Text(String(localized: "Search for a place or address")))
-                .textFieldStyle(.paper)
+                .textFieldStyle(.paper(invalid: searchFailed))
                 .focused($searchFocused)
                 .onSubmit { Task { await runSearch(query) } }
                 .accessibilityIdentifier("location.search")

@@ -2,13 +2,16 @@
 """Add or update German and Chinese translations in a String Catalog.
 
     add_translations.py CATALOG TSV [PLURALS_JSON]
+    add_translations.py --sort CATALOG     (one-off: sort an unsorted catalog)
 
 TSV rows: key<TAB>zh-Hans<TAB>de (English is the key). PLURALS_JSON maps a
 key to {"en": [one, other], "de": [one, other], "zh-Hans": other}. Entries
-keep their order; new keys are appended. Written in Xcode's own layout so
-Xcode leaves the file as it is.
+stay in sorted order (see sort_key); each new key is inserted at its sorted
+position, so two branches adding text rarely touch the same lines.
+Written in Xcode's own layout so Xcode leaves the file as it is.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -24,7 +27,32 @@ def plural(forms):
     return {'variations': {'plural': {'one': unit(one), 'other': unit(other)}}}
 
 
+def sort_key(key):
+    """The catalog's order: case-insensitive, ties broken by the exact key."""
+    return (key.casefold(), key)
+
+
+def insert(text, key, value):
+    """Put one entry in `text` at its sorted place (entries are 2-space indented
+    under "strings"; the file must already be sorted by sort_key)."""
+    lines = json.dumps({key: value}, ensure_ascii=False, indent=2, separators=(',', ' : ')).splitlines()[1:-1]
+    body = '\n'.join('  ' + line for line in lines)
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r'^    "((?:[^"\\]|\\.)*)" : \{$', text, re.M)]
+    for pos, raw in starts:
+        if sort_key(json.loads('"' + raw + '"')) > sort_key(key):
+            return text[:pos] + body + ',\n' + text[pos:]
+    end = text.rindex('\n  },\n  "version"')
+    return text[:end] + ',\n' + body + text[end:]
+
+
 def main():
+    if sys.argv[1] == '--sort':
+        # One-off: put an existing catalog into sort_key order, content unchanged.
+        path = Path(sys.argv[2])
+        data = json.loads(path.read_text())
+        data['strings'] = dict(sorted(data['strings'].items(), key=lambda kv: sort_key(kv[0])))
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2, separators=(',', ' : ')) + '\n')
+        return
     catalog_path = Path(sys.argv[1])
     text = catalog_path.read_text()
     existing = json.loads(text)['strings']
@@ -40,12 +68,10 @@ def main():
     clashes = sorted(set(added) & set(existing))
     if clashes:
         sys.exit('already in the catalog: ' + ', '.join(clashes))
-    # Append as text so the rest of the file, and other branches' edits to
-    # it, stay untouched.
-    entries = json.dumps(added, ensure_ascii=False, indent=2, separators=(',', ' : '))
-    body = '\n'.join('  ' + line for line in entries.splitlines()[1:-1])
-    end = text.rindex('\n  },\n  "version"')
-    text = text[:end] + ',\n' + body + text[end:]
+    # Insert as text, one entry at a time at its sorted position, so the rest
+    # of the file, and other branches' edits to it, stay untouched.
+    for key in sorted(added, key=sort_key):
+        text = insert(text, key, added[key])
     json.loads(text)
     catalog_path.write_text(text)
 

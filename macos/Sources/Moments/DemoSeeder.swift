@@ -231,6 +231,41 @@ public enum DemoSeeder {
         newest.trip?.items.append(item)
         try context.save()
     }
+
+    /// UI tests: one synthetic video two hours after the newest demo photo,
+    /// in its chapter and place, whose file is on this Mac but isn't a movie
+    /// (a few bytes of text in a temporary folder), so the player fails to
+    /// load it as it would a damaged file.
+    static func addSyntheticBrokenVideo(context: ModelContext) throws {
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        guard !items.contains(where: { $0.id == "demo-video-broken" }),
+              let newest = items.filter({ $0.captureDate != nil }).max(by: { $0.captureDate! < $1.captureDate! }),
+              let date = newest.captureDate?.addingTimeInterval(7_200) else { return }
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "moments-ui-broken-video-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "broken.mov")
+        try Data("not a movie".utf8).write(to: file)
+        let item = MediaItem(
+            id: "demo-video-broken",
+            captureDate: date,
+            latitude: newest.latitude,
+            longitude: newest.longitude,
+            kind: .video,
+            width: 1_920,
+            height: 1_080,
+            source: .file,
+            title: "Synthetic video that won't play",
+            tripID: newest.tripID,
+            trip: newest.trip,
+            originalBookmarkData: Data((OriginalMediaBookmark.pathFallbackPrefix + file.path).utf8),
+            originalFileName: "broken.mov"
+        )
+        context.insert(item)
+        item.place = newest.place
+        newest.trip?.items.append(item)
+        try context.save()
+    }
     #endif
 
     #if DEBUG
@@ -261,6 +296,44 @@ public enum DemoSeeder {
         newest.trip?.items.append(item)
         try context.save()
         ScreenImageRecordStore.change(defaults: decisions) { $0.noteHidden([id]) }
+    }
+    #endif
+
+    #if DEBUG
+    /// UI tests (`-MomentsUITestChapters <count>`): `count` more chapters of
+    /// three photos a day apart, a week apart from 2001 on, each at its own
+    /// synthetic spot near 0,0, with no image files, so the chapter judge
+    /// has many to ask the test's own AI service about.
+    public static func addSyntheticChapters(count: Int, context: ModelContext) throws {
+        guard count > 0 else { return }
+        let existing = Set(try context.fetch(FetchDescriptor<Trip>()).map(\.id))
+        let start = Date(timeIntervalSince1970: 978_307_200)
+        for index in 0..<count {
+            let tripID = String(format: "synthetic-chapter-%03d", index)
+            guard !existing.contains(tripID) else { continue }
+            let first = start.addingTimeInterval(Double(index) * 7 * 86_400 + 12 * 3_600)
+            let trip = Trip(id: tripID, name: "Synthetic chapter \(index + 1)", startDate: first, endDate: first.addingTimeInterval(2 * 86_400))
+            context.insert(trip)
+            var photos: [MediaItem] = []
+            for day in 0..<3 {
+                let item = MediaItem(
+                    id: "\(tripID)-\(day)",
+                    captureDate: first.addingTimeInterval(Double(day) * 86_400),
+                    latitude: 0.5 + Double(index % 20) / 100,
+                    longitude: 0.5 + Double(index / 20) / 100,
+                    kind: .photo,
+                    width: 1_600,
+                    height: 1_200,
+                    source: .demo,
+                    title: "Synthetic chapter \(index + 1) photo \(day + 1)",
+                    tripID: tripID
+                )
+                context.insert(item)
+                photos.append(item)
+            }
+            trip.items.append(contentsOf: photos)
+        }
+        try context.save()
     }
     #endif
 

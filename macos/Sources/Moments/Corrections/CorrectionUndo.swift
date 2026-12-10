@@ -84,7 +84,7 @@ struct CorrectionUndoBar: View {
                     onHover: { isHovering = $0 }
                 )
                 .padding(.bottom, 6)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 // The bar can go while the pointer is on it, with no word
                 // that it left: start each one as not hovered.
                 .task(id: correction.id) {
@@ -93,7 +93,10 @@ struct CorrectionUndoBar: View {
                 }
             }
         }
-        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: selection.lastCorrection?.id)
+        .animation(
+            reduceMotion ? (selection.lastCorrection == nil ? Motion.fadeOut : Motion.fadeIn) : Motion.quick,
+            value: selection.lastCorrection?.id
+        )
     }
 
     private func hideLater(_ correction: CorrectionUndo) async {
