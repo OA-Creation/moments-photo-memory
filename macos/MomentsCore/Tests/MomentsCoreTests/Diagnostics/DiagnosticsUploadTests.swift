@@ -63,6 +63,190 @@ final class DiagnosticsUploadTests: XCTestCase {
         XCTAssertFalse(text.contains("/Volumes"))
     }
 
+    // MARK: CloudKit's own words (maple, 2026-12-08)
+
+    func testCloudKitsWordsGoInWithWhatCouldTellWhoOrWhereTakenOut() {
+        let said = """
+        Error saving record <CKRecordID: 0x600003c2c000; recordName=memory-\(marker), zoneID=Moments:_0123456789abcdef0123456789abcdef> \
+        to server: see https://p42-ckdatabasews.icloud.com/api/\(marker) for \(marker.lowercased())@example.com, \
+        request 3F2A1B4C-5D6E-4F70-8192-A3B4C5D6E7F8, token AbCdEf0123456789XyZ, call +1 408 555 0100; \
+        asset at /Volumes/\(marker)/Library/Containers/x/photo.jpg not found
+        """
+        let error = NSError(domain: "CKErrorDomain", code: 15, userInfo: [NSLocalizedDescriptionKey: said])
+        let words = try! XCTUnwrap(DiagnosticSanitizer.errorMessages(of: error))
+        XCTAssertFalse(words.contains(marker), words)
+        XCTAssertFalse(words.contains(marker.lowercased()), words)
+        for gone in ["/Volumes", "icloud.com", "@", "3F2A1B4C", "0123456789abcdef", "AbCdEf0123456789XyZ", "408"] {
+            XCTAssertFalse(words.contains(gone), "\(gone) is still in: \(words)")
+        }
+        XCTAssertEqual(words, "Error saving record <CKRecordID: 0x600003c2c000; recordName=<name>, zoneID=Moments:<id>> to server: " +
+                       "see <address> for <email>, request <id>, token <id>, call <number>; asset at <path>", "a path goes to the end: there is no telling where it ends")
+        XCTAssertFalse(words.contains("\n"))
+        XCTAssertEqual(DiagnosticSanitizer.message(words, limit: DiagnosticSanitizer.messagesLimit), words, "taken through again, nothing changes")
+
+        let participant = "Participant <CKUserIdentity: 0x6000; nameComponents=Jane Q Synthetic; givenName = Jane, familyName = Synthetic> not found"
+        XCTAssertEqual(DiagnosticSanitizer.message(participant),
+                       "Participant <CKUserIdentity: 0x6000; nameComponents=<name>; givenName = <name>> not found")
+    }
+
+    func testAPathWithSpacesInItIsTakenOutWhole() {
+        let cases: [(said: String, kept: String)] = [
+            ("Could not read /Users/Jane \(marker)/Pictures/Trip to Rome/a b.jpg, try again", "Could not read <path>"),
+            ("Could not read /Users/Jane Doe/Pictures/Rome, \(marker)/IMG_0001.jpg, try again", "Could not read <path>"),
+            ("Couldn't open /Volumes/Jane/Pictures/Rome, \(marker).jpg", "Couldn't open <path>"),
+            ("Asset at /Users/Jane \(marker)/Pictures/Trip; Rome/IMG_1.jpg not found", "Asset at <path>"),
+            ("Upload of ~/Library/Application Support/Moments/\(marker).jpg failed; retry", "Upload of <path>"),
+            ("Folder /opt/Jane \(marker) (2024)/a.jpg", "Folder <path>"),
+            ("Missing Volumes/Jane \(marker)/x and Users/a/b", "Missing <path>"),
+            ("Missing Pictures/Trip to \(marker)/a b.jpg", "Missing <path>"),
+            ("Opening file:///Volumes/Jane \(marker)/a.jpg failed", "Opening <path>"),
+            ("Could not open \"file:///Volumes/Jane/a.jpg\" for \"Jane \(marker)\"", "Could not open \"<text>\" for \"<text>\""),
+            ("Failed to fetch \"https://www.icloud.com/share/0aBcDeF#Our_Trip\" shared by \"Jane \(marker)\" (owner)",
+             "Failed to fetch \"<text>\" shared by \"<text>\" (owner)"),
+            ("Asset \(marker)/IMG_1.jpg, and/or 503/Service Unavailable", "Asset <path>, <path> <path> Unavailable"),
+            ("asset 3F2A1B4C-5D6E-4F70-8192-A3B4C5D6E7F8/Jane \(marker).jpg missing", "asset <path> <file> missing"),
+            ("token abcdefghij0123456/Jane, call 4085550100/Jane now", "token <path>, call <path> now"),
+            ("recordName=memory-synthetic-1 could not be uploaded from /Volumes/Synthetic Disk/Library/photo.jpg",
+             "recordName=<name> could not be uploaded from <path>"),
+        ]
+        for (said, kept) in cases {
+            XCTAssertEqual(DiagnosticSanitizer.message(said), kept, said)
+            XCTAssertEqual(DiagnosticSanitizer.message(kept), kept, "taken through again, nothing changes")
+        }
+    }
+
+    func testQuotedTextAndPhoneNumbersAreTakenOutButSizesAndFieldNamesStay() {
+        let cases: [(said: String, kept: String)] = [
+            ("The file “Jane’s \(marker).jpg” couldn’t be opened.", "The file “<text>” couldn’t be opened."),
+            ("Record \"Jane \(marker)\" not found", "Record \"<text>\" not found"),
+            ("Share ‘Jane \(marker)’ and 「\(marker) 的照片」 and 『\(marker)』", "Share ‘<text>’ and 「<text>」 and 『<text>』"),
+            ("Le fichier « Jane \(marker).jpg » est introuvable.", "Le fichier «<text>» est introuvable."),
+            ("Die Datei „\(marker).jpg“ fehlt, Filen ”\(marker).jpg” saknas", "Die Datei „<text>“ fehlt, Filen ”<text>” saknas"),
+            ("Share ‘Jane’s \(marker)’ failed; 共享《\(marker) 之旅》失败", "Share ‘<text>’ failed; 共享《<text>》失败"),
+            ("Field 'title' is not marked queryable", "Field 'title' is not marked queryable"),
+            ("call +1 (408) 555-0100 now", "call <number> now"),
+            ("call 408.555.0100 or (408) 555 0100 or +86 138 0013 8000", "call <number> or <number> or <number>"),
+            ("call +33\u{00A0}6\u{00A0}12\u{00A0}34\u{00A0}56\u{00A0}78, +1 408–555–0100, +1 (408) 555 - 0100 or １３８００１３８０００",
+             "call <number>, <number>, <number> or <number>"),
+            ("Quota exceeded: 1073741824 bytes, 2097152 KB, 2097152 KiB, 12345678 octets left",
+             "Quota exceeded: 1073741824 bytes, 2097152 KB, 2097152 KiB, 12345678 octets left"),
+            ("Retry after 2026-12-08 07:52:13 +0000", "Retry after 2026-12-08 07:52:13 +0000"),
+            ("call 0144-22-1234, ０９０－１２３４－５６７８ or （０３）１２３４－５６７８", "call <number>, <number> or <number>"),
+            ("at <+41.90288000,+12.49633000>, latitude=41.9, longitude = 12.49", "at <<place>>, latitude=<number>, longitude = <number>"),
+            ("<CKError 0x6000012345ab: \"Zone busy\" (23)>", "<CKError 0x6000012345ab: \"<text>\" (23)>"),
+            (#"server message = "Invalid value \"Jane \#(marker)\" for field 'name'"; op = 1"#, #"server message = "<text>"; op = 1"#),
+            (#"values={ text = "We wrote \"Rome :-}\" on the cake"; title = Jane \#(marker) birthday; }, recordType=Memory"#,
+             "values={<values>}, recordType=Memory"),
+            ("email=sean.o'\(marker)@example.com, jane&\(marker)@example.com", "email=<email>, <email>"),
+        ]
+        for (said, kept) in cases {
+            XCTAssertEqual(DiagnosticSanitizer.message(said), kept, said)
+            XCTAssertEqual(DiagnosticSanitizer.message(kept), kept, "taken through again, nothing changes")
+        }
+    }
+
+    func testPeoplesNamesAreTakenOutOnceAndTheAppsOwnZoneNamesStay() {
+        let cases: [(said: String, kept: String)] = [
+            ("{givenName = Jane Q, familyName = \(marker), middleName = (null), nickname = (null) phoneticRepresentation = (null) }",
+             "{givenName = <name> }"),
+            ("{givenName = (null), familyName = \(marker)}", "{givenName = (null), familyName = <name>}"),
+            ("phoneNumber = +1 408 555 0100; displayName = \"Jane \(marker)\"", "phoneNumber = <name>; displayName = \"<text>\""),
+            ("name=Jane (Jay) \(marker), role=owner", "name=<name>"),
+            ("nameComponents=\(marker), Jane; nickname = (JJ); Name: Jane \(marker)", "nameComponents=<name>; nickname = <name>; Name: <name>"),
+            ("firstName=Jane; lastName=\(marker); userName=jz; ownerDisplayName=Jane", "firstName=<name>; lastName=<name>; userName=<name>; ownerDisplayName=<name>"),
+            ("lookupInfo=<CKUserIdentityLookupInfo: 0x6000; email=josé.\(marker)@example.com>", "lookupInfo=<CKUserIdentityLookupInfo: 0x6000; email=<email>>"),
+            ("email=jose\u{0301}.\(marker)@example.com", "email=<email>"),
+            ("values={ text = \"Day one :-} at Rome with \(marker)\"; data = {length = 12, bytes = 0x0102}; title = \(marker); }, recordType=Memory",
+             "values={<values>}, recordType=Memory"),
+            ("values={ title = \(marker) {", "values={<values>}"),
+            ("<CKRecord: 0x7f9b; recordID=Trip-\(marker)-2024:(moments-shared:__defaultOwner__), values={ title = \(marker); latitude = 41.9; }, recordType=Trip>",
+             "<CKRecord: 0x7f9b; recordID=<name>(moments-shared:__defaultOwner__), values={<values>}, recordType=Trip>"),
+            ("recordName='Jane \(marker)' not found; recordName=cloudkit.zoneshare", "recordName=<name> not found; recordName=cloudkit.zoneshare"),
+            ("<CKRecordZoneID: 0x6000; zoneName=moments-shared, ownerName=__defaultOwner__>", "<CKRecordZoneID: 0x6000; zoneName=moments-shared, ownerName=__defaultOwner__>"),
+            ("zoneName=_defaultZone, zoneName=moments-shared-\(marker), ownerName=_0123456789abcdef0123456789abcdef",
+             "zoneName=_defaultZone, zoneName=<name>, ownerName=<name>"),
+            ("recordName='\(marker)', userRecordName = \(marker)", "recordName=<name>, userRecordName = <name>"),
+        ]
+        for (said, kept) in cases {
+            XCTAssertEqual(DiagnosticSanitizer.message(said), kept, said)
+            XCTAssertEqual(DiagnosticSanitizer.message(kept), kept, "taken through again, nothing changes")
+        }
+
+        // Each item's words go through once, then all of them together.
+        let item = NSError(domain: "CKErrorDomain", code: 14, userInfo: [
+            NSLocalizedDescriptionKey: "Participant <CKUserIdentity: 0x6000; nameComponents=Jane \(marker); givenName = Jane, nickname = (null)> at /Users/Jane \(marker)/x",
+        ])
+        let partial = NSError(domain: "CKErrorDomain", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Failed to share “\(marker)” with \(marker.lowercased())@example.com",
+            "CKPartialErrors": ["recordA": item],
+        ])
+        let words = try! XCTUnwrap(DiagnosticSanitizer.errorMessages(of: partial))
+        XCTAssertEqual(words, "Failed to share “<text>” with <email> > Participant <CKUserIdentity: 0x6000; nameComponents=<name>; givenName = <name>> at <path>")
+        XCTAssertEqual(DiagnosticSanitizer.message(words, limit: DiagnosticSanitizer.messagesLimit), words, "taken through again, nothing changes")
+        XCTAssertFalse(words.contains(marker), words)
+    }
+
+    func testOnlyCloudKitsAndTheNetworksWordsGoIn() {
+        let offline = NSError(domain: "NSURLErrorDomain", code: -1009, userInfo: [NSLocalizedDescriptionKey: "似乎已断开与互联网的连接。"])
+        XCTAssertEqual(DiagnosticSanitizer.errorMessages(of: offline), "似乎已断开与互联网的连接。", "a message in the Mac's language stays as it is")
+        let library = NSError(domain: "NSCocoaErrorDomain", code: 1570, userInfo: [NSLocalizedDescriptionKey: "“\(marker)” is too long"])
+        XCTAssertNil(DiagnosticSanitizer.errorMessages(of: library), "this Mac's library can quote what it holds")
+        XCTAssertNil(DiagnosticSanitizer.errorMessages(of: NSError(domain: "CKErrorDomain", code: 4)), "words that only say the code again")
+        XCTAssertNil(DiagnosticSanitizer.errorMessages(of: CancellationError()))
+    }
+
+    func testAPartialFailureSaysItsItemsWordsAndWhatIsUnderneath() {
+        let busy = NSError(domain: "CKErrorDomain", code: 23, userInfo: [NSLocalizedDescriptionKey: "Zone busy"])
+        let changed = NSError(domain: "CKErrorDomain", code: 14, userInfo: [NSLocalizedDescriptionKey: "Server record changed"])
+        let partial = NSError(domain: "CKErrorDomain", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Failed to modify some records",
+            "CKPartialErrors": ["recordA": busy, "recordB": changed, "recordC": busy],
+            NSUnderlyingErrorKey: NSError(domain: "NSURLErrorDomain", code: -1001, userInfo: [NSLocalizedDescriptionKey: "The request timed out."]),
+        ])
+        XCTAssertEqual(DiagnosticSanitizer.errorMessages(of: partial),
+                       "Failed to modify some records > Server record changed > Zone busy", "three at most, each once")
+        let wrapped = NSError(domain: "CKErrorDomain", code: 4, userInfo: [
+            NSLocalizedDescriptionKey: "Network failure",
+            NSUnderlyingErrorKey: NSError(domain: "NSURLErrorDomain", code: -1001, userInfo: [NSLocalizedDescriptionKey: "The request timed out."]),
+        ])
+        XCTAssertEqual(DiagnosticSanitizer.errorMessages(of: wrapped), "Network failure > The request timed out.")
+    }
+
+    func testCloudKitsWordsAreKeptShort() {
+        let long = String(repeating: "Server says no. ", count: 60)
+        let error = NSError(domain: "CKErrorDomain", code: 12, userInfo: [NSLocalizedDescriptionKey: long])
+        let words = try! XCTUnwrap(DiagnosticSanitizer.errorMessages(of: error))
+        XCTAssertEqual(words.count, 200)
+        XCTAssertTrue(words.hasSuffix("…"))
+        XCTAssertEqual(DiagnosticSanitizer.message("Service Unavailable at ~/Library/x"), "Service Unavailable at <path>")
+
+        // Only the first 2,000 characters are read, without the word cut in
+        // two there: half an address would get past the rules.
+        let cut = String(repeating: "x ", count: 995) + "\(marker.lowercased()).person@example.com and more"
+        let cutWords = try! XCTUnwrap(DiagnosticSanitizer.errorMessages(of: NSError(domain: "CKErrorDomain", code: 12, userInfo: [NSLocalizedDescriptionKey: cut])))
+        XCTAssertFalse(cutWords.lowercased().contains(marker.lowercased()), cutWords)
+        XCTAssertEqual(DiagnosticSanitizer.readable(cut).count, 1989)
+        XCTAssertEqual(DiagnosticSanitizer.readable(String(repeating: "x", count: 3000)), "")
+        // A quote the cut left open goes to the end.
+        let open = "Couldn’t save “" + String(repeating: "Dinner with \(marker) at Roma. ", count: 80) + "”"
+        let openWords = try! XCTUnwrap(DiagnosticSanitizer.errorMessages(of: NSError(domain: "CKErrorDomain", code: 12, userInfo: [NSLocalizedDescriptionKey: open])))
+        XCTAssertEqual(openWords, "Couldn’t save “<text>")
+        XCTAssertNil(DiagnosticSanitizer.message("  \n "))
+        XCTAssertEqual(DiagnosticSanitizer.scrubs.count, DiagnosticSanitizer.scrubRules.count, "a rule that does not compile would be left out")
+    }
+
+    func testTheSyncSectionShowsCloudKitsWordsTakenThroughTheSanitizerAgain() {
+        let sync = SyncDiagnostics(
+            state: .sharedOwner,
+            lastSyncError: "CKErrorDomain/6",
+            lastSyncErrorMessage: "Service unavailable for /Volumes/\(marker)/x"
+        )
+        XCTAssertEqual(sync.lastSyncErrorMessage, "Service unavailable for <path>")
+        let text = DiagnosticsReport(appVersion: "1", buildNumber: "1", systemVersion: "15", architecture: "arm64", sync: sync, counts: [], events: []).text
+        XCTAssertTrue(text.contains("  last sync error: CKErrorDomain/6\n  last sync error message: Service unavailable for <path>\n  last sharing error: none\n"), text)
+        XCTAssertFalse(text.contains(marker))
+    }
+
     func testErrorChainsKeepCodesFromPartialFailuresAndUnderlyingErrors() {
         let item = NSError(domain: "CKErrorDomain", code: 14, userInfo: [NSLocalizedDescriptionKey: "record \(marker) changed"])
         let other = NSError(domain: "CKErrorDomain", code: 11)

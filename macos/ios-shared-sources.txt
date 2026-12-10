@@ -18,6 +18,7 @@ DemoChapters.swift
 DemoSeeder.swift
 MainThreadTurns.swift
 Models.swift
+NetworkStatus.swift
 ProbeStandIns.swift
 SchemaV10Frozen.swift
 SchemaV7Frozen.swift
@@ -39,6 +40,8 @@ Decisions/LibraryDecisions.swift
 # Design
 Design/DateOrder.swift
 Design/Paper.swift
+Design/PaperPlaneArtwork.swift
+Design/PaperPlaneMark.swift
 
 # Diagnostics
 Diagnostics/MomentsLog.swift
@@ -53,8 +56,6 @@ Footprints/FootprintsGeocoding.swift
 Footprints/FootprintsModels.swift
 
 # Import
-Import/ConflictDetection.swift
-Import/CrossSourceDuplicates.swift
 Import/FolderImporter.swift
 Import/FolderLocations.swift
 Import/ImportModels.swift
@@ -70,6 +71,7 @@ Import/Photos/PhotosImporter.swift
 Import/Photos/PhotosLibraryCatchUp.swift
 Import/Photos/PhotosMetadataMapper.swift
 Import/PlaceNameBackfill.swift
+Import/SameTripImport.swift
 Import/ScreenImageRecordStore.swift
 Import/ScreenImageSweep.swift
 Import/ScreenshotFileName.swift
@@ -121,6 +123,7 @@ Places/FrequentPlaceStore.swift
 Places/KnownPlaceStore.swift
 Places/ManualLocationEditing.swift
 Places/NearestPlaceIndex+Places.swift
+Places/OfflinePlaces+Shipped.swift
 Places/PlaceDisplayName.swift
 Places/PlaceSearch.swift
 Places/PlacesViewModel.swift

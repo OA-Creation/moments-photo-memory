@@ -14,12 +14,14 @@ struct MomentsPhoneApp: App {
 
     var body: some Scene {
         let app: PhoneApp = delegate.app
-        // The self-check keeps the library shut, in the background too.
-        let refreshes: Bool = !delegate.opensSelfCheck
+        // The self-check and design showcase keep the library shut, in the background too.
+        let refreshes: Bool = !delegate.opensSelfCheck && !delegate.opensShowcase
         WindowGroup {
             #if DEBUG
             if delegate.opensSelfCheck {
                 SelfCheckView()
+            } else if delegate.opensShowcase {
+                PhoneShowcase()
             } else {
                 root
             }

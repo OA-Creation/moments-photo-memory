@@ -15,9 +15,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     struct Status: Equatable, Sendable {
         var pendingCount = 0
         var lastSync: Date?
-        var lastError: String?
-        /// The codes of `lastError`, for diagnostics.
+        /// What the Sharing page says went wrong, in the app's own words;
+        /// nil while syncing works (``SyncTroubleState``).
+        var trouble: SyncTrouble?
+        /// The codes of the error behind `trouble` or `storageFull`, for
+        /// diagnostics.
         var lastErrorCode: String?
+        /// What CloudKit said of that error, for diagnostics, with paths,
+        /// addresses and identifiers taken out
+        /// (`DiagnosticSanitizer.errorMessages(of:)`); never shown on the
+        /// page. maple chose to send these words (2026-12-08).
+        var lastErrorMessage: String?
         var isSyncing = false
         /// iCloud refuses saves for lack of space; the changes wait on
         /// this Mac meanwhile.
@@ -44,7 +52,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// The zone's device list and sync format, when this engine was given a
     /// device ID (`SyncDeviceRegistry`): what the coordinator sends and
     /// takes goes by it, and this device lists itself in the zone.
+    #if DEBUG
+    private var formats: SyncDeviceRegistry?
+    #else
     private let formats: SyncDeviceRegistry?
+    #endif
     /// This device's entry, while a send carries it.
     private var registrationInFlight: SyncDeviceRegistration?
     /// After the zone refused this device's entry for a reason that will
@@ -60,6 +72,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var inFlight: [String: SyncPendingChange] = [:]
     private var onStatus: (@Sendable (Status) -> Void)?
     private var onShareEnded: (@Sendable () -> Void)?
+    private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
     /// False while this database is downloaded for the first time, so
     /// joining a share does not announce everything already in it.
@@ -104,9 +117,24 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// that tries again.
     private var storageHold = SyncStorageHold()
     private var storageRetry: Task<Void, Never>?
-    /// The error text shown for the full storage, so clearing it leaves
-    /// any other error in place.
-    private var storageErrorText: String?
+    /// Which sync problem the page shows, from what fetches, sends and saves
+    /// report, when it goes away, and the codes of the error behind it for
+    /// diagnostics (``SyncTroubleState``).
+    private var troubles = SyncTroubleState()
+    /// The codes of the error behind a full iCloud and what CloudKit said
+    /// of it, for diagnostics (``Status/lastErrorCode``), while the page
+    /// says so.
+    private var storageCode: String?
+    private var storageMessage: String?
+    /// While the page shows a problem a pass can end, the app tries one by
+    /// itself now and then (``planTroubleRetry()``): CloudKit tries again
+    /// only what it still has to send, and without a push the engine's
+    /// fetch asks the server nothing.
+    private var troubleRetry: Task<Void, Never>?
+    /// Which planned try is the current one: a try that woke as it was
+    /// cancelled or replaced does nothing.
+    private var troubleRetryNumber = 0
+    private var onTroubleRetry: (@Sendable () -> Void)?
     /// Asks the app for a sync pass when a full iCloud's wait is over, so
     /// the try runs in line with the app's other passes.
     private var onStorageRetry: (@Sendable () -> Void)?
@@ -186,6 +214,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onShareEnded = handler
     }
 
+    /// Called after the engine handles an iCloud account change
+    /// (`.signIn`, `.signOut`, `.switchAccounts`). `engineForgotten` is true
+    /// when the engine already stopped and forgot its sync state.
+    func setAccountChangeHandler(_ handler: @escaping @Sendable (_ engineForgotten: Bool) -> Void) {
+        onAccountChange = handler
+    }
+
     /// Called after each fetch with what the other person newly wrote for
     /// this person (issue #28): new memories, comments and replies.
     func setArrivalsHandler(_ handler: @escaping @Sendable ([SyncArrival]) -> Void) {
@@ -223,12 +258,49 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onStorageRetry = handler
     }
 
+    /// Called when the app should try a pass that reads the zone, while the
+    /// page shows a problem a pass can end (``planTroubleRetry()``).
+    func setTroubleRetryHandler(_ handler: @escaping @Sendable () -> Void) {
+        onTroubleRetry = handler
+    }
+
+    /// Records whether the owner asked iCloud to delete this zone and is
+    /// waiting for the answer, so a lost response never recreates it.
+    func setZonePendingDeletion(_ pending: Bool) throws {
+        try state.setZonePendingDeletion(pending)
+    }
+
+    /// Whether `start()` should queue a save of the shared zone. Only on the
+    /// owner's private database, only when there is no saved engine state yet,
+    /// and never while a deletion of the zone is pending.
+    static func shouldQueueZoneSave(
+        scope: SyncDatabaseScope,
+        hasSavedEngineState: Bool,
+        zonePendingDeletion: Bool
+    ) -> Bool {
+        scope == .privateDatabase && !hasSavedEngineState && !zonePendingDeletion
+    }
+
     /// Creates the engine from its saved state. The owner also makes sure the
-    /// shared zone exists.
+    /// shared zone exists when starting fresh (no saved state and no pending
+    /// zone deletion). When the zone holds a newer sync format than this build
+    /// reads, stays stopped across launches until an updated build opens it.
     func start() {
         // An engine that forgot its state is never started again: the app
         // makes a new one.
         guard engine == nil, !forgotten else { return }
+        if formats?.needsUpdate == true {
+            status.catchingUp = state.isCatchingUpAfterRestore
+            publish()
+            return
+        }
+        // A new engine has fetched nothing yet. One let go of mid-fetch
+        // (stop(), stopAndForget()) never reports the end of that fetch,
+        // its events being ignored, and direct reads wait for that end.
+        engineFetching = false
+        // Nor does it end the passes it failed in: what they said no longer
+        // holds, and the new engine's passes say it again if it still does.
+        troubles.reset()
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
         // After a restore the engine starts without its state, so it
@@ -244,7 +316,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         // Until the first fetch is done, the zone here may be partial.
         coordinator.zoneIsComplete = false
         fetchedSinceStart = false
-        if scope == .privateDatabase {
+        if Self.shouldQueueZoneSave(
+            scope: scope,
+            hasSavedEngineState: saved != nil,
+            zonePendingDeletion: state.isZonePendingDeletion
+        ) {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
         }
         mirrorPendingIntoEngine()
@@ -308,8 +384,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // on the partner's Mac.
             try saveLibrary()
             try coordinator.flush()
+            troubles.savedHere(applied: false)
         } catch {
-            report(error: error)
+            noteLocalFailure(error)
         }
         mirrorPendingIntoEngine()
     }
@@ -373,17 +450,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// zone holds a sync format this build cannot read.
     @discardableResult
     func syncNow(readZone: Bool = false) async -> Bool {
-        guard let engine, !forgotten else { return false }
+        guard !forgotten else { return false }
         // A newer format: nothing syncs until the app is updated.
-        guard formats?.needsUpdate != true else {
+        if formats?.needsUpdate == true {
+            stopIfUpdateNeeded()
             publish()
             return false
         }
+        guard let engine else { return false }
         status.isSyncing = true
         publish()
         if readZone || formatsWaitForARead {
             await readZoneDirectly()
-            // The read found the zone gone and ended the share.
+            // The read found the zone gone and ended the share, or syncing
+            // stopped meanwhile (stop()).
             guard self.engine === engine else {
                 status.isSyncing = false
                 publish()
@@ -392,16 +472,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         do {
             try await Self.runPass(on: engine)
-            status.lastSync = .now
-            status.lastError = nil
-            status.lastErrorCode = nil
+            if self.engine === engine {
+                status.lastSync = .now
+            }
         } catch {
-            report(error: error)
-            if (error as? CKError)?.code == .quotaExceeded { storageIsFull() }
+            if self.engine === engine {
+                // What the page says comes from the pass's events and this
+                // failure; a pass that went through clears it only when iCloud
+                // answered in it (``SyncTroubleState``).
+                let failure = error as? PassFailure
+                let cause: any Error = failure?.error ?? error
+                noteFailure(cause, during: failure?.pass ?? .fetch)
+                if (cause as? CKError)?.code == .quotaExceeded { storageIsFull() }
+            }
         }
         status.isSyncing = false
         publish()
-        return true
+        return self.engine === engine
     }
 
     /// Nothing may be sent until the zone is read: not since launch, or the
@@ -411,13 +498,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return !formats.hasFetchedSinceLaunch || formats.needsDeviceList || formats.needsRefetch
     }
 
+    /// A pass that failed, and in which of its steps.
+    struct PassFailure: Error {
+        let pass: SyncTroubleState.Pass
+        let error: any Error
+    }
+
     /// One sync pass: fetch, then send. Every awaited call into the engine
     /// goes through `outsideDelegateCallbacks` (tests/test_sync_engine_calls.py
-    /// checks that).
+    /// checks that). A failure says which step it came from (``PassFailure``).
     static func runPass(on engine: CKSyncEngine) async throws {
         try await outsideDelegateCallbacks {
-            try await engine.fetchChanges()
-            try await engine.sendChanges()
+            do {
+                try await engine.fetchChanges()
+            } catch {
+                throw PassFailure(pass: .fetch, error: error)
+            }
+            do {
+                try await engine.sendChanges()
+            } catch {
+                throw PassFailure(pass: .send, error: error)
+            }
         }
     }
 
@@ -450,12 +551,44 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    /// Stops syncing and keeps this database's sync state: the queue, the
+    /// server versions and how far the engine got stay as they are on disk,
+    /// so a later ``start()`` goes on from there, as after a relaunch.
+    ///
+    /// The engine it lets go of sends nothing more: it is asked for no
+    /// records (``nextRecordZoneChangeBatch(_:syncEngine:)``), its events are
+    /// ignored (``handleEvent(_:syncEngine:)``), and the zone save that
+    /// ``start()`` queued is taken out of that engine's own memory, so the
+    /// owner's zone deleted from now on is not made again by a pass still
+    /// finishing. A direct read under way applies nothing and keeps its
+    /// token (``readZoneDirectly()`` checks the engine). This device's entry
+    /// in the zone's device list, if a send of that engine carried it, is
+    /// no longer waited for: that send's end is never heard, and the next
+    /// engine sends the entry again when it is due. Awaits nothing, so a
+    /// delegate callback may call it.
+    func stop() {
+        if let engine {
+            let zoneSaves = engine.state.pendingDatabaseChanges.filter { (change: CKSyncEngine.PendingDatabaseChange) -> Bool in
+                if case .saveZone(let zone) = change { return zone.zoneID == zoneID }
+                return false
+            }
+            if !zoneSaves.isEmpty { engine.state.remove(pendingDatabaseChanges: zoneSaves) }
+        }
+        engine = nil
+        inFlight.removeAll()
+        registrationInFlight = nil
+        // No engine to try a pass with; the next one plans its own.
+        cancelTroubleRetry()
+    }
+
     /// Stops syncing and forgets this database's sync state. Local photos
     /// and memories stay.
     func stopAndForget() throws {
         letGoOfEngine()
         clearStorageHold()
         status.catchingUp = false
+        troubles.reset()
+        publish()
         try state.reset()
     }
 
@@ -491,18 +624,26 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 try coordinator.flush()
                 let data = try JSONEncoder().encode(update.stateSerialization)
                 try state.saveEngineState(data, for: scope)
+                troubles.savedHere(applied: false)
+                publishIfTroubleChanged()
             } catch {
-                report(error: error)
+                noteLocalFailure(error)
             }
 
         case .accountChange(let change):
             switch change.changeType {
             case .signIn:
-                break
+                troubles.signedIn()
+                publishIfTroubleChanged()
+                onAccountChange?(false)
             case .signOut, .switchAccounts:
                 // Never mix two iCloud accounts' data: stop and forget sync
-                // state; the local library is left alone.
+                // state; the local library is left alone. The page says
+                // syncing stopped until this Mac signs in again.
                 try? stopAndForget()
+                troubles.signedOut()
+                publish()
+                onAccountChange?(true)
             @unknown default:
                 break
             }
@@ -515,6 +656,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         case .sentRecordZoneChanges(let sent):
             sentBatches += 1
+            // iCloud took something: it is reachable and knows this account.
+            if !sent.savedRecords.isEmpty || !sent.deletedRecordIDs.isEmpty { troubles.iCloudAnswered(.send) }
             // A save went through and none was refused for space: there is
             // room in iCloud again. (Small records may fit while a preview
             // does not; that keeps the hold and its growing wait.)
@@ -562,7 +705,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 case .unknownItem:
                     coordinator.saveFailedBecauseRecordIsGone(change)
                 case .zoneNotFound:
-                    if scope == .privateDatabase {
+                    if scope == .privateDatabase, !state.isZonePendingDeletion {
                         syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
                     } else {
                         shareEnded()
@@ -586,6 +729,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             saveLocal()
+            // The server's copy of a conflicted save goes into the library
+            // here; it may not have gone in.
+            if let error = store.takeApplyError() { noteLocalFailure(error, applying: true) }
+            stopIfUpdateNeeded()
             mirrorPendingIntoEngine()
 
         case .fetchedDatabaseChanges(let changes):
@@ -600,10 +747,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             coordinator.zoneIsComplete = false
             zoneFetchFailed = false
             engineReadTheZone = false
+            troubles.began(.fetch)
 
         case .didFetchRecordZoneChanges(let event):
-            if event.zoneID == zoneID, event.error != nil { zoneFetchFailed = true }
-            if event.zoneID == zoneID, event.error == nil { engineReadTheZone = true }
+            guard event.zoneID == zoneID else { break }
+            if let error = event.error {
+                zoneFetchFailed = true
+                noteFailure(error, during: .fetch)
+            } else {
+                engineReadTheZone = true
+                troubles.iCloudAnswered(.fetch)
+            }
 
         case .didFetchChanges:
             engineFetching = false
@@ -622,12 +776,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // Not after one that stopped partway: what the next fetch brings
             // may have been in the zone all along.
             if !zoneFetchFailed { announcesArrivals = true }
+            troubles.ended(.fetch)
             status.lastSync = .now
             publish()
+
+        case .willSendChanges:
+            troubles.began(.send)
 
         case .didSendChanges:
             // The send is over, whatever became of this device's entry.
             registrationInFlight = nil
+            troubles.ended(.send)
             status.lastSync = .now
             publish()
 
@@ -648,14 +807,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let outgoing = coordinator.outgoingBatch(limit: 300, now: now)
         guard !outgoing.isEmpty || !toSave.isEmpty else { return nil }
         #if DEBUG
-        var labRefused: [(name: String, change: SyncPendingChange)] = []
+        var labRefused: [(pending: CKSyncEngine.PendingRecordZoneChange, change: SyncPendingChange, error: CKError)] = []
         #endif
         for item in outgoing {
             switch item {
             case .save(let record, let name, let systemFields, let change):
                 #if DEBUG
-                if labStorageFull {
-                    labRefused.append((name: name, change: change))
+                if labStorageFull || labBusy {
+                    // A full iCloud first, when both switches are on.
+                    let refusal = CKError(labStorageFull ? .quotaExceeded : .serviceUnavailable)
+                    labRefused.append((pending: .saveRecord(CKRecord.ID(recordName: name, zoneID: zoneID)), change: change, error: refusal))
                     continue
                 }
                 #endif
@@ -673,6 +834,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 inFlight[name] = change
                 toSave.append(ckRecord)
             case .delete(_, let name, let change):
+                #if DEBUG
+                // A busy iCloud takes no deletes either; a full one does.
+                if labBusy {
+                    labRefused.append((pending: .deleteRecord(CKRecord.ID(recordName: name, zoneID: zoneID)), change: change, error: CKError(.serviceUnavailable)))
+                    continue
+                }
+                #endif
                 inFlight[name] = change
                 toDelete.append(CKRecord.ID(recordName: name, zoneID: zoneID))
             }
@@ -680,18 +848,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #if DEBUG
         // The sharing lab's full iCloud: each save is refused as CloudKit
         // refuses it for lack of space, and deletes go, as a full zone
-        // takes them. The engine forgets the refused saves, the stricter of
-        // what it may do with a real refusal, so the app has to hand them
-        // back itself. From here on it is the app's own handling.
+        // takes them. Its busy iCloud refuses each save and delete the way
+        // CloudKit does when it is busy. The engine forgets what was
+        // refused, the stricter of what it may do with a real refusal, so
+        // the app has to hand it back itself, and does not ask again at
+        // once. From here on it is the app's own handling.
         if !labRefused.isEmpty {
-            MomentsLog.notice(.sharing, "lab-pretends-storage-full", count: labRefused.count)
-            let forgotten: [CKSyncEngine.PendingRecordZoneChange] = labRefused.map { (refused: (name: String, change: SyncPendingChange)) -> CKSyncEngine.PendingRecordZoneChange in
-                .saveRecord(CKRecord.ID(recordName: refused.name, zoneID: zoneID))
-            }
+            MomentsLog.notice(.sharing, labStorageFull ? "lab-pretends-storage-full" : "lab-pretends-busy", count: labRefused.count)
+            var forgotten: [CKSyncEngine.PendingRecordZoneChange] = []
+            for refused in labRefused { forgotten.append(refused.pending) }
             syncEngine.state.remove(pendingRecordZoneChanges: forgotten)
         }
         for refused in labRefused {
-            handleFailure(CKError(.quotaExceeded), change: refused.change)
+            handleFailure(refused.error, change: refused.change)
         }
         if toSave.isEmpty, toDelete.isEmpty { return nil }
         #endif
@@ -733,7 +902,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             fetchBroughtDeletions = true
         }
         fetchedBatches += 1
-        saveLocal()
+        let saved = saveLocal()
+        // After the save, so the batch's own save does not clear what of it
+        // could not be put into the library.
+        if let error = store.takeApplyError() {
+            noteLocalFailure(error, applying: true)
+        } else if saved {
+            troubles.savedHere(applied: true)
+        }
+        stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
         if !arrivals.isEmpty { onArrivals?(arrivals) }
     }
@@ -790,6 +967,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard directReadGate.take(now: .now) else { return }
         directReading = true
         defer { directReading = false }
+        // A fetch of its own for what the page says: one that reads to the
+        // end says iCloud answered (``SyncTroubleState``). Its failures are
+        // not shown; the engine's pass reports what is wrong.
+        troubles.began(.fetch)
         let engineAtStart = engine
         var token = start
         var applied = false
@@ -803,12 +984,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     MomentsLog.notice(.sharing, "direct-read-overtaken")
                     break
                 }
+                troubles.iCloudAnswered(.fetch)
                 let deletions = page.deletions.filter { !isOwnDeleteUnderWay($0) }
                 if !page.modifications.isEmpty || !deletions.isEmpty {
                     if !applied { coordinator.zoneIsComplete = false }
                     applied = true
                     pages += 1
                     applyFetched(modifications: page.modifications, deletions: deletions)
+                    guard engine === engineAtStart, engine != nil else { return }
                 }
                 try directReadToken.save(page.token)
                 token = page.token
@@ -817,6 +1000,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     // read stopped partway.
                     coordinator.zoneIsComplete = true
                     zoneReadToTheEnd(fromStart: false)
+                    troubles.ended(.fetch)
                     if applied || coordinator.waitedForWholeZone {
                         // Also a tidy a reconcile put off until the zone
                         // was complete.
@@ -825,6 +1009,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         status.lastSync = .now
                         publish()
                     }
+                    publishIfTroubleChanged()
                     return
                 }
             }
@@ -876,6 +1061,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func takeDirectReadToken() async {
         defer { directReading = false }
+        // A fetch of its own for what the page says, as the direct read.
+        troubles.began(.fetch)
         let engineAtStart = engine
         let batches = (fetchedBatches, sentBatches)
         var token: CKServerChangeToken?
@@ -892,6 +1079,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if !page.moreComing { break }
             }
             guard engine === engineAtStart, engine != nil, !engineFetching, batches == (fetchedBatches, sentBatches) else { return }
+            troubles.iCloudAnswered(.fetch)
             let changed = listed.filter { !isKnownAsIs($0) }.map(\.recordID)
             // After an expired token the zone may be a new one: what it
             // lacks is left to the engine, which reports a deleted zone as
@@ -930,6 +1118,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !fetched.isEmpty || !deletions.isEmpty {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
                 applyFetched(modifications: fetched, deletions: deletions)
+                guard engine === engineAtStart, engine != nil else { return }
                 fetchFinished()
             }
             if missing == 0 {
@@ -943,6 +1132,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 // The token is taken all the same; that read ignores it.
                 MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing)
             }
+            troubles.ended(.fetch)
+            publishIfTroubleChanged()
         } catch {
             MomentsLog.notice(.sharing, "direct-read-token-not-taken")
             return
@@ -1042,9 +1233,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func registrationToSend(now: Date, engine: CKSyncEngine) -> CKRecord? {
         guard let formats, registrationInFlight == nil, registrationMayGo(now: now) else { return nil }
         #if DEBUG
-        // The sharing lab's full iCloud saves nothing, this entry included:
-        // a save going through would read as room again.
-        if labStorageFull { return nil }
+        // The sharing lab's full or busy iCloud saves nothing, this entry
+        // included: a save going through would read as room again, or as
+        // iCloud free again.
+        if labStorageFull || labBusy { return nil }
         #endif
         guard let due = formats.registrationToSend(now: now) else {
             let ownID = CKRecord.ID(recordName: formats.ownRecordName, zoneID: zoneID)
@@ -1077,16 +1269,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .unknownItem:
             formats?.registrationIsGone()
         case .quotaExceeded:
-            report(error: error)
+            noteFailure(error, during: .send)
             storageIsFull()
         case .networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
              .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .operationCancelled:
             // The engine tries again by itself.
             break
         case .zoneNotFound:
-            // As for a record: the owner makes the zone again, and on the
-            // partner's Mac the share has ended.
-            if scope == .privateDatabase {
+            // As for a record: the owner makes the zone again unless a zone
+            // deletion is pending; on the partner's Mac (or after a pending
+            // delete) the share has ended.
+            if scope == .privateDatabase, !state.isZonePendingDeletion {
                 engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
             } else {
                 shareEnded()
@@ -1149,30 +1342,32 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// Errors CloudKit may clear by itself are left to `CKSyncEngine`,
-    /// which retries them. A full iCloud keeps the change queued and holds
-    /// sending until the next try (`CKSyncEngine` does not retry it). Anything
-    /// else is dropped from the queue (the next edit queues the record
-    /// again), so a refused change is not resent forever.
+    /// which retries them; the page says to wait, or to sign in
+    /// (``SyncTrouble/of(_:)`` reads the same codes so). A full iCloud keeps
+    /// the change queued and holds sending until the next try (`CKSyncEngine`
+    /// does not retry it). Anything else is dropped from the queue (the next
+    /// edit queues the record again), so a refused change is not resent
+    /// forever.
     private func handleFailure(_ error: CKError, change: SyncPendingChange) {
         switch error.code {
         case .networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
              .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .operationCancelled:
             break
         case .quotaExceeded:
-            report(error: error)
+            noteFailure(error, during: .send)
             storageIsFull()
             return
         default:
             coordinator.sendRefused(change)
         }
-        report(error: error)
+        noteFailure(error, during: .send)
     }
 
     /// CloudKit refused a save for lack of iCloud storage (on the partner's
     /// Mac, the owner's: the shared zone uses the owner's storage). Call
-    /// after `report(error:)`. The first refusal of a try schedules the next.
+    /// after ``noteFailure(_:during:)``. The first refusal of a try schedules
+    /// the next.
     private func storageIsFull() {
-        storageErrorText = status.lastError
         let due = storageHold.retryAt
         storageHold.refused(now: .now)
         status.storageFull = true
@@ -1200,9 +1395,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storageRetry?.cancel()
         storageRetry = nil
         status.storageFull = false
-        if status.lastError == storageErrorText { status.lastError = nil }
-        storageErrorText = nil
+        storageCode = nil
+        storageMessage = nil
         publish()
+    }
+
+    /// Stops syncing without removing any files or queued local edits once
+    /// the zone holds a format this build cannot read.
+    private func stopIfUpdateNeeded() {
+        guard formats?.needsUpdate == true else { return }
+        if engine != nil { stop() }
     }
 
     #if DEBUG
@@ -1217,12 +1419,93 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         labStorageFull = full
     }
 
+    /// The sharing lab's "iCloud is busy" switch (docs/sharing-lab.md):
+    /// while it is on, nothing is saved to or deleted from CloudKit; every
+    /// change of a send is refused here with `serviceUnavailable`, an error
+    /// CloudKit gives when it is busy. The change stays queued and the page
+    /// says iCloud is busy; what sends it and clears that afterwards is the
+    /// app's own.
+    private var labBusy = false
+
+    func labPretendBusy(_ busy: Bool) {
+        labBusy = busy
+    }
+
+    /// The sharing lab's "signed out of iCloud" switch (docs/sharing-lab.md):
+    /// takes the exact same path `handleEvent` takes on
+    /// `.accountChange(.signOut)`, stopping and forgetting sync state and
+    /// calling the account-change handler.
+    func labPretendAccountSignedOut() {
+        guard !forgotten else { return }
+        try? stopAndForget()
+        troubles.signedOut()
+        publish()
+        onAccountChange?(true)
+    }
+
     /// What happens when a full iCloud's wait is over, without the wait.
     /// False when nothing is waiting for space.
     func labRetryStorageNow() -> Bool {
         guard let due = storageHold.retryAt else { return false }
         retryAfterStorageHold(due: due)
         return true
+    }
+
+    /// The sharing lab's "newer format" switch: switches this engine's device
+    /// registry to read and require writing `format` (default 2), so this Mac
+    /// writes a format-2 device entry and records to the development zone and
+    /// another Mac on format 1 stops and shows the update notice.
+    func labPretendNewerFormat(format: Int = 2) -> Bool {
+        guard let current = formats else { return false }
+        try? current.flush()
+        let replacement = SyncDeviceRegistry(
+            file: state.deviceListFile,
+            deviceID: current.deviceID,
+            platform: current.platform,
+            appVersion: current.appVersion,
+            reads: format,
+            oldestWritable: format
+        )
+        if current.hasFetchedSinceLaunch { replacement.fetchCompleted() }
+        formats = replacement
+        coordinator.formats = replacement
+        MomentsLog.notice(.sharing, "lab-pretends-newer-format", count: format)
+        if replacement.needsUpdate {
+            stopIfUpdateNeeded()
+            publish()
+        } else if status.needsUpdate, engine == nil, !forgotten {
+            start()
+        } else {
+            mirrorPendingIntoEngine()
+        }
+        return true
+    }
+
+    /// Writes a string field outside `SyncSchema` straight onto a synced trip's
+    /// CloudKit record in the development environment, to verify that CloudKit
+    /// keeps fields an older build never writes when it saves the record again.
+    func labStampUnknownField(tripID: String, field: String, value: String) async throws -> String? {
+        let key = SyncRecordKey(.trip, tripID)
+        guard let recordName = state.baseEntry(for: key)?.recordName else {
+            throw SharingLabError.notFound("synced trip \(tripID)")
+        }
+        let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
+        let record = try await database.record(for: recordID)
+        record[field] = value as NSString
+        let saved = try await database.save(record)
+        return saved.recordChangeTag
+    }
+
+    /// Reads an unknown string field straight from a synced trip's CloudKit
+    /// record, along with its `overrideName` and server change tag.
+    func labReadUnknownField(tripID: String, field: String) async throws -> (value: String?, overrideName: String?, changeTag: String?) {
+        let key = SyncRecordKey(.trip, tripID)
+        guard let recordName = state.baseEntry(for: key)?.recordName else {
+            throw SharingLabError.notFound("synced trip \(tripID)")
+        }
+        let recordID = CKRecord.ID(recordName: recordName, zoneID: zoneID)
+        let record = try await database.record(for: recordID)
+        return (record[field] as? String, record["overrideName"] as? String, record.recordChangeTag)
     }
     #endif
 
@@ -1232,6 +1515,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         letGoOfEngine()
         clearStorageHold()
         status.catchingUp = false
+        troubles.reset()
+        publish()
         try? state.reset()
         onShareEnded?()
     }
@@ -1248,15 +1533,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
     }
 
-    private func saveLocal() {
+    /// Saves the library and the sync state that goes with it. False when
+    /// that failed (the page says so) or nothing was saved after a forget.
+    @discardableResult
+    private func saveLocal() -> Bool {
         // After a forget, the library is still saved by whatever saves it
         // next; the emptied sync state stays empty.
-        guard !forgotten else { return }
+        guard !forgotten else { return false }
         do {
             try saveLibrary()
             try coordinator.flush()
+            troubles.savedHere(applied: false)
+            return true
         } catch {
-            report(error: error)
+            noteLocalFailure(error)
+            return false
         }
     }
 
@@ -1272,15 +1563,93 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         libraryOwesASave = false
     }
 
-    private func report(error: Error, file: StaticString = #fileID, line: UInt = #line) {
-        status.lastError = error.localizedDescription
-        status.lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+    /// A fetch or a send failed: the page says what that means
+    /// (``SyncTrouble/of(_:)``), and diagnostics get its codes and what
+    /// CloudKit said, with paths, addresses and identifiers taken out.
+    private func noteFailure(_ error: any Error, during pass: SyncTroubleState.Pass, file: StaticString = #fileID, line: UInt = #line) {
         MomentsLog.error(.sharing, "sync-failed", error: error, count: coordinator.pending.count, file: file, line: line)
+        if let trouble = SyncTrouble.of(error) {
+            // Its codes and words go into diagnostics while the page says it.
+            troubles.failed(trouble, during: pass, code: DiagnosticSanitizer.errorChain(of: error),
+                            message: DiagnosticSanitizer.errorMessages(of: error))
+        } else if (error as? CKError)?.code == .quotaExceeded {
+            // The page says iCloud is full on its own (``storageIsFull()``).
+            storageCode = DiagnosticSanitizer.errorChain(of: error)
+            storageMessage = DiagnosticSanitizer.errorMessages(of: error)
+        }
         publish()
+    }
+
+    /// This device's library or sync files could not be read or saved.
+    /// `applying`: something that came in could not be put into the library.
+    private func noteLocalFailure(_ error: any Error, applying: Bool = false, file: StaticString = #fileID, line: UInt = #line) {
+        MomentsLog.error(.sharing, "sync-failed", error: error, count: coordinator.pending.count, file: file, line: line)
+        troubles.notSavedHere(applying: applying, code: DiagnosticSanitizer.errorChain(of: error))
+        publish()
+    }
+
+    /// Tells the app when what the page says changed, or the error behind
+    /// it, and nothing else did.
+    private func publishIfTroubleChanged() {
+        if status.trouble != troubles.shown || status.lastErrorCode != errorCodeShown || status.lastErrorMessage != errorMessageShown {
+            publish()
+        }
+    }
+
+    /// The codes of what the page says, and only while it says it: a full
+    /// iCloud first, as on the page.
+    private var errorCodeShown: String? {
+        status.storageFull ? storageCode : troubles.shownCode
+    }
+
+    /// What CloudKit said of it, the same way.
+    private var errorMessageShown: String? {
+        status.storageFull ? storageMessage : troubles.shownMessage
+    }
+
+    /// Keeps one try of the app's own scheduled while the page shows a
+    /// problem a pass can end, and none otherwise: after 30 seconds, then
+    /// longer each time, up to every 5 minutes (``SyncTroubleState/nextRetry()``).
+    private func planTroubleRetry() {
+        guard engine != nil, !forgotten, troubles.wantsRetry else {
+            cancelTroubleRetry()
+            return
+        }
+        guard troubleRetry == nil, let wait = troubles.nextRetry() else { return }
+        troubleRetryNumber += 1
+        let number = troubleRetryNumber
+        troubleRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            await self?.retryTrouble(number: number)
+        }
+    }
+
+    private func cancelTroubleRetry() {
+        guard troubleRetry != nil else { return }
+        troubleRetry?.cancel()
+        troubleRetry = nil
+        troubleRetryNumber += 1
+    }
+
+    private func retryTrouble(number: Int) {
+        // Cancelled or replaced while it woke: the current try stays planned.
+        guard number == troubleRetryNumber else { return }
+        troubleRetry = nil
+        guard engine != nil, !forgotten, troubles.wantsRetry else { return }
+        MomentsLog.notice(.sharing, "sync-trouble-retry")
+        onTroubleRetry?()
+        // The next try is planned at once: this one may end with iCloud
+        // answering nothing and nothing failing.
+        planTroubleRetry()
     }
 
     private func publish() {
         status.pendingCount = coordinator.pending.count
+        status.trouble = troubles.shown
+        status.lastErrorCode = errorCodeShown
+        status.lastErrorMessage = errorMessageShown
+        planTroubleRetry()
         let needsUpdate = formats?.needsUpdate ?? false
         if needsUpdate != status.needsUpdate {
             status.needsUpdate = needsUpdate

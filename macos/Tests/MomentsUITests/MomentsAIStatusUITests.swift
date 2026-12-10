@@ -32,11 +32,12 @@ final class MomentsAIStatusUITests: XCTestCase {
         let address = try XCTUnwrap(find("settings.ai-address"), "Settings has no AI address field")
         replace(address, with: "http://127.0.0.1:\(port)/v1")
         let model = try XCTUnwrap(find("settings.ai-model"), "Settings has no model name field")
-        replace(model, with: "ok")
         let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
         reveal(key)
         key.click()
         key.typeText("test-key-0000")
+        // All three filled in: Settings asks by itself.
+        replace(model, with: "ok")
         expectStatus("Connected.", "ok")
         keepShot("connected")
 
@@ -53,8 +54,10 @@ final class MomentsAIStatusUITests: XCTestCase {
             ("e502html", "Something went wrong at the service's end. Moments tries again later."),
             ("badjson", "The model answered, but not in the form needed. Try another model."),
         ]
+        // One field changed: asked when Test connection is clicked.
         for (name, says) in cases {
             replace(model, with: name)
+            clickTestConnection()
             expectStatus(says, name)
             if name == "e401" { expectDetails(["HTTP 401", "Incorrect API key provided: sk-•••."], hiding: "revie") }
             keepShot(name)
@@ -63,20 +66,105 @@ final class MomentsAIStatusUITests: XCTestCase {
         // A service that takes the question and never answers is told within
         // half a minute, with how long it really waited.
         replace(model, with: "slow")
+        clickTestConnection()
         expectStatus("No answer from the service after 30 seconds", "slow", timeout: 50)
         keepShot("slow")
 
         // Nothing listening at the address.
         replace(model, with: "ok")
+        clickTestConnection()
         expectStatus("Connected.", "ok again")
+        // Another port on the same host: the key stays, and a changed
+        // address is tested when asked (12-05 review, item 25).
         replace(address, with: "http://127.0.0.1:1/v1")
+        clickTestConnection()
         expectStatus("Can't reach this address. Check the address and the network.", "no service")
         keepShot("no-service")
         // macOS stops http:// to a domain: say that, not "check the network".
+        // Another host gets an empty key box; with all three filled in
+        // again, Settings asks by itself.
         replace(address, with: "http://example.com/v1")
+        expectStatus("Fill in the address, model name and API key.", "another host's key box")
+        reveal(key)
+        key.click()
+        key.typeText("test-key-2222")
+        replace(model, with: "ok")
         expectStatus("Use an address that starts with https:// (macOS allows http:// only to this Mac).", "http to a domain")
 
         keepShot("http")
+    }
+
+    /// A key typed for one address never goes to another host, and the model
+    /// is asked by itself only when the address, the model and the key were
+    /// all filled in again; after a change to one or two of them, when Test
+    /// connection is clicked (12-05 review, item 25).
+    func testTheKeyStaysWithItsAddressAndOneChangeWaitsForTestConnection() throws {
+        let service = try XCTUnwrap(self.service)
+        let port = service.port
+        openSettings()
+        let address = try XCTUnwrap(find("settings.ai-address"), "Settings has no AI address field")
+        replace(address, with: "http://127.0.0.1:\(port)/v1")
+        let model = try XCTUnwrap(find("settings.ai-model"), "Settings has no model name field")
+        let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
+        reveal(key)
+        key.click()
+        key.typeText("test-key-1234")
+        replace(model, with: "ok")
+        expectStatus("Connected.", "all three filled in")
+        let asked: Int = service.requestCount()
+
+        // Asked once: one field changed afterwards waits for Test
+        // connection, the model, and the address edited where it stands on
+        // the same host.
+        replace(model, with: "e401")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked, "A changed model name was tested by itself after a test")
+        replace(model, with: "ok")
+        reveal(address)
+        address.click()
+        address.typeKey(.rightArrow, modifierFlags: .command)
+        address.typeKey(.delete, modifierFlags: [])
+        address.typeText("1")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked, "An address edited in place was tested by itself")
+
+        // Another host, the same service behind it: the key box empties and
+        // nothing reaches the service, not even after Test connection.
+        replace(address, with: "http://localhost:\(port)/v1")
+        expectStatus("Fill in the address, model name and API key.", "another host")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked, "Something was sent to the new address within 3 seconds")
+        keepShot("key-cleared")
+        clickTestConnection()
+        settle(2)
+        expectStatus("Fill in the address, model name and API key.", "Test connection without a key")
+        XCTAssertEqual(service.requestCount(), asked, "Test connection sent the other address's key")
+
+        // The address put back: its key comes back, and nothing is asked
+        // until Test connection.
+        replace(address, with: "http://127.0.0.1:\(port)/v1")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked, "A changed address was tested by itself")
+        clickTestConnection()
+        expectStatus("Connected.", "the address put back, tested")
+        XCTAssertEqual(service.requestCount(), asked + 1)
+
+        // Only the model changed: the same.
+        replace(model, with: "e401")
+        settle(3)
+        XCTAssertEqual(service.requestCount(), asked + 1, "A changed model name was tested by itself")
+        clickTestConnection()
+        expectStatus("The API key is wrong or no longer valid. Copy it again from the service's website.", "the model changed, tested")
+        XCTAssertEqual(service.requestCount(), asked + 2)
+    }
+
+    private func clickTestConnection(file: StaticString = #filePath, line: UInt = #line) {
+        guard let test = find("settings.ai-test") else {
+            XCTFail("Settings has no Test connection", file: file, line: line)
+            return
+        }
+        reveal(test)
+        test.click()
     }
 
     /// The Settings window as it reads now, kept with the results (and, on a
@@ -251,7 +339,9 @@ final class MomentsAIStatusUITests: XCTestCase {
 /// An OpenAI-compatible chat service on this Mac's loopback address only.
 /// The model name picks the answer: "ok" organizes the note (and says what
 /// kind a chapter was, when asked that), "slow" takes the question and
-/// never answers, the others answer with one error as the services' own
+/// never answers, "paced" answers a chapter's question after two seconds
+/// and turns down any that would make more than twelve at once (a 429 that
+/// names no wait), the others answer with one error as the services' own
 /// documentation shows it.
 final class FakeAIService: @unchecked Sendable {
     enum Failure: Error { case notListening }
@@ -272,7 +362,29 @@ final class FakeAIService: @unchecked Sendable {
     private var chapterQuestions: [String: Int] = [:]
     /// Questions about a chapter's kind answered with a kind.
     private var chapterAnswers = 0
+    /// What "paced" saw: questions, at once now and at most, turned down,
+    /// and answers by the question's words (one chapter, one question).
+    private var paced = Paced()
+    /// Every request that reached the service.
+    private var requests = 0
     private(set) var port: UInt16 = 0
+
+    struct Paced {
+        var asked = 0
+        var out = 0
+        var mostOut = 0
+        var refused = 0
+        var answered: [String: Int] = [:]
+    }
+
+    /// "paced": the most questions at once it takes, and how long each takes.
+    static let pacedLimit = 12
+    static let pacedDelay: TimeInterval = 2
+
+    /// What "paced" saw so far.
+    func pacedTally() -> Paced {
+        queue.sync { paced }
+    }
 
     /// The key the model "wrongkey" turns down, as a service does a key it
     /// took back: the made-up key the tests launch with. Any other key it takes.
@@ -286,6 +398,11 @@ final class FakeAIService: @unchecked Sendable {
     /// How many questions about a chapter's kind were answered with a kind.
     func chapterAnswerCount() -> Int {
         queue.sync { chapterAnswers }
+    }
+
+    /// How many requests reached the service, whatever they asked.
+    func requestCount() -> Int {
+        queue.sync { requests }
     }
 
     init() throws {
@@ -361,6 +478,7 @@ final class FakeAIService: @unchecked Sendable {
     }
 
     private func answer(_ question: [String: Any], key: String, on connection: NWConnection) {
+        requests += 1
         let model: String = question["model"] as? String ?? ""
         let messages: [[String: Any]] = question["messages"] as? [[String: Any]] ?? []
         // The chapter judge's question starts its facts with this line.
@@ -368,11 +486,45 @@ final class FakeAIService: @unchecked Sendable {
             (message["content"] as? String)?.contains("Stretch to judge:") ?? false
         }
         if aboutAChapter { chapterQuestions[model, default: 0] += 1 }
+        if model == "paced", aboutAChapter {
+            let words: String = messages.compactMap { (message: [String: Any]) -> String? in message["content"] as? String }.joined(separator: "\n")
+            pace(words, on: connection)
+            return
+        }
         guard let reply = Self.reply(for: model, key: key, aboutAChapter: aboutAChapter) else {
             held.append(connection)
             return
         }
         if aboutAChapter, reply.status == 200 { chapterAnswers += 1 }
+        send(reply, on: connection)
+    }
+
+    /// "paced", on the service's queue: two seconds for each question, more
+    /// than twelve at once turned down at once.
+    private func pace(_ words: String, on connection: NWConnection) {
+        paced.asked += 1
+        guard paced.out < Self.pacedLimit else {
+            paced.refused += 1
+            let error: [String: Any] = ["message": "Rate limit reached for requests", "type": "requests", "param": NSNull(), "code": "rate_limit_exceeded"]
+            let body: Data = (try? JSONSerialization.data(withJSONObject: ["error": error])) ?? Data()
+            send(Reply(status: 429, reason: "Too Many Requests", body: body), on: connection)
+            return
+        }
+        paced.out += 1
+        paced.mostOut = max(paced.mostOut, paced.out)
+        queue.asyncAfter(deadline: .now() + Self.pacedDelay) { [weak self] in
+            guard let self else { return }
+            self.paced.out -= 1
+            self.paced.answered[words, default: 0] += 1
+            self.chapterAnswers += 1
+            let message: [String: Any] = ["role": "assistant", "content": #"{"kind":"trip","confidence":"high","reason":"Synthetic: a few days away for their own sake."}"#]
+            let choice: [String: Any] = ["index": 0, "message": message, "finish_reason": "stop"]
+            let body: Data = (try? JSONSerialization.data(withJSONObject: ["id": "chatcmpl-fake", "object": "chat.completion", "model": "paced", "choices": [choice]])) ?? Data()
+            self.send(Reply(status: 200, reason: "OK", body: body), on: connection)
+        }
+    }
+
+    private func send(_ reply: Reply, on connection: NWConnection) {
         var head = "HTTP/1.1 \(reply.status) \(reply.reason)\r\nContent-Type: \(reply.type)\r\nContent-Length: \(reply.body.count)\r\nConnection: close\r\n"
         for (name, value) in reply.headers { head += "\(name): \(value)\r\n" }
         head += "\r\n"

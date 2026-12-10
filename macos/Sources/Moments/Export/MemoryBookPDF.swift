@@ -245,13 +245,7 @@ extension MemoryBookImages {
     }
 
     static func decoded(url: URL, maxPixelSize: Int) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-            kCGImageSourceShouldCache: false,
-        ] as CFDictionary)
+        ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize)
     }
 
     /// Redraws the pixels at no more than `maxPixelSize` on the long side
@@ -288,9 +282,8 @@ extension MemoryBookImages {
         let width = Double(image.width), height = Double(image.height)
         let fit = fills ? max(frame.width / width, frame.height / height) : min(frame.width / width, frame.height / height)
         let pixels = Int((max(width, height) * fit / 72 * 300).rounded(.up))
-        guard let data = jpeg(image, maxPixelSize: max(64, pixels)),
-              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        guard let data = jpeg(image, maxPixelSize: max(64, pixels)) else { return nil }
+        return ImageDecoding.image(from: data, decodeImmediately: false)
     }
 
     /// The Markdown folder's pictures: 1,600 pixels on the long side.

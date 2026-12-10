@@ -1,8 +1,7 @@
 import XCTest
 
-/// Chapter kinds the AI couldn't judge (12-05 review, item 7), with its
-/// switch on for the test (`-MomentsChapterJudgeAsksAgain YES`; the app
-/// keeps it off until the hold-out exam): with a key the test's own service
+/// Chapter kinds the AI couldn't judge (12-05 review, item 7), as Moments
+/// comes (its switch on by default): with a key the test's own service
 /// on this Mac turns down (`FakeAIService`, model "wrongkey"), the chapters
 /// keep the rules' kinds and a banner says why, "Go to Settings" opens
 /// Settings, and once another key is typed there and the service takes it,
@@ -70,10 +69,14 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         showAISection()
         keepShot(settingsWindow, "settings")
 
-        // A key the service takes: Settings finds the setup working, and the
-        // chapters are asked again.
+        // A key the service takes, then Test connection (a new key alone
+        // asks nothing, 12-05 review item 25): Settings finds the setup
+        // working, and the chapters are asked again.
         let key = try XCTUnwrap(find("settings.ai-key"), "Settings has no API key field")
         replace(key, with: "test-key-1111")
+        let test = try XCTUnwrap(find("settings.ai-test"), "Settings has no Test connection")
+        reveal(test)
+        test.click()
         XCTAssertTrue(goToSettings.waitForNonExistence(timeout: 90), "The banner stayed after the setup worked")
         XCTAssertGreaterThan(service.chapterAnswerCount(), 0, "The chapters were not asked again")
         XCTAssertFalse(waitForText("AI 没判成", in: mainWindow, timeout: 2), "The banner still shows")
@@ -93,8 +96,8 @@ final class MomentsChapterJudgeMissUITests: XCTestCase {
         app.launchArguments = [
             "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
             // The real judge, with the test's own service and a made-up key;
-            // the switch for asking missed chapters again, on.
-            "-MomentsUITestJudgeWithAI", "-MomentsChapterJudgeAsksAgain", "YES", "-MomentsUITestJudgeAskLess",
+            // the switch for asking missed chapters again is on by default.
+            "-MomentsUITestJudgeWithAI", "-MomentsUITestJudgeAskLess",
             "-MomentsUITestAIKey", FakeAIService.refusedKey,
             "-moments.ai.engine", "cloud",
             "-moments.ai.cloudProvider", "openAICompatible",

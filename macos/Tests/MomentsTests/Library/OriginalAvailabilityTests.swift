@@ -85,10 +85,16 @@ final class OriginalAvailabilityTests: XCTestCase {
 
         XCTAssertEqual(OriginalProblem.diagnose(gone, isOnline: true), .gone)
         XCTAssertEqual(OriginalProblem.diagnose(photosItem(access: .full, exists: true), isOnline: false), .needsNetwork)
-        XCTAssertNil(OriginalProblem.diagnose(photosItem(access: .full, exists: true), isOnline: true), "online, the network is not why")
+        XCTAssertEqual(OriginalProblem.diagnose(photosItem(access: .full, exists: true), isOnline: true), .couldNotOpen,
+                       "online, the network is not why")
         XCTAssertEqual(OriginalProblem.diagnose(photosItem(access: .full, exists: false), isOnline: false), .gone)
         XCTAssertEqual(OriginalProblem.diagnose(.photos(access: .notAllowed, exists: nil), isOnline: true), .noPhotosAccess)
         XCTAssertNil(OriginalProblem.diagnose(.nowhere, isOnline: false), "a partner's photo only ever has its preview")
+
+        let there: URL = try temporaryFile()
+        defer { try? FileManager.default.removeItem(at: there) }
+        let present: OriginalWhereabouts = OriginalAvailability.whereabouts(bookmark: bookmark(there), photosLocalIdentifier: nil, photosAccess: .full, photosAssetExists: noPhotos)
+        XCTAssertEqual(OriginalProblem.diagnose(present, isOnline: false), .couldNotOpen, "a file that is there but didn't open")
     }
 
     func testEachReasonHasItsOwnLine() {
@@ -100,5 +106,7 @@ final class OriginalAvailabilityTests: XCTestCase {
         // The two lines that were there before keep their names.
         XCTAssertEqual(ViewerOriginalNote(.diskNotConnected).identifier, "viewer.diskNotConnected")
         XCTAssertEqual(ViewerOriginalNote(.gone).identifier, "viewer.originalMissing")
+        // The UI test finds the line with no named reason by this name.
+        XCTAssertEqual(ViewerOriginalNote(.couldNotOpen).identifier, "viewer.originalCouldNotOpen")
     }
 }

@@ -10,7 +10,7 @@ import UserNotifications
 /// the decisions kept in it, the memory service, `LibraryStore` with its
 /// photo replica, sharing with its sync, and the chapters built from the
 /// replica (`ChapterShelf`). Pages get the products (the shelf, the status,
-/// the router), never the store.
+/// thumbnails, actions, the router), never the store.
 @MainActor
 final class PhoneSession {
     let container: ModelContainer
@@ -18,6 +18,8 @@ final class PhoneSession {
     let shelf: ChapterShelf
     let notes: PhotoNoteService
     let status: PhoneStatus
+    let thumbnails: PhoneThumbnails
+    let actions: PhoneActions
     /// Sharing and sync; nil for an in-memory library, which never reaches
     /// iCloud.
     let sharing: SharingController?
@@ -38,7 +40,16 @@ final class PhoneSession {
     private var asksOnceMore = false
 
     #if DEBUG
-    private init(container: ModelContainer, store: LibraryStore, notes: PhotoNoteService, status: PhoneStatus, sharing: SharingController?, demo: DemoSeeder.SharedChapters?) {
+    private init(
+        container: ModelContainer,
+        store: LibraryStore,
+        notes: PhotoNoteService,
+        status: PhoneStatus,
+        sharing: SharingController?,
+        thumbnailCache: ThumbnailCache,
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        demo: DemoSeeder.SharedChapters?
+    ) {
         self.container = container
         self.store = store
         self.notes = notes
@@ -46,15 +57,27 @@ final class PhoneSession {
         self.sharing = sharing
         self.demo = demo
         shelf = ChapterShelf(store: store)
+        thumbnails = PhoneThumbnails(store: store, context: container.mainContext, cache: thumbnailCache)
+        actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay)
     }
     #else
-    private init(container: ModelContainer, store: LibraryStore, notes: PhotoNoteService, status: PhoneStatus, sharing: SharingController?) {
+    private init(
+        container: ModelContainer,
+        store: LibraryStore,
+        notes: PhotoNoteService,
+        status: PhoneStatus,
+        sharing: SharingController?,
+        thumbnailCache: ThumbnailCache,
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
+    ) {
         self.container = container
         self.store = store
         self.notes = notes
         self.status = status
         self.sharing = sharing
         shelf = ChapterShelf(store: store)
+        thumbnails = PhoneThumbnails(store: store, context: container.mainContext, cache: thumbnailCache)
+        actions = PhoneActions(store: store, context: container.mainContext, notes: notes, autosaveDelay: autosaveDelay)
     }
     #endif
 
@@ -118,9 +141,9 @@ final class PhoneSession {
         let status = PhoneStatus(sharing: sharing, network: network)
         status.accountHint = PhoneSession.hint(answer)
         #if DEBUG
-        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, demo: nil)
+        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, thumbnailCache: .shared, demo: nil)
         #else
-        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing)
+        let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, thumbnailCache: .shared)
         #endif
         session.library = library
         session.network = network
@@ -307,20 +330,35 @@ final class PhoneSession {
     /// An in-memory library: empty for the unit-test host, else seeded for
     /// `scenario` from the synthetic demo data. Nothing here reaches iCloud
     /// or the phone's own library.
-    static func openInMemory(scenario: DemoScenario?, startsStore: Bool = true) throws -> PhoneSession {
+    static func openInMemory(
+        scenario: DemoScenario?,
+        startsStore: Bool = true,
+        notes: PhotoNoteService? = nil,
+        autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay
+    ) throws -> PhoneSession {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
         var demo: DemoSeeder.SharedChapters?
         if let scenario, scenario.hasChapters {
             demo = try DemoSeeder.seedSharedChapters(context: container.mainContext, unsent: scenario.unsentMemories)
         }
-        // Demo memories never go to a model.
-        let notes = PhotoNoteService(makeOrganizers: { [] })
+        // Demo memories never go to a model unless a test supplies its own.
+        let noteService: PhotoNoteService = notes ?? PhotoNoteService(makeOrganizers: { [] })
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
         let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
         let status = PhoneStatus(fixed: facts, unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []))
-        return PhoneSession(container: container, store: store, notes: notes, status: status, sharing: nil, demo: demo)
+        let cache = ThumbnailCache(directory: nil, photos: nil)
+        return PhoneSession(
+            container: container,
+            store: store,
+            notes: noteService,
+            status: status,
+            sharing: nil,
+            thumbnailCache: cache,
+            autosaveDelay: autosaveDelay,
+            demo: demo
+        )
     }
     #endif
 }

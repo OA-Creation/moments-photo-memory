@@ -463,6 +463,7 @@ struct ThumbnailView: View {
                     shownImage(shown)
                         .resizable()
                         .scaledToFill()
+                        .transition(.opacity)
                 }
             }
             .clipped()
@@ -480,7 +481,13 @@ struct ThumbnailView: View {
                 let loaded = await ThumbnailCache.shared.image(for: source, width: width, height: height)
                 // A newer task may already have set this view's image.
                 guard !Task.isCancelled else { return }
-                image = loaded
+                if let loaded {
+                    withAnimation(Motion.fadeIn) {
+                        image = loaded
+                    }
+                } else {
+                    image = nil
+                }
                 #if DEBUG
                 if loaded != nil, let probeToken { PageProbe.thumbnailReady(token: probeToken) }
                 #endif

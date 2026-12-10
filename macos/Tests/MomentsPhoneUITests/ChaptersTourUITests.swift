@@ -1,14 +1,24 @@
 import XCTest
 
-/// Release tour, Chapters (package U1): the list of chapters, full and
-/// empty.
+/// Release tour, Chapters (package U1): the list of chapters, the filter
+/// sheet, and the empty state.
 final class ChaptersTourUITests: PhoneTourCase {
     func test03Chapters() {
         begin("03", "篇章")
         if openTab("tab.chapters") {
             shot("01", "篇章（三个篇章）", when: "chapters.card", else: "「篇章」里没有篇章卡")
+            if let filterButton = find("chapters.filter.open") {
+                filterButton.tap()
+                shot("03", "筛选面板", when: "chapters.filter.sheet", else: "点「筛选」后没有弹出筛选面板")
+                if let closeButton = find("chapters.filter.close", timeout: 5) {
+                    closeButton.tap()
+                }
+            } else {
+                missing("03", "筛选面板", "「篇章」右上角没有筛选按钮")
+            }
         } else {
             missing("01", "篇章（三个篇章）", "底栏没有「篇章」")
+            missing("03", "筛选面板", "底栏没有「篇章」")
         }
         relaunch(scenario: "empty")
         if openTab("tab.chapters") {

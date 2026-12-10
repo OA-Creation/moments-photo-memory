@@ -188,6 +188,13 @@ final class SwiftDataSyncStore: SyncLocalStore {
         try orphans.save()
     }
 
+    /// The last error while applying since the previous call, once: the
+    /// engine tells it after each batch (``SyncTrouble/notSavedHere``).
+    func takeApplyError() -> Error? {
+        defer { lastApplyError = nil }
+        return lastApplyError
+    }
+
     private var applier: SyncModelApplier {
         SyncModelApplier(context: context, accounts: accounts, orphans: orphans)
     }

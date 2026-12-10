@@ -40,6 +40,8 @@ class FakeCloud:
     def __init__(self):
         self.lock = threading.Lock()
         self.trips = {}       # id -> {"name", "photos"}
+        self.trip_extra = {}  # id -> {unknown_field: value}
+        self.trip_tags = {}   # id -> int change tag
         self.memories = {}    # id -> {"photo", "text", "by"}
         self.invited = None
         self.accepted = False
@@ -68,6 +70,13 @@ class FakeApp(threading.Thread):
         self.full_switch = False
         self.storage_full = False
         self.held = set()
+        # The lab's "iCloud is busy" switch: memories written meanwhile wait
+        # on this Mac and its page says iCloud is busy; while it says so the
+        # app tries again by itself, which sends them once iCloud is free
+        # (review item 11).
+        self.busy_switch = False
+        # What the Sharing page says went wrong (`SyncTrouble`), or None.
+        self.trouble = None
         # Backups of this library, a restore asked for (it runs when the
         # app starts again) and the one the last start carried out.
         self.backups = {}
@@ -84,19 +93,52 @@ class FakeApp(threading.Thread):
         self.launch_fetch = True
         # Errors to answer a command with before doing it: op -> texts.
         self.fail_next = {}
+        # The lab's "no connection" switch: nothing syncs, and leaving or
+        # stopping fails as offline; memories written meanwhile wait.
+        self.offline = False
+        # Why the last try to leave or stop sharing kept this Mac in it.
+        self.exit_problem = None
+        # The lab's "iCloud refuses" switch: the next try to leave or stop
+        # sharing is refused while syncing goes on.
+        self.refuse_exit = False
+        # Syncing never started again after a stop that kept the share
+        # (only with the 'no-resume' fault); a reopen starts it.
+        self.stalled = False
+        # The lab's "signed out of iCloud" switch: drops the engine and goes
+        # to signedOut until set back to real.
+        self.account_signed_out = False
+        self.saved_phase = None
+        self.account_problem = None
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
         app finds them. A restore asked for runs first: sharing settings
         are not part of a backup and stay; changes held for a full iCloud
-        belonged to the library that was replaced."""
+        belonged to the library that was replaced. Otherwise what waited
+        to be sent is kept on disk and goes once the app runs again (the
+        pretended offline ends with the app)."""
         self.trips = json.loads(json.dumps(old.trips))
         self.memories = json.loads(json.dumps(old.memories))
         self.shared = set(old.shared)
         self.phase = old.phase
         self.counter = old.counter
+        if 'account-no-sync-after' in self.faults:
+            self.stalled = old.stalled
         self.full_switch, self.storage_full, self.held = old.full_switch, old.storage_full, set(old.held)
         self.backups = old.backups
+        # What CloudKit is set to answer goes on with the role's next app.
+        self.fail_next = old.fail_next
+        if not old.pending_restore and 'stop-loses-sync-state' in self.faults:
+            # With no sync state the app fetches the zone again, and the
+            # zone's copy of a memory replaces what waited to be sent.
+            self.held = set()
+            with self.cloud.lock:
+                for mid in old.held:
+                    if mid in self.cloud.memories:
+                        self.memories[mid] = dict(self.cloud.memories[mid])
+        if 'offline-stop-forgets' in self.faults and old.exit_problem == 'offline':
+            # The old way: a try to leave offline forgot the share on disk.
+            self.shared, self.phase = set(), 'notShared'
         if old.pending_restore and 'restore-ignored' not in self.faults:
             backup = self.backups[old.pending_restore]
             self.trips, self.memories = copy.deepcopy(backup['trips']), copy.deepcopy(backup['memories'])
@@ -123,7 +165,11 @@ class FakeApp(threading.Thread):
         (self.mailbox / 'hello.json').write_text(json.dumps(self.status()))
         while not self.stopped.is_set():
             for path in sorted((self.mailbox / 'inbox').glob('*.json')):
-                command = json.loads(path.read_text())
+                try:
+                    command = json.loads(path.read_text())
+                except FileNotFoundError:
+                    # The script emptied the mailbox to start the app again.
+                    continue
                 try:
                     result, ok, error = self.perform(command['op'], command['args']), True, None
                 except Exception as exc:  # noqa: BLE001 - the answer carries it
@@ -131,16 +177,28 @@ class FakeApp(threading.Thread):
                 answer = {'id': command['id'], 'op': command['op'], 'ok': ok, 'error': error,
                           'seconds': 0.0, 'result': result}
                 (self.mailbox / 'outbox' / path.name).write_text(json.dumps(answer))
-                path.unlink()
+                path.unlink(missing_ok=True)
+            # While the page says to wait, the app tries again by itself
+            # (unless the 'never-retries' fault says it does not).
+            if self.trouble in ('busy', 'offline') and 'never-retries' not in self.faults:
+                self.sync()
             time.sleep(0.005)
 
     def status(self):
         phase = 'checking' if 'stuck-checking' in self.faults else self.phase
+        engine_running = phase in ('invited', 'sharedOwner', 'sharedPartner') and not self.account_signed_out
+        if 'account-engine-stays-running' in self.faults and self.account_signed_out:
+            engine_running = True
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
-                         'lastError': 'quota' if self.storage_full else None, 'catchingUp': self.catching_up},
+                         'trouble': self.trouble,
+                         'errorCode': 'CKErrorDomain/25' if self.storage_full else None,
+                         'catchingUp': self.catching_up},
+                'account': {'phase': phase, 'accountProblem': self.account_problem,
+                            'engineRunning': engine_running},
                 'pid': self.pid,
-                'lastError': None, 'restore': self.restored}
+                'lastError': None, 'restore': self.restored, 'exitProblem': self.exit_problem,
+                'offline': self.offline}
 
     def snapshot(self):
         result = self.status()
@@ -162,7 +220,12 @@ class FakeApp(threading.Thread):
         if op == 'ping':
             return self.status()
         if op == 'snapshot':
-            return self.snapshot()
+            shown = self.snapshot()
+            if 'busy-forgets' in self.faults and self.trouble == 'busy':
+                # The line goes once read, as if a fetch iCloud answered had
+                # ended it while iCloud still refuses every change.
+                self.trouble = None
+            return shown
         if op == 'seed':
             for spec in json.loads(args['trips']):
                 self.trips.setdefault(spec['id'], {'name': spec['name'], 'partner': False,
@@ -183,10 +246,43 @@ class FakeApp(threading.Thread):
                 self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
             if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
                 self.held.add(mid)
+            if self.busy_switch:
+                self.held.add(mid)
+            if self.offline or self.stalled:
+                self.held.add(mid)
             return self.snapshot()
         if op == 'renameTrip':
             self.trips[args['trip']]['name'] = args['name']
             return self.snapshot()
+        if op == 'stampUnknownField':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            tid = args['trip']
+            field = args.get('field', 'labUnknownField')
+            value = args['value']
+            with c.lock:
+                if tid not in c.trips:
+                    raise RuntimeError(f'not found: synced trip {tid}')
+                c.trip_extra.setdefault(tid, {})[field] = value
+                c.trip_tags[tid] = c.trip_tags.get(tid, 1) + 1
+                tag = str(c.trip_tags[tid])
+            result = self.status()
+            result.update({'field': field, 'value': value, 'changeTag': tag})
+            return result
+        if op == 'readUnknownField':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            tid = args['trip']
+            field = args.get('field', 'labUnknownField')
+            with c.lock:
+                if tid not in c.trips:
+                    raise RuntimeError(f'not found: synced trip {tid}')
+                value = c.trip_extra.get(tid, {}).get(field)
+                override_name = c.trips[tid]['name']
+                tag = str(c.trip_tags.get(tid, 1))
+            result = self.status()
+            result.update({'field': field, 'value': value, 'overrideName': override_name, 'changeTag': tag})
+            return result
         if op in ('shareTrip', 'unshareTrip'):
             if 'share-noop' not in self.faults:
                 (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
@@ -224,6 +320,32 @@ class FakeApp(threading.Thread):
                 raise RuntimeError('refused: not syncing (no share on this Mac)')
             self.full_switch = args['full'] == 'true'
             return self.status()
+        if op == 'pretendBusy':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            self.busy_switch = args['busy'] == 'true'
+            return self.status()
+        if op == 'pretendAccount':
+            state = args['state']
+            if state not in ('signedOut', 'real'):
+                raise RuntimeError(f'refused: state is signedOut or real, not {state}')
+            if state == 'signedOut':
+                self.account_signed_out = True
+                if self.phase != 'signedOut':
+                    self.saved_phase = self.phase
+                if 'account-stays-shared' not in self.faults:
+                    self.phase = 'signedOut'
+                    self.trouble = None
+            else:
+                self.account_signed_out = False
+                if 'account-no-reconnect' not in self.faults:
+                    self.phase = self.saved_phase or 'sharedOwner'
+                    self.trouble = 'signedOut' if 'account-keeps-trouble' in self.faults else None
+                    if 'account-no-sync-after' in self.faults:
+                        self.stalled = True
+                    else:
+                        self.launch_fetch = True
+            return self.status()
         if op == 'retryStorage':
             if not self.storage_full:
                 raise RuntimeError('refused: nothing is waiting for space')
@@ -244,29 +366,87 @@ class FakeApp(threading.Thread):
             result = self.status()
             result['restorePending'] = True
             return result
+        if op == 'pretendOffline':
+            # As in the app: turning it off never refuses.
+            if args['offline'] == 'true' and self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            self.offline = args['offline'] == 'true'
+            if not self.offline:
+                self.sync()
+            return self.status()
+        if op == 'refuseExit':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            self.refuse_exit = True
+            return self.status()
+        if op == 'leavePrompt':
+            result = self.status()
+            result['unsent'] = 0 if 'no-unsent-prompt' in self.faults else len(self.held)
+            return result
         if op == 'leave':
+            self.exit_problem = None
+            if args.get('sendFirst') == 'true' and 'leave-drops-last' not in self.faults:
+                self.sync(trying=True)
+                if self.held:
+                    self.exit_problem = 'offline' if self.offline else f'unsent:{len(self.held)}'
+                    return self.status()
+            if self.offline and 'leaves-while-offline' not in self.faults:
+                self.exit_problem = 'offline'
+                if 'drops-offline-memory' in self.faults:
+                    # The old way: the queue went before iCloud was asked.
+                    self.held.clear()
+                return self.status()
+            if self.refused_exit():
+                return self.status()
             with c.lock:
                 c.accepted = False
             self.phase = 'notShared'
             self.trips = {k: v for k, v in self.trips.items() if not v['partner']}
+            self.held.clear()
             return self.status()
         if op == 'stopSharing':
+            self.exit_problem = None
+            if self.offline and 'stop-half-done-offline' not in self.faults:
+                self.exit_problem = 'offline'
+                return self.status()
+            if self.refused_exit():
+                return self.status()
             with c.lock:
                 c.zone, c.invited, c.accepted = False, None, False
                 c.trips.clear()
+                c.trip_extra.clear()
+                c.trip_tags.clear()
                 c.memories.clear()
             self.shared.clear()
             self.phase = 'notShared'
             return self.status()
         if op == 'wipeCloud':
+            self.offline = False
+            self.refuse_exit = False
+            if self.account_signed_out:
+                self.perform('pretendAccount', {'state': 'real'})
             if self.role == 'owner':
                 return self.perform('stopSharing', {})
             return self.perform('leave', {})
         raise RuntimeError(f"unknown operation '{op}'")
 
+    def refused_exit(self):
+        """Whether iCloud refuses this try to leave or stop sharing (the
+        switch is used up): the Mac stays in the share and, unless the
+        'no-resume' fault is on, syncs on as before."""
+        if not self.refuse_exit or 'leaves-when-refused' in self.faults:
+            return False
+        self.refuse_exit = False
+        self.exit_problem = 'refused'
+        if 'no-resume' in self.faults:
+            self.stalled = True
+        return True
+
     def sync(self, trying=False):
         c = self.cloud
-        if self.sharing_off:
+        if self.sharing_off or self.stalled:
+            return
+        if self.offline and 'offline-leaks' not in self.faults:
             return
         held = set(self.held)
         if self.held:
@@ -275,10 +455,19 @@ class FakeApp(threading.Thread):
                 self.storage_full = True
                 if 'arrives-while-full' in self.faults:
                     held = set()
+            elif self.busy_switch:
+                # Refused the way CloudKit refuses saves while it is busy.
+                if 'never-says-busy' not in self.faults:
+                    self.trouble = 'busy'
+                if 'busy-leaks' in self.faults:
+                    held = set()
             elif trying or not self.storage_full or 'hold-leaks' in self.faults:
                 held = set()
                 self.held.clear()
                 self.storage_full = False
+                # A send iCloud took: what the page said is over.
+                if 'busy-stays' not in self.faults:
+                    self.trouble = None
         with c.lock:
             if self.role == 'owner':
                 fetch = c.zone and self.may_fetch()
@@ -298,8 +487,15 @@ class FakeApp(threading.Thread):
                     for tid, t in c.trips.items():
                         if tid in self.trips:
                             self.trips[tid]['name'] = t['name']
+                old_trips = c.trips
                 c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
                            for tid in self.shared if tid in self.trips}
+                for tid, saved in c.trips.items():
+                    if old_trips.get(tid) != saved:
+                        if 'unknown-field-no-save' not in self.faults:
+                            c.trip_tags[tid] = c.trip_tags.get(tid, 1) + 1
+                        if 'drops-unknown-field' in self.faults:
+                            c.trip_extra.pop(tid, None)
                 shared_photos = {p for t in c.trips.values() for p in t['photos']}
                 if self.catching_up and 'restore-deletes-after-backup' in self.faults:
                     # The old way: what the restored library lacks reads as
@@ -341,6 +537,8 @@ class ScenarioTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.apps = []
+        # Each reopen: whose app, and how many commands it had answered.
+        self.reopens = []
 
     def tearDown(self):
         for app in self.apps:
@@ -365,20 +563,26 @@ class ScenarioTests(unittest.TestCase):
         kwargs.setdefault('wait_timeout', 2)
         kwargs.setdefault('push_wait', 0.5)
         kwargs.setdefault('reopen', self.reopen)
+        # The fake apps try again at once.
+        kwargs.setdefault('app_retry_wait', 0)
         return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01, **kwargs)
 
     def reopen(self, device):
         """As run_scenario does through the helper: the app quits and starts
         again on the same mailbox with its library as it was."""
+        self.reopens.append((device.name, len(device.transcript)))
         device.reset()
         old = next(app for app in reversed(self.apps) if app.role == device.name)
         old.stopped.set()
-        old.join(timeout=2)
+        old.join(timeout=10)
+        # Never two apps on one mailbox: each would take the other's commands.
+        assert not old.is_alive(), f'{device.name}: the app before did not quit'
         app = FakeApp(old.mailbox, old.role, old.cloud, old.account, faults=old.faults, pid=old.pid + 1)
         app.carry_over(old)
         app.start()
         self.apps.append(app)
         device.wait_hello(timeout=5)
+        device.transcript.append({'op': 'reopen', 'args': {}, 'ok': True, 'error': None, 'seconds': 0.0})
 
     def test_the_whole_flow_passes(self):
         owner, partner = self.start()
@@ -387,14 +591,16 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
-        self.assertEqual([s.name for s in report.steps][-4:], ['full-partner', 'restore', 'leave', 'stop'])
+        self.assertEqual([s.name for s in report.steps][-7:],
+                         ['full-partner', 'busy', 'restore', 'account', 'offline-leave', 'leave', 'stop'])
         self.assertIn('✅', report.to_markdown())
         # Each app's process ID is kept for its lines in the system log; the
-        # restore step reopens his app once (a restore runs at a launch).
-        self.assertEqual((owner.pids, partner.pids), ({4242, 4243}, {4343}))
+        # restore step reopens his app once (a restore runs at a launch), the
+        # offline-leave step hers (the pretended offline ends with the app).
+        self.assertEqual((owner.pids, partner.pids), ({4242, 4243}, {4343, 4344}))
         # Every change came by "push": nothing else was reopened.
         self.assertEqual(report.notes, [])
-        self.assertEqual(len(self.apps), 3)
+        self.assertEqual(len(self.apps), 4)
 
     # CloudKit's words, as the app answers them (20261206-203604 and -211615).
     LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '
@@ -676,6 +882,78 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn('could not end the pretended full iCloud', failed.detail)
         self.assertTrue(any('could not end' in note for note in report.notes))
 
+    def test_a_memory_written_while_icloud_is_busy_waits_and_the_page_clears_by_itself(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'busy')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('1 change(s) held while iCloud was busy', step.detail)
+        self.assertIn('had sent them by itself', step.detail)
+        self.assertEqual([e['args'].get('busy') for e in partner.transcript if e['op'] == 'pretendBusy'],
+                         ['true', 'false'])
+        self.assertFalse(any(e['op'] == 'pretendBusy' for e in owner.transcript))
+        ops = [entry['op'] for entry in partner.transcript]
+        on = ops.index('pretendBusy')
+        off = ops.index('pretendBusy', on + 1)
+        # Nobody presses Sync now on her Mac: a pass after her save, then,
+        # once iCloud is free, the lab only reads her page.
+        self.assertNotIn('sync', ops[on:off])
+        self.assertEqual(ops[on:off].count('pass'), 1)
+        self.assertEqual(ops[off + 1], 'snapshot')
+
+    def busy_step_fails(self, message, partner_faults):
+        owner, partner = self.start(partner_faults=partner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'busy')
+        self.assertIn(message, failed.detail)
+        # The switch went off again even though the step failed.
+        self.assertEqual([e['args'].get('busy') for e in partner.transcript if e['op'] == 'pretendBusy'],
+                         ['true', 'false'])
+
+    def test_an_app_that_never_says_icloud_is_busy_fails_that_step(self):
+        self.busy_step_fails('still not saying iCloud is busy', {'never-says-busy'})
+
+    def test_a_memory_that_goes_out_while_icloud_is_busy_fails_that_step(self):
+        self.busy_step_fails("arrived while partner's iCloud was busy", {'busy-leaks'})
+
+    def test_a_page_that_still_says_busy_after_the_memory_went_fails_that_step(self):
+        self.busy_step_fails('still not back to saying nothing is wrong', {'busy-stays'})
+
+    def test_an_app_that_does_not_try_again_by_itself_fails_that_step(self):
+        self.busy_step_fails('still not showing the memory written while iCloud was busy', {'never-retries'})
+
+    def test_a_page_that_stops_saying_busy_while_icloud_still_refuses_fails_that_step(self):
+        self.busy_step_fails('stopped saying iCloud is busy while it still refused', {'busy-forgets'})
+
+    def test_the_busy_step_waits_out_the_apps_longest_wait_between_tries(self):
+        # When iCloud is free again her app's next try may be as far off as
+        # its longest wait (SyncTroubleState.retryWaits); the step waits
+        # longer than that for him to have the memory.
+        source = (ROOT / 'macos/MomentsCore/Sources/MomentsCore/Sync/SyncTrouble.swift').read_text()
+        listed = source.split('retryWaits: [TimeInterval] = [', 1)[1].split(']', 1)[0]
+        self.assertEqual(lab.APP_RETRY_LONGEST_WAIT, max(float(wait) for wait in listed.split(',')))
+
+        class Busy:
+            def __init__(self, name):
+                self.name = name
+
+            def send(self, op, **args):
+                return {'sync': {'trouble': 'busy', 'pending': 1}, 'memories': []}
+
+        timeouts = {}
+
+        class Recording(lab.Scenario):
+            def wait_for(self, device, what, check, **kwargs):
+                timeouts[what] = kwargs.get('timeout')
+                return {'sync': {'trouble': 'busy', 'pending': 1}}
+
+        scenario = Recording(Busy('owner'), Busy('partner'), 'partner@example.invalid', run_id='test',
+                             wait_timeout=300, poll=0, clock=lambda: 0.0, sleep=lambda _: None)
+        scenario.step_busy()
+        self.assertEqual(timeouts['showing the memory written while iCloud was busy'],
+                         300 + lab.APP_RETRY_LONGEST_WAIT, "the usual wait after the longest between tries")
+
     def test_after_a_restore_sharing_goes_on_and_nothing_is_lost(self):
         owner, partner = self.start()
         report = self.scenario(owner, partner).run()
@@ -734,6 +1012,123 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed.name, 'restore')
         self.assertIn('cannot start the app again', failed.detail)
 
+    def test_leaving_offline_asks_first_stays_and_loses_nothing(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        steps = {s.name: s for s in report.steps}
+        for name in ('offline-leave', 'leave', 'stop'):
+            self.assertEqual(steps[name].status, 'passed', steps[name].detail)
+        self.assertIn('Leave asked about 1 change(s)', steps['offline-leave'].detail)
+        self.assertIn('offline and refused: stayed invited', steps['stop'].detail)
+        # She tried both ways while offline; her app started again, which
+        # ended the switch; iCloud refused "Leave anyway" once; at the end
+        # she chose "Sync first, then leave".
+        ops = [(e['op'], e['args'].get('offline') or e['args'].get('sendFirst')) for e in partner.transcript
+               if e['op'] in ('pretendOffline', 'leave', 'refuseExit')]
+        self.assertEqual(ops[:6], [('pretendOffline', 'true'), ('leave', 'true'), ('leave', 'false'),
+                                   ('refuseExit', None), ('leave', 'false'), ('leave', 'true')])
+        [at] = [answered for role, answered in self.reopens if role == 'partner']
+        before = [e['op'] for e in partner.transcript[:at]]
+        self.assertEqual((before.count('leave'), before.count('refuseExit')), (2, 0),
+                         'her app starts again after the two tries offline, before iCloud refuses')
+        # He has all three: the memory written offline, the one written
+        # after iCloud refused her leaving and the one just before she left.
+        his = next(a for a in reversed(self.apps) if a.role == 'owner')
+        lines = '\n'.join(m['text'] for m in his.memories.values() if m['by'] == 'partner')
+        self.assertIn('Lab memory from the partner while offline test', lines)
+        self.assertIn('Lab memory from the partner after iCloud refused her leaving test', lines)
+        self.assertIn('Lab memory from the partner just before leaving test', lines)
+        # His Mac's switch went off again, iCloud refused his stop once, and
+        # what he wrote after it went out.
+        self.assertEqual([e['args'].get('offline') for e in owner.transcript if e['op'] == 'pretendOffline'],
+                         ['true', 'false'])
+        self.assertEqual([e['op'] for e in owner.transcript if e['op'] in ('refuseExit', 'stopSharing')][:3],
+                         ['stopSharing', 'refuseExit', 'stopSharing'])
+        cloud = his.cloud
+        self.assertNotIn('Lab memory from the owner after iCloud refused the stop test',
+                         [m['text'] for m in cloud.memories.values()], 'the zone is gone after the stop')
+        self.assertIn('Lab memory from the owner after iCloud refused the stop test',
+                      '\n'.join(m['text'] for m in his.memories.values() if m['by'] == 'owner'))
+
+    def exit_step_fails(self, step, message, owner_faults=(), partner_faults=()):
+        owner, partner = self.start(owner_faults=owner_faults, partner_faults=partner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, step)
+        self.assertIn(message, failed.detail)
+        device = owner if step == 'stop' else partner
+        # The switch went off again even though the step failed: turned
+        # off, or ended with the app when it started again.
+        switched = [k for k, e in enumerate(device.transcript) if e['op'] == 'pretendOffline']
+        last = device.transcript[switched[-1]]['args'].get('offline')
+        reopened = any(role == device.name and answered > switched[-1] for role, answered in self.reopens)
+        self.assertTrue(last == 'false' or reopened, f'the switch stayed on ({last}, reopens {self.reopens})')
+        return report
+
+    def test_an_app_that_leaves_while_offline_fails_that_step(self):
+        self.exit_step_fails('offline-leave', '"Leave anyway" left the share while offline',
+                             partner_faults={'leaves-while-offline'})
+
+    def test_a_leave_that_does_not_name_the_unsent_change_fails_that_step(self):
+        self.exit_step_fails('offline-leave', 'Leave would not ask about the memory written offline',
+                             partner_faults={'no-unsent-prompt'})
+
+    def test_leaving_offline_that_drops_the_memory_fails_that_step(self):
+        self.exit_step_fails('offline-leave', 'after "Leave anyway" offline the memory is no longer waiting',
+                             partner_faults={'drops-offline-memory'})
+
+    def test_an_offline_switch_that_lets_the_memory_out_fails_that_step(self):
+        self.exit_step_fails('offline-leave', 'the memory is no longer waiting', partner_faults={'offline-leaks'})
+
+    def test_sync_first_that_leaves_without_sending_fails_the_leave_step(self):
+        self.exit_step_fails('leave', 'with what she wrote last', partner_faults={'leave-drops-last'})
+
+    def test_a_stop_that_goes_through_offline_fails_the_stop_step(self):
+        self.exit_step_fails('stop', 'stopping offline went from phase invited to notShared',
+                             owner_faults={'stop-half-done-offline'})
+
+    def test_sync_state_lost_while_offline_fails_that_step(self):
+        self.exit_step_fails('offline-leave', 'still not showing the memory she wrote offline, once her app started again',
+                             partner_faults={'stop-loses-sync-state'})
+
+    def test_a_try_to_leave_offline_that_forgot_the_share_on_disk_fails_that_step(self):
+        self.exit_step_fails('offline-leave', 'out of the share after her app started again',
+                             partner_faults={'offline-stop-forgets'})
+
+    def test_a_leave_that_goes_through_when_icloud_refuses_fails_that_step(self):
+        self.exit_step_fails('offline-leave', '"Leave anyway" that iCloud refused went to phase notShared',
+                             partner_faults={'leaves-when-refused'})
+
+    def test_syncing_that_stays_stopped_after_a_refused_leave_fails_that_step(self):
+        report = self.exit_step_fails('offline-leave', 'showing the memory she wrote after iCloud refused her leaving',
+                                      partner_faults={'no-resume'})
+        # Her Mac pressed no Sync now: only the pass any edit starts.
+        self.assertIn('refused', report.to_markdown())
+
+    def test_a_stop_that_goes_through_when_icloud_refuses_fails_the_stop_step(self):
+        self.exit_step_fails('stop', 'stopping, refused by iCloud, went from phase invited to notShared',
+                             owner_faults={'leaves-when-refused'})
+
+    def test_syncing_that_stays_stopped_after_a_refused_stop_fails_the_stop_step(self):
+        self.exit_step_fails('stop', '1 change(s) still not sent after iCloud refused the stop',
+                             owner_faults={'no-resume'})
+
+    def test_the_offline_step_needs_a_run_that_can_start_the_app_again(self):
+        owner, partner = self.start()
+        scenario = self.scenario(owner, partner, reopen=None)
+        with self.assertRaisesRegex(lab.LabError, 'cannot start the app again'):
+            scenario.step_offline_leave()
+        # Nothing was asked of her app before that.
+        self.assertEqual(partner.transcript, [])
+
+    def test_the_offline_step_writes_only_into_a_memory_already_in_the_zone(self):
+        # A new memory would reach him even from an app that lost its sync
+        # state, so the step would prove nothing about that state.
+        owner, partner = self.start()
+        with self.assertRaisesRegex(lab.LabError, 'no memory of hers on Lab Trip 1'):
+            self.scenario(owner, partner).step_offline_leave()
+        self.assertEqual(partner.transcript, [])
+
     def test_a_refused_accept_carries_the_apps_words(self):
         owner, partner = self.start(partner_faults={'refuse-accept'})
         report = self.scenario(owner, partner).run()
@@ -762,6 +1157,71 @@ class ScenarioTests(unittest.TestCase):
         self.assertNotIn('partner@example.invalid', text)
         self.assertIn('<redacted>', text)
 
+    def test_unknown_field_kept_across_save_passes(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'unknown-field')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertIn('labUnknownField kept across save', step.detail)
+        ops = [entry['op'] for entry in owner.transcript]
+        stamped = ops.index('stampUnknownField')
+        read = ops.index('readUnknownField')
+        self.assertLess(stamped, read)
+        self.assertIn('renameTrip', ops[stamped:read])
+
+    def test_a_cloud_that_drops_an_unknown_field_fails_that_step(self):
+        owner, partner = self.start(owner_faults={'drops-unknown-field'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'unknown-field')
+        self.assertIn('did not keep labUnknownField', failed.detail)
+
+    def test_an_unchanged_server_record_fails_the_unknown_field_step(self):
+        owner, partner = self.start(owner_faults={'unknown-field-no-save'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'unknown-field')
+        self.assertIn('kept the same change tag', failed.detail)
+
+    def test_owner_sign_out_and_back_in_reconnects_and_syncs_both_ways(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        names = [s.name for s in report.steps]
+        self.assertEqual(names.index('restore') + 1, names.index('account'))
+        self.assertEqual(names.index('account') + 1, names.index('offline-leave'))
+        step = next(s for s in report.steps if s.name == 'account')
+        self.assertEqual(step.status, 'passed', step.detail)
+        self.assertEqual([e['args'].get('state') for e in owner.transcript if e['op'] == 'pretendAccount'],
+                         ['signedOut', 'real'])
+        ops = [entry['op'] for entry in owner.transcript]
+        back = ops.index('pretendAccount', ops.index('pretendAccount') + 1)
+        # Reconnecting does not press Sync now on his Mac.
+        self.assertEqual(ops[back + 1], 'snapshot')
+
+    def account_step_fails(self, message, owner_faults):
+        owner, partner = self.start(owner_faults=owner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'account')
+        self.assertIn(message, failed.detail)
+        # The pretended sign-out is always turned back off even when the step fails.
+        self.assertEqual([e['args'].get('state') for e in owner.transcript if e['op'] == 'pretendAccount'],
+                         ['signedOut', 'real'])
+
+    def test_an_app_that_stays_shared_on_sign_out_fails_the_account_step(self):
+        self.account_step_fails('not signedOut', {'account-stays-shared'})
+
+    def test_an_app_that_keeps_an_engine_running_while_signed_out_fails_the_account_step(self):
+        self.account_step_fails('sync engine is still running while signed out', {'account-engine-stays-running'})
+
+    def test_an_app_that_does_not_reconnect_on_sign_in_fails_the_account_step(self):
+        self.account_step_fails('back to sharing with no trouble after signing in again', {'account-no-reconnect'})
+
+    def test_an_app_that_keeps_signed_out_trouble_after_reconnect_fails_the_account_step(self):
+        self.account_step_fails('back to sharing with no trouble after signing in again', {'account-keeps-trouble'})
+
+    def test_an_app_that_stops_syncing_after_reconnect_fails_the_account_step(self):
+        self.account_step_fails("showing the partner's memory after signing back in", {'account-no-sync-after'})
 
 class FakeLab:
     """Stands in for the test users and their helpers: `launch` starts a
@@ -820,7 +1280,9 @@ class FakeLab:
         self._step('reopen', role)
         old = next(app for app in reversed(self.apps) if app.role == role)
         old.stopped.set()
-        old.join(timeout=2)
+        old.join(timeout=10)
+        # Never two apps on one mailbox: each would take the other's commands.
+        assert not old.is_alive(), f'{role}: the app before did not quit'
         self.start_app(role, carry_over=old)
 
     def start_app(self, role, carry_over=None):
@@ -910,7 +1372,12 @@ class RunTests(unittest.TestCase):
         steps = {s['name']: s for s in report['steps']}
         self.assertRegex(steps['unshare']['detail'], r'partner: not without Lab Trip 2 after \d+ s, so Moments was '
                                                      r'reopened there')
-        self.assertIn(('reopen', 'partner'), self.lab.calls)
+        # Once for the missed push, besides the offline step's reopen.
+        self.assertGreater(self.lab.calls.count(('reopen', 'partner')), 1)
+        # Each reopen is in her transcript too.
+        transcript = json.loads((folder / 'transcript.json').read_text())
+        self.assertEqual(sum(1 for e in transcript['partner'] if e['op'] == 'reopen' and e['ok']),
+                         self.lab.calls.count(('reopen', 'partner')))
         # His app, which gets its pushes, is reopened only by the restore
         # step: a restore runs at a launch.
         self.assertEqual(self.lab.calls.count(('reopen', 'owner')), 1)

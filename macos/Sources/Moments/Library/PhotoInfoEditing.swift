@@ -96,6 +96,9 @@ enum PhotoInfoEditing {
         context.insert(trip)
         // The new trip is one `create`, not a create and a move.
         setTrip(trip, on: item, now: now, defaults: defaults, logsCorrection: false)
+        // Its day is the person's choice, as a trip made over dates is
+        // (`TripEdits.create`): an import later asks it only about that day.
+        SameTripImport.setDatesByHand(SameTripImport.datesByHand(defaults: defaults).union([trip.id]), defaults: defaults)
         let log = TripCorrectionSnapshotBuilder(context: context)
         TripCorrectionRecorder.record(.create, before: [], after: [log.trip(trip)], movedPhotoIDs: [item.id])
         return trip

@@ -21,6 +21,8 @@ struct PhoneRootView: View {
             PhoneSessionView(session: session, router: app.router)
                 .environment(session.shelf)
                 .environment(session.status)
+                .environment(session.thumbnails)
+                .environment(session.actions)
                 .environment(app.router)
         }
     }
@@ -97,6 +99,8 @@ private struct PhoneSessionView: View {
                 .accessibilityIdentifier(entry.identifier)
             }
         }
+        // Only floating notices (offline, C6) sit over every page; syncing
+        // (C7) and update needed (C11) live in the Chapters list instead.
         .overlay(alignment: .top) {
             StatusLayer()
         }
@@ -116,7 +120,9 @@ private struct PhoneSessionView: View {
         case .recent:
             RecentPage()
         case .chapters:
-            ChaptersPage()
+            ChaptersStatusHost {
+                ChaptersPage()
+            }
         case .moments:
             PhoneTabPlaceholder()
                 .navigationTitle(tab.title)

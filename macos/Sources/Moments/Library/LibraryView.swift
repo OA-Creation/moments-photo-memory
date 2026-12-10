@@ -751,7 +751,7 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
+        .modifier(LibrarySearchField(query: $query))
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
@@ -1825,7 +1825,7 @@ private struct FirstLaunchImportView: View {
                 .frame(width: 240)
             if progress.total > 0 {
                 Text("\(progress.completed)/\(progress.total)")
-                    .monospacedDigit()
+                    .rollingDigits(progress.completed)
                     .foregroundStyle(LibraryPalette.muted)
             }
             Button("Cancel") { photos.cancel() }
@@ -1973,7 +1973,8 @@ private struct LibrarySectionView: View {
                 }
                 Spacer()
                 Text(TripText.counts(section.media))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(section.media.photos + section.media.videos)
                     .foregroundStyle(LibraryPalette.muted)
                     .accessibilityIdentifier("library.heading.counts.\(section.id)")
             }
@@ -2158,6 +2159,7 @@ private struct LibraryPhotoCell: View {
 /// The select circle over a photo.
 private struct LibraryPhotoMarks: View {
     @Environment(SelectionModel.self) private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: MediaItem
     let isCompact: Bool
 
@@ -2166,16 +2168,17 @@ private struct LibraryPhotoMarks: View {
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: photo marks")
         #endif
+        let isSelected = selection.isSelected(item.id)
         HStack(spacing: 6) {
             Button {
                 selection.click(item.id, command: true)
             } label: {
-                Image(systemName: selection.isSelected(item.id) ? "checkmark.circle.fill" : "circle")
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(isCompact ? .body : .title3)
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Paper.shadow.opacity(0.45))
                     .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                    .symbolEffect(.bounce, value: selection.isSelected(item.id))
+                    .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "Select"))
@@ -2185,7 +2188,7 @@ private struct LibraryPhotoMarks: View {
         .padding(isCompact ? 6 : 11)
         // The dense grid is photos only: the circle shows on selected ones.
         // Command-click and the rubber band select there, as in the Finder.
-        .opacity(!isCompact || selection.isSelected(item.id) ? 1 : 0)
+        .opacity(!isCompact || isSelected ? 1 : 0)
     }
 }
 

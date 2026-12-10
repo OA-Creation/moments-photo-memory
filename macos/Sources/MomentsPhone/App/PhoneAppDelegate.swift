@@ -13,6 +13,10 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     /// The test app opens on its self-check when the Mac has asked for one
     /// (Debug builds, `Debug/SelfCheck.swift`); the library stays shut.
     let opensSelfCheck: Bool
+    /// The test app opens on the design showcase when launched with
+    /// `-MomentsPhoneShowcase` (Debug builds, `Debug/PhoneShowcase.swift`);
+    /// the library stays shut.
+    let opensShowcase: Bool
     private let notifications: PhoneNotificationDelegate?
     /// Keeps a launch the system made in the background awake while the
     /// session opens and one sync pass runs.
@@ -30,8 +34,10 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         #if DEBUG
         SelfCheck.prepareFolder()
         opensSelfCheck = SelfCheck.isRequested
+        opensShowcase = !opensSelfCheck && PhoneShowcase.isRequested
         #else
         opensSelfCheck = false
+        opensShowcase = false
         #endif
         // Set before launching ends, so a tap that launched the app arrives.
         if launch.isUnitTestHost {
@@ -45,7 +51,7 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        guard !opensSelfCheck else { return true }
+        guard !opensSelfCheck, !opensShowcase else { return true }
         openHoldingOn(application)
         return true
     }
