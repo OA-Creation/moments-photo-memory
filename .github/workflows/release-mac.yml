@@ -231,6 +231,10 @@ jobs:
           profile_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$profile_plist")"
           profile_appid="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")"
           profile_aps="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.aps-environment' "$profile_plist")"
+          profile_is_xcode_managed="$(/usr/libexec/PlistBuddy -c 'Print :IsXcodeManaged' "$profile_plist" 2>/dev/null || echo "false")"
+          if [[ "$profile_is_xcode_managed" != "true" ]]; then
+            profile_is_xcode_managed="false"
+          fi
           expected_appid="${APPLE_TEAM_ID}.com.momentsphotomemory.Moments"
           if [[ "$profile_appid" != "$expected_appid" ]]; then
             echo "::error::Provisioning profile application-identifier is '$profile_appid', expected '$expected_appid'."
@@ -248,7 +252,7 @@ jobs:
           mkdir -p "$xcode_profiles" "$legacy_profiles"
           cp "$profile_file" "$xcode_profiles/${profile_uuid}.provisionprofile"
           cp "$profile_file" "$legacy_profiles/${profile_uuid}.provisionprofile"
-          echo "Installed Developer ID provisioning profile ($profile_uuid)."
+          echo "Installed Developer ID provisioning profile ($profile_uuid, xcode_managed=$profile_is_xcode_managed)."
 
           notary_profile=""
           if [[ "$NOTARIZE" == "true" ]]; then
@@ -264,6 +268,7 @@ jobs:
             echo "SIGNING_KEYCHAIN=$keychain"
             echo "SIGNING_IDENTITY=$identity"
             echo "PROFILE_UUID=$profile_uuid"
+            echo "PROFILE_IS_XCODE_MANAGED=$profile_is_xcode_managed"
             echo "NOTARY_PROFILE=$notary_profile"
           } >> "$GITHUB_ENV"
 
@@ -283,22 +288,22 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/Moments-Builds.noindex/${VERSION}-${BUILD_NUMBER}"
           archive="$out/Moments.xcarchive"
+          archived_app="$archive/Products/Applications/Moments.app"
+          expanded_entitlements="$out/Moments.expanded.entitlements"
           export_dir="$out/export"
           export_options="$out/ExportOptions.plist"
           mkdir -p "$out"
 
-          # Write target-scoped manual signing settings into Local.xcconfig
-          # (included only by Config/Signing.xcconfig -> Moments target) so
-          # PROVISIONING_PROFILE_SPECIFIER is never applied globally to the
-          # SwiftPM MomentsCore target (which does not support profiles), and
-          # optional MOMENTS_FEEDBACK_HOST needs no empty-array expansion under
-          # macOS Bash 3.2 `set -u`.
+          # Archive unsigned so Xcode neither applies a provisioning profile to
+          # the SwiftPM MomentsCore target nor rejects an Xcode-managed Direct
+          # Developer ID profile (IsXcodeManaged=true) under Manual signing (or
+          # Developer ID Application under Automatic signing), and optional
+          # MOMENTS_FEEDBACK_HOST needs no empty-array expansion under macOS
+          # Bash 3.2 `set -u`.
           {
-            printf 'CODE_SIGNING_ALLOWED = YES\n'
-            printf 'CODE_SIGNING_REQUIRED = YES\n'
-            printf 'CODE_SIGN_STYLE = Manual\n'
-            printf 'CODE_SIGN_IDENTITY = %s\n' "$SIGNING_IDENTITY"
-            printf 'PROVISIONING_PROFILE_SPECIFIER = %s\n' "$PROFILE_UUID"
+            printf 'CODE_SIGNING_ALLOWED = NO\n'
+            printf 'CODE_SIGNING_REQUIRED = NO\n'
+            printf 'CODE_SIGN_IDENTITY =\n'
             printf 'DEVELOPMENT_TEAM = %s\n' "$APPLE_TEAM_ID"
             printf 'MOMENTS_ENTITLEMENTS = Config/Moments.entitlements\n'
             printf 'MOMENTS_HARDENED_RUNTIME = YES\n'
@@ -318,7 +323,49 @@ jobs:
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
 
-          cat > "$export_options" <<PLIST
+          # Stamp hardened runtime and expanded entitlements onto the archived
+          # app via an ad-hoc signature so `xcodebuild -exportArchive` preserves
+          # them when re-signing with Developer ID and embedding the profile.
+          python3 - "$APPLE_TEAM_ID" macos/Config/Moments.entitlements "$expanded_entitlements" <<'PY'
+          import plistlib
+          import sys
+          from pathlib import Path
+
+          team_id, src_path, dst_path = sys.argv[1:4]
+          text = Path(src_path).read_text(encoding="utf-8")
+          text = text.replace("$(AppIdentifierPrefix)", f"{team_id}.")
+          text = text.replace("$(MOMENTS_ICLOUD_CONTAINER)", "iCloud.com.momentsphotomemory.Moments")
+          text = text.replace("$(MOMENTS_APS_ENVIRONMENT)", "production")
+          if "$(" in text:
+              raise SystemExit(f"Unexpanded placeholder remains in {src_path}")
+          plistlib.loads(text.encode("utf-8"))
+          Path(dst_path).write_text(text, encoding="utf-8")
+          PY
+
+          codesign --force --options runtime \
+            --entitlements "$expanded_entitlements" \
+            --sign - \
+            "$archived_app"
+
+          if [[ "${PROFILE_IS_XCODE_MANAGED:-false}" == "true" ]]; then
+            cat > "$export_options" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>developer-id</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>$APPLE_TEAM_ID</string>
+          </dict>
+          </plist>
+          PLIST
+          else
+            cat > "$export_options" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -341,6 +388,7 @@ jobs:
           </dict>
           </plist>
           PLIST
+          fi
 
           rm -rf "$export_dir"
           xcodebuild -exportArchive \

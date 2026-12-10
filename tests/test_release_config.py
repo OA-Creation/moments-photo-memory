@@ -444,36 +444,55 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                             f"step {name!r} expands empty array {var!r} without Bash 3.2 `set -u` guard",
                         )
 
+    def test_configure_step_detects_xcode_managed_provisioning_profile(self):
+        script = self.script_for("Configure temporary keychain, Developer ID certificate and provisioning profile")
+        self.assertIn("Print :IsXcodeManaged", script)
+        self.assertIn("PROFILE_IS_XCODE_MANAGED=$profile_is_xcode_managed", script)
+
     def test_archive_step_runs_under_system_bash_with_empty_and_set_feedback_host(self):
         script = self.script_for("Archive and export Developer ID app")
         profile_uuid = "11111111-2222-3333-4444-555555555555"
         team_id = "ABCDE12345"
         identity = f"Developer ID Application: Synthetic ({team_id})"
 
-        for label, feedback_host in (
-            ("empty", ""),
-            ("unset", None),
-            ("configured", "relay.example.workers.dev"),
-        ):
-            with self.subTest(feedback_host=label), tempfile.TemporaryDirectory() as tmp:
+        cases = (
+            ("empty_auto", "", "true"),
+            ("unset_auto", None, "true"),
+            ("configured_manual", "relay.example.workers.dev", "false"),
+        )
+        for label, feedback_host, is_xcode_managed in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
                 repo = base / "repo"
                 (repo / "macos" / "Config").mkdir(parents=True)
+                shutil.copy(
+                    MACOS / "Config" / "Moments.entitlements",
+                    repo / "macos" / "Config" / "Moments.entitlements",
+                )
                 runner_temp = base / "runner_temp"
                 runner_temp.mkdir()
                 github_env = base / "github_env"
                 github_env.write_text("", encoding="utf-8")
                 bin_dir = base / "bin"
                 bin_dir.mkdir()
-                log_file = base / "xcodebuild.log"
+                xcodebuild_log = base / "xcodebuild.log"
+                codesign_log = base / "codesign.log"
                 stub = bin_dir / "xcodebuild"
                 stub.write_text(
                     "#!/bin/sh\n"
-                    f'printf "%s\\n" "$*" >> "{log_file}"\n'
+                    f'printf "%s\\n" "$*" >> "{xcodebuild_log}"\n'
                     "exit 0\n",
                     encoding="utf-8",
                 )
                 stub.chmod(0o755)
+                codesign_stub = bin_dir / "codesign"
+                codesign_stub.write_text(
+                    "#!/bin/sh\n"
+                    f'printf "%s\\n" "$*" >> "{codesign_log}"\n'
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                codesign_stub.chmod(0o755)
 
                 env = {
                     "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -484,6 +503,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     "APPLE_TEAM_ID": team_id,
                     "SIGNING_IDENTITY": identity,
                     "PROFILE_UUID": profile_uuid,
+                    "PROFILE_IS_XCODE_MANAGED": is_xcode_managed,
                 }
                 if feedback_host is not None:
                     env["MOMENTS_FEEDBACK_HOST"] = feedback_host
@@ -498,9 +518,10 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
                 local_xcconfig = (repo / "macos" / "Config" / "Local.xcconfig").read_text(encoding="utf-8")
-                self.assertIn("CODE_SIGN_STYLE = Manual", local_xcconfig)
-                self.assertIn(f"CODE_SIGN_IDENTITY = {identity}", local_xcconfig)
-                self.assertIn(f"PROVISIONING_PROFILE_SPECIFIER = {profile_uuid}", local_xcconfig)
+                self.assertIn("CODE_SIGNING_ALLOWED = NO", local_xcconfig)
+                self.assertIn("CODE_SIGNING_REQUIRED = NO", local_xcconfig)
+                self.assertNotIn("CODE_SIGN_STYLE = Manual", local_xcconfig)
+                self.assertNotIn("PROVISIONING_PROFILE_SPECIFIER", local_xcconfig)
                 self.assertIn(f"DEVELOPMENT_TEAM = {team_id}", local_xcconfig)
                 self.assertIn("MOMENTS_ENTITLEMENTS = Config/Moments.entitlements", local_xcconfig)
                 self.assertIn("MOMENTS_HARDENED_RUNTIME = YES", local_xcconfig)
@@ -510,7 +531,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 else:
                     self.assertNotIn("MOMENTS_FEEDBACK_HOST", local_xcconfig)
 
-                invocations = log_file.read_text(encoding="utf-8").splitlines()
+                invocations = xcodebuild_log.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(len(invocations), 2)
                 archive_cmd, export_cmd = invocations
                 self.assertIn("archive ", archive_cmd)
@@ -521,13 +542,34 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 self.assertIn("-exportArchive", export_cmd)
 
                 out_dir = runner_temp / "Moments-Builds.noindex" / "0.11.0-42"
+                expanded_entitlements_path = out_dir / "Moments.expanded.entitlements"
+                expanded_text = expanded_entitlements_path.read_text(encoding="utf-8")
+                self.assertNotIn("$(", expanded_text)
+                with open(expanded_entitlements_path, "rb") as handle:
+                    entitlements = plistlib.load(handle)
+                self.assertEqual(entitlements["com.apple.developer.icloud-container-identifiers"], [CONTAINER])
+                self.assertEqual(entitlements["com.apple.developer.aps-environment"], "production")
+                self.assertIs(entitlements["com.apple.security.personal-information.photos-library"], True)
+                self.assertEqual(entitlements["keychain-access-groups"], [f"{team_id}.{BUNDLE_ID}"])
+
+                codesign_invocations = codesign_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(codesign_invocations), 1)
+                self.assertIn("--force --options runtime", codesign_invocations[0])
+                self.assertIn(f"--entitlements {expanded_entitlements_path}", codesign_invocations[0])
+                self.assertIn("--sign -", codesign_invocations[0])
+                self.assertIn("Moments.xcarchive/Products/Applications/Moments.app", codesign_invocations[0])
+
                 with open(out_dir / "ExportOptions.plist", "rb") as handle:
                     options = plistlib.load(handle)
                 self.assertEqual(options["method"], "developer-id")
-                self.assertEqual(options["signingStyle"], "manual")
-                self.assertEqual(options["signingCertificate"], "Developer ID Application")
                 self.assertEqual(options["teamID"], team_id)
-                self.assertEqual(options["provisioningProfiles"], {BUNDLE_ID: profile_uuid})
+                if is_xcode_managed == "true":
+                    self.assertEqual(options["signingStyle"], "automatic")
+                    self.assertNotIn("provisioningProfiles", options)
+                else:
+                    self.assertEqual(options["signingStyle"], "manual")
+                    self.assertEqual(options["signingCertificate"], "Developer ID Application")
+                    self.assertEqual(options["provisioningProfiles"], {BUNDLE_ID: profile_uuid})
                 self.assertIn(f"RELEASE_OUT={out_dir}", github_env.read_text(encoding="utf-8"))
 
     def test_verify_step_checks_keychain_access_groups_entitlement(self):
