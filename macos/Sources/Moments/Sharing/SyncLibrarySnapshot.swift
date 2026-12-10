@@ -211,4 +211,95 @@ final class SyncLibrarySnapshot {
     static func recordType(of entityName: String) -> SyncRecordType? {
         SyncRecordType(rawValue: entityName)
     }
+
+    /// Resolves `changes` (row identifiers from `ModelContext.didSave`) into
+    /// sync record keys for the iPhone's push-only sync path, updating the
+    /// kept snapshot when it is already loaded. Never infers deletions from
+    /// missing rows.
+    func resolveKeys(
+        for changes: SyncLocalChanges,
+        in context: ModelContext
+    ) throws -> (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>, unknownRows: Bool) {
+        guard changes.isKnown else {
+            invalidate()
+            return ([], [], true)
+        }
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
+        var unknownRows = false
+
+        if isLoaded {
+            if changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
+                for id in changes.deleted {
+                    if let type = Self.recordType(of: id.entityName), let removed = rows[type]?[id] {
+                        deletedKeys.insert(removed.key)
+                    }
+                }
+                invalidate()
+            } else {
+                for id in changes.deleted {
+                    guard let type = Self.recordType(of: id.entityName) else { continue }
+                    if let removed = rows[type]?.removeValue(forKey: id) {
+                        deletedKeys.insert(removed.key)
+                    }
+                }
+                if !changes.deleted.isEmpty { orderedMemo = nil }
+            }
+        }
+
+        let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
+        for (entity, ids) in byEntity {
+            let fetched: [(PersistentIdentifier, SyncRecord)]?
+            switch entity {
+            case String(describing: Place.self): fetched = try fetchRows(Place.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: Tag.self): fetched = try fetchRows(Tag.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: UserGroup.self): fetched = try fetchRows(UserGroup.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: Trip.self): fetched = try fetchRows(Trip.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: MediaItem.self): fetched = try fetchRows(MediaItem.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: Memory.self): fetched = try fetchRows(Memory.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: MemoryRevision.self): fetched = try fetchRows(MemoryRevision.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: Comment.self): fetched = try fetchRows(Comment.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: MediaTag.self): fetched = try fetchRows(MediaTag.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: Favorite.self): fetched = try fetchRows(Favorite.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: PlaceOverride.self): fetched = try fetchRows(PlaceOverride.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: UserGroupItem.self): fetched = try fetchRows(UserGroupItem.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: PhotoNote.self): fetched = try fetchRows(PhotoNote.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: PlaceNote.self): fetched = try fetchRows(PlaceNote.self, ids, in: context) { SyncModelCoding.record($0) }
+            case String(describing: CollectionMemory.self): fetched = try fetchRows(CollectionMemory.self, ids, in: context) { SyncModelCoding.record($0) }
+            default: fetched = []
+            }
+            if let fetched {
+                for (id, record) in fetched {
+                    savedKeys.insert(record.key)
+                    if isLoaded {
+                        rows[record.type, default: [:]][id] = record
+                        orderedMemo = nil
+                    }
+                }
+            } else {
+                unknownRows = true
+                if isLoaded { invalidate() }
+            }
+        }
+        return (savedKeys, deletedKeys, unknownRows)
+    }
+
+    private func fetchRows<M: PersistentModel>(
+        _ model: M.Type,
+        _ ids: [PersistentIdentifier],
+        in context: ModelContext,
+        encode: (M) -> SyncRecord
+    ) throws -> [(PersistentIdentifier, SyncRecord)]? {
+        var result: [(PersistentIdentifier, SyncRecord)] = []
+        for start in stride(from: 0, to: ids.count, by: 200) {
+            let chunk: [PersistentIdentifier] = Array(ids[start..<min(start + 200, ids.count)])
+            let descriptor = FetchDescriptor<M>(predicate: #Predicate<M> { chunk.contains($0.persistentModelID) })
+            let found: [M] = try context.fetch(descriptor)
+            if found.isEmpty { return nil }
+            for row in found {
+                result.append((row.persistentModelID, encode(row)))
+            }
+        }
+        return result
+    }
 }

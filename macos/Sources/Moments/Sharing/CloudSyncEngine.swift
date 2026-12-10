@@ -40,6 +40,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// reads (`SyncDeviceRegistry.needsUpdate`): nothing syncs until the
         /// app is updated, and what the person writes waits on this device.
         var needsUpdate = false
+        /// This person's memories currently queued to upload, for unsent marks.
+        var pendingMemoryIDs: Set<String> = []
     }
 
     let database: CKDatabase
@@ -49,6 +51,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let state: SyncStateStore
     private let store: SwiftDataSyncStore
     private let coordinator: SyncCoordinator
+    /// Push-only phone mode (iOS): never reconciles, never creates or deletes
+    /// a zone, routes local saves/deletes through ``PhoneSyncWriter`` and runs
+    /// ``PhoneSyncWriter/catchUp(localRecords:)`` after fetches and at launch.
+    private let phonePushOnly: Bool
+    private let phoneWriter: PhoneSyncWriter?
+    private var didPhoneLaunchCatchUp = false
     /// The zone's device list and sync format, when this engine was given a
     /// device ID (`SyncDeviceRegistry`): what the coordinator sends and
     /// takes goes by it, and this device lists itself in the zone.
@@ -166,7 +174,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         stateFolder: URL,
         previews: SharedPreviewFiles,
         deviceID: String? = nil,
-        appVersion: String = CloudSyncEngine.appVersion
+        appVersion: String = CloudSyncEngine.appVersion,
+        phonePushOnly: Bool = false
     ) throws {
         let context = ModelContext(container)
         context.autosaveEnabled = false
@@ -189,6 +198,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
         }
         coordinator.formats = formats
+        self.phonePushOnly = phonePushOnly
+        self.phoneWriter = phonePushOnly ? PhoneSyncWriter(coordinator: coordinator, zone: .shared) : nil
         self.coordinator = coordinator
         self.formats = formats
         self.previews = previews
@@ -271,14 +282,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// Whether `start()` should queue a save of the shared zone. Only on the
-    /// owner's private database, only when there is no saved engine state yet,
-    /// and never while a deletion of the zone is pending.
+    /// owner's Mac private database, only when there is no saved engine state
+    /// yet, never on a push-only iPhone, and never while a deletion of the zone
+    /// is pending.
     static func shouldQueueZoneSave(
         scope: SyncDatabaseScope,
         hasSavedEngineState: Bool,
-        zonePendingDeletion: Bool
+        zonePendingDeletion: Bool,
+        phonePushOnly: Bool = false
     ) -> Bool {
-        scope == .privateDatabase && !hasSavedEngineState && !zonePendingDeletion
+        !phonePushOnly && scope == .privateDatabase && !hasSavedEngineState && !zonePendingDeletion
     }
 
     /// Creates the engine from its saved state. The owner also makes sure the
@@ -319,7 +332,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if Self.shouldQueueZoneSave(
             scope: scope,
             hasSavedEngineState: saved != nil,
-            zonePendingDeletion: state.isZonePendingDeletion
+            zonePendingDeletion: state.isZonePendingDeletion,
+            phonePushOnly: phonePushOnly
         ) {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
         }
@@ -334,6 +348,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// so only those are read again; the rest of the library comes from the
     /// copy the store keeps (`SyncLibrarySnapshot`).
     func reconcile(sharingScope: SharingScope?, localChanges: SyncLocalChanges = SyncLocalChanges()) async {
+        guard !phonePushOnly else { return }
         // Noted before anything waits, so a reconcile that a newer one
         // overtakes still passes its changes on.
         store.noteLocalChanges(localChanges)
@@ -382,6 +397,66 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // Reconcile puts back what this Mac may not change: the other
             // person's photo moved or deleted here, the owner's trip deleted
             // on the partner's Mac.
+            try saveLibrary()
+            try coordinator.flush()
+            troubles.savedHere(applied: false)
+        } catch {
+            noteLocalFailure(error)
+        }
+        mirrorPendingIntoEngine()
+    }
+
+    /// The iPhone's push-only pass before sending: never reconciles and never
+    /// works out a sharing scope. Hands explicit local saves and hand
+    /// deletions (plus any non-sync SwiftData save rows, such as from
+    /// `PhotoNoteService`) to ``PhoneSyncWriter/saved(_:deleted:)``, and runs
+    /// ``PhoneSyncWriter/catchUp(localRecords:)`` once at launch or when a
+    /// save could not name its rows.
+    func phoneSyncPrepare(
+        saved: Set<SyncRecordKey>,
+        deleted: Set<SyncRecordKey>,
+        localChanges: SyncLocalChanges = SyncLocalChanges()
+    ) async {
+        guard !forgotten, let phoneWriter else { return }
+        do {
+            var allSaved = saved
+            var allDeleted = deleted
+            var needsCatchUp = !didPhoneLaunchCatchUp
+            if !localChanges.isEmpty {
+                if localChanges.isKnown {
+                    let resolved = try store.resolveLocalChanges(localChanges)
+                    allSaved.formUnion(resolved.saved)
+                    allDeleted.formUnion(resolved.deleted)
+                    allSaved.subtract(allDeleted)
+                    if resolved.unknownRows { needsCatchUp = true }
+                } else {
+                    needsCatchUp = true
+                }
+            }
+            if !allSaved.isEmpty || !allDeleted.isEmpty {
+                phoneWriter.saved(allSaved, deleted: allDeleted)
+            }
+            if needsCatchUp {
+                let records = try store.allRecordsWithoutPreviews()
+                phoneWriter.catchUp(localRecords: records)
+                didPhoneLaunchCatchUp = true
+            }
+            try saveLibrary()
+            try coordinator.flush()
+            troubles.savedHere(applied: false)
+        } catch {
+            noteLocalFailure(error)
+        }
+        mirrorPendingIntoEngine()
+    }
+
+    /// Runs ``PhoneSyncWriter/catchUp(localRecords:)`` after a fetch settles.
+    private func phoneCatchUp(with phoneWriter: PhoneSyncWriter) {
+        guard !forgotten else { return }
+        do {
+            let records = try store.allRecordsWithoutPreviews()
+            phoneWriter.catchUp(localRecords: records)
+            didPhoneLaunchCatchUp = true
             try saveLibrary()
             try coordinator.flush()
             troubles.savedHere(applied: false)
@@ -705,7 +780,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 case .unknownItem:
                     coordinator.saveFailedBecauseRecordIsGone(change)
                 case .zoneNotFound:
-                    if scope == .privateDatabase, !state.isZonePendingDeletion {
+                    if !phonePushOnly, scope == .privateDatabase, !state.isZonePendingDeletion {
                         syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
                     } else {
                         shareEnded()
@@ -919,6 +994,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// read): tidy what may be left over, and tell the app whether the share
     /// record came.
     private func fetchFinished() {
+        if let phoneWriter {
+            phoneCatchUp(with: phoneWriter)
+        }
         if !fetchedSinceStart || fetchBroughtDeletions || coordinator.waitedForWholeZone {
             fetchedSinceStart = true
             fetchBroughtDeletions = false
@@ -1026,11 +1104,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func directReadFailed(_ error: Error) {
         switch ZoneDirectRead.failure(of: error) {
         case .zoneGone:
-            // On the partner's Mac the owner stopped sharing: the engine
-            // learns it only from a database push. On the owner's Mac the
-            // engine makes the zone again when it next sends.
+            // On the partner's Mac (or any push-only phone) the owner stopped
+            // sharing: never recreate the zone. On the owner's Mac the engine
+            // makes the zone again when it next sends.
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
-            if scope == .sharedDatabase, engine != nil { shareEnded() }
+            if (scope == .sharedDatabase || phonePushOnly), engine != nil { shareEnded() }
         case .tokenExpired:
             directReadToken.noteExpired()
             MomentsLog.notice(.sharing, "direct-read-token-expired")
@@ -1276,10 +1354,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // The engine tries again by itself.
             break
         case .zoneNotFound:
-            // As for a record: the owner makes the zone again unless a zone
-            // deletion is pending; on the partner's Mac (or after a pending
-            // delete) the share has ended.
-            if scope == .privateDatabase, !state.isZonePendingDeletion {
+            // As for a record: the owner's Mac makes the zone again unless a
+            // zone deletion is pending; on the partner's Mac, on any phone, or
+            // after a pending delete the share has ended.
+            if !phonePushOnly, scope == .privateDatabase, !state.isZonePendingDeletion {
                 engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
             } else {
                 shareEnded()
@@ -1324,7 +1402,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !additions.isEmpty { engine.state.add(pendingRecordZoneChanges: additions) }
             return
         }
-        let outgoing = coordinator.outgoingBatch(limit: 500)
+        let outgoing = coordinator.outgoingBatch(limit: 500, markInFlight: false)
         // Listing the queue can put back a change this Mac may not make
         // (the other person's photo moved here); keep that on disk.
         if context.hasChanges { saveLocal() }
@@ -1646,6 +1724,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func publish() {
         status.pendingCount = coordinator.pending.count
+        status.pendingMemoryIDs = Set(
+            coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)
+        )
         status.trouble = troubles.shown
         status.lastErrorCode = errorCodeShown
         status.lastErrorMessage = errorMessageShown

@@ -116,6 +116,21 @@ final class SwiftDataSyncStore: SyncLocalStore {
         snapshot.note(changes)
     }
 
+    /// Resolves `didSave` row identifiers into sync record keys for the
+    /// iPhone's push-only path.
+    func resolveLocalChanges(
+        _ changes: SyncLocalChanges
+    ) throws -> (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>, unknownRows: Bool) {
+        try snapshot.resolveKeys(for: changes, in: context)
+    }
+
+    /// Every syncable record in SwiftData without preview assets, for the
+    /// iPhone's ``PhoneSyncWriter/catchUp(localRecords:)``.
+    func allRecordsWithoutPreviews() throws -> [SyncRecord] {
+        let read = try snapshot.read(in: context)
+        return read.records.map { self.withOrphanLinks($0) }
+    }
+
     /// Every syncable record, with links still waiting for their place, and
     /// a preview record for each photo that has a preview file.
     func allRecords() throws -> [SyncRecord] {

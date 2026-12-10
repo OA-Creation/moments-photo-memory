@@ -196,4 +196,29 @@ extension SyncRecord {
         }
         return copy
     }
+
+    /// What this record hangs off: its trip (when `includingTrip`), photo,
+    /// place or memory. Shared by ``SyncCoordinator`` and ``PhoneWriteRule``.
+    public func anchorKeys(includingTrip: Bool = true) -> [SyncRecordKey] {
+        switch type {
+        case .mediaItem:
+            guard includingTrip else { return [] }
+            return string("tripID").map { [SyncRecordKey(.trip, $0)] } ?? []
+        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote:
+            return string("mediaID").map { [SyncRecordKey(.mediaItem, $0)] } ?? []
+        case .placeOverride:
+            // Per photo, or (with no photo) a whole place.
+            if let mediaID = string("mediaID") { return [SyncRecordKey(.mediaItem, mediaID)] }
+            return string("placeID").map { [SyncRecordKey(.place, $0)] } ?? []
+        case .comment:
+            return string("memoryID").map { [SyncRecordKey(.memory, $0)] } ?? []
+        case .memoryRevision:
+            let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory]
+            return string("memoryID").map { (value: String) -> [SyncRecordKey] in
+                types.map { SyncRecordKey($0, value) }
+            } ?? []
+        case .place, .tag, .trip, .userGroup, .placeNote, .collectionMemory:
+            return []
+        }
+    }
 }

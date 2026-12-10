@@ -79,6 +79,8 @@ final class ModelDevice {
     let local: InMemorySyncLocalStore
     let shared: ZoneLink
     let own: ZoneLink
+    private var sharedWriter: PhoneSyncWriter?
+    private var ownWriter: PhoneSyncWriter?
     /// On the owner's Mac: the trips he shares.
     var sharedTrips: Set<String> = []
 
@@ -119,11 +121,14 @@ final class ModelDevice {
             }
         }
         if kind == .phone {
-            for link in links {
-                link.coordinator.pushOnly = { [unowned self, unowned link] (record: SyncRecord) -> Bool in
-                    self.phoneMaySend(record, to: link)
-                }
-            }
+            sharedWriter = PhoneSyncWriter(coordinator: shared.coordinator, zone: .shared)
+            ownWriter = PhoneSyncWriter(
+                coordinator: own.coordinator,
+                zone: .own(belongs: { [unowned self] (record: SyncRecord) -> Bool in
+                    let lookup = { [unowned self] (key: SyncRecordKey) -> SyncRecord? in self.local.record(for: key) }
+                    return self.phoneScope().verdict(for: record, lookup: lookup) == .belongs
+                })
+            )
         }
     }
 
@@ -246,45 +251,28 @@ final class ModelDevice {
         }
     }
 
-    /// An edit on the phone. Each zone's coordinator decides, through
-    /// ``SyncCoordinator/pushOnly``, whether it may go out.
+    /// An edit on the phone. Each zone's ``PhoneSyncWriter`` decides whether
+    /// it may go out.
     func phoneWrite(_ record: SyncRecord) {
         precondition(kind == .phone)
         local.write(record)
-        for link in links {
-            link.coordinator.localRecordChanged(record.key)
+        for writer in phoneWriters {
+            writer.saved([record.key], deleted: [])
         }
     }
 
-    /// Something deleted by hand on the phone. Each zone's coordinator
-    /// decides, through ``SyncCoordinator/pushOnly``, whether the deletion
-    /// may go out.
+    /// Something deleted by hand on the phone. Each zone's ``PhoneSyncWriter``
+    /// decides whether the deletion may go out.
     func phoneDelete(_ key: SyncRecordKey) {
         precondition(kind == .phone)
         local.remove(key)
-        for link in links where link.coordinator.isInZone(key) {
-            link.coordinator.localRecordDeleted(key)
+        for writer in phoneWriters {
+            writer.saved([], deleted: [key])
         }
     }
 
-    /// The phone's rule: only its own person's words and choices (and the
-    /// words of theirs a conflict kept); to a zone that already holds the
-    /// record, always (so a deletion reaches every zone that has it, even
-    /// when the photo is not on this phone); otherwise into the own zone
-    /// only what ``OwnZoneScope`` says belongs there (not their words on the
-    /// other person's photo, and nothing whose photo is not on this phone),
-    /// and into the shared zone only what rests on something already there.
-    func phoneMaySend(_ record: SyncRecord, to link: ZoneLink) -> Bool {
-        guard Self.isOwnWords(record, on: link) else { return false }
-        if link.coordinator.isInZone(record.key) { return true }
-        if link.isOwnZone {
-            let lookup = { [unowned self] (key: SyncRecordKey) -> SyncRecord? in self.local.record(for: key) }
-            return phoneScope().verdict(for: record, lookup: lookup) == .belongs
-        }
-        return record.type.spec.references.contains { (field: SyncFieldSpec) -> Bool in
-            guard let target = field.target, let id = record.fields[field.name]?.stringValue else { return false }
-            return link.coordinator.isInZone(SyncRecordKey(target, id))
-        }
+    private var phoneWriters: [PhoneSyncWriter] {
+        [sharedWriter, ownWriter].compactMap { $0 }
     }
 
     /// The phone never sends trips or photos, so the trips it counts as the
@@ -298,13 +286,6 @@ final class ModelDevice {
             }
         }
         return OwnZoneScope(accounts: own.coordinator.accounts, othersTrips: others)
-    }
-
-    static func isOwnWords(_ record: SyncRecord, on link: ZoneLink) -> Bool {
-        switch record.type.spec.ownership {
-        case .authored, .perAccount, .appendOnly: return link.coordinator.accounts.canEdit(record)
-        case .shared: return false
-        }
     }
 
     // MARK: Reading
