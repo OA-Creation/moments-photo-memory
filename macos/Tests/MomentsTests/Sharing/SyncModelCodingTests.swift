@@ -58,6 +58,51 @@ final class SyncModelCodingTests: XCTestCase {
         note.suggestionsData = Data("[]".utf8)
         let placeNote = PlaceNote(id: "pn1", placeName: "Synthetic Spot", text: "Quiet corner", updatedAt: t0, sourceNoteID: "n1")
         let dayMemory = CollectionMemory(id: "cm1", scope: .day, scopeKey: "2023-11-14", text: "A whole day", createdAt: t0, sourceNoteID: "n1")
+        let person = Person(id: "person-1", name: "Synthetic Person", hidden: false, createdAt: t0, updatedAt: t0)
+        let face = FaceObservation(
+            id: "face-1",
+            mediaID: "m1",
+            rect: (0.125, 0.125, 0.25, 0.25),
+            embedding: Data([0xFE, 0xED]),
+            cropData: Data([0xCA, 0xFE]),
+            quality: 0.875,
+            personID: "person-1",
+            clusterID: "cluster-1",
+            confirmed: true,
+            rejectedPersonIDs: "person-9",
+            assignmentSource: "user",
+            createdAt: t0,
+            updatedAt: t0
+        )
+        let relationsDecision = LocalDecision(
+            key: PeopleDecisionKeys.relations,
+            value: LibraryDecisions.encode(["person-1": PersonRelation.kind(.me).storedValue])!,
+            updatedAt: t0
+        )
+        let keyFacesDecision = LocalDecision(
+            key: PeopleDecisionKeys.keyFaces,
+            value: LibraryDecisions.encode(["person-1": "face-1"])!,
+            updatedAt: t0
+        )
+        let groupsData = try JSONEncoder().encode([PeopleGroup(id: "pg-1", name: "Family")])
+        let groupsDecision = LocalDecision(
+            key: PeopleDecisionKeys.groups,
+            value: LibraryDecisions.encode(groupsData)!,
+            updatedAt: t0
+        )
+        let membersData = try JSONEncoder().encode(["pg-1": ["person-1"]])
+        let membersDecision = LocalDecision(
+            key: PeopleDecisionKeys.groupMembers,
+            value: LibraryDecisions.encode(membersData)!,
+            updatedAt: t0
+        )
+        var book = KnownPlaceBook()
+        book.add(KnownPlace(id: "kp-1", name: "Synthetic Home", role: .home, centre: GeoPoint(latitude: 0.01, longitude: 0.02), addedAt: t0))
+        let knownPlaceDecision = LocalDecision(
+            key: KnownPlaceStore.key,
+            value: LibraryDecisions.encode(book.encoded())!,
+            updatedAt: t0
+        )
         context.insert(city)
         context.insert(spot)
         context.insert(trip)
@@ -75,6 +120,13 @@ final class SyncModelCodingTests: XCTestCase {
         context.insert(note)
         context.insert(placeNote)
         context.insert(dayMemory)
+        context.insert(person)
+        context.insert(face)
+        context.insert(relationsDecision)
+        context.insert(keyFacesDecision)
+        context.insert(groupsDecision)
+        context.insert(membersDecision)
+        context.insert(knownPlaceDecision)
         try context.save()
     }
 
@@ -105,6 +157,8 @@ final class SyncModelCodingTests: XCTestCase {
             XCTAssertEqual(SyncSchema.unknownFields(in: record), [], "\(record.key)")
             for value in record.fields.values {
                 XCTAssertNotEqual(value, .data(Data([0xDE, 0xAD])), "bookmarks never leave the Mac")
+                XCTAssertNotEqual(value, .data(Data([0xFE, 0xED])), "face embeddings never leave the Mac")
+                XCTAssertNotEqual(value, .data(Data([0xCA, 0xFE])), "raw face crops never leave the Mac")
                 XCTAssertNotEqual(value, .string("local-photos-id"))
                 XCTAssertNotEqual(value, .string("IMG_0001.HEIC"))
                 XCTAssertNotEqual(value, .string("Synthetic photo"), "titles are file names and stay on this Mac")

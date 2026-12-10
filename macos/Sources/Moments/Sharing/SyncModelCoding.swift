@@ -223,9 +223,188 @@ enum SyncModelCoding {
         return record
     }
 
+    static func record(
+        _ person: Person,
+        relation: String? = nil,
+        keyFaceID: String? = nil,
+        avatar: SyncAssetRef? = nil
+    ) -> SyncRecord {
+        var record = SyncRecord(type: .person, id: person.id)
+        record.set("name", person.name)
+        record.set("hidden", person.hidden)
+        if let relation, !relation.isEmpty { record.set("relation", relation) }
+        if let keyFaceID, !keyFaceID.isEmpty { record.set("keyFaceID", keyFaceID) }
+        if let avatar { record["avatar"] = .asset(avatar) }
+        record.set("ownerAccountID", person.ownerAccountID)
+        record.set("createdAt", person.createdAt)
+        record.set("updatedAt", person.updatedAt)
+        return record
+    }
+
+    static func record(
+        peopleGroup group: PeopleGroup,
+        memberPersonIDs: Set<String>,
+        sortOrder: Int,
+        ownerAccountID: String = SyncAccountMap.localAlias,
+        updatedAt: Date
+    ) -> SyncRecord {
+        var record = SyncRecord(type: .peopleGroup, id: group.id)
+        record.set("name", group.name)
+        record.set("memberPersonIDs", OwnZonePeopleCodec.encodeMemberIDs(memberPersonIDs))
+        record.set("sortOrder", sortOrder)
+        record.set("ownerAccountID", ownerAccountID)
+        record.set("updatedAt", updatedAt)
+        return record
+    }
+
+    static func record(
+        knownPlaceBook book: KnownPlaceBook,
+        ownerAccountID: String = SyncAccountMap.localAlias,
+        updatedAt: Date
+    ) -> SyncRecord {
+        var record = SyncRecord(type: .knownPlaceBook, id: OwnZonePeopleCodec.knownPlaceBookRecordID)
+        record.set("payloadData", OwnZonePeopleCodec.encodeKnownPlaceBook(book))
+        record.set("ownerAccountID", ownerAccountID)
+        record.set("updatedAt", updatedAt)
+        return record
+    }
+
+    /// Encodes face metadata for the own zone. `embedding` and `cropData`
+    /// never leave the Mac.
+    static func record(_ face: FaceObservation) -> SyncRecord {
+        var record = SyncRecord(type: .faceObservation, id: face.id)
+        record.setReference("mediaID", face.mediaID)
+        record.setReference("personID", face.personID)
+        record.set("clusterID", face.clusterID)
+        record.set("rectX", face.rectX)
+        record.set("rectY", face.rectY)
+        record.set("rectWidth", face.rectWidth)
+        record.set("rectHeight", face.rectHeight)
+        record.set("quality", face.quality)
+        record.set("confirmed", face.confirmed)
+        record.set("rejectedPersonIDs", OwnZonePeopleCodec.encodeMemberIDs(face.rejectedPersonIDSet))
+        record.set("assignmentSource", face.assignmentSource)
+        record.set("ownerAccountID", SyncAccountMap.localAlias)
+        record.set("createdAt", face.createdAt)
+        record.set("updatedAt", face.updatedAt)
+        return record
+    }
+
+    // MARK: LocalDecision helpers (own-zone private people & known places)
+
+    /// Per-group sync metadata (`groupID -> [sortOrder, updatedAtMs]`, plus
+    /// `"__appliedAt" -> [appliedAtMs]`) so out-of-order arrivals preserve each
+    /// group's order and timestamp without changing the `PeopleGroup` schema.
+    static let peopleGroupMetaKey = "moments.sync.peopleGroupMeta"
+    static let peopleGroupAppliedMarker = "__appliedAt"
+
+    struct DecisionSnapshot {
+        var relations: [String: String] = [:]
+        var keyFaces: [String: String] = [:]
+        var peopleGroups: [SyncRecord] = []
+        var knownPlaceBook: SyncRecord?
+    }
+
+    static func decisionSnapshot(in context: ModelContext) throws -> DecisionSnapshot {
+        let rows: [LocalDecision] = try context.fetch(FetchDescriptor<LocalDecision>())
+        var byKey: [String: LocalDecision] = [:]
+        byKey.reserveCapacity(rows.count)
+        for row in rows { byKey[row.key] = row }
+        return decisionSnapshot(from: byKey)
+    }
+
+    static func decisionSnapshot(from byKey: [String: LocalDecision]) -> DecisionSnapshot {
+        var snapshot = DecisionSnapshot()
+        if let row = byKey[PeopleDecisionKeys.relations],
+           let dict = LibraryDecisions.decode(row.value) as? [String: String] {
+            snapshot.relations = dict
+        }
+        if let row = byKey[PeopleDecisionKeys.keyFaces],
+           let dict = LibraryDecisions.decode(row.value) as? [String: String] {
+            snapshot.keyFaces = dict
+        }
+        snapshot.peopleGroups = peopleGroupRecords(from: byKey)
+        snapshot.knownPlaceBook = knownPlaceBookRecord(from: byKey)
+        return snapshot
+    }
+
+    static func relations(in context: ModelContext) throws -> PersonRelations {
+        let key = PeopleDecisionKeys.relations
+        guard let row = try find(LocalDecision.self, #Predicate { $0.key == key }, in: context),
+              let dict = LibraryDecisions.decode(row.value) as? [String: String] else {
+            return PersonRelations()
+        }
+        return PersonRelations(stored: dict)
+    }
+
+    static func keyFaces(in context: ModelContext) throws -> [String: String] {
+        let key = PeopleDecisionKeys.keyFaces
+        guard let row = try find(LocalDecision.self, #Predicate { $0.key == key }, in: context),
+              let dict = LibraryDecisions.decode(row.value) as? [String: String] else {
+            return [:]
+        }
+        return dict
+    }
+
+    static func peopleGroupRecords(from byKey: [String: LocalDecision]) -> [SyncRecord] {
+        guard let groupsRow = byKey[PeopleDecisionKeys.groups],
+              let groupsData = LibraryDecisions.decode(groupsRow.value) as? Data,
+              let groups = try? JSONDecoder().decode([PeopleGroup].self, from: groupsData),
+              !groups.isEmpty else {
+            return []
+        }
+        let membersRow = byKey[PeopleDecisionKeys.groupMembers]
+        var members: [String: Set<String>] = [:]
+        if let membersRow,
+           let membersData = LibraryDecisions.decode(membersRow.value) as? Data,
+           let decoded = try? JSONDecoder().decode([String: [String]].self, from: membersData) {
+            members = decoded.mapValues { Set($0) }
+        }
+        let decisionStamp: Date = {
+            if let membersRow, groupsRow.updatedAt < membersRow.updatedAt {
+                return membersRow.updatedAt
+            }
+            return groupsRow.updatedAt
+        }()
+        let meta: [String: [Double]] = {
+            guard let row = byKey[peopleGroupMetaKey],
+                  let dict = LibraryDecisions.decode(row.value) as? [String: [Double]] else { return [:] }
+            return dict
+        }()
+        let appliedAt: Date? = meta[peopleGroupAppliedMarker]?.first.map { Date(timeIntervalSince1970: $0 / 1000) }
+        let useSyncedMeta: Bool = appliedAt.map { !(SyncRecord.normalizedDate($0) < SyncRecord.normalizedDate(decisionStamp)) } ?? false
+
+        return groups.enumerated().map { index, group in
+            let sortOrder: Int
+            let updatedAt: Date
+            if useSyncedMeta, let entry = meta[group.id], entry.count >= 2 {
+                sortOrder = Int(entry[0].rounded())
+                updatedAt = Date(timeIntervalSince1970: entry[1] / 1000)
+            } else {
+                sortOrder = index
+                updatedAt = decisionStamp
+            }
+            return record(
+                peopleGroup: group,
+                memberPersonIDs: members[group.id] ?? [],
+                sortOrder: sortOrder,
+                updatedAt: updatedAt
+            )
+        }
+    }
+
+    static func knownPlaceBookRecord(from byKey: [String: LocalDecision]) -> SyncRecord? {
+        guard let row = byKey[KnownPlaceStore.key],
+              let stored = LibraryDecisions.decode(row.value) as? String else {
+            return nil
+        }
+        let book = KnownPlaceBook.decode(stored)
+        return record(knownPlaceBook: book, updatedAt: row.updatedAt)
+    }
+
     /// Every syncable record in the store, for ``SyncCoordinator/reconcile(localRecords:)``
-    /// and ``SharingScopeResolver``. Previews are listed separately by the
-    /// preview cache, not by the store.
+    /// and ``SharingScopeResolver``. Previews and person avatar files are
+    /// attached separately by ``SwiftDataSyncStore``.
     static func allRecords(in context: ModelContext) throws -> [SyncRecord] {
         var records: [SyncRecord] = []
         records += try context.fetch(FetchDescriptor<Place>()).map { record($0) }
@@ -243,6 +422,13 @@ enum SyncModelCoding {
         records += try context.fetch(FetchDescriptor<PhotoNote>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<PlaceNote>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<CollectionMemory>()).map { record($0) }
+        let decisions = try decisionSnapshot(in: context)
+        records += try context.fetch(FetchDescriptor<Person>()).map { person in
+            record(person, relation: decisions.relations[person.id], keyFaceID: decisions.keyFaces[person.id])
+        }
+        records += decisions.peopleGroups
+        if let book = decisions.knownPlaceBook { records.append(book) }
+        records += try context.fetch(FetchDescriptor<FaceObservation>()).map { record($0) }
         return records
     }
 
@@ -266,6 +452,17 @@ enum SyncModelCoding {
         case .photoNote: return try find(PhotoNote.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .placeNote: return try find(PlaceNote.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .collectionMemory: return try find(CollectionMemory.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .person:
+            guard let person = try find(Person.self, #Predicate { $0.id == id }, in: context) else { return nil }
+            let decisions = try decisionSnapshot(in: context)
+            return record(person, relation: decisions.relations[person.id], keyFaceID: decisions.keyFaces[person.id])
+        case .peopleGroup:
+            return try decisionSnapshot(in: context).peopleGroups.first { $0.id == id }
+        case .knownPlaceBook:
+            guard id == OwnZonePeopleCodec.knownPlaceBookRecordID else { return nil }
+            return try decisionSnapshot(in: context).knownPlaceBook
+        case .faceObservation:
+            return try find(FaceObservation.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .previewAsset: return nil
         }
     }

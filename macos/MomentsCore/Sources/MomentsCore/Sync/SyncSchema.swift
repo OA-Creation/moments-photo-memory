@@ -84,9 +84,11 @@ public struct SyncTypeSpec: Sendable {
     public var accountFields: [SyncFieldSpec] { fields.filter(\.isAccount) }
 }
 
-/// Every record type that leaves the device. Anything not listed here (people,
-/// faces, face scans, import sources) never syncs: face data stays on the Mac
-/// that computed it.
+/// Every record type that leaves the device. Records whose
+/// ``SyncRecordType/spaces`` lists only `.own` (people, people groups,
+/// known places and face metadata) stay in this person's encrypted own zone
+/// and never enter the shared zone. Raw face embeddings, face crops, scan
+/// markers (`FaceScanRecord`) and import sources never leave the Mac.
 public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
     case place = "Place"
     case tag = "Tag"
@@ -104,15 +106,19 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
     case placeNote = "PlaceNote"
     case collectionMemory = "CollectionMemory"
     case comment = "Comment"
+    case person = "Person"
+    case peopleGroup = "PeopleGroup"
+    case knownPlaceBook = "KnownPlaceBook"
+    case faceObservation = "FaceObservation"
 
     /// Parents go up before children so a partner never receives a child
     /// whose parent is still missing for long; deletes go the other way.
     public var uploadRank: Int {
         switch self {
-        case .place, .tag, .userGroup: return 0
-        case .trip: return 1
+        case .place, .tag, .userGroup, .person, .knownPlaceBook: return 0
+        case .trip, .peopleGroup: return 1
         case .mediaItem: return 2
-        case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote: return 3
+        case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .faceObservation: return 3
         case .memoryRevision, .placeNote, .collectionMemory, .comment: return 4
         }
     }
@@ -352,6 +358,63 @@ public enum SyncSchema {
                 SyncFieldSpec("updatedAt", .date, .stamp)
             ],
             ownership: .authored(field: "authorAccountID"), stampField: "updatedAt", editorField: "authorAccountID"
+        ),
+        // Own-zone only: named people, their relation, key face and <=256 px
+        // metadata-free JPEG avatar. Never enters the shared zone.
+        .person: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("name", .string),
+                SyncFieldSpec("hidden", .bool),
+                SyncFieldSpec("relation", .string),
+                SyncFieldSpec("keyFaceID", .string),
+                SyncFieldSpec("avatar", .asset),
+                SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
+        ),
+        // Own-zone only: the person's named groups of people (Family, Friends…).
+        .peopleGroup: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("name", .string),
+                SyncFieldSpec("memberPersonIDs", .string),
+                SyncFieldSpec("sortOrder", .int),
+                SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
+        ),
+        // Own-zone only: home, home town, work and "not a trip" places.
+        .knownPlaceBook: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("payloadData", .data),
+                SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
+        ),
+        // Own-zone only: face metadata on this person's own photos. Never
+        // carries embeddings or raw crop bytes, and rests on `mediaID` so
+        // faces on the partner's photos never enter this person's own zone.
+        .faceObservation: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("mediaID", .reference, .immutable, target: .mediaItem),
+                SyncFieldSpec("personID", .reference, target: .person),
+                SyncFieldSpec("clusterID", .string),
+                SyncFieldSpec("rectX", .double),
+                SyncFieldSpec("rectY", .double),
+                SyncFieldSpec("rectWidth", .double),
+                SyncFieldSpec("rectHeight", .double),
+                SyncFieldSpec("quality", .double),
+                SyncFieldSpec("confirmed", .bool),
+                SyncFieldSpec("rejectedPersonIDs", .string),
+                SyncFieldSpec("assignmentSource", .string),
+                SyncFieldSpec("ownerAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: "ownerAccountID"
         )
     ]
 

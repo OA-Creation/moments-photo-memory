@@ -393,7 +393,7 @@ public final class SyncCoordinator {
         switch record.type {
         case .mediaItem:
             return record.key
-        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .placeOverride:
+        case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .placeOverride, .faceObservation:
             return ref(record, "mediaID").map { SyncRecordKey(.mediaItem, $0) }
         case .comment:
             return up([.memory], "memoryID")
@@ -402,7 +402,7 @@ public final class SyncCoordinator {
         case .placeNote, .collectionMemory:
             if accounts.canEdit(record) { return nil }
             return up([.photoNote], "sourceNoteID")
-        case .place, .tag, .trip, .userGroup:
+        case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook:
             return nil
         }
     }
@@ -1310,7 +1310,7 @@ public final class SyncCoordinator {
     private func restsOn(_ record: SyncRecord) -> [SyncRecordKey] {
         var keys: [SyncRecordKey] = []
         switch record.type {
-        case .previewAsset, .memory, .mediaTag, .favorite, .photoNote, .placeOverride:
+        case .previewAsset, .memory, .mediaTag, .favorite, .photoNote, .placeOverride, .faceObservation:
             if let id = ref(record, "mediaID") { keys.append(SyncRecordKey(.mediaItem, id)) }
         case .userGroupItem:
             if let id = ref(record, "mediaID") { keys.append(SyncRecordKey(.mediaItem, id)) }
@@ -1324,7 +1324,7 @@ public final class SyncCoordinator {
             }
         case .placeNote, .collectionMemory:
             if !accounts.canEdit(record), let id = ref(record, "sourceNoteID") { keys.append(SyncRecordKey(.photoNote, id)) }
-        case .mediaItem, .place, .tag, .trip, .userGroup:
+        case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook:
             break
         }
         return keys

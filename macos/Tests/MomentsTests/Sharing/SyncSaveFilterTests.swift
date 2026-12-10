@@ -52,9 +52,50 @@ final class SyncSaveFilterTests: XCTestCase {
     func testEverySyncedModelIsListed() {
         // Every kind sharing sends is a model of the same name, except the
         // preview, which is a file next to the library.
-        let sent: Set<String> = Set(SyncRecordType.allCases.filter { $0 != .previewAsset }.map(\.rawValue))
+        let sent: Set<String> = Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) && $0 != .previewAsset }.map(\.rawValue))
         XCTAssertEqual(SyncSaveFilter.syncedEntityNames, sent)
         XCTAssertFalse(SyncSaveFilter.syncedEntityNames.contains("FaceObservation"))
+    }
+
+    func testOwnZoneSaveFilterIncludesPeopleFacesAndDecisionsButNeverFaceScans() throws {
+        XCTAssertEqual(SyncSaveFilter.ownOnlyEntityNames, ["Person", "FaceObservation", "LocalDecision"])
+        XCTAssertFalse(SyncSaveFilter.entityNames(for: [.shared]).contains("Person"))
+        XCTAssertFalse(SyncSaveFilter.entityNames(for: [.shared]).contains("FaceObservation"))
+        XCTAssertFalse(SyncSaveFilter.entityNames(for: [.shared]).contains("LocalDecision"))
+        XCTAssertTrue(SyncSaveFilter.entityNames(for: [.own]).contains("Person"))
+        XCTAssertTrue(SyncSaveFilter.entityNames(for: [.own]).contains("FaceObservation"))
+        XCTAssertTrue(SyncSaveFilter.entityNames(for: [.own]).contains("LocalDecision"))
+        XCTAssertFalse(SyncSaveFilter.entityNames(for: [.shared, .own]).contains("FaceScanRecord"))
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+
+        let personSave = try savedUserInfo(context) {
+            context.insert(Person(id: "p1", name: "Synthetic"))
+        }
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(personSave, spaces: [.shared]))
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(personSave, spaces: [.own]))
+        XCTAssertEqual(SyncSaveFilter.changes(in: personSave, spaces: [.own]).saved.map(\.entityName), ["Person"])
+
+        let faceSave = try savedUserInfo(context) {
+            context.insert(FaceObservation(id: "f1", mediaID: "m1", rect: (0.1, 0.1, 0.2, 0.2), embedding: Data(), cropData: Data(), quality: 0.9))
+        }
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(faceSave, spaces: [.shared]))
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(faceSave, spaces: [.own]))
+
+        let decisionSave = try savedUserInfo(context) {
+            context.insert(LocalDecision(key: KnownPlaceStore.key, value: LibraryDecisions.encode("{}") ?? Data()))
+        }
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(decisionSave, spaces: [.shared]))
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(decisionSave, spaces: [.own]))
+
+        let scanSave = try savedUserInfo(context) {
+            context.insert(FaceScanRecord(id: "m1"))
+        }
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(scanSave, spaces: [.shared]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(scanSave, spaces: [.own]))
+        XCTAssertFalse(SyncSaveFilter.touchesSyncedRecords(scanSave, spaces: [.shared, .own]))
     }
 
     func testDeletingASyncedRowTouchesSharing() throws {

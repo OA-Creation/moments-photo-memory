@@ -67,7 +67,7 @@ final class CloudKitRecordCodingTests: XCTestCase {
     }
 
     func testEveryFieldOfEveryTypeSurvivesACloudKitRecord() throws {
-        for type in SyncRecordType.allCases {
+        for type in SyncRecordType.allCases where type.spaces.contains(.shared) {
             let id = "synthetic-\(type.rawValue.lowercased())"
             let record: SyncRecord = fullRecord(type, id: id)
             let name: String = SyncRecordName.make(type: type, id: id)

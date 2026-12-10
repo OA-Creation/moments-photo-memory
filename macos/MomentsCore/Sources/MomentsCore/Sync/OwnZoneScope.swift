@@ -46,6 +46,8 @@ extension SyncRecordType {
         case .place, .tag, .trip, .mediaItem, .memory, .memoryRevision, .mediaTag, .favorite, .placeOverride,
              .userGroup, .userGroupItem, .photoNote, .placeNote, .collectionMemory, .comment:
             return [.shared, .own]
+        case .person, .peopleGroup, .knownPlaceBook, .faceObservation:
+            return [.own]
         }
     }
 }
@@ -281,7 +283,8 @@ public struct OwnZoneScope: Sendable {
         case .mediaTag, .userGroupItem:
             // Links: anyone's, decided by what they rest on.
             return true
-        case .memory, .memoryRevision, .favorite, .placeOverride, .photoNote, .placeNote, .collectionMemory, .comment:
+        case .memory, .memoryRevision, .favorite, .placeOverride, .photoNote, .placeNote, .collectionMemory, .comment,
+             .person, .peopleGroup, .knownPlaceBook, .faceObservation:
             return accounts.canEdit(record)
         case .place, .tag, .previewAsset:
             return false
@@ -297,7 +300,7 @@ public struct OwnZoneScope: Sendable {
             ref(field).map { (id: String) -> [[SyncRecordKey]] in [[SyncRecordKey(type, id)]] }
         }
         switch record.type {
-        case .memory, .favorite, .photoNote, .mediaTag:
+        case .memory, .favorite, .photoNote, .mediaTag, .faceObservation:
             return one(.mediaItem, "mediaID")
         case .userGroupItem:
             guard let media = ref("mediaID"), let group = ref("groupID") else { return nil }
@@ -318,7 +321,8 @@ public struct OwnZoneScope: Sendable {
             guard let id = ref("memoryID") else { return nil }
             let types: [SyncRecordType] = Self.revisedTypes
             return [types.map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }]
-        case .mediaItem, .trip, .userGroup, .placeNote, .place, .tag, .previewAsset:
+        case .mediaItem, .trip, .userGroup, .placeNote, .place, .tag, .previewAsset,
+             .person, .peopleGroup, .knownPlaceBook:
             return []
         }
     }

@@ -53,46 +53,53 @@ class CloudKitSchemaTests(unittest.TestCase):
     def test_own_zone_types_encrypt_every_non_asset_field(self):
         types = MODULE.parse(MODULE.CKDB.read_text())
         own_types = {name: fields for name, fields in types.items() if name.startswith("Own")}
-        self.assertEqual(len(own_types), 16, "one encrypted Own* type per current SyncRecordType")
+        self.assertEqual(len(own_types), 20, "one encrypted Own* type per current SyncRecordType")
         self.assertEqual(own_types["OwnPreviewAsset"]["preview"], "ASSET")
+        self.assertEqual(own_types["OwnPerson"]["avatar"], "ASSET")
+        asset_fields = {("OwnPreviewAsset", "preview"), ("OwnPerson", "avatar")}
         for name, fields in own_types.items():
             for field, kind in fields.items():
                 if field.startswith("___"):
                     continue
-                if name == "OwnPreviewAsset" and field == "preview":
+                if (name, field) in asset_fields:
                     self.assertEqual(kind, "ASSET")
                 else:
                     self.assertTrue(kind.startswith("ENCRYPTED "), f"{name}.{field} was {kind}")
 
     def test_own_only_record_type_never_emits_plaintext_shared_type(self):
+        real_types = MODULE.parse(MODULE.CKDB.read_text())
+        for own_only in ("Person", "PeopleGroup", "KnownPlaceBook", "FaceObservation"):
+            self.assertNotIn(own_only, real_types, f"{own_only} must never emit a plaintext shared table")
+            self.assertIn("Own" + own_only, real_types, f"Own{own_only} must be emitted for the own zone")
+
         swift = MODULE.SWIFT.read_text().replace(
-            '    case comment = "Comment"\n',
-            '    case comment = "Comment"\n    case person = "Person"\n',
+            '    case faceObservation = "FaceObservation"\n',
+            '    case faceObservation = "FaceObservation"\n    case privateNote = "PrivateNote"\n',
             1,
         ).replace(
-            '        // A comment under a memory',
-            '        .person: SyncTypeSpec(\n'
+            '        // Own-zone only: face metadata',
+            '        .privateNote: SyncTypeSpec(\n'
             '            fields: [\n'
-            '                SyncFieldSpec("name", .string),\n'
-            '                SyncFieldSpec("avatar", .asset),\n'
+            '                SyncFieldSpec("title", .string),\n'
+            '                SyncFieldSpec("attachment", .asset),\n'
             '                SyncFieldSpec("updatedAt", .date, .stamp)\n'
             '            ],\n'
             '            ownership: .authored(field: "ownerAccountID"), stampField: "updatedAt", editorField: nil\n'
             '        ),\n'
-            '        // A comment under a memory',
+            '        // Own-zone only: face metadata',
             1,
         )
         scope = MODULE.OWN_SCOPE.read_text().replace(
             '        case .previewAsset:\n',
-            '        case .person:\n            return [.own]\n        case .previewAsset:\n',
+            '        case .privateNote:\n            return [.own]\n        case .previewAsset:\n',
             1,
         )
         types = MODULE.record_types(swift, scope_swift=scope)
-        self.assertNotIn("Person", types, "own-only face/person types must never emit a plaintext shared table")
-        self.assertIn("OwnPerson", types)
-        self.assertEqual(dict(types["OwnPerson"]), {
-            "name": "ENCRYPTED STRING",
-            "avatar": "ASSET",
+        self.assertNotIn("PrivateNote", types, "own-only types must never emit a plaintext shared table")
+        self.assertIn("OwnPrivateNote", types)
+        self.assertEqual(dict(types["OwnPrivateNote"]), {
+            "title": "ENCRYPTED STRING",
+            "attachment": "ASSET",
             "updatedAt": "ENCRYPTED TIMESTAMP",
             "mid": "ENCRYPTED STRING",
             "fmt": "ENCRYPTED INT64",

@@ -139,4 +139,38 @@ enum SyncFormatSamples {
   ]
 }
 """#
+
+    /// Format 1 own-zone-only private types (added in Own-Zone 3C; never enter
+    /// the shared zone, so kept separate from the frozen shared `format1` sample).
+    static let ownPeopleFormat1 = #"""
+{
+  "format": 1,
+  "owner": "_owner0000000000000000000000000001",
+  "partner": "_partner00000000000000000000000002",
+  "fields": {
+    "FaceObservation": {"assignmentSource":"string","clusterID":"string","confirmed":"bool","createdAt":"date","mediaID":"reference","ownerAccountID":"string","personID":"reference","quality":"double","rectHeight":"double","rectWidth":"double","rectX":"double","rectY":"double","rejectedPersonIDs":"string","updatedAt":"date"},
+    "KnownPlaceBook": {"ownerAccountID":"string","payloadData":"data","updatedAt":"date"},
+    "PeopleGroup": {"memberPersonIDs":"string","name":"string","ownerAccountID":"string","sortOrder":"int","updatedAt":"date"},
+    "Person": {"avatar":"asset","createdAt":"date","hidden":"bool","keyFaceID":"string","name":"string","ownerAccountID":"string","relation":"string","updatedAt":"date"}
+  },
+  "records": [
+    {"type": "Person", "recordName": "Person-person-1",
+     "wire": {"avatar":"asset 7b7b7b7b 12345 256 256","createdAt":"date 1700000070000","hidden":"bool false","keyFaceID":"string face-1","mid":"string person-1","name":"string Synthetic Person","ownerAccountID":"string _owner0000000000000000000000000001","relation":"string me","updatedAt":"date 1700000071000"},
+     "owner": {"fields":{"avatar":"asset 7b7b7b7b 12345 256 256","createdAt":"date 1700000070000","hidden":"bool false","keyFaceID":"string face-1","name":"string Synthetic Person","ownerAccountID":"string local-me","relation":"string me","updatedAt":"date 1700000071000"},"id":"person-1"},
+     "partner": {"fields":{"avatar":"asset 7b7b7b7b 12345 256 256","createdAt":"date 1700000070000","hidden":"bool false","keyFaceID":"string face-1","name":"string Synthetic Person","ownerAccountID":"string _owner0000000000000000000000000001","relation":"string me","updatedAt":"date 1700000071000"},"id":"person-1"}},
+    {"type": "PeopleGroup", "recordName": "PeopleGroup-pg-family",
+     "wire": {"memberPersonIDs":"string person-1,person-2","mid":"string pg-family","name":"string Family","ownerAccountID":"string _owner0000000000000000000000000001","sortOrder":"int 0","updatedAt":"date 1700000072000"},
+     "owner": {"fields":{"memberPersonIDs":"string person-1,person-2","name":"string Family","ownerAccountID":"string local-me","sortOrder":"int 0","updatedAt":"date 1700000072000"},"id":"pg-family"},
+     "partner": {"fields":{"memberPersonIDs":"string person-1,person-2","name":"string Family","ownerAccountID":"string _owner0000000000000000000000000001","sortOrder":"int 0","updatedAt":"date 1700000072000"},"id":"pg-family"}},
+    {"type": "KnownPlaceBook", "recordName": "KnownPlaceBook-known-place-book",
+     "wire": {"mid":"string known-place-book","ownerAccountID":"string _owner0000000000000000000000000001","payloadData":"data e30=","updatedAt":"date 1700000073000"},
+     "owner": {"fields":{"ownerAccountID":"string local-me","payloadData":"data e30=","updatedAt":"date 1700000073000"},"id":"known-place-book"},
+     "partner": {"fields":{"ownerAccountID":"string _owner0000000000000000000000000001","payloadData":"data e30=","updatedAt":"date 1700000073000"},"id":"known-place-book"}},
+    {"type": "FaceObservation", "recordName": "FaceObservation-face-1",
+     "wire": {"assignmentSource":"string user","clusterID":"string cluster-1","confirmed":"bool true","createdAt":"date 1700000074000","mediaID":"reference media-his","mid":"string face-1","ownerAccountID":"string _owner0000000000000000000000000001","personID":"reference person-1","quality":"double 0.875","rectHeight":"double 0.25","rectWidth":"double 0.25","rectX":"double 0.125","rectY":"double 0.125","rejectedPersonIDs":"string person-9","updatedAt":"date 1700000075000"},
+     "owner": {"fields":{"assignmentSource":"string user","clusterID":"string cluster-1","confirmed":"bool true","createdAt":"date 1700000074000","mediaID":"reference media-his","ownerAccountID":"string local-me","personID":"reference person-1","quality":"double 0.875","rectHeight":"double 0.25","rectWidth":"double 0.25","rectX":"double 0.125","rectY":"double 0.125","rejectedPersonIDs":"string person-9","updatedAt":"date 1700000075000"},"id":"face-1"},
+     "partner": {"fields":{"assignmentSource":"string user","clusterID":"string cluster-1","confirmed":"bool true","createdAt":"date 1700000074000","mediaID":"reference media-his","ownerAccountID":"string _owner0000000000000000000000000001","personID":"reference person-1","quality":"double 0.875","rectHeight":"double 0.25","rectWidth":"double 0.25","rectX":"double 0.125","rectY":"double 0.125","rejectedPersonIDs":"string person-9","updatedAt":"date 1700000075000"},"id":"face-1"}}
+  ]
+}
+"""#
 }

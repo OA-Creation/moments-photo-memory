@@ -60,17 +60,27 @@ final class SwiftDataSyncStore: SyncLocalStore {
     let orphans: SyncOrphanLinks
     /// Where previews live; nil in tests that do not sync previews.
     let previews: SharedPreviewFiles?
+    /// Where <=256 px person avatars live; nil in tests or callers that do not
+    /// sync own-zone person avatars.
+    let avatars: PersonAvatarFiles?
     private(set) var accounts: SyncAccountMap
     private(set) var isApplyingRemoteChanges = false
     /// Errors while applying are kept for the status line, not thrown into
     /// the engine (which would retry the whole fetch forever).
     private(set) var lastApplyError: Error?
 
-    init(context: ModelContext, accounts: SyncAccountMap, orphans: SyncOrphanLinks, previews: SharedPreviewFiles? = nil) {
+    init(
+        context: ModelContext,
+        accounts: SyncAccountMap,
+        orphans: SyncOrphanLinks,
+        previews: SharedPreviewFiles? = nil,
+        avatars: PersonAvatarFiles? = nil
+    ) {
         self.context = context
         self.accounts = accounts
         self.orphans = orphans
         self.previews = previews
+        self.avatars = avatars
     }
 
     func updateAccounts(_ accounts: SyncAccountMap) {
@@ -80,7 +90,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
     func record(for key: SyncRecordKey) -> SyncRecord? {
         if key.type == .previewAsset { return previewRecord(id: key.id) }
         guard let record = try? SyncModelCoding.record(for: key, in: context) else { return nil }
-        return withOrphanLinks(record)
+        return attachLocalExtras(record)
     }
 
     func apply(_ record: SyncRecord) {
@@ -128,14 +138,14 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// iPhone's ``PhoneSyncWriter/catchUp(localRecords:)``.
     func allRecordsWithoutPreviews() throws -> [SyncRecord] {
         let read = try snapshot.read(in: context)
-        return read.records.map { self.withOrphanLinks($0) }
+        return read.records.map { self.attachLocalExtras($0) }
     }
 
-    /// Every syncable record, with links still waiting for their place, and
-    /// a preview record for each photo that has a preview file.
+    /// Every syncable record, with links still waiting for their place, person
+    /// avatar assets, and a preview record for each photo that has a preview file.
     func allRecords() throws -> [SyncRecord] {
         let read = try snapshot.read(in: context)
-        let records = read.records.map { self.withOrphanLinks($0) }
+        let records = read.records.map { self.attachLocalExtras($0) }
         guard previews != nil else { return records }
         if read.wasWhole || previewByMedia == nil {
             var found: [String: SyncRecord] = [:]
@@ -211,7 +221,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     private var applier: SyncModelApplier {
-        SyncModelApplier(context: context, accounts: accounts, orphans: orphans)
+        SyncModelApplier(context: context, accounts: accounts, orphans: orphans, avatars: avatars)
     }
 
     private func perform(_ work: () throws -> Void) {
@@ -222,6 +232,81 @@ final class SwiftDataSyncStore: SyncLocalStore {
         } catch {
             lastApplyError = error
         }
+    }
+
+    /// Checksums by person avatar file, reused while size and date match.
+    private var avatarAssetCache: [String: (size: Int, modified: Date, asset: SyncAssetRef)] = [:]
+    /// Last `keyFaceID` rendered from local `FaceObservation.cropData` per person.
+    private var renderedAvatarFaceByPerson: [String: String] = [:]
+
+    private func attachLocalExtras(_ record: SyncRecord) -> SyncRecord {
+        var result = withOrphanLinks(record)
+        if result.type == .person, let avatar = personAvatarAsset(for: result) {
+            result["avatar"] = .asset(avatar)
+        }
+        return result
+    }
+
+    private func personAvatarAsset(for personRecord: SyncRecord) -> SyncAssetRef? {
+        guard let avatars else { return nil }
+        let personID = personRecord.id
+        let keyFaceID = personRecord.string("keyFaceID")
+        let url = avatars.url(personID: personID)
+        let fileExists = FileManager.default.fileExists(atPath: url.path)
+
+        // Render from local cropData when no avatar file exists yet, or when
+        // the user explicitly changed `keyFaceID` to a face whose crop is local.
+        let needsKeyFaceRefresh: Bool = {
+            guard let keyFaceID, !keyFaceID.isEmpty else { return false }
+            if let last = renderedAvatarFaceByPerson[personID], last == keyFaceID, fileExists {
+                return false
+            }
+            return !fileExists || renderedAvatarFaceByPerson[personID] != nil
+        }()
+
+        if !fileExists || needsKeyFaceRefresh {
+            if let crop = bestLocalCrop(for: personID, preferredFaceID: keyFaceID),
+               let rendered = PersonAvatarFiles.renderAvatar(fromCropData: crop.data),
+               (try? avatars.write(rendered.data, personID: personID)) != nil {
+                renderedAvatarFaceByPerson[personID] = crop.faceID
+                avatarAssetCache[personID] = nil
+                return rendered.asset
+            }
+        }
+
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.intValue,
+              let modified = attributes[.modificationDate] as? Date else {
+            avatarAssetCache[personID] = nil
+            return nil
+        }
+        if let cached = avatarAssetCache[personID], cached.size == size, cached.modified == modified {
+            return cached.asset
+        }
+        guard let ref = avatars.assetRef(personID: personID) else { return nil }
+        avatarAssetCache[personID] = (size, modified, ref)
+        return ref
+    }
+
+    private func bestLocalCrop(for personID: String, preferredFaceID: String?) -> (faceID: String, data: Data)? {
+        if let preferredFaceID, !preferredFaceID.isEmpty,
+           let face = try? SyncModelCoding.find(FaceObservation.self, #Predicate { $0.id == preferredFaceID }, in: context),
+           !face.cropData.isEmpty {
+            return (face.id, face.cropData)
+        }
+        let target: String? = personID
+        let faces: [FaceObservation] = (try? context.fetch(
+            FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == target })
+        )) ?? []
+        let candidates = faces.filter { !$0.cropData.isEmpty }
+        guard let best = candidates.max(by: { left, right in
+            if left.confirmed != right.confirmed { return !left.confirmed && right.confirmed }
+            if left.quality != right.quality { return left.quality < right.quality }
+            return left.id > right.id
+        }) else {
+            return nil
+        }
+        return (best.id, best.cropData)
     }
 
     /// A place or photo whose parent place has not arrived still reports the
