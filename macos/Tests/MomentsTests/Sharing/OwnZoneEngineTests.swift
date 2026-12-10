@@ -133,6 +133,37 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertEqual(backend.modifyCallCount, savesBefore)
     }
 
+    func testOwnPreviewTransportSkipsStrayDeletionWhenPruneStraysIsFalse() async throws {
+        let key = Data(repeating: 0x44, count: 32)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews-nopruning", directoryHint: .isDirectory))
+
+        let backend = MockOwnPreviewBackend()
+        let keepName = OwnPreviewTransport.recordName(mediaID: "m1", key: key)
+        let removeName = OwnPreviewTransport.recordName(mediaID: "m2", key: key)
+        backend.seedRecordName(keepName, in: zoneID)
+        backend.seedRecordName(removeName, in: zoneID)
+
+        let transport = OwnPreviewTransport(
+            backend: backend,
+            zoneID: zoneID,
+            nameKey: key,
+            previews: previews
+        )
+
+        // Freshly wiped Mac before initial fetch has empty desiredMediaIDs and pruneStrays == false:
+        // MUST NOT touch or delete any existing server previews.
+        await transport.syncPreviews(desiredMediaIDs: [], sources: [], pruneStrays: false)
+        XCTAssertEqual(backend.presentRecordNames, [keepName, removeName])
+        XCTAssertEqual(backend.modifyCallCount, 0)
+        XCTAssertTrue(backend.deletedRecordIDs.isEmpty)
+
+        // Once the own zone has finished fetching, pruneStrays == true removes only genuine strays.
+        await transport.syncPreviews(desiredMediaIDs: ["m1"], sources: [], pruneStrays: true)
+        XCTAssertEqual(backend.presentRecordNames, [keepName])
+        XCTAssertEqual(backend.deletedRecordIDs, [CKRecord.ID(recordName: removeName, zoneID: zoneID)])
+    }
+
     func testOwnPreviewTransportFetchOnDemandDeduplicatesAndCaches() async throws {
         let key = Data(repeating: 0x55, count: 32)
         let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)

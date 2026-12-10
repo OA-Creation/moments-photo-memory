@@ -550,4 +550,43 @@ final class OwnZoneScopeTests: XCTestCase {
             XCTAssertEqual(ids(sharedWhole, privateType), [], "\(privateType) must never enter shared scope")
         }
     }
+
+    func testOwnZoneCoordinatorHoldsBackDeletesUntilZoneIsComplete() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "OwnZoneIncomplete-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = try SyncStateStore(folder: dir)
+        let local = InMemorySyncLocalStore()
+        let coordinator = SyncCoordinator(
+            accounts: accounts,
+            state: state,
+            database: .privateDatabase,
+            space: .own,
+            local: local
+        )
+
+        // Simulate a partial initial fetch on a freshly reset Mac: a place
+        // arrived before its photo and a trip is missing from the snapshot
+        // while zoneIsComplete is still false.
+        coordinator.zoneIsComplete = false
+        let place = SyncFixtures.place("spot-1", name: "Spot")
+        let trip = SyncFixtures.trip("trip-1")
+        coordinator.fetched(accounts.toWire(place), recordName: "own-place-1", systemFields: nil)
+        coordinator.fetched(accounts.toWire(trip), recordName: "own-trip-1", systemFields: nil)
+        local.remove(trip.key)
+
+        // Neither updateSharedKeys([]) nor reconcile(localRecords: []) may
+        // enqueue any deletes while zoneIsComplete == false.
+        coordinator.updateSharedKeys([])
+        coordinator.reconcile(localRecords: [])
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        XCTAssertTrue(coordinator.waitedForWholeZone)
+
+        // Once the fetch finishes without error, genuine deletions proceed.
+        coordinator.zoneIsComplete = true
+        coordinator.updateSharedKeys([])
+        coordinator.reconcile(localRecords: [])
+        XCTAssertEqual(Set(coordinator.pending.keys(for: .delete)), [place.key, trip.key])
+    }
 }

@@ -655,6 +655,16 @@ public final class SyncCoordinator {
             noteDeletedHere(present: present)
             return
         }
+        // In the own zone, never delete server records while a fetch is still
+        // under way or before the first fetch after launch has finished: a
+        // freshly reset or mid-fetch Mac waits until the whole zone is here.
+        if space == .own && !zoneIsComplete {
+            let hasMissingBase = state.allBaseKeys().contains { key in
+                key.type.spaces.contains(space) && !present.contains(key) && pending.pending(key) == nil
+            }
+            if hasMissingBase { waitedForWholeZone = true }
+            return
+        }
         // Decided before anything is let go, while every photo is known.
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
@@ -713,6 +723,29 @@ public final class SyncCoordinator {
             // at launch, so a trip unshared before the restore still leaves.
             sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) })
             waitedForWholeZone = true
+            return
+        }
+        if space == .own && !zoneIsComplete {
+            // While the own zone is still fetching (or before its first fetch
+            // after launch), new local records may queue for upload, but
+            // nothing leaves the zone and `scopeKeys` stays untouched so the
+            // full diff runs once the whole zone is here.
+            let baseKeys = Set(state.allBaseKeys().filter { $0.type.spaces.contains(space) })
+            sharedKeys = keys.union(baseKeys)
+            for key in keys where state.baseEntry(for: key) == nil {
+                if let record = local.record(for: key), accounts.canEdit(record) {
+                    pending.enqueueSave(key)
+                }
+            }
+            for key in deferred where keys.contains(key) {
+                if let record = local.record(for: key), accounts.canEdit(record) {
+                    pending.enqueueSave(key)
+                }
+            }
+            deferred.removeAll()
+            if !baseKeys.subtracting(keys).isEmpty {
+                waitedForWholeZone = true
+            }
             return
         }
         let oldScope = scopeKeys ?? initialScope(newKeys: keys)

@@ -100,7 +100,7 @@ actor OwnPreviewTransport {
     private var knownServerRecordNames: Set<String>?
     private var zoneEnsured = false
     private var isSyncing = false
-    private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source])?
+    private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source], pruneStrays: Bool)?
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
 
     init(database: CKDatabase, zoneID: CKRecordZone.ID, nameKey: Data, previews: SharedPreviewFiles) {
@@ -142,11 +142,17 @@ actor OwnPreviewTransport {
     }
 
     /// Mac-side: uploads missing `OwnPreviewAsset` records for
-    /// `desiredMediaIDs` and removes stray records no longer in the own zone.
-    /// Overlapping calls coalesce so only the latest desired set runs next.
-    func syncPreviews(desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source]) async {
+    /// `desiredMediaIDs` and, when `pruneStrays` is true (the own zone has
+    /// finished fetching and is up to date), removes stray records no longer in
+    /// the own zone. Overlapping calls coalesce so only the latest desired set
+    /// runs next.
+    func syncPreviews(
+        desiredMediaIDs: Set<String>,
+        sources: [SharedPreviewProducer.Source],
+        pruneStrays: Bool = true
+    ) async {
         if isSyncing {
-            queuedSync = (desiredMediaIDs, sources)
+            queuedSync = (desiredMediaIDs, sources, pruneStrays)
             return
         }
         isSyncing = true
@@ -154,12 +160,18 @@ actor OwnPreviewTransport {
 
         var currentDesired = desiredMediaIDs
         var currentSources = sources
+        var currentPruneStrays = pruneStrays
         while true {
-            await performSyncPass(desiredMediaIDs: currentDesired, sources: currentSources)
+            await performSyncPass(
+                desiredMediaIDs: currentDesired,
+                sources: currentSources,
+                pruneStrays: currentPruneStrays
+            )
             guard let next = queuedSync else { break }
             queuedSync = nil
             currentDesired = next.desiredMediaIDs
             currentSources = next.sources
+            currentPruneStrays = next.pruneStrays
         }
     }
 
@@ -222,7 +234,14 @@ actor OwnPreviewTransport {
 
     // MARK: Private
 
-    private func performSyncPass(desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source]) async {
+    private func performSyncPass(
+        desiredMediaIDs: Set<String>,
+        sources: [SharedPreviewProducer.Source],
+        pruneStrays: Bool
+    ) async {
+        if desiredMediaIDs.isEmpty && !pruneStrays {
+            return
+        }
         let serverNames: Set<String>
         if let cached = knownServerRecordNames {
             serverNames = cached
@@ -243,10 +262,34 @@ actor OwnPreviewTransport {
             desiredByRecordName[Self.recordName(mediaID: mediaID, key: nameKey)] = mediaID
         }
 
-        let missingNames = desiredByRecordName.keys.filter { !serverNames.contains($0) }.sorted()
+        var namesToUpload = desiredByRecordName.keys.filter { !serverNames.contains($0) }.sorted()
         let strayNames = serverNames.filter { desiredByRecordName[$0] == nil }.sorted()
 
-        if !missingNames.isEmpty {
+        let degradedServerSources = sources.filter { source in
+            let name = Self.recordName(mediaID: source.mediaID, key: nameKey)
+            guard desiredByRecordName[name] != nil, serverNames.contains(name) else { return false }
+            return SharedPreviewProducer.isDegradedPreviewFile(
+                at: previews.url(mediaID: source.mediaID),
+                originalWidth: source.pixelWidth,
+                originalHeight: source.pixelHeight
+            )
+        }
+        if !degradedServerSources.isEmpty {
+            _ = await SharedPreviewProducer.produce(degradedServerSources, into: previews)
+            for source in degradedServerSources {
+                let url = previews.url(mediaID: source.mediaID)
+                if !SharedPreviewProducer.isDegradedPreviewFile(
+                    at: url,
+                    originalWidth: source.pixelWidth,
+                    originalHeight: source.pixelHeight
+                ) {
+                    namesToUpload.append(Self.recordName(mediaID: source.mediaID, key: nameKey))
+                }
+            }
+            namesToUpload.sort()
+        }
+
+        if !namesToUpload.isEmpty {
             if !zoneEnsured {
                 do {
                     try await backend.ensureZone(zoneID)
@@ -257,19 +300,18 @@ actor OwnPreviewTransport {
                 }
             }
 
-            let missingMediaIDs = Set(missingNames.compactMap { desiredByRecordName[$0] })
+            let uploadMediaIDs = Set(namesToUpload.compactMap { desiredByRecordName[$0] })
             let sourcesToProduce = sources.filter { source in
-                missingMediaIDs.contains(source.mediaID)
-                    && !FileManager.default.fileExists(atPath: previews.url(mediaID: source.mediaID).path)
+                uploadMediaIDs.contains(source.mediaID)
             }
             if !sourcesToProduce.isEmpty {
                 _ = await SharedPreviewProducer.produce(sourcesToProduce, into: previews)
             }
 
             var recordsToUpload: [CKRecord] = []
-            recordsToUpload.reserveCapacity(min(uploadBatchSize, missingNames.count))
+            recordsToUpload.reserveCapacity(min(uploadBatchSize, namesToUpload.count))
 
-            for name in missingNames {
+            for name in namesToUpload {
                 if Task.isCancelled { return }
                 guard let mediaID = desiredByRecordName[name] else { continue }
                 let fileURL = previews.url(mediaID: mediaID)
@@ -303,7 +345,7 @@ actor OwnPreviewTransport {
             }
         }
 
-        if !strayNames.isEmpty {
+        if pruneStrays, !strayNames.isEmpty {
             for start in stride(from: 0, to: strayNames.count, by: deleteBatchSize) {
                 if Task.isCancelled { return }
                 let slice = strayNames[start..<min(start + deleteBatchSize, strayNames.count)]

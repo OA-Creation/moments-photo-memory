@@ -40,21 +40,44 @@ struct ChapterReadPage: View {
             if let chapter: TimelineTrip = shelf.chapter(id: chapterID) {
                 chapterContent(chapter)
             } else if !shelf.isBuilt {
-                WaitingIndicator()
+                ZStack(alignment: .topLeading) {
+                    WaitingIndicator()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Paper.canvas.ignoresSafeArea())
+                    standaloneBackButton
+                }
+            } else {
+                ZStack(alignment: .topLeading) {
+                    PaperEmptyState(
+                        symbol: "book.closed",
+                        title: String(localized: "No matching photos")
+                    ) {
+                        PhoneActionButton("Back", kind: .plain, size: .small) {
+                            dismiss()
+                        }
+                        .accessibilityIdentifier("chapter.empty.back")
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Paper.canvas.ignoresSafeArea())
-            } else {
-                PaperEmptyState(
-                    symbol: "book.closed",
-                    title: String(localized: "No matching photos")
-                ) {
-                    EmptyView()
+                    standaloneBackButton
                 }
-                .background(Paper.canvas.ignoresSafeArea())
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
+    }
+
+    private var standaloneBackButton: some View {
+        PhoneGlassButton(
+            "Back",
+            symbol: "chevron.left",
+            glass: .regular,
+            iconOnly: true,
+            action: { dismiss() }
+        )
+        .padding(.horizontal, PhoneMetrics.screenInset)
+        .padding(.top, 6)
+        .accessibilityIdentifier("chapter.back")
     }
 
     private func chapterContent(_ chapter: TimelineTrip) -> some View {

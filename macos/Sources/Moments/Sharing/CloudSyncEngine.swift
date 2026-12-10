@@ -88,6 +88,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// off to ``OwnPreviewTransport``.
     struct ReconcileOutput: Sendable {
         var didReconcileOwn = false
+        /// True only when the own zone is caught up and has finished its
+        /// initial fetch, so stray-preview deletion never wipes CloudKit
+        /// previews from a freshly reset or mid-fetch Mac.
+        var allowStrayPreviewCleanup = false
         var desiredOwnMediaIDs: Set<String> = []
         var ownPreviewSources: [SharedPreviewProducer.Source] = []
     }
@@ -457,6 +461,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slotsBySpace[space]?.coordinator.zoneIsComplete ?? false
     }
 
+    var fetchedBatchCount: Int {
+        fetchedBatches
+    }
+
     func sharedZoneTripIDs() -> Set<String> {
         guard let sharedSlot else { return [] }
         return Set(sharedSlot.state.allBaseKeys().lazy.filter { $0.type == .trip }.map(\.id))
@@ -767,6 +775,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
                     let desiredOwnMediaIDs = Set(ownKeys.lazy.filter { $0.type == .mediaItem }.map(\.id))
                     output.didReconcileOwn = true
+                    output.allowStrayPreviewCleanup = !ownSlot.state.isCatchingUpAfterRestore && ownSlot.coordinator.zoneIsComplete
                     output.desiredOwnMediaIDs = desiredOwnMediaIDs
                     output.ownPreviewSources = missingPreviewSources(for: desiredOwnMediaIDs)
                 }
@@ -869,12 +878,28 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func missingPreviewSources(for mediaIDs: Set<String>) -> [SharedPreviewProducer.Source] {
-        let missing = mediaIDs.filter { !FileManager.default.fileExists(atPath: previews.url(mediaID: $0).path) }
-        guard !missing.isEmpty else { return [] }
+        guard !mediaIDs.isEmpty else { return [] }
         let shared = SyncModelCoding.sharedSourceRaw
-        return ChunkedFetch.items(withIDs: missing, context: context)
-            .filter { $0.sourceRaw != shared }
-            .map { SharedPreviewProducer.Source(mediaID: $0.id, photosLocalIdentifier: $0.photosLocalIdentifier, bookmark: $0.originalBookmarkData) }
+        return ChunkedFetch.items(withIDs: mediaIDs, context: context)
+            .filter { item in
+                guard item.sourceRaw != shared else { return false }
+                let url = previews.url(mediaID: item.id)
+                if !FileManager.default.fileExists(atPath: url.path) { return true }
+                return SharedPreviewProducer.isDegradedPreviewFile(
+                    at: url,
+                    originalWidth: item.width,
+                    originalHeight: item.height
+                )
+            }
+            .map {
+                SharedPreviewProducer.Source(
+                    mediaID: $0.id,
+                    photosLocalIdentifier: $0.photosLocalIdentifier,
+                    bookmark: $0.originalBookmarkData,
+                    pixelWidth: $0.width,
+                    pixelHeight: $0.height
+                )
+            }
     }
 
     /// Previews for shared photos whose original is on this Mac.

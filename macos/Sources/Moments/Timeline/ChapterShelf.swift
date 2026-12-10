@@ -61,6 +61,10 @@ final class ChapterShelf {
     private(set) var cards: [ChapterCard] = []
     /// False until the first build is in.
     private(set) var isBuilt = false
+    /// Incremented on every completed shelf rebuild so views calling
+    /// `chapter(id:)` or `photo(id:)` stay reactive even while `chapters` and
+    /// `photos` remain `@ObservationIgnored`.
+    private(set) var revision = 0
 
     /// Whether the library may hold chapters: true until the first build
     /// says otherwise, so a page never flashes its empty state at launch.
@@ -101,13 +105,22 @@ final class ChapterShelf {
     }
 
     /// One built chapter, for the page that opens it.
-    func chapter(id: String) -> TimelineTrip? { chapters[id] }
+    func chapter(id: String) -> TimelineTrip? {
+        _ = revision
+        return chapters[id]
+    }
 
     /// The chapter a photo is in, if any.
-    func chapterID(containingPhoto photoID: String) -> String? { photos[photoID]?.chapterID }
+    func chapterID(containingPhoto photoID: String) -> String? {
+        _ = revision
+        return photos[photoID]?.chapterID
+    }
 
     /// One photo on the shelf, with its memories, for the page that opens it.
-    func photo(id: String) -> TimelineItemSnapshot? { photos[id]?.photo }
+    func photo(id: String) -> TimelineItemSnapshot? {
+        _ = revision
+        return photos[id]?.photo
+    }
 
     /// The photo a memory is written on, from the replica's records; nil
     /// while they cannot answer or when the memory is not here.
@@ -161,6 +174,7 @@ final class ChapterShelf {
             ChapterCard(chapter: chapter, isShared: sharedChapterIDs?.contains(chapter.id) ?? true)
         }
         isBuilt = true
+        revision &+= 1
         // A save during the build leaves the key moved: the next refresh
         // builds again.
         builtKey = key
