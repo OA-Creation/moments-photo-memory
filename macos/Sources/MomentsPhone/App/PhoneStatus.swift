@@ -27,11 +27,30 @@ final class PhoneStatus {
         case connected
     }
 
+    /// Lifecycle of accepting a CloudKit share invitation on this phone,
+    /// bridging launch/account lookup and the first sync pass so the Chapters
+    /// page stays on "Joining" until the shared chapters settle.
+    enum InvitationState: Equatable {
+        case idle
+        /// An invitation link was opened and is waiting for the iCloud
+        /// account and initial share check to finish before accepting.
+        case pending
+        /// Accepting the invitation with CloudKit is in progress.
+        case inProgress
+        /// The invitation was accepted; waiting for the first sync pass
+        /// after `syncBefore` (or arriving chapters) to finish.
+        case awaitingFirstChapters(syncBefore: Date?)
+        /// Accepting the invitation failed; the same invitation can be retried.
+        case failed(String?)
+    }
+
     var connection: Connection = .unknown
     /// What this launch's own question to iCloud said, shown until sharing
     /// has read the account itself, so the first screen does not change
     /// twice; until any answer, the library shows.
     var accountHint: SyncStatusFacts.Account = .signedIn
+    /// Invitation-acceptance state tracked by `PhoneSession`.
+    var invitationState: InvitationState = .idle
     /// This person's memories not sent yet, for the marks on them.
     private(set) var unsentMemoryIDs: Set<String>
 
@@ -64,8 +83,23 @@ final class PhoneStatus {
             phase: sharing.phase,
             joining: sharing.joining,
             sync: sharing.sync,
-            isOnline: network.isOnline
+            isOnline: network.isOnline,
+            invitationState: invitationState
         )
+    }
+
+    /// True when the last invitation acceptance failed and can be retried.
+    var isJoinFailed: Bool {
+        if case .failed = invitationState { return true }
+        if case .failed = sharing?.joining { return true }
+        return false
+    }
+
+    /// Why accepting the last invitation failed, if known.
+    var joinFailure: String? {
+        if case .failed(let reason) = invitationState { return reason }
+        if case .failed(let reason) = sharing?.joining { return reason }
+        return nil
     }
 
     var entry: PhoneEntry { PhoneStatusRule.entry(facts) }
@@ -84,11 +118,14 @@ final class PhoneStatus {
         phase: SharingController.Phase,
         joining: SharingController.Joining?,
         sync: CloudSyncEngine.Status,
-        isOnline: Bool
+        isOnline: Bool,
+        invitationState: InvitationState = .idle
     ) -> SyncStatusFacts {
+        let isJoiningInvitation: Bool = invitationState == .pending || invitationState == .inProgress
         switch connection {
         case .unknown:
-            return SyncStatusFacts(account: accountHint, isOnline: isOnline)
+            let sharing: SyncStatusFacts.Sharing = isJoiningInvitation && accountHint == .signedIn ? .joining : .none
+            return SyncStatusFacts(account: accountHint, sharing: sharing, isOnline: isOnline)
         case .otherAccount:
             return SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: isOnline)
         case .connected:
@@ -99,16 +136,28 @@ final class PhoneStatus {
         case .unavailable:
             return SyncStatusFacts(account: .unavailableInThisBuild, isOnline: isOnline)
         case .checking:
-            return SyncStatusFacts(account: accountHint, isOnline: isOnline)
+            let activeJoining: Bool = isJoiningInvitation || joining == .inProgress
+            let sharing: SyncStatusFacts.Sharing = activeJoining && accountHint == .signedIn ? .joining : .none
+            return SyncStatusFacts(account: accountHint, sharing: sharing, isOnline: isOnline)
         case .signedOut:
             return SyncStatusFacts(account: .signedOut, isOnline: isOnline)
         case .notShared:
-            let sharing: SyncStatusFacts.Sharing = joining == .inProgress ? .joining : .none
+            let sharing: SyncStatusFacts.Sharing = (isJoiningInvitation || joining == .inProgress) ? .joining : .none
             return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent)
         case .invited:
-            return SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: isOnline, unsent: unsent)
-        case .shared:
-            return SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: isOnline, unsent: unsent)
+            let sharing: SyncStatusFacts.Sharing = (invitationState == .inProgress || joining == .inProgress) ? .joining : .invited
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent)
+        case .shared(let isOwner):
+            let awaitingChapters: Bool
+            if !isOwner, case .awaitingFirstChapters(let syncBefore) = invitationState {
+                let firstSyncDone: Bool = sync.lastSync != nil && sync.lastSync != syncBefore
+                awaitingChapters = !firstSyncDone
+            } else {
+                awaitingChapters = false
+            }
+            let activeJoining: Bool = awaitingChapters || invitationState == .inProgress || joining == .inProgress
+            let sharing: SyncStatusFacts.Sharing = activeJoining ? .joining : .joined
+            return SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: isOnline, unsent: unsent)
         }
     }
 }

@@ -55,6 +55,7 @@ private struct PhoneSessionView: View {
             Color.clear
                 .task(id: session.shelf.buildKey) {
                     await session.shelf.refresh()
+                    session.noteChaptersLoaded()
                     router.retryPending(in: session.shelf)
                 }
         }
