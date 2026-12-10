@@ -10,7 +10,9 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -253,6 +255,7 @@ class ReleaseScriptTests(unittest.TestCase):
 def load_preflight():
     spec = importlib.util.spec_from_file_location("preflight", ROOT / "scripts" / "preflight.py")
     module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("preflight", module)
     spec.loader.exec_module(module)
     return module
 
@@ -360,6 +363,207 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("no preflight result", result.stderr)
         self.assertIn("xcodebuild archive", result.stdout)
+
+
+def extract_workflow_run_scripts(workflow_text):
+    """Return [(step_name, script_text)] for every `run:` step in a workflow."""
+    lines = workflow_text.splitlines()
+    scripts = []
+    step_name = "<unnamed>"
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("- name:"):
+            step_name = stripped.split(":", 1)[1].strip()
+            i += 1
+            continue
+        if stripped.startswith("name:") and lines[i].lstrip() == stripped:
+            i += 1
+            continue
+        if stripped.startswith("name:") and re.match(r"^\s+name:\s+", lines[i]):
+            # Handles steps where `- id:` comes before `name:`.
+            step_name = stripped.split(":", 1)[1].strip()
+            i += 1
+            continue
+        if stripped == "run: |":
+            indent = len(lines[i]) - len(lines[i].lstrip(" "))
+            body = []
+            i += 1
+            while i < len(lines):
+                line = lines[i]
+                if line.strip() and (len(line) - len(line.lstrip(" ")) <= indent):
+                    break
+                body.append(line)
+                i += 1
+            scripts.append((step_name, textwrap.dedent("\n".join(body))))
+            continue
+        if stripped.startswith("run: "):
+            scripts.append((step_name, stripped.split(":", 1)[1].strip() + "\n"))
+        i += 1
+    return scripts
+
+
+class CloudReleaseWorkflowTests(unittest.TestCase):
+    WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release-mac.yml"
+    SYSTEM_BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+
+    def setUp(self):
+        self.workflow_text = self.WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.scripts = extract_workflow_run_scripts(self.workflow_text)
+
+    def script_for(self, step_name):
+        matches = [body for name, body in self.scripts if name == step_name]
+        self.assertEqual(len(matches), 1, f"expected one step named {step_name!r}")
+        return matches[0]
+
+    def test_all_release_workflow_scripts_pass_bash_syntax_check(self):
+        self.assertGreaterEqual(len(self.scripts), 8)
+        for name, script in self.scripts:
+            with self.subTest(step=name):
+                result = subprocess.run(
+                    [self.SYSTEM_BASH, "-n"],
+                    input=script,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, f"{name}: {result.stderr}")
+
+    def test_no_bash32_unbound_empty_array_expansion_in_release_workflow(self):
+        for name, script in self.scripts:
+            empty_arrays = re.findall(r"(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)=\(\)\s*$", script)
+            for var in empty_arrays:
+                # Match bare "${var[@]}" / "${var[*]}" not preceded by `${var[@]+`
+                # and not guarded by an enclosing `if [[ ${#var[@]} -gt 0 ]]` block.
+                bare_expansion = re.compile(rf'(?<!\+)"\$\{{{var}\[[@*]\]\}}"')
+                guard = re.compile(rf"\$\{{#{var}\[[@*]\]\}}\s*-gt\s*0")
+                if bare_expansion.search(script):
+                    with self.subTest(step=name, array=var):
+                        self.assertRegex(
+                            script,
+                            guard,
+                            f"step {name!r} expands empty array {var!r} without Bash 3.2 `set -u` guard",
+                        )
+
+    def test_archive_step_runs_under_system_bash_with_empty_and_set_feedback_host(self):
+        script = self.script_for("Archive and export Developer ID app")
+        profile_uuid = "11111111-2222-3333-4444-555555555555"
+        team_id = "ABCDE12345"
+        identity = f"Developer ID Application: Synthetic ({team_id})"
+
+        for label, feedback_host in (
+            ("empty", ""),
+            ("unset", None),
+            ("configured", "relay.example.workers.dev"),
+        ):
+            with self.subTest(feedback_host=label), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                repo = base / "repo"
+                (repo / "macos" / "Config").mkdir(parents=True)
+                runner_temp = base / "runner_temp"
+                runner_temp.mkdir()
+                github_env = base / "github_env"
+                github_env.write_text("", encoding="utf-8")
+                bin_dir = base / "bin"
+                bin_dir.mkdir()
+                log_file = base / "xcodebuild.log"
+                stub = bin_dir / "xcodebuild"
+                stub.write_text(
+                    "#!/bin/sh\n"
+                    f'printf "%s\\n" "$*" >> "{log_file}"\n'
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+
+                env = {
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(runner_temp),
+                    "GITHUB_ENV": str(github_env),
+                    "VERSION": "0.11.0",
+                    "BUILD_NUMBER": "42",
+                    "APPLE_TEAM_ID": team_id,
+                    "SIGNING_IDENTITY": identity,
+                    "PROFILE_UUID": profile_uuid,
+                }
+                if feedback_host is not None:
+                    env["MOMENTS_FEEDBACK_HOST"] = feedback_host
+
+                result = subprocess.run(
+                    [self.SYSTEM_BASH, "-c", script],
+                    cwd=repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+                local_xcconfig = (repo / "macos" / "Config" / "Local.xcconfig").read_text(encoding="utf-8")
+                self.assertIn("CODE_SIGN_STYLE = Manual", local_xcconfig)
+                self.assertIn(f"CODE_SIGN_IDENTITY = {identity}", local_xcconfig)
+                self.assertIn(f"PROVISIONING_PROFILE_SPECIFIER = {profile_uuid}", local_xcconfig)
+                self.assertIn(f"DEVELOPMENT_TEAM = {team_id}", local_xcconfig)
+                self.assertIn("MOMENTS_ENTITLEMENTS = Config/Moments.entitlements", local_xcconfig)
+                self.assertIn("MOMENTS_HARDENED_RUNTIME = YES", local_xcconfig)
+                self.assertIn("MOMENTS_APS_ENVIRONMENT = production", local_xcconfig)
+                if feedback_host:
+                    self.assertIn(f"MOMENTS_FEEDBACK_HOST = {feedback_host}", local_xcconfig)
+                else:
+                    self.assertNotIn("MOMENTS_FEEDBACK_HOST", local_xcconfig)
+
+                invocations = log_file.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(invocations), 2)
+                archive_cmd, export_cmd = invocations
+                self.assertIn("archive ", archive_cmd)
+                self.assertIn("CURRENT_PROJECT_VERSION=42", archive_cmd)
+                # Never pass PROVISIONING_PROFILE_SPECIFIER globally on the command line:
+                # SwiftPM target MomentsCore rejects manually specified provisioning profiles.
+                self.assertNotIn("PROVISIONING_PROFILE_SPECIFIER", archive_cmd)
+                self.assertIn("-exportArchive", export_cmd)
+
+                out_dir = runner_temp / "Moments-Builds.noindex" / "0.11.0-42"
+                with open(out_dir / "ExportOptions.plist", "rb") as handle:
+                    options = plistlib.load(handle)
+                self.assertEqual(options["method"], "developer-id")
+                self.assertEqual(options["signingStyle"], "manual")
+                self.assertEqual(options["signingCertificate"], "Developer ID Application")
+                self.assertEqual(options["teamID"], team_id)
+                self.assertEqual(options["provisioningProfiles"], {BUNDLE_ID: profile_uuid})
+                self.assertIn(f"RELEASE_OUT={out_dir}", github_env.read_text(encoding="utf-8"))
+
+    def test_verify_step_checks_keychain_access_groups_entitlement(self):
+        with open(MACOS / "Config" / "Moments.entitlements", "rb") as handle:
+            entitlements = plistlib.load(handle)
+        self.assertEqual(
+            entitlements["keychain-access-groups"],
+            [f"$(AppIdentifierPrefix){BUNDLE_ID}"],
+        )
+        verify_script = self.script_for("Verify signature, entitlements, icon, archs and Date symbols")
+        self.assertIn("keychain-access-groups", verify_script)
+        self.assertIn("${APPLE_TEAM_ID}.${bundle_id}", verify_script)
+        self.assertIn("AppIdentifierPrefix", verify_script)
+
+    def test_cleanup_step_handles_unset_env_and_removes_local_xcconfig(self):
+        script = self.script_for("Clean up temporary keychain and profiles")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            local_xcconfig = repo / "macos" / "Config" / "Local.xcconfig"
+            local_xcconfig.parent.mkdir(parents=True)
+            local_xcconfig.write_text("DEVELOPMENT_TEAM = ABCDE12345\n", encoding="utf-8")
+            runner_temp = base / "runner_temp"
+            runner_temp.mkdir()
+            (runner_temp / "developer-id.p12").write_bytes(b"stub")
+
+            result = subprocess.run(
+                [self.SYSTEM_BASH, "-c", script],
+                cwd=repo,
+                env={"PATH": os.environ["PATH"], "RUNNER_TEMP": str(runner_temp), "HOME": str(base)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(local_xcconfig.exists())
+            self.assertFalse((runner_temp / "developer-id.p12").exists())
 
 
 if __name__ == "__main__":
