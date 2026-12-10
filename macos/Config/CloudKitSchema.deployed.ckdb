@@ -28,6 +28,7 @@ RECORD TYPE Place (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -45,6 +46,7 @@ RECORD TYPE Tag (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -68,6 +70,7 @@ RECORD TYPE Trip (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -103,6 +106,7 @@ RECORD TYPE MediaItem (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -120,6 +124,7 @@ RECORD TYPE PreviewAsset (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -140,6 +145,7 @@ RECORD TYPE Memory (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -159,6 +165,7 @@ RECORD TYPE MemoryRevision (
     "baseRevision" INT64,
     "reason" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -176,6 +183,7 @@ RECORD TYPE MediaTag (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -193,6 +201,7 @@ RECORD TYPE Favorite (
     "isFavorite" INT64,
     "changedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -215,6 +224,7 @@ RECORD TYPE PlaceOverride (
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -234,6 +244,7 @@ RECORD TYPE UserGroup (
     "createdAt" TIMESTAMP,
     "updatedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -252,6 +263,7 @@ RECORD TYPE UserGroupItem (
     "excluded" INT64,
     "addedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -270,6 +282,7 @@ RECORD TYPE PhotoNote (
     "createdAt" TIMESTAMP,
     "updatedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -289,6 +302,7 @@ RECORD TYPE PlaceNote (
     "sourceNoteID" STRING,
     "updatedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -309,6 +323,7 @@ RECORD TYPE CollectionMemory (
     "sourceNoteID" STRING,
     "updatedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
@@ -328,6 +343,24 @@ RECORD TYPE Comment (
     "createdAt" TIMESTAMP,
     "updatedAt" TIMESTAMP,
     "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE SyncDevice (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "platform" STRING,
+    "appVersion" STRING,
+    "reads" INT64,
+    "writes" INT64,
+    "lastSeenAt" TIMESTAMP,
     GRANT WRITE TO "_creator",
     GRANT CREATE TO "_icloud",
     GRANT READ TO "_world"
