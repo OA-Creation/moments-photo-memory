@@ -10,13 +10,9 @@
   "corner-radius": {},
   "corner-style": {},
   "empty-state": {},
-  "font-size": {
-   "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1
-  },
+  "font-size": {},
   "glossary": {},
-  "image-decode": {
-   "macos/Sources/Moments/Sharing/SharedPreviewProducer.swift": 1
-  },
+  "image-decode": {},
   "ios-shared": {},
   "log": {},
   "ns-alert": {},
@@ -24,9 +20,7 @@
   "palette": {},
   "phone-copy": {},
   "phone-data": {},
-  "raw-spinner": {
-   "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2
-  },
+  "raw-spinner": {},
   "rounded-field": {},
   "shadow": {},
   "sheet-shell": {},
