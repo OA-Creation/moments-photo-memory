@@ -303,6 +303,14 @@ final class SharingLabRemote {
             }
             await sharing.labPretendAccount(signedOut: state == "signedOut")
             return status()
+        case "resetLocalShareSettings":
+            try requireDevelopment()
+            let removeReceived = (try? command.argument("removeReceived")) ?? "false"
+            guard removeReceived == "true" || removeReceived == "false" else {
+                throw SharingLabError.refused("removeReceived is true or false, not \(removeReceived)")
+            }
+            try await sharing.labResetLocalShareSettings(removeReceived: removeReceived == "true")
+            return status()
         case "pretendNewerFormat":
             try requireDevelopment()
             let formatText = (try? command.argument("format")) ?? "2"
