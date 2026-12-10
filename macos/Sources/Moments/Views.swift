@@ -23,13 +23,19 @@ struct ContentView: View {
     @State private var mapZoom = MapZoom()
     @State private var chapterFlight = ChapterFlight()
 
+    /// The sidebar row currently highlighted by `List(selection:)`, or `nil`
+    /// while the large map covers the detail column.
+    private var activeSidebarSelection: SidebarDestination? {
+        SidebarRowStyle.activeSelection(selection: selection, isMapOpen: shared.mapScope != nil)
+    }
+
     /// A click on a page in the sidebar also leaves the large map, even when
     /// that page was already the one behind it: a list tells nobody about a
     /// click on the row it already shows as selected, so no row is selected
     /// while the map is up.
     private var sidebarSelection: Binding<SidebarDestination?> {
         Binding(
-            get: { shared.mapScope == nil ? selection : nil },
+            get: { activeSidebarSelection },
             set: { section in
                 // A page picked in the sidebar is a fresh start: Back does
                 // not lead into the page that was left.
@@ -64,24 +70,13 @@ struct ContentView: View {
                     // run out.
                     if !deletedItems.isEmpty || hasAutoHiddenScreenImages || selection == .recentlyDeleted {
                         Section {
-                            Label {
-                                HStack(spacing: 2) {
-                                    Text(String(localized: "Recently Deleted"))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 2)
-                                    if !deletedItems.isEmpty {
-                                        Text("\(deletedItems.count)")
-                                            .font(.caption2)
-                                            .rollingDigits(deletedItems.count)
-                                            .foregroundStyle(Paper.muted)
-                                    }
-                                }
-                            } icon: {
-                                Image(systemName: "trash")
-                                    .foregroundStyle(Paper.accent)
-                            }
-                            .tag(SidebarDestination.recentlyDeleted)
-                            .accessibilityIdentifier("sidebar.recently-deleted")
+                            sidebarRow(
+                                String(localized: "Recently Deleted"),
+                                icon: "trash",
+                                section: .recentlyDeleted,
+                                identifier: "sidebar.recently-deleted",
+                                count: deletedItems.isEmpty ? nil : deletedItems.count
+                            )
                         }
                     }
                 }
@@ -324,14 +319,15 @@ struct ContentView: View {
         _ title: String,
         icon: String,
         section: SidebarDestination,
-        identifier: String
+        identifier: String,
+        count: Int? = nil
     ) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            Image(systemName: icon)
-                .foregroundStyle(Paper.accent)
-        }
+        SidebarRow(
+            title: title,
+            icon: icon,
+            count: count,
+            isSelected: activeSidebarSelection == section
+        )
         .tag(section)
         .accessibilityIdentifier(identifier)
     }
@@ -451,6 +447,84 @@ private struct ImportToolbarButton: View {
         .menuIndicator(.hidden)
         .help(String(localized: "Import photos"))
         .accessibilityIdentifier("toolbar.import")
+    }
+}
+
+/// Colour and selection rules for rows inside the Mac sidebar `List(selection:)`.
+///
+/// Unselected rows keep explicit `Paper.accent` icons so macOS does not tint
+/// them with system blue; active selected rows sit on a `Paper.accent` pill and
+/// switch icons and trailing counts to the selected-control text colour (white)
+/// so they never vanish terracotta-on-terracotta; inactive/unfocused windows
+/// return to `Paper.accent` / `Paper.muted` over the neutral unfocused pill.
+enum SidebarRowStyle {
+    static func activeSelection(
+        selection: SidebarDestination?,
+        isMapOpen: Bool
+    ) -> SidebarDestination? {
+        isMapOpen ? nil : selection
+    }
+
+    static func iconColor(
+        isSelected: Bool,
+        controlActiveState: ControlActiveState
+    ) -> Color {
+        if isSelected, controlActiveState != .inactive {
+            return Color(nsColor: .alternateSelectedControlTextColor)
+        }
+        return Paper.accent
+    }
+
+    static func countColor(
+        isSelected: Bool,
+        controlActiveState: ControlActiveState
+    ) -> Color {
+        if isSelected, controlActiveState != .inactive {
+            return Color(nsColor: .alternateSelectedControlTextColor).opacity(0.85)
+        }
+        return Paper.muted
+    }
+}
+
+/// Isolates `@Environment(\.controlActiveState)` observation inside each
+/// sidebar row so window focus changes never re-evaluate `ContentView.body`.
+private struct SidebarRow: View {
+    let title: String
+    let icon: String
+    let count: Int?
+    let isSelected: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    var body: some View {
+        Label {
+            if let count {
+                HStack(spacing: 2) {
+                    Text(title)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text("\(count)")
+                        .font(.caption2)
+                        .rollingDigits(count)
+                        .foregroundStyle(
+                            SidebarRowStyle.countColor(
+                                isSelected: isSelected,
+                                controlActiveState: controlActiveState
+                            )
+                        )
+                }
+            } else {
+                Text(title)
+                    .lineLimit(1)
+            }
+        } icon: {
+            Image(systemName: icon)
+                .foregroundStyle(
+                    SidebarRowStyle.iconColor(
+                        isSelected: isSelected,
+                        controlActiveState: controlActiveState
+                    )
+                )
+        }
     }
 }
 
