@@ -8,7 +8,7 @@ final class WritingTourUITests: PhoneTourCase {
         begin("05", "写回忆", open: "memory/demo-memory-D0017-me")
         shot("01", "照片和两人的回忆", when: "writing.memory.opened", else: "从回忆链接打开后没找到那条回忆")
 
-        relaunch(open: "photo/D0001")
+        relaunch(open: "photo/D0028")
         if let editor = find("writing.editor") {
             editor.tap()
             editor.typeText("Synthetic draft note.")
@@ -29,7 +29,7 @@ final class WritingTourUITests: PhoneTourCase {
         relaunch(scenario: "offline", open: "memory/demo-memory-D0029-me")
         shot("04", "没同步的回忆小云朵", when: "writing.unsent", else: "离线模式下没看到未同步小云朵")
 
-        relaunch(open: "memory/demo-memory-D0024-me")
+        relaunch(open: "photo/D0024")
         if let toggle = find("writing.place.aboutToggle") {
             toggle.tap()
             shot("05", "AI 整理好和关于这个地方", when: "writing.place.aboutCard", else: "点开引号后没看到关于这个地方")
@@ -37,7 +37,7 @@ final class WritingTourUITests: PhoneTourCase {
             missing("05", "AI 整理好和关于这个地方", "没找到地点介绍的引号按钮")
         }
 
-        relaunch(open: "memory/demo-memory-D0003-me")
+        relaunch(open: "photo/D0003")
         if let earlier = find("writing.earlierVersions.own") {
             earlier.tap()
             shot("06", "以前的版本", when: "writing.earlierVersions.sheet", else: "点开以前的版本后没弹出面板")

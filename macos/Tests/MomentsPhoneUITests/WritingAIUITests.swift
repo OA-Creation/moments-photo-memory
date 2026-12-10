@@ -47,13 +47,13 @@ final class WritingAIUITests: PhoneUITestCase {
     }
 
     func testAISettledBadgeAboutThisPlaceAndUndoOnSeededPhoto() {
-        launch(open: "memory/demo-memory-D0024-me")
+        launch(open: "photo/D0024")
 
         _ = expect("writing.panel.reading", "D0024 should open in reading mode")
         let place = expect("writing.place", "AI-corrected place name should be shown")
         XCTAssertTrue(place.label.contains("Demo riverside"), "expected AI place override, got: \(place.label)")
         _ = expect("writing.ai.placeFix", "AI place fix badge should be shown")
-        let own = expect("writing.memory.opened", "own memory should be shown untouched")
+        let own = expect("writing.memory.own", "own memory should be shown untouched")
         XCTAssertTrue(own.label.contains("Synthetic memory: the last evening."))
 
         // "About this place" starts collapsed and expands on tapping the quote button.
@@ -69,12 +69,12 @@ final class WritingAIUITests: PhoneUITestCase {
         }
         XCTAssertTrue(reverted, "tapping Undo should remove the AI place fix badge")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "writing.place.aboutCard").firstMatch.exists)
-        let ownAfterUndo = expect("writing.memory.opened", "own memory must remain untouched after Undo")
+        let ownAfterUndo = expect("writing.memory.own", "own memory must remain untouched after Undo")
         XCTAssertTrue(ownAfterUndo.label.contains("Synthetic memory: the last evening."))
     }
 
     func testEarlierVersionsSheetOpensReadOnlyAndClosesOnSeededMemory() {
-        launch(open: "memory/demo-memory-D0003-me")
+        launch(open: "photo/D0003")
 
         _ = expect("writing.panel.reading", "D0003 should open in reading mode")
         let earlierButton = expect("writing.earlierVersions.own", "Earlier versions button should appear beside own author name")

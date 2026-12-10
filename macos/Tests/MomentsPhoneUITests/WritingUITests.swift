@@ -7,7 +7,7 @@ import XCTest
 /// unsent cloud indicator.
 final class WritingUITests: PhoneUITestCase {
     func testTypingAutosavesDraftSwitchesAwayWithoutLossAndFinishes() {
-        launch(open: "photo/D0001")
+        launch(open: "photo/D0028")
 
         let editor: XCUIElement = expect("writing.editor", "opening an unwritten photo should enter typing mode")
         _ = expect("writing.done", "typing mode should show the Done button")

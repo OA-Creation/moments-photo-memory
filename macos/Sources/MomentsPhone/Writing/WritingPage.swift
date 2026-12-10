@@ -405,6 +405,9 @@ struct WritingPage: View {
                 .buttonStyle(.plain)
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
                 .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
             }
         }
