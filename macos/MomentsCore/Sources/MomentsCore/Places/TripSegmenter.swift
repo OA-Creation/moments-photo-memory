@@ -190,12 +190,15 @@ public struct TripSegmenter: Sendable {
             },
             uniquingKeysWith: { (first: Int, _: Int) -> Int in first }
         )
+        // Build the combined stop list once: repeating `ordered + context`
+        // copies tens of thousands of stops on every stage below.
+        let allStops: [PhotoStop] = ordered + context
         // The everyday place, even in a year a long stay or a slow travel
         // takes most of the photo days: the place whose photo days are spread
         // over the most months. It tells a day at home from a day away when a
         // usual place alone cannot.
-        let home = fixedUsualPlace ?? Self.spreadHome(segmenter: self, stops: ordered + context)
-        let initialUsual = UsualPlaceFinder(segmenter: self, stops: ordered + context, home: home)
+        let home = fixedUsualPlace ?? Self.spreadHome(segmenter: self, stops: allStops)
+        let initialUsual = UsualPlaceFinder(segmenter: self, stops: allStops, home: home)
         // A long stay (or a slow travel that is one long trip) must not turn
         // its far place into a usual place, and a place that is only ever
         // visited on separate short trips is a frequent place, not a home:
@@ -204,19 +207,19 @@ public struct TripSegmenter: Sendable {
         // the whole library, not only the photos being placed: home days in
         // the context must end a stay or a visit just as they do in a full
         // import (`TripRegrouping` passes only suggested trip photos as stops).
-        let longStays = Self.longStays(segmenter: self, stops: ordered + context, usual: initialUsual, home: home)
+        let longStays = Self.longStays(segmenter: self, stops: allStops, usual: initialUsual, home: home)
         let frequent = Self.frequentPlaceVisits(
             segmenter: self,
-            stops: ordered + context,
+            stops: allStops,
             usual: initialUsual,
             home: home,
             longStays: longStays
         )
         let excludedIDs: Set<String> = longStays.isEmpty && frequent.excludedIDs.isEmpty
             ? []
-            : Self.longStayIDs(segmenter: self, stops: ordered + context, longStays: longStays)
+            : Self.longStayIDs(segmenter: self, stops: allStops, longStays: longStays)
                 .union(frequent.excludedIDs)
-        let usual = Self.finalFinder(segmenter: self, stops: ordered + context, initial: initialUsual, home: home, longStays: longStays, excludedIDs: excludedIDs)
+        let usual = Self.finalFinder(segmenter: self, stops: allStops, initial: initialUsual, home: home, longStays: longStays, excludedIDs: excludedIDs)
         func isAway(_ coordinate: GeoPoint, at date: Date) -> Bool {
             usual.places(at: date).allSatisfy { coordinate.distance(to: $0) > awayRadiusMeters }
         }
@@ -259,9 +262,10 @@ public struct TripSegmenter: Sendable {
         // photos take the stay's side too: otherwise an import next to a
         // daily-life stay finds the library's photos marked away.
         let forcedSide: [String: Bool] = {
+            guard !longStays.isEmpty else { return [:] }
             var sides: [String: Bool] = [:]
             for stay in longStays {
-                for stop in ordered + context {
+                for stop in allStops {
                     guard let coordinate = stop.coordinate,
                           stay.days.contains(Self.dayNumber(of: stop.date)),
                           coordinate.distance(to: stay.centre) <= longStayClusterRadiusMeters
@@ -272,7 +276,7 @@ public struct TripSegmenter: Sendable {
             return sides
         }()
 
-        let located = (ordered + context)
+        let located = allStops
             .compactMap { stop in
                 stop.coordinate.map { coordinate in
                     (date: stop.date, coordinate: coordinate, away: forcedSide[stop.id] ?? isAway(coordinate, at: stop.date))

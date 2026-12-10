@@ -530,10 +530,11 @@ public final class PhotosImportController {
                 } else {
                     noteAlbumsMayHaveChanged(whileOpen: false)
                 }
-                // After a regroup still running on the edit worker; the
-                // library may be closed by then: nothing to suggest.
-                BackgroundTripEdits.whenIdle { [weak container] in
-                    if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
+                // Queued on the edit worker off the main thread, after any
+                // regroup or chapter edit already queued, so finding big days
+                // over tens of thousands of daily photos never stalls the UI.
+                BackgroundTripEdits.perform(container: container) { (worker: ModelContext) -> Void in
+                    EventSuggestions.suggest(in: worker)
                 }
                 NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
             } catch is CancellationError {

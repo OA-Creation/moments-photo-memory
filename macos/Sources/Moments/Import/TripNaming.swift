@@ -136,17 +136,38 @@ struct TripNameBackfill: Sendable {
     /// The cities the trip's photos fall in, in the order the photos first
     /// reach them, named or not.
     static func cityPlaces(of items: [MediaItem]) -> [Place] {
-        let items = items.sorted { ($0.captureDate ?? .distantPast, $0.id) < ($1.captureDate ?? .distantPast, $1.id) }
-        var seen = Set<String>()
-        var result: [Place] = []
+        // Read captureDate and id once per item before sorting: reading
+        // SwiftData properties inside the comparator is O(N log N) lookups.
+        var keyed: [(date: Date, id: String, item: MediaItem)] = []
+        keyed.reserveCapacity(items.count)
         for item in items {
-            var current = item.place
-            var depth = 0
-            while let place = current, place.kind != .city, depth < 4 {
-                current = place.parent
-                depth += 1
+            keyed.append((date: item.captureDate ?? .distantPast, id: item.id, item: item))
+        }
+        keyed.sort { lhs, rhs in
+            if lhs.date != rhs.date { return lhs.date < rhs.date }
+            return lhs.id < rhs.id
+        }
+        var seen = Set<String>()
+        var cityByPlace: [PersistentIdentifier: Place?] = [:]
+        var result: [Place] = []
+        for entry in keyed {
+            guard let firstPlace = entry.item.place else { continue }
+            let pid = firstPlace.persistentModelID
+            let resolved: Place?
+            if let cached = cityByPlace[pid] {
+                resolved = cached
+            } else {
+                var current: Place? = firstPlace
+                var depth = 0
+                while let place = current, place.kind != .city, depth < 4 {
+                    current = place.parent
+                    depth += 1
+                }
+                let city = current?.kind == .city ? current : nil
+                cityByPlace[pid] = city
+                resolved = city
             }
-            guard let city = current, city.kind == .city, seen.insert(city.id).inserted else { continue }
+            guard let city = resolved, seen.insert(city.id).inserted else { continue }
             result.append(city)
         }
         return result
