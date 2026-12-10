@@ -71,7 +71,8 @@ struct ContentView: View {
                                     Spacer(minLength: 2)
                                     if !deletedItems.isEmpty {
                                         Text("\(deletedItems.count)")
-                                            .font(.caption2.monospacedDigit())
+                                            .font(.caption2)
+                                            .rollingDigits(deletedItems.count)
                                             .foregroundStyle(Paper.muted)
                                     }
                                 }
@@ -199,12 +200,13 @@ struct ContentView: View {
                 PhotoViewer(request: request, libraryState: libraryState)
                     // The card fades in under the photo like a sheet of paper
                     // slid beneath it, growing very slightly; the photo itself
-                    // flies out of its cell (see `ViewerFlight`).
-                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                    // flies out of its cell (see `ViewerFlight`). Under Reduce
+                    // Motion it fades in place without scaling.
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
             }
         }
         .animation(
-            reduceMotion ? nil : .easeOut(duration: shared.viewerRequest == nil ? 0.14 : 0.16),
+            shared.viewerRequest == nil ? Motion.fadeOut : Motion.fadeIn,
             value: shared.viewerRequest == nil
         )
         .overlay { ViewerFlightLayer() }
@@ -224,7 +226,10 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             DeletionUndoBar()
         }
-        .animation(reduceMotion ? nil : Motion.quick, value: shared.lastDeletion == nil)
+        .animation(
+            reduceMotion ? (shared.lastDeletion == nil ? Motion.fadeOut : Motion.fadeIn) : Motion.quick,
+            value: shared.lastDeletion == nil
+        )
         // "Couldn't save your latest changes", under everything, the viewer
         // included: below the pages, not over them, so it always takes clicks.
         .safeAreaInset(edge: .bottom, spacing: 0) { SaveProblemStrip() }

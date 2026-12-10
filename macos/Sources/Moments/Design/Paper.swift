@@ -193,14 +193,25 @@ private struct StaggeredEntrance: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        let hidden: Bool = active && !reduceMotion && !shown
+        let hidden: Bool = active && !shown
         content
             .opacity(hidden ? 0 : 1)
-            .offset(y: hidden ? MotionTiming.entryOffset : 0)
+            .offset(y: hidden && !reduceMotion ? MotionTiming.entryOffset : 0)
             .onAppear {
-                guard active, !reduceMotion, !shown else { return }
-                withAnimation(Motion.fadeIn.delay(delay)) { shown = true }
+                guard active, !shown else { return }
+                let animation: Animation = reduceMotion ? Motion.fadeIn : Motion.fadeIn.delay(delay)
+                withAnimation(animation) { shown = true }
             }
+    }
+}
+
+extension View {
+    /// A count that rolls smoothly to its new digits without shifting width.
+    func rollingDigits<V: BinaryInteger>(_ value: V) -> some View {
+        self
+            .monospacedDigit()
+            .contentTransition(.numericText(value: Double(value)))
+            .animation(Motion.quick, value: value)
     }
 }
 
@@ -263,13 +274,18 @@ private struct WaitingBase: ViewModifier {
 extension View {
     /// The soft focus treatment: instead of a bright outline the edge and a
     /// faint halo around the field both deepen, like the field settling in.
-    func paperFocusRing(_ focused: Bool, cornerRadius: CGFloat = PaperRadius.control) -> some View {
+    /// When `invalid` is true, the edge turns to the accent colour instead
+    /// of shaking the field.
+    func paperFocusRing(_ focused: Bool, invalid: Bool = false, cornerRadius: CGFloat = PaperRadius.control) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let borderColor: Color = invalid
+            ? Paper.accent.opacity(focused ? 0.85 : 0.65)
+            : Paper.ink.opacity(focused ? 0.20 : 0.06)
         return self
-            .overlay(shape.strokeBorder(Paper.ink.opacity(focused ? 0.20 : 0.06), lineWidth: 1))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: invalid ? 1.5 : 1))
             .background(
                 shape
-                    .stroke(Paper.accent.opacity(focused ? 0.13 : 0), lineWidth: 6)
+                    .stroke(Paper.accent.opacity(focused ? 0.13 : (invalid ? 0.08 : 0)), lineWidth: 6)
                     .blur(radius: 1)
             )
             .shadow(color: Paper.shadow.opacity(focused ? 0.10 : 0.03), radius: focused ? 3 : 1, y: 1)
@@ -277,15 +293,20 @@ extension View {
 }
 
 /// Text field on a well, lifting to the raised tone with the soft focus ring
-/// when it has focus. The system's blue focus outline is turned off.
+/// when it has focus. Pass `invalid: true` when the input has an error so
+/// the border turns to the accent colour. The system's blue focus outline is
+/// turned off.
 struct PaperFieldStyle: TextFieldStyle {
+    var invalid = false
+
     func _body(configuration: TextField<_Label>) -> some View {
-        PaperField(content: configuration)
+        PaperField(content: configuration, invalid: invalid)
     }
 }
 
 private struct PaperField<Content: View>: View {
     let content: Content
+    let invalid: Bool
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -300,14 +321,16 @@ private struct PaperField<Content: View>: View {
                 RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                     .fill(focused ? Paper.raised : Paper.well)
             )
-            .paperFocusRing(focused)
+            .paperFocusRing(focused, invalid: invalid)
             .focusEffectDisabled()
             .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: focused)
+            .animation(Motion.settle, value: invalid)
     }
 }
 
 extension TextFieldStyle where Self == PaperFieldStyle {
     static var paper: PaperFieldStyle { PaperFieldStyle() }
+    static func paper(invalid: Bool) -> PaperFieldStyle { PaperFieldStyle(invalid: invalid) }
 }
 
 // MARK: - Surfaces

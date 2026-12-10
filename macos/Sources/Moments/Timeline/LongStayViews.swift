@@ -7,6 +7,7 @@ import SwiftUI
 struct LongStayCard: View {
     let stay: LongStayChapter
     let covers: [MediaItem]
+    let outingCover: (LongStayOuting) -> MediaItem?
     let companions: [PeopleStripEntry]
     /// Ask whether a stay photographed like a trip was one.
     let asksAboutTravel: Bool
@@ -79,7 +80,8 @@ struct LongStayCard: View {
                         .lineLimit(2)
                 }
                 Text(TripText.counts(trip))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(trip.itemCount)
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                 CompanionFaces(entries: companions)
@@ -118,7 +120,7 @@ struct LongStayCard: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Paper.muted)
             ForEach(stay.outings) { (outing: LongStayOuting) in
-                LongStayOutingRow(outing: outing) { onOpenOuting(outing.id) }
+                LongStayOutingRow(outing: outing, cover: outingCover(outing)) { onOpenOuting(outing.id) }
             }
         }
         .padding(.top, 10)
@@ -133,11 +135,18 @@ struct LongStayCard: View {
 /// One trip made from a long stay, on the stay's card.
 private struct LongStayOutingRow: View {
     let outing: LongStayOuting
+    let cover: MediaItem?
     let onOpen: () -> Void
     @Environment(\.locale) private var locale
 
     var body: some View {
         HStack(spacing: 12) {
+            if let cover {
+                ThumbnailView(item: cover, width: 88, height: 68)
+                    .frame(width: 44, height: 34)
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(outing.name)
                     .font(.system(.callout, design: .serif).weight(.medium))
@@ -152,8 +161,10 @@ private struct LongStayOutingRow: View {
             Button(action: onOpen) {
                 Label(String(localized: "Open"), systemImage: "chevron.right")
                     .labelStyle(TrailingIconLabelStyle())
+                    .font(.callout)
+                    .foregroundStyle(Paper.accent)
             }
-            .buttonStyle(.link)
+            .buttonStyle(.borderless)
             .accessibilityIdentifier("trips.stay.outing.\(outing.id)")
         }
         .padding(.horizontal, 10)
@@ -370,7 +381,8 @@ struct FrequentPlaceCard: View {
                         .lineLimit(1)
                 }
                 Text(TripText.counts(trip))
-                    .font(.caption.monospacedDigit())
+                    .font(.caption)
+                    .rollingDigits(trip.itemCount)
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                 CompanionFaces(entries: companions)
@@ -396,6 +408,12 @@ struct FrequentPlaceCard: View {
                 Label(shownLabel, systemImage: "arrow.triangle.2.circlepath")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(Paper.accent)
+                    .padding(.bottom, 2)
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .stroke(Paper.rule, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                            .frame(height: 1)
+                    }
             }
             .buttonStyle(.plain)
             .help(String(localized: "Rename"))
@@ -447,7 +465,9 @@ struct FrequentPlaceCard: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button(String(localized: "Make it its own chapter")) { onOwnChapter(visit.id) }
-                        .buttonStyle(.link)
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
                         .help(String(localized: "Show this visit as a chapter of its own"))
                         .accessibilityIdentifier("trips.often.own.\(visit.id)")
                     Button {
@@ -455,8 +475,10 @@ struct FrequentPlaceCard: View {
                     } label: {
                         Label(String(localized: "Open"), systemImage: "chevron.right")
                             .labelStyle(TrailingIconLabelStyle())
+                            .font(.caption)
+                            .foregroundStyle(Paper.accent)
                     }
-                    .buttonStyle(.link)
+                    .buttonStyle(.borderless)
                     .accessibilityIdentifier("trips.often.open.\(visit.id)")
                 }
                 .padding(.horizontal, 10)

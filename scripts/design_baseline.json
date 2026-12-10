@@ -1,10 +1,7 @@
 {
  "about": "Cases that broke a design rule before scripts/check_design.py existed, per rule and file. Numbers may only go down: run `python3 scripts/check_design.py --update` after fixing some. Never raise one by hand.",
  "rules": {
-  "animation-literal": {
-   "macos/Sources/Moments/Notes/PhotoNoteViews.swift": 1,
-   "macos/Sources/Moments/Views.swift": 1
-  },
+  "animation-literal": {},
   "catalog-json": {},
   "catalog-languages": {},
   "color-literal": {},

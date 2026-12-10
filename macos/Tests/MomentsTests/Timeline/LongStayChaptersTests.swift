@@ -67,6 +67,7 @@ final class LongStayChaptersTests: XCTestCase {
         XCTAssertEqual(Set(chapter.trip.orderedItems.map(\.id)), expected)
         XCTAssertEqual(chapter.outings.map(\.id), ["outing"])
         XCTAssertEqual(chapter.outings.first?.photoCount, 2)
+        XCTAssertEqual(chapter.outings.first?.coverItemID, "outing-1")
         XCTAssertEqual(chapter.outingPhotoIDs, ["outing-1", "outing-2"])
         XCTAssertEqual(chapter.weeks.count, 9)
         XCTAssertTrue(chapter.weeks[2].hasOuting)

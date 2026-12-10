@@ -128,7 +128,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | 要做的 | 用 | 说明 |
 |---|---|---|
 | 弹窗 | `PaperSheet` | 衬线标题（`PaperType.title`）、四周 24 的边距、底部浅色按钮条。表单标签用 `PaperFormLabel`（右对齐、在 `Grid` 里）。主按钮放最后，`.keyboardShortcut(.defaultAction)`；取消在它前面，`.keyboardShortcut(.cancelAction)` |
-| 输入框 | `.textFieldStyle(.paper)` | 浅底，聚焦时边缘加深、外面一圈淡光，不用系统的蓝框。贴在文字里的就地编辑可以用 `.plain` |
+| 输入框 | `.textFieldStyle(.paper)` / `.textFieldStyle(.paper(invalid:))` | 浅底，聚焦时边缘加深、外面一圈淡光，不用系统的蓝框；出错时传 `invalid: true` 让边变成强调色。贴在文字里的就地编辑可以用 `.plain` |
 | 卡片 | `paperCard()` | 亮一档的底 + 柔和阴影，不描边；选中时淡淡的强调色底和边 |
 | 成组的行 | `paperWell()` | 比四周深一点的凹槽 |
 | 小标签 | `paperChip()` | 胶囊形，well 底；选中时淡强调色 |
@@ -142,6 +142,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
 | 人脸头像 | `FaceCropView`（在 `People/PeopleScanning.swift`） | 同一个人在所有地方用同一张脸 |
 | 行内小图标 | `.inlineIcon()` | 居中对齐的一行里，图标和字对齐 |
+| 滚动数字 | `.rollingDigits(_:)` | 照片张数等动态数字：等宽不跳，变值时用 `Motion.quick` 滚到新数字 |
 
 **同类统一的其他规则**
 
