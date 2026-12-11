@@ -26,34 +26,49 @@ public struct AIEndpoint: Equatable, Sendable {
     public var url: URL
     public var apiKey: String
     public var model: String
+    public var reasoningEffort: AIReasoningEffort?
 
-    public init(style: Style, url: URL, apiKey: String, model: String) {
+    public init(style: Style, url: URL, apiKey: String, model: String, reasoningEffort: AIReasoningEffort? = nil) {
         self.style = style
         self.url = url
         self.apiKey = apiKey
         self.model = model
+        self.reasoningEffort = reasoningEffort
     }
 
     /// Anthropic's own API with a key, and Haiku unless a model is named.
-    public static func anthropic(apiKey: String, model: String) -> AIEndpoint {
+    public static func anthropic(apiKey: String, model: String, reasoningEffort: AIReasoningEffort? = nil) -> AIEndpoint {
         let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return AIEndpoint(style: .anthropic, url: AIService.anthropicMessagesURL, apiKey: apiKey, model: name.isEmpty ? ClaudeModel.haiku.rawValue : name)
+        return AIEndpoint(
+            style: .anthropic,
+            url: AIService.anthropicMessagesURL,
+            apiKey: apiKey,
+            model: name.isEmpty ? ClaudeModel.haiku.rawValue : name,
+            reasoningEffort: reasoningEffort
+        )
     }
 
     /// The custom model the person set up: an address, a model name and a
     /// key. Anthropic's own API when the address is Anthropic's (the model
     /// may be left empty there), the OpenAI-compatible chat API at the
     /// address otherwise. `.notSetUp` when something is missing.
-    public static func custom(address: String, model: String, apiKey: String?) -> Result<AIEndpoint, AIFailure> {
+    public static func custom(
+        address: String,
+        model: String,
+        apiKey: String?,
+        reasoningEffort: AIReasoningEffort? = nil
+    ) -> Result<AIEndpoint, AIFailure> {
         let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !key.isEmpty else { return .failure(AIFailure(.notSetUp, detail: "no key")) }
         let base = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if AIService.isAnthropic(base) { return .success(anthropic(apiKey: key, model: model)) }
+        if AIService.isAnthropic(base) {
+            return .success(anthropic(apiKey: key, model: model, reasoningEffort: reasoningEffort))
+        }
         let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let url = AIService.chatURL(from: base) else {
             return .failure(AIFailure(.notSetUp, detail: name.isEmpty ? "no model" : "no address"))
         }
-        return .success(AIEndpoint(style: .openAICompatible, url: url, apiKey: key, model: name))
+        return .success(AIEndpoint(style: .openAICompatible, url: url, apiKey: key, model: name, reasoningEffort: reasoningEffort))
     }
 }
 
@@ -105,9 +120,19 @@ public enum AIService {
     /// The request's JSON body. Anthropic gets the answer's schema, and the
     /// models the app knows get low effort (short work, quick and cheap) and
     /// the server-side fallback where they have one; a model typed by hand
-    /// gets the plain request. OpenAI-compatible services get the plain chat
-    /// request every one of them understands.
+    /// gets the plain request unless adaptive reasoning effort is specified.
+    /// OpenAI-compatible services get the plain chat request plus any
+    /// provider-appropriate reasoning parameters when configured.
     public static func body(_ question: AIQuestion, for endpoint: AIEndpoint) -> [String: Any] {
+        bodyWithReasoningStatus(question, for: endpoint, stripReasoning: false).body
+    }
+
+    private static func bodyWithReasoningStatus(
+        _ question: AIQuestion,
+        for endpoint: AIEndpoint,
+        stripReasoning: Bool
+    ) -> (body: [String: Any], injectedReasoning: Bool) {
+        let shouldStrip = stripReasoning || AIReasoning.isReasoningRejected(url: endpoint.url, model: endpoint.model)
         switch endpoint.style {
         case .anthropic:
             var outputConfig: [String: Any] = [:]
@@ -121,24 +146,56 @@ public enum AIService {
                 "system": question.system,
                 "messages": [["role": "user", "content": question.user]],
             ]
-            if let known = ClaudeModel(rawValue: endpoint.model) {
-                outputConfig["effort"] = "low"
-                if known.supportsServerFallback { body["fallbacks"] = "default" }
+            if let known = ClaudeModel(rawValue: endpoint.model), known.supportsServerFallback {
+                body["fallbacks"] = "default"
+            }
+            var injected = false
+            if !shouldStrip {
+                if let effort = endpoint.reasoningEffort {
+                    injected = AIReasoning.applyAnthropicReasoning(
+                        to: &body,
+                        outputConfig: &outputConfig,
+                        effort: effort,
+                        model: endpoint.model,
+                        questionMaxTokens: question.maxTokens
+                    )
+                } else if ClaudeModel(rawValue: endpoint.model) != nil {
+                    outputConfig["effort"] = "low"
+                    injected = true
+                }
             }
             if !outputConfig.isEmpty { body["output_config"] = outputConfig }
-            return body
+            return (body, injected)
         case .openAICompatible:
-            return [
+            var body: [String: Any] = [
                 "model": endpoint.model,
                 "messages": [
                     ["role": "system", "content": question.system],
                     ["role": "user", "content": question.user],
                 ],
             ]
+            var injected = false
+            if !shouldStrip, let effort = endpoint.reasoningEffort {
+                injected = AIReasoning.applyOpenAICompatibleReasoning(
+                    to: &body,
+                    effort: effort,
+                    baseURL: endpoint.url.absoluteString,
+                    model: endpoint.model
+                )
+            }
+            return (body, injected)
         }
     }
 
     public static func request(_ question: AIQuestion, for endpoint: AIEndpoint) -> URLRequest {
+        requestWithReasoningStatus(question, for: endpoint, stripReasoning: false).request
+    }
+
+    private static func requestWithReasoningStatus(
+        _ question: AIQuestion,
+        for endpoint: AIEndpoint,
+        stripReasoning: Bool
+    ) -> (request: URLRequest, injectedReasoning: Bool) {
         var request = URLRequest(url: endpoint.url)
         request.httpMethod = "POST"
         request.timeoutInterval = question.timeout
@@ -154,8 +211,9 @@ public enum AIService {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body(question, for: endpoint))
-        return request
+        let built = bodyWithReasoningStatus(question, for: endpoint, stripReasoning: stripReasoning)
+        request.httpBody = try? JSONSerialization.data(withJSONObject: built.body)
+        return (request, built.injectedReasoning)
     }
 
     /// The model's text from a service's answer, or the failure it reports.
@@ -175,7 +233,8 @@ public enum AIService {
         case .anthropic:
             if object["stop_reason"] as? String == "refusal" { throw AIFailure(.refused, status: status, model: endpoint.model) }
             let blocks = object["content"] as? [[String: Any]] ?? []
-            text = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
+            let raw = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
+            text = AIReasoning.stripThinkTags(from: raw)
         case .openAICompatible:
             let choice = (object["choices"] as? [[String: Any]])?.first
             let message = choice?["message"] as? [String: Any]
@@ -183,9 +242,16 @@ public enum AIService {
                 throw AIFailure(.refused, status: status, model: endpoint.model, detail: ServiceErrorWords.shortened(refusal, key: endpoint.apiKey))
             }
             if let content = message?["content"] as? String {
-                text = content
+                text = AIReasoning.stripThinkTags(from: content)
             } else if let parts = message?["content"] as? [[String: Any]] {
-                text = parts.compactMap { $0["text"] as? String }.joined()
+                let raw = parts
+                    .filter { part in
+                        let kind = (part["type"] as? String)?.lowercased()
+                        return kind != "thinking" && kind != "reasoning"
+                    }
+                    .compactMap { $0["text"] as? String }
+                    .joined()
+                text = AIReasoning.stripThinkTags(from: raw)
             } else {
                 text = nil
             }
@@ -227,12 +293,24 @@ public enum AIService {
 
     /// Sends the question and returns the model's text. Every failure comes
     /// out as an `AIFailure`; cancelling the task cancels the request.
+    /// If an injected reasoning parameter is rejected with HTTP 400 or 422,
+    /// remembers the rejection for `(url, model)` and transparently retries
+    /// once with the reasoning parameter stripped.
     public static func ask(
         _ question: AIQuestion,
         of endpoint: AIEndpoint,
         send: (URLRequest) async throws -> (Data, URLResponse)
     ) async throws -> String {
-        try await answer(to: request(question, for: endpoint), of: endpoint, send: send)
+        let built = requestWithReasoningStatus(question, for: endpoint, stripReasoning: false)
+        let first = try await perform(built.request, send: send)
+        if built.injectedReasoning,
+           (first.status == 400 || first.status == 422),
+           AIReasoning.looksLikeReasoningRejection(String(decoding: first.data, as: UTF8.self)) {
+            AIReasoning.markReasoningRejected(url: endpoint.url, model: endpoint.model)
+            let stripped = requestWithReasoningStatus(question, for: endpoint, stripReasoning: true).request
+            return try await answer(to: stripped, of: endpoint, send: send)
+        }
+        return try text(status: first.status, headers: first.headers, body: first.data, endpoint: endpoint)
     }
 
     /// Sends a request already written for `endpoint` (one that carries
@@ -243,6 +321,14 @@ public enum AIService {
         of endpoint: AIEndpoint,
         send: (URLRequest) async throws -> (Data, URLResponse)
     ) async throws -> String {
+        let reply = try await perform(request, send: send)
+        return try text(status: reply.status, headers: reply.headers, body: reply.data, endpoint: endpoint)
+    }
+
+    private static func perform(
+        _ request: URLRequest,
+        send: (URLRequest) async throws -> (Data, URLResponse)
+    ) async throws -> (status: Int, headers: [String: String], data: Data) {
         let data: Data
         let response: URLResponse
         let asked = Date()
@@ -258,6 +344,6 @@ public enum AIService {
         for (name, value) in answer?.allHeaderFields ?? [:] {
             headers[String(describing: name)] = String(describing: value)
         }
-        return try text(status: answer?.statusCode ?? 0, headers: headers, body: data, endpoint: endpoint)
+        return (answer?.statusCode ?? 0, headers, data)
     }
 }
