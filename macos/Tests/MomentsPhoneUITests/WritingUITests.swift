@@ -60,6 +60,101 @@ final class WritingUITests: PhoneUITestCase {
         _ = expect("writing.panel.reading", "finishing offline should return to reading mode")
     }
 
+    /// Verifies M2b deliverables end-to-end on real simulator interactions:
+    /// 1. Photo tile tap in `Moments` opens `WritingPage` and pops back cleanly.
+    /// 2. Root-tab horizontal swipe (`2A`) switches `Recent ↔ Chapters ↔ Moments`.
+    /// 3. Photo tile tap in `ChapterReadPage` opens `WritingPage`.
+    /// 4. Approved `1A` resting centered photo ↔ keyboard-up top-pinned photo +
+    ///    1→9 line upward-growing compact card (with optional screenshot capture).
+    func testMomentsAndChapterPhotoTapRootTabSwipeAndApproved1AChoreography() {
+        launch()
+
+        // 1. Root-tab horizontal swipe (2A): Recent -> Chapters -> Moments
+        _ = expect("recent.title", "app should launch on Recent tab")
+        app.swipeLeft()
+        _ = expect("chapters.count", "swiping left on Recent root should switch to Chapters tab")
+        app.swipeLeft()
+        _ = expect("moments.title", "swiping left on Chapters root should switch to Moments tab")
+
+        // 2. Real photo tile tap in Moments tab opens WritingPage, then Back pops cleanly
+        let momentsPhoto: XCUIElement = expect("moments.photo", "Moments tab should show photo tiles")
+        momentsPhoto.tap()
+        let writingBackFromMoments: XCUIElement = expect("writing.back", "tapping a Moments photo tile should open WritingPage")
+        XCTAssertTrue(
+            find("writing.editor", timeout: 5) != nil || find("writing.panel.reading", timeout: 5) != nil,
+            "WritingPage should render either typing editor or reading panel"
+        )
+        writingBackFromMoments.tap()
+        _ = expect("moments.title", "tapping Back should return to Moments tab")
+
+        // 3. Root-tab horizontal swipe right: Moments -> Chapters, then open chapter & tap photo tile
+        app.swipeRight()
+        _ = expect("chapters.count", "swiping right on Moments root should return to Chapters tab")
+        let chapterCard: XCUIElement = expect("chapters.card", "Chapters tab should show chapter cards")
+        chapterCard.tap()
+        let chapterPhoto: XCUIElement = expect("chapter.photo", "ChapterReadPage should show photo tiles")
+        chapterPhoto.tap()
+        _ = expect("writing.back", "tapping a ChapterRead photo tile should open WritingPage")
+        XCTAssertTrue(
+            find("writing.editor", timeout: 5) != nil || find("writing.panel.reading", timeout: 5) != nil,
+            "WritingPage opened from ChapterRead should render typing editor or reading panel"
+        )
+
+        // 4. Approved 1A choreography on unwritten photo: resting centered -> keyboard 1-line -> multi-line upward growth
+        launch(open: "photo/D0028")
+        let editor: XCUIElement = expect("writing.editor", "unwritten photo should open in typing mode")
+        let backButton: XCUIElement = expect("writing.back", "Back button should be visible")
+        let typingPanel: XCUIElement = expect("writing.panel.typing", "compact typing capsule should be visible")
+        settle(0.9)
+        captureVerificationScreenshot(named: "sim-m2b-1-resting-centered")
+
+        // Tap input box -> keyboard opens, compact card rides above keyboard, photo glides up under top bar
+        editor.tap()
+        XCTAssertTrue(
+            app.keyboards.firstMatch.waitForExistence(timeout: 5),
+            "tapping the compact input well should raise the keyboard"
+        )
+        settle(0.7)
+        let singleLinePanelHeight: CGFloat = typingPanel.frame.height
+        captureVerificationScreenshot(named: "sim-m2b-2-keyboard-top-1line")
+
+        // Type multi-line reflection -> card grows upward smoothly (1→9 lines) without colliding with top bar
+        editor.typeText(
+            "Evening light over the quiet harbor.\n"
+            + "Warm tea and salt breeze along the stone wall.\n"
+            + "We walked slowly back while the sky turned amber.\n"
+            + "Every street lamp flickered on one by one.\n"
+            + "Still remember how calm this moment felt."
+        )
+        settle(0.6)
+        let multiLinePanelHeight: CGFloat = typingPanel.frame.height
+        XCTAssertGreaterThan(
+            multiLinePanelHeight,
+            singleLinePanelHeight + 36,
+            "typing multiple lines should grow the compact card upward (1A)"
+        )
+        XCTAssertGreaterThan(
+            typingPanel.frame.minY,
+            backButton.frame.maxY,
+            "upward-growing card must stay cleanly below the top Back / Done bar"
+        )
+        captureVerificationScreenshot(named: "sim-m2b-3-keyboard-multiline-1a")
+    }
+
+    private func captureVerificationScreenshot(named name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let dir = ProcessInfo.processInfo.environment["M2B_SCREENSHOT_DIR"], !dir.isEmpty {
+            let folderURL = URL(fileURLWithPath: dir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+            let fileURL = folderURL.appendingPathComponent("\(name).png")
+            try? screenshot.pngRepresentation.write(to: fileURL)
+        }
+    }
+
     private func waitForCondition(timeout seconds: TimeInterval, condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {

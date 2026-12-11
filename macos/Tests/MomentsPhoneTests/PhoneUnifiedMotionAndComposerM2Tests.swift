@@ -5,8 +5,10 @@ import UIKit
 import XCTest
 @testable import MomentsPhone
 
-/// Unit tests for Item 106 Package M2:
-/// - Claude-style 1→6 line floating capsule & fixed-viewport media stage invariance
+/// Unit tests for Item 106 Packages M2 & M2b:
+/// - Claude-style 1→9 line floating capsule (Approved 1A), fixed-viewport media
+///   stage invariance & centered↔top-pinned full-width photo glide offset
+/// - Root-tab horizontal swipe policy (`Recent ↔ Chapters ↔ Moments`, Approved 2A)
 /// - `PhoneThumbnails.bestCachedImage(for:)` 3× grid bucket hit, hot texture
 ///   registration, quantized full-screen long edge, and neighbor prefetch
 /// - `PhoneActions` revision-keyed in-memory caches (hit proof + write invalidation)
@@ -43,12 +45,22 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         XCTAssertEqual(quantizedTyping, 2048)
         XCTAssertEqual(quantizedReading, quantizedTyping)
 
-        // Claude-style capsule starts at 1 line, grows to 6, and keeps keyboard
-        // closed on initial open so >90% of the photo shines unobstructed.
-        XCTAssertEqual(WritingComposerMetrics.lineLimitRange, 1...6)
+        // Claude-style capsule starts at 1 line, grows to 9 (Approved 1A), and keeps
+        // keyboard closed on initial open so >90% of the photo shines unobstructed.
+        XCTAssertEqual(WritingComposerMetrics.lineLimitRange, 1...9)
         XCTAssertFalse(WritingComposerMetrics.autoFocusOnInitialOpen)
         XCTAssertTrue(WritingComposerMetrics.shouldDismissKeyboard(translationY: 28, velocityY: 0))
         XCTAssertFalse(WritingComposerMetrics.shouldDismissKeyboard(translationY: -28, velocityY: -500))
+
+        // Keyboard-up full-width photo glides up smoothly right below `<` / `Done`.
+        let topClearance: Double = 59 + Double(PhoneMetrics.control) + 16
+        let landscapeOffset = WritingComposerMetrics.typingPhotoVerticalOffset(
+            windowWidth: Double(screen.width),
+            windowHeight: Double(screen.height),
+            imageAspectRatio: 4.0 / 3.0,
+            topClearance: topClearance
+        )
+        XCTAssertEqual(landscapeOffset, -159.625, accuracy: 0.1)
 
         let readingCap = WritingComposerMetrics.readingOverlayMaxHeight(
             screenHeight: Double(screen.height),
@@ -57,6 +69,157 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         )
         XCTAssertLessThan(readingCap, Double(screen.height) * 0.45)
         XCTAssertGreaterThanOrEqual(readingCap, 180)
+    }
+
+    // MARK: Root-tab horizontal swipe policy (Approved 2A) & router root depth
+
+    func testRootTabSwipePolicySwitchesAdjacentTabsInLTRAndRTLWithStrictGuardrails() {
+        // LTR: swipe left advances Recent -> Chapters -> Moments
+        XCTAssertEqual(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: -80,
+                velocityX: -120,
+                isAtRoot: true,
+                isRightToLeft: false
+            ),
+            .chapters
+        )
+        XCTAssertEqual(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .chapters,
+                translationX: -30,
+                velocityX: -480,
+                isAtRoot: true,
+                isRightToLeft: false
+            ),
+            .moments
+        )
+        // Edge clamp at Moments (no next tab)
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .moments,
+                translationX: -100,
+                velocityX: -500,
+                isAtRoot: true,
+                isRightToLeft: false
+            )
+        )
+        // LTR: swipe right goes back Moments -> Chapters -> Recent
+        XCTAssertEqual(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .moments,
+                translationX: 72,
+                velocityX: 100,
+                isAtRoot: true,
+                isRightToLeft: false
+            ),
+            .chapters
+        )
+        XCTAssertEqual(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .chapters,
+                translationX: 72,
+                velocityX: 100,
+                isAtRoot: true,
+                isRightToLeft: false
+            ),
+            .recent
+        )
+        // Edge clamp at Recent (no previous tab)
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: 90,
+                velocityX: 500,
+                isAtRoot: true,
+                isRightToLeft: false
+            )
+        )
+
+        // RTL reverses visual swipe direction cleanly
+        XCTAssertEqual(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: 80,
+                velocityX: 150,
+                isAtRoot: true,
+                isRightToLeft: true
+            ),
+            .chapters
+        )
+        XCTAssertEqual(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .chapters,
+                translationX: -80,
+                velocityX: -150,
+                isAtRoot: true,
+                isRightToLeft: true
+            ),
+            .recent
+        )
+
+        // Guardrail 1: disabled whenever navigation stack is pushed (not at root)
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: -120,
+                velocityX: -600,
+                isAtRoot: false,
+                isRightToLeft: false
+            )
+        )
+
+        // Guardrail 2: vertical / diagonal drags rejected by 1.6x angle lock
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: -64,
+                translationY: 50,
+                velocityX: -480,
+                isAtRoot: true,
+                isRightToLeft: false
+            )
+        )
+
+        // Guardrail 3: below minimum distance / commit threshold / opposite flick rejected
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: -20,
+                velocityX: -600,
+                isAtRoot: true,
+                isRightToLeft: false
+            )
+        )
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: -40,
+                velocityX: -200,
+                isAtRoot: true,
+                isRightToLeft: false
+            )
+        )
+        XCTAssertNil(
+            PhoneRootTabSwipePolicy.nextTab(
+                from: .recent,
+                translationX: -40,
+                velocityX: 600,
+                isAtRoot: true,
+                isRightToLeft: false
+            )
+        )
+
+        // Router `isAtRoot(of:)` tracks each tab's path independently
+        let router = PhoneRouter()
+        XCTAssertTrue(router.isAtRoot(of: .recent))
+        XCTAssertTrue(router.isAtRoot(of: .chapters))
+        XCTAssertTrue(router.isAtRoot(of: .moments))
+        router.chaptersPath = [.chapter("ch-1")]
+        XCTAssertFalse(router.isAtRoot(of: .chapters))
+        XCTAssertTrue(router.isAtRoot(of: .recent))
+        XCTAssertTrue(router.isAtRoot(of: .moments))
     }
 
     // MARK: PhoneThumbnails Frame-0 3× RAM bridge & neighbor prefetch

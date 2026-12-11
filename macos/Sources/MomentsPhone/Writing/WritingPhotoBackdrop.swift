@@ -20,6 +20,7 @@ struct WritingPhotoBackdrop: View {
     var backgroundTone: Color = Paper.canvas
     var isActivePage: Bool = true
     let onBrightnessChange: (Double?) -> Void
+    var onAspectRatioChange: ((Double) -> Void)? = nil
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
@@ -72,7 +73,11 @@ struct WritingPhotoBackdrop: View {
         guard longEdge > 0 else { return }
 
         let startedAt = ContinuousClock.now
-        let hadRAMThumbnail: Bool = thumbnails.bestCachedImage(for: photoID) != nil
+        let ramThumbnail: UIImage? = thumbnails.bestCachedImage(for: photoID)
+        let hadRAMThumbnail: Bool = ramThumbnail != nil
+        if let ramThumbnail {
+            reportAspectRatio(of: ramThumbnail)
+        }
 
         if sharpPhotoID != photoID {
             sharpPhotoID = photoID
@@ -86,6 +91,7 @@ struct WritingPhotoBackdrop: View {
             sharpPhotoID = photoID
             sharpImage = cachedSharp
             sharpVisible = true
+            reportAspectRatio(of: cachedSharp)
             await sampleBrightnessIfActive(cachedSharp)
             return
         }
@@ -99,6 +105,7 @@ struct WritingPhotoBackdrop: View {
             return
         }
         guard !Task.isCancelled else { return }
+        reportAspectRatio(of: loaded)
 
         if hadRAMThumbnail && !reduceMotion {
             let elapsed: Double = startedAt.duration(to: .now).secondsValue
@@ -119,6 +126,15 @@ struct WritingPhotoBackdrop: View {
         }
 
         await sampleBrightnessIfActive(loaded)
+    }
+
+    private func reportAspectRatio(of image: UIImage) {
+        let width: Double = Double(image.size.width)
+        let height: Double = Double(image.size.height)
+        guard width > 0, height > 0 else { return }
+        let ratio: Double = width / height
+        guard ratio.isFinite, ratio > 0 else { return }
+        onAspectRatioChange?(ratio)
     }
 
     private func sampleBrightnessIfActive(_ image: UIImage) async {

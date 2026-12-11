@@ -198,16 +198,23 @@ public enum PhotoDismissDrag {
 }
 
 /// Pure presentation metrics for the unified 120Hz iPhone `WritingPage`
-/// fixed-viewport media stage and Claude-style 1→6 line floating overlay
-/// composer (Item 106 Option 1).
+/// fixed-viewport media stage, resting centered ↔ keyboard-up top-pinned
+/// full-width photo choreography, and 1→9 line upward-growing floating overlay
+/// composer (Item 106 Approved 1A).
 public enum WritingComposerMetrics {
     /// Resting composer starts as a compact 1-line capsule so >90% of the
     /// full-viewport photo remains unobstructed.
     public static let initialLineLimit: Int = 1
-    /// Grows upward smoothly to 6 lines before scrolling internally.
-    public static let maximumLineLimit: Int = 6
-    /// SwiftUI vertical `TextField` line limit range (`1...6`).
+    /// Grows upward smoothly to 9 lines before scrolling internally (Approved 1A).
+    public static let maximumLineLimit: Int = 9
+    /// SwiftUI vertical `TextField` line limit range (`1...9`).
     public static let lineLimitRange: ClosedRange<Int> = initialLineLimit...maximumLineLimit
+    /// Fallback natural aspect ratio (`width / height`) used when a photo's
+    /// dimensions are not yet known.
+    public static let fallbackAspectRatio: Double = 4.0 / 3.0
+    /// Minimum usable height (points) for the typing overlay card even on very
+    /// compact screens or with a tall keyboard.
+    public static let minimumTypingOverlayHeight: Double = 140
     /// Downward drag distance (points) on the floating capsule that dismisses
     /// the keyboard cleanly.
     public static let keyboardDismissDragDistance: Double = 24
@@ -246,6 +253,46 @@ public enum WritingComposerMetrics {
         let width: Double = screenWidth.isFinite ? max(0, screenWidth) : 0
         let height: Double = screenHeight.isFinite ? max(0, screenHeight) : 0
         return (width, height)
+    }
+
+    /// Pure O(1) GPU vertical translation (`<= 0`) that glides a centered
+    /// `.scaledToFit()` full-width photo upward while the keyboard is open so
+    /// its top edge sits cleanly at `topClearance` right below `<` / `Done`
+    /// without shrinking the photo or re-keying its decode.
+    ///
+    /// Tall portrait photos whose centered resting top Y is already above
+    /// `topClearance` return `0` so their top never slides downward.
+    public static func typingPhotoVerticalOffset(
+        windowWidth: Double,
+        windowHeight: Double,
+        imageAspectRatio: Double?,
+        topClearance: Double
+    ) -> Double {
+        guard windowWidth.isFinite, windowHeight.isFinite, topClearance.isFinite,
+              windowWidth > 0, windowHeight > 0 else {
+            return 0
+        }
+        let aspect: Double
+        if let imageAspectRatio, imageAspectRatio.isFinite, imageAspectRatio > 0 {
+            aspect = imageAspectRatio
+        } else {
+            aspect = fallbackAspectRatio
+        }
+        let fittedHeight: Double = min(windowHeight, windowWidth / aspect)
+        let restingTopY: Double = (windowHeight - fittedHeight) / 2.0
+        return min(0.0, topClearance - restingTopY)
+    }
+
+    /// Safe maximum height for the upward-growing 1→9 line typing composer card
+    /// above the keyboard so small screens and AX text sizes never cover `<` / `Done`.
+    public static func typingOverlayMaxHeight(
+        availableAboveKeyboard: Double,
+        topClearance: Double
+    ) -> Double {
+        guard availableAboveKeyboard.isFinite, topClearance.isFinite, availableAboveKeyboard > 0 else {
+            return minimumTypingOverlayHeight
+        }
+        return max(minimumTypingOverlayHeight, availableAboveKeyboard - max(0, topClearance))
     }
 
     /// Maximum height for the bottom floating reading overlay card over the
