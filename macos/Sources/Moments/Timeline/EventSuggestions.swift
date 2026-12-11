@@ -65,7 +65,16 @@ enum EventSuggestions {
         }
         var finder = BigDayFinder()
         let book = KnownPlaceStore.book(defaults: defaults)
-        finder.home = book.places.first(where: { $0.role == .home })?.centre
+        let homePlace = book.places.first(where: { $0.role == .home })
+        finder.home = homePlace?.centre
+        let homePlaceNames: Set<String> = {
+            var set: Set<String> = []
+            for place in book.places where place.role == .home {
+                let trimmed = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { set.insert(trimmed.lowercased()) }
+            }
+            return set
+        }()
         let runs = finder.bigDays(photos)
         guard !runs.isEmpty else { return 0 }
 
@@ -100,7 +109,7 @@ enum EventSuggestions {
                   let end = calendar.date(byAdding: DateComponents(day: 1, second: -1), to: lastStart) else { continue }
             let runPlaces = run.flatMap { placesByDay[$0] ?? [] }
             let runPhotoCount = run.reduce(0) { $0 + (itemIDsByDay[$1]?.count ?? 0) }
-            let dominantPlace = Self.dominantPlaceName(from: runPlaces, totalPhotos: runPhotoCount)
+            let dominantPlace = Self.dominantPlaceName(from: runPlaces, totalPhotos: runPhotoCount, excluding: homePlaceNames)
             let group = UserGroup(name: name(start: start, calendar: calendar, placeName: dominantPlace), kind: .chapter, createdAt: now, updatedAt: now)
             group.chapterInfo = ChapterInfo(type: ChapterType.event.raw, symbol: nil, startDate: start, endDate: end)
             context.insert(group)
@@ -119,14 +128,39 @@ enum EventSuggestions {
     }
 
     /// Returns a dominant non-empty place name when at least 60% of the event's
-    /// photos share that place name.
-    static func dominantPlaceName(from places: [String], totalPhotos: Int) -> String? {
+    /// named/located photos share that place (and enough photos are located so a
+    /// stray GPS tag cannot rename an entire unlocated day). Non-home landmarks
+    /// and outing spots are preferred over the user's home city name.
+    static func dominantPlaceName(
+        from places: [String],
+        totalPhotos: Int,
+        excluding homePlaceNames: Set<String> = []
+    ) -> String? {
         guard totalPhotos > 0, !places.isEmpty else { return nil }
-        var counts: [String: Int] = [:]
-        for place in places { counts[place, default: 0] += 1 }
-        guard let top = counts.max(by: { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }),
-              Double(top.value) >= 0.60 * Double(totalPhotos) else { return nil }
-        return top.key
+        let cleaned = places
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return nil }
+        let minimumNamedCoverage = max(2, Int((Double(totalPhotos) * 0.25).rounded(.up)))
+        guard cleaned.count >= min(minimumNamedCoverage, totalPhotos) else { return nil }
+
+        func pickDominant(from candidates: [String]) -> String? {
+            guard !candidates.isEmpty else { return nil }
+            var counts: [String: Int] = [:]
+            for place in candidates { counts[place, default: 0] += 1 }
+            guard let top = counts.max(by: { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }),
+                  Double(top.value) >= 0.60 * Double(candidates.count) else { return nil }
+            return top.key
+        }
+
+        if !homePlaceNames.isEmpty {
+            let awayPlaces = cleaned.filter { !homePlaceNames.contains($0.lowercased()) }
+            if awayPlaces.count >= min(minimumNamedCoverage, totalPhotos),
+               let spot = pickDominant(from: awayPlaces) {
+                return spot
+            }
+        }
+        return pickDominant(from: cleaned)
     }
 
     /// "Place · Oct 3" when a dominant place is known, else "Event 3 October 2026".

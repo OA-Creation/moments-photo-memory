@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftUI
 import SwiftData
 import MapKit
@@ -23,6 +24,8 @@ struct ContentView: View {
     @State private var mapZoom = MapZoom()
     @State private var chapterFlight = ChapterFlight()
     @State private var filterPopover = ClampedPopoverState()
+    @State private var partnerActivityPopover = ClampedPopoverState()
+    @State private var partnerActivity = PartnerActivityModel()
 
     /// The sidebar row currently highlighted by `List(selection:)`, or `nil`
     /// while the large map covers the detail column.
@@ -139,6 +142,17 @@ struct ContentView: View {
             .overlay {
                 LibraryFilterPopoverOverlay()
             }
+            // Partner unread memories & replies drawer (A-15), clamped inside
+            // the detail bounds under the toolbar avatar button.
+            .overlay {
+                PartnerActivityPopoverOverlay(
+                    model: partnerActivity,
+                    popover: partnerActivityPopover
+                ) { tripID in
+                    selection = .trips
+                    shared.openTripID = tripID
+                }
+            }
             #if DEBUG
             // The page probe presses Back the way the toolbar button does.
             .onReceive(NotificationCenter.default.publisher(for: PageProbe.pressBack)) { _ in goBack() }
@@ -165,6 +179,14 @@ struct ContentView: View {
                         }
                     }
                 }
+                if shared.mapScope == nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        PartnerActivityToolbarButton(
+                            model: partnerActivity,
+                            popover: partnerActivityPopover
+                        )
+                    }
+                }
             }
             #if DEBUG
             .background {
@@ -180,6 +202,9 @@ struct ContentView: View {
         // The trips' names, day and trip memories and stack records the
         // Library groups by, kept here so they are current whenever it opens.
         .background { LibraryRowsWatcher(state: libraryState) }
+        // Keeps the partner unread activity feed & real partner face avatar
+        // fresh off the main thread without invalidating ContentView.body.
+        .background { PartnerActivityWatcher(model: partnerActivity) }
         // Folders and photos dragged in from Finder are imported.
         .modifier(ImportDropTarget())
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
@@ -230,15 +255,18 @@ struct ContentView: View {
         .onChange(of: shared.openTripID) { _, _ in
             mapZoom.cancel()
             filterPopover.dismiss()
+            partnerActivityPopover.dismiss()
         }
         .onChange(of: shared.libraryScope) { _, _ in
             mapZoom.cancel()
             filterPopover.dismiss()
+            partnerActivityPopover.dismiss()
         }
         .onChange(of: selection) { _, section in
             mapZoom.cancel()
             chapterFlight.cancel()
             filterPopover.dismiss()
+            partnerActivityPopover.dismiss()
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it
             // reopens; any other switch closes the viewer.
@@ -538,6 +566,524 @@ private struct SidebarRow: View {
                         controlActiveState: controlActiveState
                     )
                 )
+        }
+    }
+}
+
+// MARK: - Partner Activity Drawer & Real Partner Avatar (A-15)
+
+/// One recent memory or reply written by the partner, shown in the toolbar
+/// partner-activity popover drawer and deep-linking straight to its photo/chapter.
+struct PartnerActivityItem: Identifiable, Equatable, Sendable {
+    enum Kind: String, Equatable, Sendable {
+        case memory
+        case reply
+        case collectionMemory
+    }
+
+    let id: String
+    let kind: Kind
+    let text: String
+    let timestamp: Date
+    let mediaID: String?
+    let tripID: String?
+    let isUnread: Bool
+}
+
+enum PartnerActivityFeed {
+    static let readIDsKey = "moments.partner.activity.readIDs"
+    static let maxStoredReadIDs = 200
+
+    struct MemoryInput: Sendable {
+        let id: String
+        let authorAccountID: String
+        let text: String
+        let timestamp: Date
+        let mediaID: String?
+        let tripID: String?
+    }
+
+    struct CommentInput: Sendable {
+        let id: String
+        let authorAccountID: String
+        let text: String
+        let timestamp: Date
+        let mediaID: String?
+        let tripID: String?
+    }
+
+    struct CollectionMemoryInput: Sendable {
+        let id: String
+        let authorAccountID: String
+        let text: String
+        let timestamp: Date
+        let scope: NoteMemoryScope
+        let scopeKey: String
+    }
+
+    static func readIDs(defaults: any DecisionStore = LibraryDecisions.shared) -> Set<String> {
+        Set(defaults.stringArray(forKey: readIDsKey) ?? [])
+    }
+
+    static func markRead(_ id: String, defaults: any DecisionStore = LibraryDecisions.shared) {
+        var current = defaults.stringArray(forKey: readIDsKey) ?? []
+        if !current.contains(id) {
+            current.append(id)
+            if current.count > maxStoredReadIDs {
+                current = Array(current.suffix(maxStoredReadIDs))
+            }
+            defaults.set(current, forKey: readIDsKey)
+        }
+    }
+
+    static func markAllRead(_ ids: [String], defaults: any DecisionStore = LibraryDecisions.shared) {
+        guard !ids.isEmpty else { return }
+        var current = defaults.stringArray(forKey: readIDsKey) ?? []
+        var existing = Set(current)
+        var changed = false
+        for id in ids where existing.insert(id).inserted {
+            current.append(id)
+            changed = true
+        }
+        guard changed else { return }
+        if current.count > maxStoredReadIDs {
+            current = Array(current.suffix(maxStoredReadIDs))
+        }
+        defaults.set(current, forKey: readIDsKey)
+    }
+
+    nonisolated static func buildItems(
+        memories: [MemoryInput],
+        comments: [CommentInput],
+        collectionMemories: [CollectionMemoryInput],
+        readIDs: Set<String>,
+        limit: Int = 30
+    ) -> [PartnerActivityItem] {
+        var result: [PartnerActivityItem] = []
+        for entry in memories {
+            guard !AuthorNames.isLocal(entry.authorAccountID) else { continue }
+            let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let id = "memory:\(entry.id)"
+            result.append(PartnerActivityItem(
+                id: id,
+                kind: .memory,
+                text: trimmed,
+                timestamp: entry.timestamp,
+                mediaID: entry.mediaID,
+                tripID: entry.tripID,
+                isUnread: !readIDs.contains(id)
+            ))
+        }
+        for entry in comments {
+            guard !AuthorNames.isLocal(entry.authorAccountID) else { continue }
+            let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let id = "comment:\(entry.id)"
+            result.append(PartnerActivityItem(
+                id: id,
+                kind: .reply,
+                text: trimmed,
+                timestamp: entry.timestamp,
+                mediaID: entry.mediaID,
+                tripID: entry.tripID,
+                isUnread: !readIDs.contains(id)
+            ))
+        }
+        for entry in collectionMemories {
+            guard !AuthorNames.isLocal(entry.authorAccountID) else { continue }
+            let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let id = "collection:\(entry.id)"
+            let tripID = entry.scope == .trip ? entry.scopeKey : nil
+            result.append(PartnerActivityItem(
+                id: id,
+                kind: .collectionMemory,
+                text: trimmed,
+                timestamp: entry.timestamp,
+                mediaID: nil,
+                tripID: tripID,
+                isUnread: !readIDs.contains(id)
+            ))
+        }
+        result.sort { lhs, rhs in
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            return lhs.id < rhs.id
+        }
+        return Array(result.prefix(max(0, limit)))
+    }
+
+    /// Fetches partner memories, replies and chapter memories off the main thread
+    /// so 50k libraries never block `@MainActor`.
+    nonisolated static func fetchFromStore(
+        container: ModelContainer,
+        readIDs: Set<String>,
+        limit: Int = 30
+    ) async -> [PartnerActivityItem] {
+        await Task.detached(priority: .utility) {
+            let context = ModelContext(container)
+            let allMemories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+            var mediaByMemoryID: [String: (mediaID: String, tripID: String?)] = [:]
+            var memoryInputs: [MemoryInput] = []
+            for memory in allMemories {
+                if let media = memory.mediaItem, media.deletedAt == nil {
+                    mediaByMemoryID[memory.id] = (media.id, media.tripID)
+                }
+                guard !memory.isOwn else { continue }
+                guard let media = memory.mediaItem, media.deletedAt == nil else { continue }
+                memoryInputs.append(MemoryInput(
+                    id: memory.id,
+                    authorAccountID: memory.authorAccountID ?? "partner",
+                    text: memory.text,
+                    timestamp: memory.updatedAt,
+                    mediaID: media.id,
+                    tripID: media.tripID
+                ))
+            }
+            let allComments = (try? context.fetch(FetchDescriptor<Comment>())) ?? []
+            var commentInputs: [CommentInput] = []
+            for comment in allComments where !AuthorNames.isLocal(comment.authorAccountID) {
+                guard let linked = mediaByMemoryID[comment.memoryID] else { continue }
+                commentInputs.append(CommentInput(
+                    id: comment.id,
+                    authorAccountID: comment.authorAccountID,
+                    text: comment.text,
+                    timestamp: comment.createdAt,
+                    mediaID: linked.mediaID,
+                    tripID: linked.tripID
+                ))
+            }
+            let allCollection = (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
+            var collectionInputs: [CollectionMemoryInput] = []
+            for entry in allCollection where !AuthorNames.isLocal(entry.authorAccountID) {
+                collectionInputs.append(CollectionMemoryInput(
+                    id: entry.id,
+                    authorAccountID: entry.authorAccountID,
+                    text: entry.text,
+                    timestamp: entry.updatedAt,
+                    scope: entry.scope,
+                    scopeKey: entry.scopeKey
+                ))
+            }
+            return buildItems(
+                memories: memoryInputs,
+                comments: commentInputs,
+                collectionMemories: collectionInputs,
+                readIDs: readIDs,
+                limit: limit
+            )
+        }.value
+    }
+}
+
+/// Resolves the `.partner` person's real key face thumbnail (or best detected
+/// face) using the off-main `PeopleFaceIndex`, falling back cleanly to `nil`.
+@MainActor
+enum PartnerAvatarResolver {
+    static func resolve(
+        store: LibraryStore,
+        decisions: any DecisionStore = LibraryDecisions.shared
+    ) async -> FaceObservation? {
+        let relations = PeopleRelationStore.relations(decisions)
+        guard let partnerID = relations.personID(for: .partner) else { return nil }
+        let keyFaceID = PeopleStoreActions.keyFaceID(for: partnerID, defaults: decisions)
+        if let keyFaceID, let face = store.face(id: keyFaceID), !face.isDeleted {
+            return face
+        }
+        let index = await store.peopleIndex()
+        guard let coverID = index.coverFaceID(personID: partnerID, keyFaceID: keyFaceID) else { return nil }
+        return store.face(id: coverID)
+    }
+}
+
+/// Real partner face thumbnail with a warm `Paper.partner` ring, falling back
+/// to a warm monogram badge (never a cold gray silhouette).
+struct PartnerAvatarView: View {
+    let face: FaceObservation?
+    let name: String
+    var size: CGFloat = 22
+
+    private var initial: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "" }
+        return String(first).uppercased()
+    }
+
+    var body: some View {
+        Group {
+            if let face {
+                PersonFace(face: face, size: size)
+            } else {
+                Circle()
+                    .fill(Paper.partner.opacity(0.18))
+                    .frame(width: size, height: size)
+                    .overlay {
+                        if initial.isEmpty {
+                            Image(systemName: "heart.fill")
+                                .font(.caption)
+                                .foregroundStyle(Paper.partner)
+                        } else {
+                            Text(verbatim: initial)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Paper.partner)
+                        }
+                    }
+            }
+        }
+        .overlay {
+            Circle().strokeBorder(Paper.partner.opacity(0.65), lineWidth: 1.5)
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class PartnerActivityModel {
+    var items: [PartnerActivityItem] = []
+    var partnerFace: FaceObservation?
+    var unreadCount: Int { items.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
+
+    func refresh(container: ModelContainer, store: LibraryStore, decisions: any DecisionStore = LibraryDecisions.shared) async {
+        let read = PartnerActivityFeed.readIDs(defaults: decisions)
+        async let fetchedItems = PartnerActivityFeed.fetchFromStore(container: container, readIDs: read)
+        async let fetchedFace = PartnerAvatarResolver.resolve(store: store, decisions: decisions)
+        let (nextItems, nextFace) = await (fetchedItems, fetchedFace)
+        guard !Task.isCancelled else { return }
+        items = nextItems
+        partnerFace = nextFace
+    }
+
+    func markRead(_ id: String, decisions: any DecisionStore = LibraryDecisions.shared) {
+        PartnerActivityFeed.markRead(id, defaults: decisions)
+        items = items.map { entry in
+            guard entry.id == id, entry.isUnread else { return entry }
+            return PartnerActivityItem(
+                id: entry.id,
+                kind: entry.kind,
+                text: entry.text,
+                timestamp: entry.timestamp,
+                mediaID: entry.mediaID,
+                tripID: entry.tripID,
+                isUnread: false
+            )
+        }
+    }
+
+    func markAllRead(decisions: any DecisionStore = LibraryDecisions.shared) {
+        let unreadIDs = items.filter(\.isUnread).map(\.id)
+        guard !unreadIDs.isEmpty else { return }
+        PartnerActivityFeed.markAllRead(unreadIDs, defaults: decisions)
+        items = items.map { entry in
+            PartnerActivityItem(
+                id: entry.id,
+                kind: entry.kind,
+                text: entry.text,
+                timestamp: entry.timestamp,
+                mediaID: entry.mediaID,
+                tripID: entry.tripID,
+                isUnread: false
+            )
+        }
+    }
+}
+
+private struct PartnerActivityWatcher: View {
+    let model: PartnerActivityModel
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.modelContext) private var modelContext
+
+    private var refreshKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.serial)
+        hasher.combine(store.writtenTextRevision)
+        hasher.combine(store.relationRevision)
+        hasher.combine(store.keyFaceRevision)
+        hasher.combine(store.photoFaceRevision)
+        return hasher.finalize()
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .task(id: refreshKey) {
+                await model.refresh(container: modelContext.container, store: store)
+            }
+    }
+}
+
+private struct PartnerActivityToolbarButton: View {
+    let model: PartnerActivityModel
+    let popover: ClampedPopoverState
+    @Environment(SharingController.self) private var sharing: SharingController?
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+
+    private var isSharedWithPartner: Bool {
+        if case .shared = sharing?.phase { return true }
+        return false
+    }
+
+    private var isVisible: Bool {
+        isSharedWithPartner || !model.items.isEmpty
+    }
+
+    var body: some View {
+        if isVisible {
+            let label = AuthorNames.label(isOwn: false, myName: "", partnerName: partnerName)
+            Button {
+                popover.toggle(triggerIdentifier: "toolbar.partnerActivity")
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    PartnerAvatarView(face: model.partnerFace, name: label, size: 22)
+                    if model.unreadCount > 0 {
+                        Circle()
+                            .fill(Paper.partner)
+                            .frame(width: 7, height: 7)
+                            .overlay {
+                                Circle().strokeBorder(Paper.canvas, lineWidth: 1)
+                            }
+                            .offset(x: 2, y: -2)
+                            .accessibilityIdentifier("toolbar.partnerActivity.unreadDot")
+                    }
+                }
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Recent from \(label)"))
+            .accessibilityLabel(String(localized: "Recent from \(label)"))
+            .accessibilityIdentifier("toolbar.partnerActivity")
+        }
+    }
+}
+
+private struct PartnerActivityPopoverOverlay: View {
+    let model: PartnerActivityModel
+    let popover: ClampedPopoverState
+    let onOpenChapter: (String) -> Void
+    @Environment(SelectionModel.self) private var selection
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.locale) private var locale
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+
+    var body: some View {
+        let partnerLabel = AuthorNames.label(isOwn: false, myName: "", partnerName: partnerName)
+        ClampedPopoverOverlay(state: popover) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    PartnerAvatarView(face: model.partnerFace, name: partnerLabel, size: 24)
+                    Text(partnerLabel)
+                        .font(.headline)
+                        .foregroundStyle(Paper.ink)
+                    Spacer(minLength: 8)
+                    if model.unreadCount > 0 {
+                        Button(String(localized: "Mark all read")) {
+                            model.markAllRead()
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .foregroundStyle(Paper.partner)
+                        .accessibilityIdentifier("partnerActivity.markAllRead")
+                    }
+                }
+                if model.items.isEmpty {
+                    Text(String(localized: "No recent memories or replies yet."))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                        .padding(.vertical, 12)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(model.items) { entry in
+                                activityRow(entry)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 340)
+                }
+            }
+            .padding(16)
+            .frame(width: 320)
+            .accessibilityIdentifier("partnerActivity.popover")
+        }
+        .onChange(of: selection.viewerRequest != nil) { _, opened in
+            if opened { popover.dismiss() }
+        }
+        .onChange(of: selection.mapScope != nil) { _, _ in
+            popover.dismiss()
+        }
+    }
+
+    private func activityRow(_ entry: PartnerActivityItem) -> some View {
+        Button {
+            open(entry)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                if let mediaID = entry.mediaID, let media = store.liveItem(id: mediaID) {
+                    ThumbnailView(item: media, width: 96, height: 96)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+                        .fill(Paper.well)
+                        .frame(width: 44, height: 44)
+                        .overlay {
+                            Image(systemName: "book.pages")
+                                .font(.callout)
+                                .foregroundStyle(Paper.partner)
+                        }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        if entry.isUnread {
+                            Circle()
+                                .fill(Paper.partner)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(kindLabel(entry.kind))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Paper.partner)
+                        Spacer(minLength: 4)
+                        Text(entry.timestamp, format: .dateTime.month(.abbreviated).day().locale(locale))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Paper.muted)
+                    }
+                    Text(entry.text)
+                        .font(PaperType.comment)
+                        .foregroundStyle(Paper.ink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                entry.isUnread ? Paper.well : Paper.raised,
+                in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("partnerActivity.row.\(entry.id)")
+    }
+
+    private func kindLabel(_ kind: PartnerActivityItem.Kind) -> String {
+        switch kind {
+        case .memory: return String(localized: "Memory")
+        case .reply: return String(localized: "Reply")
+        case .collectionMemory: return String(localized: "Chapter")
+        }
+    }
+
+    private func open(_ entry: PartnerActivityItem) {
+        model.markRead(entry.id)
+        popover.dismiss()
+        if let mediaID = entry.mediaID {
+            let order: [String] = store.regularItems.map(\.id)
+            selection.select(mediaID)
+            selection.openViewer(mediaID, in: order.contains(mediaID) ? order : [mediaID])
+        } else if let tripID = entry.tripID {
+            onOpenChapter(tripID)
         }
     }
 }

@@ -21,6 +21,13 @@ struct TripMemoryLines: View {
     let memories: [CollectionMemory]
     let prompt: String
     let identifier: String
+    /// When set, marks the pinned chapter epigraph and allows pinning/unpinning
+    /// any authored memory line in the context menu (C-10).
+    var epigraphRef: String? = nil
+    var onToggleEpigraph: ((String) -> Void)? = nil
+    /// Bumped by an external caller (e.g. fresh-chapter gentle prompt) to focus
+    /// the new-memory field.
+    var focusRequestToken: Int = 0
     @State private var draft = ""
     @State private var editingID: String?
     @State private var editText = ""
@@ -65,6 +72,10 @@ struct TripMemoryLines: View {
             if old == .new, new != .new { saveNew() }
             if old == .edit, new != .edit { saveEdit() }
         }
+        .onChange(of: focusRequestToken) { _, newValue in
+            guard newValue > 0 else { return }
+            DispatchQueue.main.async { focus = .new }
+        }
         // Switching screens can remove the field in the same update that
         // ends editing; the words are still saved.
         .onDisappear {
@@ -94,7 +105,15 @@ struct TripMemoryLines: View {
 
     private func memoryRow(_ memory: CollectionMemory) -> some View {
         let isOwn = AuthorNames.isLocal(memory.authorAccountID)
+        let ref = ChapterEpigraphStore.collectionRef(memory.id)
+        let isEpigraph = epigraphRef == ref
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if isEpigraph {
+                Image(systemName: "quote.opening")
+                    .font(.caption)
+                    .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
+                    .accessibilityHidden(true)
+            }
             Text(memory.text)
                 .font(.system(.body, design: .serif))
                 .foregroundStyle(Paper.ink)
@@ -118,7 +137,20 @@ struct TripMemoryLines: View {
         }
         .help(isOwn ? String(localized: "Click to edit") : "")
         .contextMenu {
+            if let onToggleEpigraph, !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    onToggleEpigraph(ref)
+                } label: {
+                    Label(
+                        isEpigraph
+                            ? String(localized: "Remove Chapter Epigraph")
+                            : String(localized: "Set as Chapter Epigraph"),
+                        systemImage: isEpigraph ? "star.slash" : "star"
+                    )
+                }
+            }
             if isOwn {
+                if onToggleEpigraph != nil { Divider() }
                 Button(String(localized: "Edit")) { beginEditing(memory) }
                 Button(String(localized: "Delete"), role: .destructive) { delete(memory) }
             }
