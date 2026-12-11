@@ -152,7 +152,7 @@ final class ThumbnailCache {
 
     private let directory: URL?
     private let photos: (any PhotosAssetSource)?
-    private let cache: NSCache<NSString, ThumbnailImage> = {
+    private nonisolated let cache: NSCache<NSString, ThumbnailImage> = {
         let cache = NSCache<NSString, ThumbnailImage>()
         cache.countLimit = 600
         // Decoded bitmaps are about 1 MB each at Library size.
@@ -160,9 +160,22 @@ final class ThumbnailCache {
         return cache
     }()
 
+    /// Lightweight side-index mapping each photo ID to the highest-resolution
+    /// `NSCache` key recorded at the current edition. Holds no strong bitmap
+    /// reference so `NSCache` stays sole owner of eviction and memory pressure.
+    private struct CachedVariant: Equatable, @unchecked Sendable {
+        let key: NSString
+        let longEdge: Int
+        let edition: Int
+    }
+
+    private nonisolated static let bestVariantPruneThreshold = 1_200
+    private nonisolated let bestVariantByID = OSAllocatedUnfairLock(initialState: [String: CachedVariant]())
+
     init(directory: URL?, photos: (any PhotosAssetSource)?) {
         self.directory = directory
         self.photos = photos
+        self.editions = ThumbnailEditions()
         if let directory { Self.prepare(directory) }
     }
 
@@ -171,6 +184,7 @@ final class ThumbnailCache {
     /// the disk cache stays.
     func dropMemoryForProbe() {
         cache.removeAllObjects()
+        bestVariantByID.withLock { $0.removeAll() }
     }
     #endif
 
@@ -191,18 +205,141 @@ final class ThumbnailCache {
 
     /// Photos whose look changed in Apple Photos since their thumbnails
     /// were made; a cell showing one loads it again.
-    let editions = ThumbnailEditions()
+    nonisolated let editions: ThumbnailEditions
+
+    private nonisolated static func cacheKey(id: String, edition: Int, width: Int, height: Int) -> NSString {
+        (edition == 0 ? "\(id)-\(width)x\(height)" : "\(id)#\(edition)-\(width)x\(height)") as NSString
+    }
 
     /// Held in memory under the photo's edition, so one from before an
     /// edit in Photos is never found again.
     private func key(_ id: String, _ width: Int, _ height: Int) -> NSString {
-        let edition = editions.count(of: id)
-        return (edition == 0 ? "\(id)-\(width)x\(height)" : "\(id)#\(edition)-\(width)x\(height)") as NSString
+        Self.cacheKey(id: id, edition: editions.count(of: id), width: width, height: height)
     }
 
     /// A thumbnail that is already in memory, for drawing it in the first frame.
     func cachedImage(for id: String, width: Int, height: Int) -> ThumbnailImage? {
-        cache.object(forKey: key(id, width, height))
+        let edition = editions.count(of: id)
+        let cacheKey = Self.cacheKey(id: id, edition: edition, width: width, height: height)
+        guard let image = cache.object(forKey: cacheKey) else { return nil }
+        recordBestVariant(id: id, key: cacheKey, longEdge: max(width, height), edition: edition)
+        return image
+    }
+
+    /// Returns the highest-resolution currently-resident `NSCache` bitmap for
+    /// `id` matching its current edition in O(1), with zero disk I/O and zero
+    /// actor hop. Safe to call directly inside SwiftUI `View.body` or off the
+    /// main actor.
+    nonisolated func bestCachedImage(for id: String) -> ThumbnailImage? {
+        guard let entry = bestVariantByID.withLock({ $0[id] }) else { return nil }
+        let currentEdition = editions.currentCount(of: id)
+        guard entry.edition == currentEdition else {
+            bestVariantByID.withLock { map in
+                if map[id] == entry {
+                    map.removeValue(forKey: id)
+                }
+            }
+            return nil
+        }
+        if let image = cache.object(forKey: entry.key) {
+            return image
+        }
+        bestVariantByID.withLock { map in
+            if map[id] == entry {
+                map.removeValue(forKey: id)
+            }
+        }
+        return nil
+    }
+
+    /// Inserts or refreshes a live decoded bitmap in `NSCache` and updates
+    /// `bestVariantByID` immediately when a user taps a tile, guaranteeing a
+    /// Frame-0 RAM hit on the destination screen.
+    nonisolated func registerHotTexture(
+        id: String,
+        image: ThumbnailImage,
+        pixelWidth: Int,
+        pixelHeight: Int
+    ) {
+        let resolvedWidth: Int
+        let resolvedHeight: Int
+        if pixelWidth > 0, pixelHeight > 0 {
+            resolvedWidth = pixelWidth
+            resolvedHeight = pixelHeight
+        } else {
+            let inferred = Self.inferredPixelSize(of: image)
+            resolvedWidth = max(1, pixelWidth > 0 ? pixelWidth : inferred.width)
+            resolvedHeight = max(1, pixelHeight > 0 ? pixelHeight : inferred.height)
+        }
+        let edition = editions.currentCount(of: id)
+        let cacheKey = Self.cacheKey(id: id, edition: edition, width: resolvedWidth, height: resolvedHeight)
+        let cost = min(resolvedWidth, 16_384) * min(resolvedHeight, 16_384) * 4
+        cache.setObject(image, forKey: cacheKey, cost: cost)
+        recordBestVariant(
+            id: id,
+            key: cacheKey,
+            longEdge: max(resolvedWidth, resolvedHeight),
+            edition: edition
+        )
+    }
+
+    private nonisolated static func inferredPixelSize(of image: ThumbnailImage) -> (width: Int, height: Int) {
+        #if os(macOS)
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            return (rep.pixelsWide, rep.pixelsHigh)
+        }
+        return (max(1, Int(image.size.width.rounded())), max(1, Int(image.size.height.rounded())))
+        #else
+        if let cgImage = image.cgImage {
+            return (max(1, cgImage.width), max(1, cgImage.height))
+        }
+        let scale = max(1, image.scale)
+        return (max(1, Int((image.size.width * scale).rounded())), max(1, Int((image.size.height * scale).rounded())))
+        #endif
+    }
+
+    private nonisolated func recordBestVariant(id: String, key: NSString, longEdge: Int, edition: Int) {
+        let candidate = CachedVariant(key: key, longEdge: longEdge, edition: edition)
+        let existing = bestVariantByID.withLock { map -> CachedVariant? in
+            guard let current = map[id] else {
+                map[id] = candidate
+                return nil
+            }
+            if current.edition != edition || longEdge >= current.longEdge {
+                map[id] = candidate
+                return nil
+            }
+            return current
+        }
+        if let existing, cache.object(forKey: existing.key) == nil {
+            bestVariantByID.withLock { map in
+                if map[id] == existing {
+                    map[id] = candidate
+                }
+            }
+        }
+        pruneEvictedVariantsIfNeeded()
+    }
+
+    private nonisolated func pruneEvictedVariantsIfNeeded() {
+        let snapshot: [String: CachedVariant]? = bestVariantByID.withLock { map in
+            guard map.count > Self.bestVariantPruneThreshold else { return nil }
+            return map
+        }
+        guard let snapshot else { return }
+        var stale: [(String, CachedVariant)] = []
+        stale.reserveCapacity(snapshot.count / 2)
+        for (id, variant) in snapshot {
+            if variant.edition != editions.currentCount(of: id) || cache.object(forKey: variant.key) == nil {
+                stale.append((id, variant))
+            }
+        }
+        guard !stale.isEmpty else { return }
+        bestVariantByID.withLock { map in
+            for (id, variant) in stale where map[id] == variant {
+                map.removeValue(forKey: id)
+            }
+        }
     }
 
     func image(for item: MediaItem, width: Int, height: Int) async -> ThumbnailImage? {
@@ -210,12 +347,16 @@ final class ThumbnailCache {
     }
 
     func image(for source: ThumbnailSource, width: Int, height: Int) async -> ThumbnailImage? {
-        let cacheKey = key(source.id, width, height)
+        let edition = editions.count(of: source.id)
+        let cacheKey = Self.cacheKey(id: source.id, edition: edition, width: width, height: height)
         #if DEBUG
         ScrollProbe.count("thumbnail.request")
         PageProbe.tally("thumbnail request")
         #endif
-        if let cached = cache.object(forKey: cacheKey) { return cached }
+        if let cached = cache.object(forKey: cacheKey) {
+            recordBestVariant(id: source.id, key: cacheKey, longEdge: max(width, height), edition: edition)
+            return cached
+        }
         #if DEBUG
         PageProbe.tally("thumbnail request not in memory")
         #endif
@@ -236,7 +377,12 @@ final class ThumbnailCache {
         #else
         let image = UIImage(cgImage: result.image)
         #endif
-        if result.isFinal { cache.setObject(image, forKey: cacheKey, cost: result.image.bytesPerRow * result.image.height) }
+        if result.isFinal {
+            cache.setObject(image, forKey: cacheKey, cost: result.image.bytesPerRow * result.image.height)
+            if editions.count(of: source.id) == edition {
+                recordBestVariant(id: source.id, key: cacheKey, longEdge: max(width, height), edition: edition)
+            }
+        }
         return image
     }
 
@@ -496,6 +642,9 @@ final class ThumbnailCache {
         }
         guard !changed.isEmpty else { return }
         editions.bump(changed)
+        bestVariantByID.withLock { map in
+            for id in changed { map.removeValue(forKey: id) }
+        }
         #if os(macOS)
         // The Mac's photo viewer keeps its own few full-size copies.
         PhotoViewerImageCache.shared.forget(changed)
@@ -633,14 +782,21 @@ final class ThumbnailCache {
 @Observable
 final class ThumbnailEditions {
     private(set) var counts: [String: Int] = [:]
+    private nonisolated let snapshot = OSAllocatedUnfairLock(initialState: [String: Int]())
 
     func count(of id: String) -> Int { counts[id] ?? 0 }
+
+    /// Thread-safe O(1) read of the current edition for nonisolated cache lookups.
+    nonisolated func currentCount(of id: String) -> Int {
+        snapshot.withLock { $0[id] ?? 0 }
+    }
 
     func bump(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
         var next = counts
         for id in ids { next[id, default: 0] += 1 }
         counts = next
+        snapshot.withLock { $0 = next }
     }
 }
 
