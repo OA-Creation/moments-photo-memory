@@ -48,7 +48,6 @@ private struct PhoneSessionView: View {
     let session: PhoneSession
     @Bindable var router: PhoneRouter
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @Namespace private var chapterZoomNamespace
@@ -56,10 +55,6 @@ private struct PhoneSessionView: View {
     @State private var knownPartnerActivityIDs: Set<String>?
     @State private var partnerToast: PhonePartnerToastPresentation?
     @State private var tabSelectionHapticTrigger = 0
-    @State private var scrolledTab: PhoneTab? = .recent
-    @State private var pagerProgress = PhoneTabPagerProgress(initialTab: .recent)
-    @State private var chaptersFilter: ChapterFilter = .none
-    @State private var isShowingChaptersFilter = false
 
     var body: some View {
         Group {
@@ -128,7 +123,13 @@ private struct PhoneSessionView: View {
         }
         // Freeze secondary decodes & fetches across route pushes / zoom flights
         // so navigation transitions run at locked 120Hz before destination work.
-        .onChange(of: router.rootPath.count) { (old: Int, new: Int) in
+        .onChange(of: router.recentPath.count) { (old: Int, new: Int) in
+            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+        }
+        .onChange(of: router.chaptersPath.count) { (old: Int, new: Int) in
+            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+        }
+        .onChange(of: router.momentsPath.count) { (old: Int, new: Int) in
             if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
         }
         // The first shared chapter on show asks to send notifications.
@@ -149,7 +150,7 @@ private struct PhoneSessionView: View {
     }
 
     private var isActiveRouteHidingTabBar: Bool {
-        !router.rootPath.isEmpty
+        !router.isAtRoot
     }
 
     private var tabs: some View {
@@ -157,127 +158,51 @@ private struct PhoneSessionView: View {
         let _ = session.people.revision
         let partnerFace: Image? = session.people.partnerAvatarImage()
         let bottomInset: CGFloat = PhonePartnerToastLayout.bottomClearance(tabBarHidden: isActiveRouteHidingTabBar)
-        let shelfState: ChaptersShelfState = session.status.shelf(hasChapters: session.shelf.mayHoldChapters)
-        let isRTL: Bool = layoutDirection == .rightToLeft
 
-        return NavigationStack(path: $router.rootPath) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(PhoneTab.allCases) { (entry: PhoneTab) in
+        return TabView(selection: $router.tab) {
+            ForEach(PhoneTab.allCases) { (entry: PhoneTab) in
+                Tab(entry.title, systemImage: entry.symbol, value: entry) {
+                    NavigationStack(path: path(of: entry)) {
                         root(of: entry)
-                            .background(
-                                PhoneVerticalScrollObserver(
-                                    isActive: router.tab == entry && router.rootPath.isEmpty
-                                ) { (offsetY: Double) in
-                                    pagerProgress.handleVerticalScroll(offsetY: offsetY)
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                if path(of: entry).wrappedValue.isEmpty {
+                                    StatusLayer(topPadding: 8, bottomPadding: 4)
                                 }
-                            )
-                            .containerRelativeFrame(.horizontal)
-                            .accessibilityHidden(router.tab != entry)
-                            .id(entry)
+                            }
+                            .navigationDestination(for: PhoneRoute.self) { (route: PhoneRoute) in
+                                destination(route, in: entry)
+                            }
+                            .toolbar {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button {
+                                        router.showSettings()
+                                    } label: {
+                                        Label("Settings", systemImage: "person.crop.circle")
+                                    }
+                                    .accessibilityIdentifier("settings.open")
+                                }
+                            }
                     }
-                }
-                .scrollTargetLayout()
-            }
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $scrolledTab)
-            .onScrollGeometryChange(for: Double.self) { geometry in
-                guard geometry.containerSize.width > 1 else {
-                    return PhoneTabPagerMath.progress(
-                        forTabIndex: router.tab.index,
-                        pageCount: PhoneTab.allCases.count
+                    .background(Paper.canvas.ignoresSafeArea())
+                    .phoneNativeTabInteractiveSwipe(
+                        isAtRoot: {
+                            router.isAtRoot(of: router.tab) && !router.isShowingSettings
+                        },
+                        onTabCommitted: { (index: Int) in
+                            let allTabs: [PhoneTab] = PhoneTab.allCases
+                            guard allTabs.indices.contains(index) else { return }
+                            let target: PhoneTab = allTabs[index]
+                            if router.tab != target {
+                                router.tab = target
+                                tabSelectionHapticTrigger += 1
+                            }
+                        }
                     )
                 }
-                return PhoneTabPagerMath.normalizedProgress(
-                    contentOffsetX: Double(geometry.contentOffset.x),
-                    contentInsetLeading: Double(geometry.contentInsets.leading),
-                    pageWidth: Double(geometry.containerSize.width),
-                    pageCount: PhoneTab.allCases.count,
-                    isRightToLeft: isRTL
-                )
-            } action: { (_: Double, nextProgress: Double) in
-                guard router.rootPath.isEmpty else { return }
-                pagerProgress.update(nextProgress)
-                if pagerProgress.isCollapsed,
-                   abs(nextProgress - Double(router.tab.index)) > 0.03 {
-                    pagerProgress.expandTabBar()
-                }
-            }
-            .overlay(alignment: .leading) {
-                if router.rootPath.isEmpty {
-                    PhoneRootLeadingEdgeGuard()
-                        .frame(width: PhoneMetrics.screenInset)
-                        .padding(.vertical, 12)
-                        .accessibilityHidden(true)
-                }
-            }
-            .background(PhoneToolbarItemVisibilityBridge(activeTab: router.tab))
-            .background(Paper.canvas.ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                StatusLayer(topPadding: 8, bottomPadding: 4)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                PhoneGlassTabBar(
-                    progressStore: pagerProgress,
-                    selectedTab: router.tab,
-                    onSelect: selectTab,
-                    onExpand: expandTabBar
-                )
-            }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Color.clear
-                        .frame(width: 1, height: 1)
-                        .accessibilityHidden(true)
-                }
-                if router.tab == .chapters
-                    && shelfState != .noSharedChapters
-                    && (!session.shelf.cards.isEmpty || chaptersFilter.isActive) {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        filterToolbarButton(
-                            filter: chaptersFilter,
-                            identifier: "chapters.filter.open"
-                        ) {
-                            isShowingChaptersFilter = true
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        router.showSettings()
-                    } label: {
-                        Label("Settings", systemImage: "person.crop.circle")
-                    }
-                    .accessibilityIdentifier("settings.open")
-                }
-            }
-            .navigationDestination(for: PhoneRoute.self) { (route: PhoneRoute) in
-                destination(route)
+                .accessibilityIdentifier(entry.identifier)
             }
         }
-        .onAppear {
-            scrolledTab = router.tab
-            pagerProgress.snap(to: router.tab)
-        }
-        .onChange(of: scrolledTab) { (_: PhoneTab?, next: PhoneTab?) in
-            guard let next, next != router.tab else { return }
-            router.tab = next
-            pagerProgress.resetScrollForTabSwitch()
-            tabSelectionHapticTrigger += 1
-        }
-        .onChange(of: router.tab) { (_: PhoneTab, next: PhoneTab) in
-            pagerProgress.resetScrollForTabSwitch()
-            guard scrolledTab != next else { return }
-            if reduceMotion || !router.rootPath.isEmpty {
-                scrolledTab = next
-                pagerProgress.snap(to: next)
-            } else {
-                withAnimation(Motion.animation(Motion.move, reduceMotion: false)) {
-                    scrolledTab = next
-                }
-            }
-        }
+        .phoneTabBar()
         .sensoryFeedback(.selection, trigger: tabSelectionHapticTrigger)
         .overlay(alignment: .bottom) {
             if let toast = partnerToast {
@@ -298,46 +223,12 @@ private struct PhoneSessionView: View {
         .foregroundStyle(Paper.ink)
     }
 
-    private func filterToolbarButton(
-        filter: ChapterFilter,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let title: String = filter.isActive
-            ? String(localized: "Filter (\(filter.activeCount))")
-            : String(localized: "Filter")
-        return Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .accessibilityHidden(true)
-                Text(title)
-                    .monospacedDigit()
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(filter.isActive ? Paper.accent : Paper.ink)
+    private func path(of tab: PhoneTab) -> Binding<[PhoneRoute]> {
+        switch tab {
+        case .recent: $router.recentPath
+        case .chapters: $router.chaptersPath
+        case .moments: $router.momentsPath
         }
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(identifier)
-    }
-
-    private func selectTab(_ target: PhoneTab) {
-        pagerProgress.expandTabBar()
-        guard target != router.tab else { return }
-        tabSelectionHapticTrigger += 1
-        router.tab = target
-        if reduceMotion {
-            scrolledTab = target
-            pagerProgress.snap(to: target)
-        } else {
-            withAnimation(Motion.animation(Motion.move, reduceMotion: false)) {
-                scrolledTab = target
-            }
-        }
-    }
-
-    private func expandTabBar() {
-        tabSelectionHapticTrigger += 1
-        pagerProgress.expandTabBar()
     }
 
     private func checkForNewPartnerActivity() {
@@ -378,7 +269,7 @@ private struct PhoneSessionView: View {
         case .recent:
             RecentPage()
         case .chapters:
-            ChaptersPage(filter: $chaptersFilter, isShowingFilter: $isShowingChaptersFilter)
+            ChaptersPage()
                 .environment(\.chapterZoomNamespace, chapterZoomNamespace)
         case .moments:
             MomentsPage()
@@ -386,12 +277,11 @@ private struct PhoneSessionView: View {
     }
 
     @ViewBuilder
-    private func destination(_ route: PhoneRoute) -> some View {
-        let usesChapterZoom: Bool = (router.pathOwnerTab ?? router.tab) == .chapters
+    private func destination(_ route: PhoneRoute, in tab: PhoneTab) -> some View {
         Group {
             switch route {
             case .chapter(let chapterID):
-                if usesChapterZoom {
+                if tab == .chapters {
                     ChapterReadPage(chapterID: chapterID)
                         .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
                         .phoneInteractivePopEnabled()

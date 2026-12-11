@@ -1,16 +1,828 @@
 import MomentsCore
+import ObjectiveC
 import Observation
 import SwiftUI
 import UIKit
 
-/// Isolated 120Hz scroll-progress & directional bottom-bar collapse store for
-/// the 3-page root horizontal pager (`Recent ↔ Chapters ↔ Moments`, Item 111
-/// Approved `4A` + Scheme 1).
+/// Pure deterministic decision rules for genuine UIKit `UITabBarController`
+/// 1:1 interactive horizontal tab sliding (`Recent ↔ Chapters ↔ Moments`,
+/// Item 111 Route 1).
+enum PhoneNativeTabSwipePolicy {
+    /// Leading-edge band (points) left untouched for system/navigation edge gestures.
+    static let leadingEdgeExclusion: CGFloat = 24
+    /// Horizontal velocity must exceed vertical velocity by at least this factor.
+    static let horizontalAngleRatio: CGFloat = 1.25
+    /// Minimum drag progress (`0...1`) that commits the tab switch on release.
+    static let commitProgressThreshold: CGFloat = 0.30
+    /// Minimum projected horizontal velocity (pt/s) toward the target tab that
+    /// commits even before `commitProgressThreshold` is reached.
+    static let commitVelocityThreshold: CGFloat = 420
+    /// Duration for the interactive slide animator (`UIPercentDrivenInteractiveTransition`).
+    static let transitionDuration: TimeInterval = 0.32
+
+    /// Evaluates whether a touch may be tracked by the root horizontal tab-swipe
+    /// recognizer without interfering with native `UITabBar` water-drop scrubbing,
+    /// leading-edge gestures, child horizontal scroll views, text editing, or
+    /// pushed navigation stacks.
+    static func isTouchAllowed(
+        leadingEdgeDistance: CGFloat,
+        isInsideTabBar: Bool,
+        isInsideHorizontalScrollView: Bool,
+        isInsideTextInputOrControl: Bool,
+        hasActiveTextInputFirstResponder: Bool,
+        isAtRoot: Bool,
+        isShowingModalOrSettings: Bool,
+        isTransitioning: Bool
+    ) -> Bool {
+        guard isAtRoot,
+              !isShowingModalOrSettings,
+              !isTransitioning,
+              !isInsideTabBar,
+              !isInsideHorizontalScrollView,
+              !isInsideTextInputOrControl,
+              !hasActiveTextInputFirstResponder,
+              leadingEdgeDistance.isFinite,
+              leadingEdgeDistance >= leadingEdgeExclusion else {
+            return false
+        }
+        return true
+    }
+
+    /// Resolves the adjacent destination tab index for a horizontal pan gesture
+    /// when horizontal dominance clears `horizontalAngleRatio` and an adjacent
+    /// tab exists in the swipe direction (RTL-aware).
+    static func targetTabIndex(
+        currentIndex: Int,
+        tabCount: Int,
+        velocityX: CGFloat,
+        velocityY: CGFloat,
+        isRightToLeft: Bool
+    ) -> Int? {
+        guard tabCount > 1,
+              (0..<tabCount).contains(currentIndex),
+              velocityX.isFinite,
+              velocityY.isFinite else {
+            return nil
+        }
+        let absX: CGFloat = abs(velocityX)
+        let absY: CGFloat = abs(velocityY)
+        guard absX > 0, absX > absY * horizontalAngleRatio else {
+            return nil
+        }
+        let movesNext: Bool = isRightToLeft ? (velocityX > 0) : (velocityX < 0)
+        let target: Int = currentIndex + (movesNext ? 1 : -1)
+        guard (0..<tabCount).contains(target) else {
+            return nil
+        }
+        return target
+    }
+
+    /// Visual screen-space sign (`+1` or `-1`) placing `toView` at
+    /// `visualSlideSign * width` before sliding to `0` while `fromView` slides to
+    /// `-visualSlideSign * width`.
+    static func visualSlideSign(
+        fromIndex: Int,
+        toIndex: Int,
+        isRightToLeft: Bool
+    ) -> CGFloat {
+        let delta: CGFloat = toIndex >= fromIndex ? 1 : -1
+        return isRightToLeft ? -delta : delta
+    }
+
+    /// Clamped 1:1 interactive progress in `[0, 1]` from horizontal finger travel.
+    static func interactiveProgress(
+        translationX: CGFloat,
+        containerWidth: CGFloat,
+        visualSlideSign: CGFloat
+    ) -> CGFloat {
+        guard translationX.isFinite,
+              containerWidth.isFinite,
+              containerWidth > 1,
+              visualSlideSign != 0 else {
+            return 0
+        }
+        let travelTowardTarget: CGFloat = -visualSlideSign * translationX
+        return min(max(travelTowardTarget / containerWidth, 0), 1)
+    }
+
+    /// Decides whether releasing an interactive horizontal tab drag should finish
+    /// into the target tab or spring back to the source tab.
+    static func shouldFinishTransition(
+        progress: CGFloat,
+        velocityX: CGFloat,
+        visualSlideSign: CGFloat
+    ) -> Bool {
+        guard progress.isFinite, velocityX.isFinite, visualSlideSign != 0 else {
+            return false
+        }
+        let velocityTowardTarget: CGFloat = -visualSlideSign * velocityX
+        if velocityTowardTarget >= commitVelocityThreshold {
+            return true
+        }
+        if velocityTowardTarget <= -commitVelocityThreshold {
+            return false
+        }
+        return progress >= commitProgressThreshold
+    }
+}
+
+extension View {
+    /// Attaches genuine UIKit `UITabBarControllerDelegate` +
+    /// `UIPercentDrivenInteractiveTransition` 1:1 horizontal page sliding to the
+    /// enclosing native SwiftUI `TabView` without replacing or obstructing Apple's
+    /// native iOS 26 Liquid Glass `UITabBar`.
+    func phoneNativeTabInteractiveSwipe(
+        isAtRoot: @escaping @MainActor () -> Bool,
+        onTabCommitted: @escaping @MainActor (Int) -> Void
+    ) -> some View {
+        background(
+            PhoneNativeTabInteractiveTransitionBridge(
+                isAtRoot: isAtRoot,
+                onTabCommitted: onTabCommitted
+            )
+        )
+    }
+}
+
+/// Zero-size UIKit bridge locating the hosting `UITabBarController` of SwiftUI's
+/// genuine `TabView` and installing `PhoneNativeTabTransitionCoordinator`.
+struct PhoneNativeTabInteractiveTransitionBridge: UIViewControllerRepresentable {
+    let isAtRoot: @MainActor () -> Bool
+    let onTabCommitted: @MainActor (Int) -> Void
+
+    func makeUIViewController(context: Context) -> NativeTabTransitionInstallerController {
+        NativeTabTransitionInstallerController(
+            isAtRoot: isAtRoot,
+            onTabCommitted: onTabCommitted
+        )
+    }
+
+    func updateUIViewController(
+        _ uiViewController: NativeTabTransitionInstallerController,
+        context: Context
+    ) {
+        uiViewController.isAtRoot = isAtRoot
+        uiViewController.onTabCommitted = onTabCommitted
+        uiViewController.installIfPossible()
+    }
+}
+
+final class NativeTabTransitionInstallerController: UIViewController {
+    var isAtRoot: @MainActor () -> Bool
+    var onTabCommitted: @MainActor (Int) -> Void
+
+    init(
+        isAtRoot: @escaping @MainActor () -> Bool,
+        onTabCommitted: @escaping @MainActor (Int) -> Void
+    ) {
+        self.isAtRoot = isAtRoot
+        self.onTabCommitted = onTabCommitted
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        let container = UIView(frame: .zero)
+        container.isUserInteractionEnabled = false
+        container.isHidden = true
+        view = container
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        installIfPossible()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        installIfPossible()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        installIfPossible()
+    }
+
+    func installIfPossible() {
+        guard let tabBarController = enclosingTabBarController() else { return }
+        PhoneNativeTabTransitionCoordinator.attach(
+            to: tabBarController,
+            isAtRoot: isAtRoot,
+            onTabCommitted: onTabCommitted
+        )
+    }
+
+    private func enclosingTabBarController() -> UITabBarController? {
+        if let tabBarController {
+            return tabBarController
+        }
+        var ancestor: UIViewController? = parent
+        while let current = ancestor {
+            if let tabController = current as? UITabBarController {
+                return tabController
+            }
+            if let tabController = current.tabBarController {
+                return tabController
+            }
+            ancestor = current.parent
+        }
+        return nil
+    }
+}
+
+/// Official `UITabBarControllerDelegate` + `UIPercentDrivenInteractiveTransition`
+/// coordinator associated with SwiftUI's native `UITabBarController`.
 ///
-/// Observed ONLY by `PhoneGlassTabBar` so continuous horizontal dragging and
-/// vertical scrolling update the bottom Liquid-Glass chrome at locked 120Hz
-/// with ZERO body rebuilds of `PhoneRootView`, `RecentPage`, `ChaptersPage`,
-/// or `MomentsPage`.
+/// Key guarantees (Item 111 Route 1):
+/// - Preserves and forwards ALL non-transition delegate calls to SwiftUI's original
+///   `UITabBarControllerDelegate` (including dynamic iOS 26 selector forwarding).
+/// - Returns a custom `UIViewControllerAnimatedTransitioning` **ONLY** when an
+///   interactive horizontal page drag (`interactionController != nil`) is active;
+///   direct taps and water-drop lens scrubs on Apple's native `UITabBar` return
+///   the system default (`nil`), keeping 100% pure Apple iOS 26 Liquid Glass feel.
+/// - Enforces root-only, 24pt leading-edge, `UITabBar`, child horizontal
+///   `UIScrollView`, text-input, and 1-finger (`maximumNumberOfTouches = 1`)
+///   guardrails so vertical scrolling, `Moments` 2-finger pinch zoom, `Recent`
+///   carousels, and pushed swipe-back remain completely conflict-free.
+@MainActor
+final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDelegate, UIGestureRecognizerDelegate {
+    private static var associationKey: UInt8 = 0
+
+    private weak var tabBarController: UITabBarController?
+    private weak var originalDelegate: (any UITabBarControllerDelegate)?
+    private weak var panRecognizer: UIPanGestureRecognizer?
+
+    var isAtRoot: @MainActor () -> Bool
+    var onTabCommitted: @MainActor (Int) -> Void
+
+    private(set) var interactionController: UIPercentDrivenInteractiveTransition?
+    private var activeVisualSlideSign: CGFloat?
+    private var pendingSourceIndex: Int?
+    private var pendingTargetIndex: Int?
+    private var transitionDidStart = false
+    private var isFinishingTransition = false
+
+    private init(
+        tabBarController: UITabBarController,
+        isAtRoot: @escaping @MainActor () -> Bool,
+        onTabCommitted: @escaping @MainActor (Int) -> Void
+    ) {
+        self.tabBarController = tabBarController
+        self.isAtRoot = isAtRoot
+        self.onTabCommitted = onTabCommitted
+        super.init()
+    }
+
+    @discardableResult
+    static func attach(
+        to tabBarController: UITabBarController,
+        isAtRoot: @escaping @MainActor () -> Bool,
+        onTabCommitted: @escaping @MainActor (Int) -> Void
+    ) -> PhoneNativeTabTransitionCoordinator {
+        let coordinator: PhoneNativeTabTransitionCoordinator
+        if let existing = objc_getAssociatedObject(tabBarController, &associationKey) as? PhoneNativeTabTransitionCoordinator {
+            coordinator = existing
+            coordinator.isAtRoot = isAtRoot
+            coordinator.onTabCommitted = onTabCommitted
+        } else {
+            coordinator = PhoneNativeTabTransitionCoordinator(
+                tabBarController: tabBarController,
+                isAtRoot: isAtRoot,
+                onTabCommitted: onTabCommitted
+            )
+            objc_setAssociatedObject(
+                tabBarController,
+                &associationKey,
+                coordinator,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
+
+        if tabBarController.delegate !== coordinator {
+            if let existingDelegate = tabBarController.delegate, existingDelegate !== coordinator {
+                coordinator.originalDelegate = existingDelegate
+            }
+            tabBarController.delegate = coordinator
+        }
+
+        if coordinator.panRecognizer == nil, let hostView = tabBarController.view {
+            let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = coordinator
+            hostView.addGestureRecognizer(pan)
+            coordinator.panRecognizer = pan
+        }
+
+        return coordinator
+    }
+
+    /// Exposed for deterministic unit tests verifying interactive transition
+    /// animator selection vs non-interactive native `UITabBar` behavior.
+    func beginTestInteractiveTransition(visualSlideSign: CGFloat, sourceIndex: Int, targetIndex: Int) {
+        let interaction = UIPercentDrivenInteractiveTransition()
+        interaction.completionCurve = UIView.AnimationCurve.easeOut
+        interactionController = interaction
+        activeVisualSlideSign = visualSlideSign
+        pendingSourceIndex = sourceIndex
+        pendingTargetIndex = targetIndex
+        transitionDidStart = false
+        isFinishingTransition = false
+    }
+
+    func endTestInteractiveTransition() {
+        interactionController = nil
+        activeVisualSlideSign = nil
+        pendingSourceIndex = nil
+        pendingTargetIndex = nil
+        transitionDidStart = false
+        isFinishingTransition = false
+    }
+
+    // MARK: Objective-C delegate forwarding (preserves all SwiftUI / iOS 26 hooks)
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) {
+            return true
+        }
+        if let originalDelegate, originalDelegate.responds(to: aSelector) {
+            return true
+        }
+        return false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if !super.responds(to: aSelector),
+           let originalDelegate,
+           originalDelegate.responds(to: aSelector) {
+            return originalDelegate
+        }
+        return super.forwardingTarget(for: aSelector)
+    }
+
+    // MARK: UITabBarControllerDelegate
+
+    func tabBarController(
+        _ tabBarController: UITabBarController,
+        shouldSelect viewController: UIViewController
+    ) -> Bool {
+        if let allowed = originalDelegate?.tabBarController?(tabBarController, shouldSelect: viewController) {
+            return allowed
+        }
+        return true
+    }
+
+    func tabBarController(
+        _ tabBarController: UITabBarController,
+        didSelect viewController: UIViewController
+    ) {
+        originalDelegate?.tabBarController?(tabBarController, didSelect: viewController)
+        if let index = indexOf(viewController, in: tabBarController) {
+            onTabCommitted(index)
+        }
+    }
+
+    func tabBarController(
+        _ tabBarController: UITabBarController,
+        animationControllerForTransitionFrom fromVC: UIViewController,
+        to toVC: UIViewController
+    ) -> (any UIViewControllerAnimatedTransitioning)? {
+        guard let visualSlideSign = activeVisualSlideSign,
+              interactionController != nil else {
+            return originalDelegate?.tabBarController?(
+                tabBarController,
+                animationControllerForTransitionFrom: fromVC,
+                to: toVC
+            )
+        }
+        transitionDidStart = true
+        let sourceIndex: Int = pendingSourceIndex ?? indexOf(fromVC, in: tabBarController) ?? tabBarController.selectedIndex
+        let targetIndex: Int = pendingTargetIndex ?? indexOf(toVC, in: tabBarController) ?? tabBarController.selectedIndex
+        return PhoneNativeTabSlideAnimator(
+            visualSlideSign: visualSlideSign,
+            reduceMotion: UIAccessibility.isReduceMotionEnabled
+        ) { [weak self] committed in
+            self?.finishInteractiveTransitionCleanup(
+                committed: committed,
+                targetIndex: targetIndex,
+                sourceIndex: sourceIndex
+            )
+        }
+    }
+
+    func tabBarController(
+        _ tabBarController: UITabBarController,
+        interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning
+    ) -> (any UIViewControllerInteractiveTransitioning)? {
+        if animationController is PhoneNativeTabSlideAnimator {
+            return interactionController
+        }
+        return originalDelegate?.tabBarController?(
+            tabBarController,
+            interactionControllerFor: animationController
+        )
+    }
+
+    // MARK: UIGestureRecognizerDelegate
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        guard let tabBarController,
+              let hostView = tabBarController.view else {
+            return false
+        }
+        let activeNav: UINavigationController? = activeNavigationController(in: tabBarController)
+        let navAtRoot: Bool = (activeNav?.viewControllers.count ?? 1) <= 1
+        let locationInHost: CGPoint = touch.location(in: hostView)
+        let isRTL: Bool = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let leadingDistance: CGFloat = isRTL
+            ? (hostView.bounds.width - locationInHost.x)
+            : locationInHost.x
+        let isInsideTabBar: Bool = Self.isTouchInsideTabBar(
+            touch,
+            in: tabBarController,
+            hostView: hostView,
+            locationInHost: locationInHost
+        )
+        let isModalOrSettings: Bool = tabBarController.presentedViewController != nil
+            || activeNav?.presentedViewController != nil
+            || !isAtRoot()
+        let isTransitioning: Bool = interactionController != nil
+            || isFinishingTransition
+            || tabBarController.transitionCoordinator != nil
+            || activeNav?.transitionCoordinator != nil
+
+        return PhoneNativeTabSwipePolicy.isTouchAllowed(
+            leadingEdgeDistance: leadingDistance,
+            isInsideTabBar: isInsideTabBar,
+            isInsideHorizontalScrollView: PhoneInteractivePopCoordinator.isInsideHorizontalScrollView(touch.view),
+            isInsideTextInputOrControl: Self.isInsideTextInputOrSlider(touch.view),
+            hasActiveTextInputFirstResponder: PhoneInteractivePopCoordinator.hasActiveTextInputFirstResponder(in: hostView.window ?? hostView),
+            isAtRoot: navAtRoot && isAtRoot(),
+            isShowingModalOrSettings: isModalOrSettings,
+            isTransitioning: isTransitioning
+        )
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let tabBarController,
+              let hostView = tabBarController.view,
+              interactionController == nil,
+              !isFinishingTransition,
+              tabBarController.transitionCoordinator == nil,
+              tabBarController.presentedViewController == nil,
+              isAtRoot() else {
+            return false
+        }
+        if let activeNav = activeNavigationController(in: tabBarController),
+           activeNav.viewControllers.count > 1 || activeNav.transitionCoordinator != nil || activeNav.presentedViewController != nil {
+            return false
+        }
+        let tabCount: Int = self.tabCount(in: tabBarController)
+        let currentIndex: Int = tabBarController.selectedIndex
+        let velocity: CGPoint = pan.velocity(in: hostView)
+        let translation: CGPoint = pan.translation(in: hostView)
+        let effectiveVX: CGFloat = abs(velocity.x) > 1 ? velocity.x : translation.x
+        let effectiveVY: CGFloat = abs(velocity.x) > 1 ? velocity.y : translation.y
+        let isRTL: Bool = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return PhoneNativeTabSwipePolicy.targetTabIndex(
+            currentIndex: currentIndex,
+            tabCount: tabCount,
+            velocityX: effectiveVX,
+            velocityY: effectiveVY,
+            isRightToLeft: isRTL
+        ) != nil
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Let horizontal root-tab swipes lock cleanly ahead of vertical ScrollView
+        // panning without delaying taps, pinches, or horizontal carousels.
+        guard let scrollView = otherGestureRecognizer.view as? UIScrollView,
+              otherGestureRecognizer === scrollView.panGestureRecognizer else {
+            return false
+        }
+        let isHorizontalCarousel: Bool = scrollView.contentSize.width > scrollView.bounds.width + 1
+        return !isHorizontalCarousel
+    }
+
+    // MARK: Interactive 120Hz Pan Handling
+
+    @objc
+    private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard let tabBarController,
+              let hostView = tabBarController.view else {
+            return
+        }
+        let width: CGFloat = max(hostView.bounds.width, 1)
+        let translation: CGPoint = pan.translation(in: hostView)
+        let velocity: CGPoint = pan.velocity(in: hostView)
+        let isRTL: Bool = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+
+        switch pan.state {
+        case .began:
+            let currentIndex: Int = tabBarController.selectedIndex
+            let count: Int = tabCount(in: tabBarController)
+            let effectiveVX: CGFloat = abs(velocity.x) > 1 ? velocity.x : translation.x
+            let effectiveVY: CGFloat = abs(velocity.x) > 1 ? velocity.y : translation.y
+            guard let targetIndex = PhoneNativeTabSwipePolicy.targetTabIndex(
+                currentIndex: currentIndex,
+                tabCount: count,
+                velocityX: effectiveVX,
+                velocityY: effectiveVY,
+                isRightToLeft: isRTL
+            ) else {
+                return
+            }
+
+            let slideSign: CGFloat = PhoneNativeTabSwipePolicy.visualSlideSign(
+                fromIndex: currentIndex,
+                toIndex: targetIndex,
+                isRightToLeft: isRTL
+            )
+            let interaction = UIPercentDrivenInteractiveTransition()
+            interaction.completionCurve = UIView.AnimationCurve.easeOut
+
+            interactionController = interaction
+            activeVisualSlideSign = slideSign
+            pendingSourceIndex = currentIndex
+            pendingTargetIndex = targetIndex
+            transitionDidStart = false
+            isFinishingTransition = false
+
+            selectTab(at: targetIndex, in: tabBarController)
+
+            if !transitionDidStart && tabBarController.transitionCoordinator == nil {
+                // Fallback if UIKit switched synchronously without invoking custom transition.
+                finishInteractiveTransitionCleanup(
+                    committed: true,
+                    targetIndex: targetIndex,
+                    sourceIndex: currentIndex
+                )
+                return
+            }
+
+            let initialProgress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
+                translationX: translation.x,
+                containerWidth: width,
+                visualSlideSign: slideSign
+            )
+            interaction.update(min(max(initialProgress, 0.001), 0.999))
+
+        case .changed:
+            guard let interaction = interactionController,
+                  let slideSign = activeVisualSlideSign else {
+                return
+            }
+            let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
+                translationX: translation.x,
+                containerWidth: width,
+                visualSlideSign: slideSign
+            )
+            interaction.update(min(max(progress, 0.001), 0.999))
+
+        case .ended:
+            guard let interaction = interactionController,
+                  let slideSign = activeVisualSlideSign else {
+                return
+            }
+            let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
+                translationX: translation.x,
+                containerWidth: width,
+                visualSlideSign: slideSign
+            )
+            let shouldFinish: Bool = PhoneNativeTabSwipePolicy.shouldFinishTransition(
+                progress: progress,
+                velocityX: velocity.x,
+                visualSlideSign: slideSign
+            )
+            isFinishingTransition = true
+            interactionController = nil
+            activeVisualSlideSign = nil
+            interaction.completionSpeed = 1.0
+            if shouldFinish {
+                interaction.finish()
+            } else {
+                interaction.cancel()
+            }
+
+        case .cancelled, .failed:
+            guard let interaction = interactionController else {
+                return
+            }
+            isFinishingTransition = true
+            interactionController = nil
+            activeVisualSlideSign = nil
+            interaction.completionSpeed = 1.0
+            interaction.cancel()
+
+        default:
+            break
+        }
+    }
+
+    private func finishInteractiveTransitionCleanup(
+        committed: Bool,
+        targetIndex: Int,
+        sourceIndex: Int
+    ) {
+        interactionController = nil
+        activeVisualSlideSign = nil
+        pendingSourceIndex = nil
+        pendingTargetIndex = nil
+        transitionDidStart = false
+        isFinishingTransition = false
+        onTabCommitted(committed ? targetIndex : sourceIndex)
+    }
+
+    private func tabCount(in tabBarController: UITabBarController) -> Int {
+        if let viewControllers = tabBarController.viewControllers, !viewControllers.isEmpty {
+            return viewControllers.count
+        }
+        return tabBarController.tabs.count
+    }
+
+    private func selectTab(at index: Int, in tabBarController: UITabBarController) {
+        if let viewControllers = tabBarController.viewControllers, viewControllers.indices.contains(index) {
+            tabBarController.selectedIndex = index
+        } else if tabBarController.tabs.indices.contains(index) {
+            tabBarController.selectedTab = tabBarController.tabs[index]
+        }
+    }
+
+    private func indexOf(_ viewController: UIViewController, in tabBarController: UITabBarController) -> Int? {
+        if let viewControllers = tabBarController.viewControllers,
+           let idx = viewControllers.firstIndex(where: { $0 === viewController }) {
+            return idx
+        }
+        return nil
+    }
+
+    private func activeNavigationController(in tabBarController: UITabBarController) -> UINavigationController? {
+        guard let selected = tabBarController.selectedViewController else { return nil }
+        if let nav = selected as? UINavigationController {
+            return nav
+        }
+        var queue: [UIViewController] = selected.children
+        var head = 0
+        while head < queue.count {
+            let current = queue[head]
+            head += 1
+            if let nav = current as? UINavigationController {
+                return nav
+            }
+            queue.append(contentsOf: current.children)
+        }
+        return nil
+    }
+
+    private static func isTouchInsideTabBar(
+        _ touch: UITouch,
+        in tabBarController: UITabBarController,
+        hostView: UIView,
+        locationInHost: CGPoint
+    ) -> Bool {
+        let tabBar: UITabBar = tabBarController.tabBar
+        var current: UIView? = touch.view
+        while let candidate = current {
+            if candidate === tabBar || candidate is UITabBar {
+                return true
+            }
+            current = candidate.superview
+        }
+        if !tabBar.isHidden, tabBar.alpha > 0.01, tabBar.window != nil {
+            let tabBarFrameInHost: CGRect = tabBar.convert(tabBar.bounds, to: hostView)
+            if !tabBarFrameInHost.isEmpty,
+               tabBarFrameInHost.insetBy(dx: -8, dy: -12).contains(locationInHost) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isInsideTextInputOrSlider(_ view: UIView?) -> Bool {
+        var current: UIView? = view
+        while let candidate = current {
+            if candidate is UITextView
+                || candidate is UITextField
+                || candidate is UITextInput
+                || candidate is UISearchBar
+                || candidate is UISlider
+                || candidate is UISwitch {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+}
+
+/// 120Hz side-by-side horizontal slide animator driven 1:1 by
+/// `UIPercentDrivenInteractiveTransition` while Apple's genuine Liquid Glass
+/// `UITabBar` floats above the transitioning pages.
+@MainActor
+final class PhoneNativeTabSlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    let visualSlideSign: CGFloat
+    let reduceMotion: Bool
+    private let onComplete: @MainActor (Bool) -> Void
+
+    init(
+        visualSlideSign: CGFloat,
+        reduceMotion: Bool,
+        onComplete: @escaping @MainActor (Bool) -> Void
+    ) {
+        self.visualSlideSign = visualSlideSign
+        self.reduceMotion = reduceMotion
+        self.onComplete = onComplete
+        super.init()
+    }
+
+    func transitionDuration(using transitionContext: (any UIViewControllerContextTransitioning)?) -> TimeInterval {
+        PhoneNativeTabSwipePolicy.transitionDuration
+    }
+
+    func animateTransition(using transitionContext: any UIViewControllerContextTransitioning) {
+        guard let fromVC = transitionContext.viewController(forKey: .from),
+              let toVC = transitionContext.viewController(forKey: .to),
+              let fromView = transitionContext.view(forKey: .from) ?? fromVC.view,
+              let toView = transitionContext.view(forKey: .to) ?? toVC.view else {
+            transitionContext.completeTransition(false)
+            onComplete(false)
+            return
+        }
+
+        let containerView: UIView = transitionContext.containerView
+        let rawFinalFrame: CGRect = transitionContext.finalFrame(for: toVC)
+        let finalFrame: CGRect = rawFinalFrame.isEmpty ? containerView.bounds : rawFinalFrame
+        let width: CGFloat = max(finalFrame.width, containerView.bounds.width, 1)
+
+        toView.frame = finalFrame
+        if toView.superview !== containerView {
+            containerView.addSubview(toView)
+        }
+
+        let sign: CGFloat = visualSlideSign
+        if reduceMotion {
+            fromView.transform = .identity
+            toView.transform = .identity
+            fromView.alpha = 1
+            toView.alpha = 0
+        } else {
+            fromView.transform = .identity
+            toView.transform = CGAffineTransform(translationX: sign * width, y: 0)
+            fromView.alpha = 1
+            toView.alpha = 1
+        }
+
+        UIView.animate(
+            withDuration: transitionDuration(using: transitionContext),
+            delay: 0,
+            options: [UIView.AnimationOptions.curveLinear],
+            animations: {
+                if self.reduceMotion {
+                    fromView.alpha = 0
+                    toView.alpha = 1
+                } else {
+                    fromView.transform = CGAffineTransform(translationX: -sign * width, y: 0)
+                    toView.transform = .identity
+                }
+            },
+            completion: { _ in
+                let cancelled: Bool = transitionContext.transitionWasCancelled
+                fromView.transform = .identity
+                toView.transform = .identity
+                fromView.alpha = 1
+                toView.alpha = 1
+                if cancelled {
+                    toView.removeFromSuperview()
+                }
+                transitionContext.completeTransition(!cancelled)
+                self.onComplete(!cancelled)
+            }
+        )
+    }
+}
+
+/// Isolated scroll-progress & directional collapse tracker kept for pure
+/// `PhoneTabPagerMath` / `PhoneTabBarScrollState` consumers and unit tests.
 @MainActor
 @Observable
 final class PhoneTabPagerProgress {
@@ -46,551 +858,22 @@ final class PhoneTabPagerProgress {
         }
     }
 
-    /// Feeds vertical scroll offset (`0` at top, positive while reading down)
-    /// from the currently active root page into the directional hysteresis
-    /// state machine.
     func handleVerticalScroll(offsetY: Double) {
         if scrollState.update(scrollOffsetY: offsetY) {
             isCollapsed = scrollState.isCollapsed
         }
     }
 
-    /// Immediately expands the bottom bar (e.g. orb tap or active horizontal
-    /// tab swipe) without requiring scrolling back to the top.
     func expandTabBar() {
         if scrollState.expand() || isCollapsed {
             isCollapsed = false
         }
     }
 
-    /// Resets directional scroll hysteresis when landing on a new root tab
-    /// while ensuring the full 3-tab capsule bar is visible on arrival.
     func resetScrollForTabSwitch(initialOffsetY: Double? = nil) {
         scrollState.resetForTabSwitch(initialOffsetY: initialOffsetY)
         if isCollapsed {
             isCollapsed = false
         }
-    }
-}
-
-/// Floating iOS 26 Liquid-Glass bottom tab bar driven directly by the 120Hz
-/// continuous horizontal pager progress (`0.0 → 1.0 → 2.0`), with unified
-/// iOS 26 directional collapse into a bottom-left Liquid-Glass circle orb
-/// while scrolling down and instant re-expansion on scrolling back up mid-list,
-/// tapping the orb, or swiping horizontally between tabs (Item 111 Scheme 1).
-///
-/// Keeps a fixed container height (`barHeight + 12pt`) so morphing between the
-/// 3-tab capsule and the bottom-left orb never alters safe-area insets or
-/// causes vertical scroll jumps, while leaving the rest of the bottom edge
-/// 100% transparent for edge-to-edge scrolling photos and cards.
-struct PhoneGlassTabBar: View {
-    let progressStore: PhoneTabPagerProgress
-    let selectedTab: PhoneTab
-    var badgedTabs: Set<PhoneTab> = []
-    let onSelect: (PhoneTab) -> Void
-    var onExpand: () -> Void = {}
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var tabBarGlassNamespace
-
-    private let tabs: [PhoneTab] = PhoneTab.allCases
-    private let innerPadding: CGFloat = 4
-    private let slotHeight: CGFloat = 52
-    private let orbSide: CGFloat = 54
-
-    private var barHeight: CGFloat {
-        slotHeight + innerPadding * 2
-    }
-
-    var body: some View {
-        let isCollapsed: Bool = progressStore.isCollapsed
-        let currentProgress: Double = progressStore.progress
-        let isRTL: Bool = layoutDirection == .rightToLeft
-        let pillFillOpacity: Double = colorScheme == .dark ? 0.26 : 0.16
-        let glassTintOpacity: Double = colorScheme == .dark ? 0.24 : 0.34
-        let shadowOpacity: Double = colorScheme == .dark ? 0.28 : 0.12
-
-        GlassEffectContainer(spacing: 12) {
-            ZStack(alignment: .leading) {
-                if isCollapsed {
-                    collapsedOrb(
-                        glassTintOpacity: glassTintOpacity,
-                        shadowOpacity: shadowOpacity
-                    )
-                    .glassEffectID("phone.tabbar.glass", in: tabBarGlassNamespace)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
-                } else {
-                    expandedCapsule(
-                        currentProgress: currentProgress,
-                        isRTL: isRTL,
-                        pillFillOpacity: pillFillOpacity,
-                        glassTintOpacity: glassTintOpacity,
-                        shadowOpacity: shadowOpacity
-                    )
-                    .glassEffectID("phone.tabbar.glass", in: tabBarGlassNamespace)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: .leading).combined(with: .opacity))
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight, alignment: .leading)
-        }
-        .animation(reduceMotion ? Motion.fadeIn : Animation.tempo(.glass), value: isCollapsed)
-        .padding(.horizontal, PhoneMetrics.textInset)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
-    }
-
-    private func collapsedOrb(
-        glassTintOpacity: Double,
-        shadowOpacity: Double
-    ) -> some View {
-        Button {
-            onExpand()
-        } label: {
-            Image(systemName: selectedTab.symbol)
-                .symbolVariant(.fill)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Paper.accent)
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                .frame(width: orbSide, height: orbSide)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(
-            .regular.tint(Paper.raised.opacity(glassTintOpacity)).interactive(),
-            in: Circle()
-        )
-        .shadow(color: Paper.shadow.opacity(shadowOpacity), radius: 12, y: 4)
-        .accessibilityLabel(selectedTab.title)
-        .accessibilityIdentifier("phone.tabBar.orb")
-    }
-
-    private func expandedCapsule(
-        currentProgress: Double,
-        isRTL: Bool,
-        pillFillOpacity: Double,
-        glassTintOpacity: Double,
-        shadowOpacity: Double
-    ) -> some View {
-        ZStack(alignment: .leading) {
-            GeometryReader { (proxy: GeometryProxy) in
-                let slotWidth: CGFloat = tabs.isEmpty ? 0 : proxy.size.width / CGFloat(tabs.count)
-                let offsetX: CGFloat = CGFloat(
-                    PhoneTabPagerMath.pillOffsetX(
-                        progress: currentProgress,
-                        slotWidth: Double(slotWidth),
-                        pageCount: tabs.count,
-                        isRightToLeft: isRTL
-                    )
-                )
-                Capsule()
-                    .fill(Paper.accent.opacity(pillFillOpacity))
-                    .frame(width: max(slotWidth, 0), height: slotHeight)
-                    .offset(x: offsetX)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .frame(height: slotHeight)
-
-            HStack(spacing: 0) {
-                ForEach(Array(tabs.enumerated()), id: \.element.id) { (index: Int, tab: PhoneTab) in
-                    let weight: Double = PhoneTabPagerMath.activeWeight(
-                        forTabIndex: index,
-                        progress: currentProgress
-                    )
-                    let isSelected: Bool = tab == selectedTab
-                    tabButton(
-                        tab: tab,
-                        activeWeight: weight,
-                        isSelected: isSelected,
-                        showsUnreadDot: badgedTabs.contains(tab)
-                    )
-                }
-            }
-            .frame(height: slotHeight)
-        }
-        .padding(innerPadding)
-        .glassEffect(
-            .regular.tint(Paper.raised.opacity(glassTintOpacity)).interactive(),
-            in: Capsule()
-        )
-        .shadow(color: Paper.shadow.opacity(shadowOpacity), radius: 12, y: 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isTabBar)
-        .accessibilityIdentifier("phone.tabBar")
-    }
-
-    private func tabButton(
-        tab: PhoneTab,
-        activeWeight: Double,
-        isSelected: Bool,
-        showsUnreadDot: Bool
-    ) -> some View {
-        let inactiveOpacity: Double = max(0, 1.0 - activeWeight * 0.85)
-        let activeOpacity: Double = activeWeight
-
-        return Button {
-            onSelect(tab)
-        } label: {
-            VStack(spacing: 3) {
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        Image(systemName: tab.symbol)
-                            .symbolVariant(activeWeight > 0.5 ? .fill : .none)
-                            .foregroundStyle(Paper.muted)
-                            .opacity(inactiveOpacity)
-                        Image(systemName: tab.symbol)
-                            .symbolVariant(activeWeight > 0.5 ? .fill : .none)
-                            .foregroundStyle(Paper.accent)
-                            .opacity(activeOpacity)
-                    }
-                    .font(.body.weight(activeWeight > 0.5 ? .semibold : .regular))
-                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                    .accessibilityHidden(true)
-
-                    if showsUnreadDot {
-                        Circle()
-                            .fill(Paper.accent)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 6, y: -2)
-                            .accessibilityHidden(true)
-                    }
-                }
-
-                ZStack {
-                    Text(tab.title)
-                        .foregroundStyle(Paper.muted)
-                        .opacity(inactiveOpacity)
-                    Text(tab.title)
-                        .foregroundStyle(Paper.accent)
-                        .opacity(activeOpacity)
-                }
-                .font(.caption2.weight(activeWeight > 0.5 ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity, minHeight: slotHeight)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
-        .accessibilityIdentifier(tab.identifier)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityRemoveTraits(isSelected ? [] : [.isSelected])
-    }
-}
-
-/// Narrow transparent leading-edge bezel guard (`width: PhoneMetrics.screenInset`,
-/// strictly inside the 16pt left margin) layered as a sibling above the root
-/// horizontal pager so an accidental screen-edge back-swipe at root depth
-/// (e.g. `x = 8pt` on `Chapters`) never hijacks the page or freezes navigation,
-/// while body swipes (`x > 16pt`) drive the 120Hz pager seamlessly.
-struct PhoneRootLeadingEdgeGuard: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = true
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {}
-}
-
-/// Non-invasive KVO observer for a root page's vertical `UIScrollView`
-/// (`Recent`, `Chapters`, `Moments`), allowing unified iOS 26 directional
-/// tab-bar collapse/expand across all 3 pages without touching `UIScrollView`
-/// delegates or editing `MomentsPage.swift`.
-struct PhoneVerticalScrollObserver: UIViewRepresentable {
-    let isActive: Bool
-    let onScrollOffsetY: @MainActor (Double) -> Void
-
-    func makeUIView(context: Context) -> VerticalScrollObserverHostView {
-        let view = VerticalScrollObserverHostView()
-        view.isActive = isActive
-        view.onScrollOffsetY = onScrollOffsetY
-        return view
-    }
-
-    func updateUIView(_ uiView: VerticalScrollObserverHostView, context: Context) {
-        let becameActive: Bool = !uiView.isActive && isActive
-        uiView.isActive = isActive
-        uiView.onScrollOffsetY = onScrollOffsetY
-        uiView.attachIfNeeded()
-        if becameActive, let offset = uiView.currentNormalizedOffsetY() {
-            onScrollOffsetY(offset)
-        }
-    }
-}
-
-final class VerticalScrollObserverHostView: UIView {
-    var isActive = false
-    var onScrollOffsetY: (@MainActor (Double) -> Void)?
-
-    private weak var observedScrollView: UIScrollView?
-    private var offsetObservation: NSKeyValueObservation?
-    private var rescanScheduled = false
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil {
-            attachIfNeeded()
-        } else {
-            detach()
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        attachIfNeeded()
-    }
-
-    func currentNormalizedOffsetY() -> Double? {
-        guard let scrollView = observedScrollView else { return nil }
-        return normalizedOffsetY(of: scrollView)
-    }
-
-    func attachIfNeeded() {
-        guard window != nil else { return }
-        if let existing = observedScrollView, existing.window != nil {
-            return
-        }
-        detach()
-        if let found = locateVerticalScrollView() {
-            observe(found)
-        } else if !rescanScheduled {
-            rescanScheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self else { return }
-                self.rescanScheduled = false
-                self.attachIfNeeded()
-            }
-        }
-    }
-
-    private func detach() {
-        offsetObservation?.invalidate()
-        offsetObservation = nil
-        observedScrollView = nil
-    }
-
-    private func observe(_ scrollView: UIScrollView) {
-        observedScrollView = scrollView
-        offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
-            MainActor.assumeIsolated {
-                guard let self, self.isActive else { return }
-                let normalized: Double = self.normalizedOffsetY(of: sv)
-                let nearTop: Bool = normalized <= PhoneTabBarScrollState.topExpandedThreshold
-                guard nearTop || sv.isTracking || sv.isDragging || sv.isDecelerating else {
-                    return
-                }
-                self.onScrollOffsetY?(normalized)
-            }
-        }
-    }
-
-    private func normalizedOffsetY(of scrollView: UIScrollView) -> Double {
-        let topInset: CGFloat = scrollView.adjustedContentInset.top
-        let bottomInset: CGFloat = scrollView.adjustedContentInset.bottom
-        let rawOffset: CGFloat = scrollView.contentOffset.y + topInset
-        let maxOffset: CGFloat = max(0, scrollView.contentSize.height + topInset + bottomInset - scrollView.bounds.height)
-        guard maxOffset > 4 else { return 0 }
-        return Double(min(max(rawOffset, 0), maxOffset))
-    }
-
-    private func locateVerticalScrollView() -> UIScrollView? {
-        // Walk up to the enclosing outer horizontal paging UIScrollView.
-        var outerPager: UIScrollView?
-        var ancestorScrollViews = Set<ObjectIdentifier>()
-        var cursor: UIView? = superview
-        while let current = cursor {
-            if let sv = current as? UIScrollView {
-                ancestorScrollViews.insert(ObjectIdentifier(sv))
-                if outerPager == nil {
-                    outerPager = sv
-                }
-            }
-            cursor = current.superview
-        }
-        guard let pager = outerPager, pager.bounds.width > 1 else { return nil }
-        let hostFrameInPager: CGRect = convert(bounds, to: pager)
-        let horizontalTolerance: CGFloat = max(48, pager.bounds.width * 0.35)
-        let minHeight: CGFloat = max(240, pager.bounds.height * 0.55)
-
-        // Breadth-first search inside the outer pager for the vertical UIScrollView
-        // aligned with this page slot's horizontal midX.
-        var queue: [UIView] = pager.subviews
-        var head = 0
-        while head < queue.count {
-            let candidate = queue[head]
-            head += 1
-            if let sv = candidate as? UIScrollView,
-               !ancestorScrollViews.contains(ObjectIdentifier(sv)),
-               sv.bounds.height >= minHeight {
-                let svFrameInPager: CGRect = sv.convert(sv.bounds, to: pager)
-                let samePageColumn: Bool = abs(svFrameInPager.midX - hostFrameInPager.midX) <= horizontalTolerance
-                let clearlyHorizontalOnly: Bool = sv.contentSize.width > sv.bounds.width + 2
-                    && sv.contentSize.height <= sv.bounds.height + 2
-                if samePageColumn && !clearlyHorizontalOnly {
-                    return sv
-                }
-            }
-            queue.append(contentsOf: candidate.subviews)
-        }
-        return nil
-    }
-}
-
-/// Non-invasive visibility gate for `MomentsPage`'s own toolbar filter button
-/// (`moments.filter.open`) while `MomentsPage` stays warm inside the single
-/// outer `NavigationStack`'s horizontal pager, keeping `MomentsPage.swift`
-/// completely untouched and preventing `moments.filter.open` from appearing on
-/// `Recent` or `Chapters`.
-struct PhoneToolbarItemVisibilityBridge: UIViewControllerRepresentable {
-    let activeTab: PhoneTab
-
-    func makeUIViewController(context: Context) -> ToolbarItemVisibilityController {
-        ToolbarItemVisibilityController(activeTab: activeTab)
-    }
-
-    func updateUIViewController(_ uiViewController: ToolbarItemVisibilityController, context: Context) {
-        uiViewController.activeTab = activeTab
-        uiViewController.applyVisibility()
-    }
-}
-
-final class ToolbarItemVisibilityController: UIViewController {
-    var activeTab: PhoneTab
-    private weak var observedNavItem: UINavigationItem?
-    private var rightItemsObservation: NSKeyValueObservation?
-    private var trailingGroupsObservation: NSKeyValueObservation?
-
-    init(activeTab: PhoneTab) {
-        self.activeTab = activeTab
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func loadView() {
-        let container = UIView(frame: .zero)
-        container.isUserInteractionEnabled = false
-        container.isHidden = true
-        view = container
-    }
-
-    override func didMove(toParent parent: UIViewController?) {
-        super.didMove(toParent: parent)
-        applyVisibility()
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        applyVisibility()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        applyVisibility()
-    }
-
-    func applyVisibility() {
-        guard let nav = enclosingNavigationController(),
-              nav.viewControllers.count == 1,
-              let rootNavItem = nav.viewControllers.first?.navigationItem else {
-            return
-        }
-        if observedNavItem !== rootNavItem {
-            observedNavItem = rootNavItem
-            rightItemsObservation?.invalidate()
-            trailingGroupsObservation?.invalidate()
-            rightItemsObservation = rootNavItem.observe(\.rightBarButtonItems, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    self?.syncItems(on: rootNavItem)
-                }
-            }
-            trailingGroupsObservation = rootNavItem.observe(\.trailingItemGroups, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    self?.syncItems(on: rootNavItem)
-                }
-            }
-        }
-        syncItems(on: rootNavItem)
-        // SwiftUI reconciles toolbar items on the next runloop turn after state mutations.
-        DispatchQueue.main.async { [weak self, weak rootNavItem] in
-            guard let self, let rootNavItem else { return }
-            self.syncItems(on: rootNavItem)
-        }
-    }
-
-    private func syncItems(on navItem: UINavigationItem) {
-        let shouldShowMomentsFilter: Bool = activeTab == .moments
-        let allItems: [UIBarButtonItem] = (navItem.rightBarButtonItems ?? [])
-            + navItem.trailingItemGroups.flatMap(\.barButtonItems)
-        for item in allItems where Self.isMomentsFilterItem(item) {
-            if item.isHidden == shouldShowMomentsFilter {
-                item.isHidden = !shouldShowMomentsFilter
-            }
-        }
-    }
-
-    private static func isMomentsFilterItem(_ item: UIBarButtonItem) -> Bool {
-        if item.accessibilityIdentifier == "moments.filter.open" {
-            return true
-        }
-        guard let customView = item.customView else { return false }
-        return containsIdentifier("moments.filter.open", in: customView)
-    }
-
-    private static func containsIdentifier(_ target: String, in view: UIView) -> Bool {
-        if view.accessibilityIdentifier == target {
-            return true
-        }
-        if let elements = view.accessibilityElements {
-            for element in elements {
-                if let identified = element as? UIAccessibilityIdentification,
-                   identified.accessibilityIdentifier == target {
-                    return true
-                }
-            }
-        }
-        for subview in view.subviews {
-            if containsIdentifier(target, in: subview) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func enclosingNavigationController() -> UINavigationController? {
-        if let nav = navigationController {
-            return nav
-        }
-        var ancestor: UIViewController? = parent
-        while let current = ancestor {
-            if let nav = current as? UINavigationController {
-                return nav
-            }
-            if let nav = current.navigationController {
-                return nav
-            }
-            ancestor = current.parent
-        }
-        return nil
     }
 }

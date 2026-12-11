@@ -7,9 +7,6 @@ import SwiftUI
 /// from the shared `ChapterShelf` and `PhoneActions`; iCloud state comes from
 /// `PhoneStatus`.
 struct ChaptersPage: View {
-    @Binding var filter: ChapterFilter
-    @Binding var isShowingFilter: Bool
-
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
@@ -17,6 +14,8 @@ struct ChaptersPage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var filter: ChapterFilter = .none
+    @State private var isShowingFilter = false
     @State private var searchText = ""
     @State private var renamingTarget: ChapterRenameTarget?
     @FocusState private var isSearchFocused: Bool
@@ -39,6 +38,33 @@ struct ChaptersPage: View {
                     .background(Paper.canvas.ignoresSafeArea())
             } else {
                 chaptersBody(state: state, displayedCards: displayedCards, filterResult: filterResult)
+            }
+        }
+        .navigationTitle("Chapters")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityHidden(true)
+            }
+            if state != .noSharedChapters && (!shelf.cards.isEmpty || filter.isActive) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isShowingFilter = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .accessibilityHidden(true)
+                            Text(filterButtonTitle)
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(filter.isActive ? Paper.accent : Paper.ink)
+                    }
+                    .accessibilityLabel(filterButtonTitle)
+                    .accessibilityIdentifier("chapters.filter.open")
+                }
             }
         }
         .sheet(isPresented: $isShowingFilter) {
@@ -251,6 +277,13 @@ struct ChaptersPage: View {
         .padding(.trailing, searchText.isEmpty ? 14 : 4)
         .frame(minHeight: PhoneMetrics.control)
         .background(Paper.well, in: Capsule())
+    }
+
+    private var filterButtonTitle: String {
+        if filter.isActive {
+            return String(localized: "Filter (\(filter.activeCount))")
+        }
+        return String(localized: "Filter")
     }
 
     private func visibleCards(using result: ChapterFilterResult?, query: String) -> [ChapterCard] {
