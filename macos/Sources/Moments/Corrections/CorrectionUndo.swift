@@ -14,14 +14,23 @@ final class CorrectionUndo: Identifiable {
     let message: String
     /// The Edit menu's name for it ("Undo Adjust Date and Time").
     let actionName: String
+    /// Custom auto-dismiss lifetime for the floating Undo bar, or `nil` for
+    /// the default duration (e.g. 8 seconds for people merges).
+    let lifetime: Duration?
     private var restore: (@MainActor (ModelContext) -> Void)?
     /// The window's undo manager it was put on, so Undo from the bar can
     /// take it off the Edit menu again.
     weak var undoManager: UndoManager?
 
-    init(message: String, actionName: String, restore: @escaping @MainActor (ModelContext) -> Void) {
+    init(
+        message: String,
+        actionName: String,
+        lifetime: Duration? = nil,
+        restore: @escaping @MainActor (ModelContext) -> Void
+    ) {
         self.message = message
         self.actionName = actionName
+        self.lifetime = lifetime
         self.restore = restore
     }
 
@@ -43,11 +52,15 @@ extension SelectionModel {
     /// Shows the correction's Undo bar and puts it on the window's undo stack.
     /// The window's own manager, not a popover's or a sheet's, so ⌘Z still
     /// finds it once they have closed.
-    func recordCorrection(_ correction: CorrectionUndo, context: ModelContext) {
+    func recordCorrection(
+        _ correction: CorrectionUndo,
+        context: ModelContext,
+        undoManager explicitUndoManager: UndoManager? = nil
+    ) {
         lastCorrection = correction
         // One Undo bar at a time: the newest action's.
         lastDeletion = nil
-        let undoManager = NSApp.mainWindow?.undoManager
+        let undoManager = explicitUndoManager ?? NSApp.mainWindow?.undoManager
         correction.undoManager = undoManager
         undoManager?.registerUndo(withTarget: correction) { [weak self] correction in
             MainActor.assumeIsolated {
@@ -59,8 +72,31 @@ extension SelectionModel {
     }
 }
 
+/// Pure countdown timer for ``CorrectionUndoBar`` that genuinely pauses while
+/// the mouse cursor hovers over the Undo pill and resumes from the remaining
+/// duration once the pointer leaves.
+struct CorrectionUndoCountdown: Equatable {
+    private(set) var remaining: Duration
+
+    init(duration: Duration) {
+        self.remaining = duration
+    }
+
+    var isExpired: Bool { remaining <= .zero }
+
+    /// Advances the countdown by `step` unless `isHovering` is true.
+    mutating func advance(by step: Duration, isHovering: Bool) {
+        guard !isHovering, !isExpired else { return }
+        if remaining <= step {
+            remaining = .zero
+        } else {
+            remaining -= step
+        }
+    }
+}
+
 /// The bar at the bottom of the window after a correction: what changed and
-/// an Undo button. It stays while the pointer is over it.
+/// an Undo button. It pauses its countdown while the pointer is over it.
 struct CorrectionUndoBar: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(\.modelContext) private var modelContext
@@ -70,6 +106,16 @@ struct CorrectionUndoBar: View {
     /// Long enough to read the line and reach the button. UI tests get
     /// longer, as a hosted Mac can take seconds between two steps.
     static let lifetime: Duration = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") ? .seconds(30) : .seconds(6)
+
+    /// People merges get an 8-second window (industry standard 6-10s with hover
+    /// pause) so the user has comfortable time to spot and undo a merge.
+    static let peopleMergeLifetime: Duration = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") ? .seconds(30) : .seconds(8)
+
+    /// Effective auto-dismiss duration for `correction`.
+    static func effectiveLifetime(for correction: CorrectionUndo) -> Duration {
+        guard let custom = correction.lifetime else { return lifetime }
+        return max(custom, lifetime)
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -100,10 +146,13 @@ struct CorrectionUndoBar: View {
     }
 
     private func hideLater(_ correction: CorrectionUndo) async {
-        repeat {
-            try? await Task.sleep(for: Self.lifetime)
+        var countdown = CorrectionUndoCountdown(duration: Self.effectiveLifetime(for: correction))
+        let tick: Duration = .milliseconds(100)
+        while !countdown.isExpired {
+            try? await Task.sleep(for: tick)
             if Task.isCancelled { return }
-        } while isHovering
+            countdown.advance(by: tick, isHovering: isHovering)
+        }
         if selection.lastCorrection === correction { selection.lastCorrection = nil }
     }
 }
@@ -122,14 +171,21 @@ private struct CorrectionUndoCapsule: View {
                 .font(.callout)
                 .foregroundStyle(Paper.ink)
                 .lineLimit(1)
-            Button(String(localized: "Undo"), action: undo)
-                .buttonStyle(.borderless)
-                .foregroundStyle(Paper.accent)
-                .fontWeight(.semibold)
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: UndoFrameKey.self, value: proxy.frame(in: .named(UndoFrameKey.space)))
-                })
-                .accessibilityIdentifier("correction.undo")
+            Button(action: undo) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .inlineIcon()
+                    Text(String(localized: "Undo"))
+                }
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Paper.accent)
+            .fontWeight(.semibold)
+            .accessibilityLabel(String(localized: "Undo"))
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: UndoFrameKey.self, value: proxy.frame(in: .named(UndoFrameKey.space)))
+            })
+            .accessibilityIdentifier("correction.undo")
         }
         .onPreferenceChange(UndoFrameKey.self, perform: onUndoFrame)
         .padding(.horizontal, 16)

@@ -140,39 +140,142 @@ enum PeopleStoreActions {
     /// - Person + person never happens; ignore it.
     /// Then the key leaves the stored questions. Save.
     static func answerSame(_ pairKey: String, observations: [FaceObservation], context: ModelContext, defaults: any DecisionStore = LibraryDecisions.shared) {
-        if let (first, second) = sides(of: pairKey) {
-            switch (first, second) {
-            case let (.person(personID), .cluster(clusterID)),
-                 let (.cluster(clusterID), .person(personID)):
-                for face in observations where face.personID == nil && face.clusterID == clusterID {
-                    face.personID = personID
-                    face.clusterID = nil
-                    face.confirmed = true
-                    face.assignmentSource = "user"
-                    var rejected = face.rejectedPersonIDSet
-                    if rejected.remove(personID) != nil {
-                        face.rejectedPersonIDs = rejected.sorted().joined(separator: ",")
-                    }
-                    face.updatedAt = .now
-                }
-            case let (.cluster(targetID), .cluster(mergedID)):
-                let targetFaces: [String] = observations
-                    .filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == targetID }
-                    .map(\.id)
-                let mergedFaces: [String] = observations
-                    .filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == mergedID }
-                    .map(\.id)
-                rememberSameCards(first: targetFaces, second: mergedFaces, defaults: defaults)
-                for face in observations where face.personID == nil && face.clusterID == mergedID {
-                    face.clusterID = targetID
-                    face.updatedAt = .now
-                }
-            case (.person, .person):
-                break
-            }
+        _ = answerSameWithUndoSnapshot(pairKey, observations: observations, context: context, defaults: defaults)
+    }
+
+    /// Same as ``answerSame(_:observations:context:defaults:)``, returning a
+    /// lossless ``MergePeopleSnapshot`` when at least one face moved so Undo
+    /// (`⌘Z` or the floating Undo pill) can split the pair back identically.
+    @discardableResult
+    static func answerSameWithUndoSnapshot(
+        _ pairKey: String,
+        observations: [FaceObservation],
+        context: ModelContext,
+        defaults: any DecisionStore = LibraryDecisions.shared
+    ) -> MergePeopleSnapshot? {
+        guard let (first, second) = sides(of: pairKey) else {
+            removeFromStoredQuestions(pairKey, defaults: defaults)
+            return nil
         }
+
+        let previousQuestions = storedQuestions(defaults)
+        let previousDeclined = defaults.stringArray(forKey: declinedPairsKey) ?? []
+        let previousSameCards = defaults.stringArray(forKey: sameCardsKey) ?? []
+        let previousRelations = PeopleRelationStore.relations(defaults)
+        let previousGroupMembers = PeopleGroupStore.allMembers(defaults: defaults)
+        let filters: UserDefaults = (defaults as? UserDefaults) ?? .standard
+        let previousLibraryFilter = filters.string(forKey: "moments.library.person")
+
+        var capturedFaces: [MergePeopleSnapshot.FaceState] = []
+        let sourceID: String
+        let targetID: String
+        let sourceKeyOwner: String
+        let targetKeyOwner: String
+        let previousSourceKeyFace: String?
+        let previousTargetKeyFace: String?
+
+        switch (first, second) {
+        case let (.person(personID), .cluster(clusterID)),
+             let (.cluster(clusterID), .person(personID)):
+            sourceID = clusterID
+            targetID = personID
+            sourceKeyOwner = groupKey(clusterID)
+            targetKeyOwner = personID
+            previousSourceKeyFace = keyFaceID(for: sourceKeyOwner, defaults: defaults)
+            previousTargetKeyFace = keyFaceID(for: targetKeyOwner, defaults: defaults)
+
+            for face in observations where face.personID == nil && face.clusterID == clusterID {
+                capturedFaces.append(.init(
+                    id: face.id,
+                    personID: face.personID,
+                    clusterID: face.clusterID,
+                    confirmed: face.confirmed,
+                    assignmentSource: face.assignmentSource,
+                    rejectedPersonIDs: face.rejectedPersonIDs
+                ))
+                face.personID = personID
+                face.clusterID = nil
+                face.confirmed = true
+                face.assignmentSource = "user"
+                var rejected = face.rejectedPersonIDSet
+                if rejected.remove(personID) != nil {
+                    face.rejectedPersonIDs = rejected.sorted().joined(separator: ",")
+                }
+                face.updatedAt = .now
+            }
+            if !capturedFaces.isEmpty {
+                if previousTargetKeyFace == nil, let sourceKey = previousSourceKeyFace {
+                    setKeyFace(sourceKey, for: targetKeyOwner, defaults: defaults)
+                }
+                setKeyFace(nil, for: sourceKeyOwner, defaults: defaults)
+            }
+
+        case let (.cluster(targetClusterID), .cluster(mergedClusterID)):
+            sourceID = mergedClusterID
+            targetID = targetClusterID
+            sourceKeyOwner = groupKey(mergedClusterID)
+            targetKeyOwner = groupKey(targetClusterID)
+            previousSourceKeyFace = keyFaceID(for: sourceKeyOwner, defaults: defaults)
+            previousTargetKeyFace = keyFaceID(for: targetKeyOwner, defaults: defaults)
+
+            let targetFaces: [String] = observations
+                .filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == targetClusterID }
+                .map(\.id)
+            let mergedFaces: [String] = observations
+                .filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == mergedClusterID }
+                .map(\.id)
+            rememberSameCards(first: targetFaces, second: mergedFaces, defaults: defaults)
+            for face in observations where face.personID == nil && face.clusterID == mergedClusterID {
+                capturedFaces.append(.init(
+                    id: face.id,
+                    personID: face.personID,
+                    clusterID: face.clusterID,
+                    confirmed: face.confirmed,
+                    assignmentSource: face.assignmentSource,
+                    rejectedPersonIDs: face.rejectedPersonIDs
+                ))
+                face.clusterID = targetClusterID
+                face.updatedAt = .now
+            }
+            if !capturedFaces.isEmpty {
+                if previousTargetKeyFace == nil, let sourceKey = previousSourceKeyFace {
+                    setKeyFace(sourceKey, for: targetKeyOwner, defaults: defaults)
+                }
+                setKeyFace(nil, for: sourceKeyOwner, defaults: defaults)
+            }
+
+        case (.person, .person):
+            removeFromStoredQuestions(pairKey, defaults: defaults)
+            return nil
+        }
+
         removeFromStoredQuestions(pairKey, defaults: defaults)
         if context.hasChanges { context.saveOrReport() }
+        guard !capturedFaces.isEmpty else { return nil }
+
+        return MergePeopleSnapshot(
+            sourceID: sourceID,
+            targetID: targetID,
+            sourceName: nil,
+            sourceHidden: false,
+            sourceCreatedAt: .now,
+            sourceUpdatedAt: .now,
+            faces: capturedFaces,
+            groupRules: [],
+            previousLibraryFilterPersonID: previousLibraryFilter,
+            sourceWasKeepSeparate: false,
+            previousSourceKeyFaceID: previousSourceKeyFace,
+            previousTargetKeyFaceID: previousTargetKeyFace,
+            previousRelations: previousRelations,
+            previousQuestions: previousQuestions,
+            previousDeclinedPairs: previousDeclined,
+            previousGroupMembers: previousGroupMembers,
+            previousSourceAvatarData: nil,
+            recreatesSourcePerson: false,
+            sourceKeyFaceOwner: sourceKeyOwner,
+            targetKeyFaceOwner: targetKeyOwner,
+            previousSameCards: previousSameCards
+        )
     }
 
     /// "No". The key joins declinedPairs and leaves the stored questions.
@@ -211,6 +314,25 @@ enum PeopleStoreActions {
             guard let (first, second) = sides(of: key) else { return false }
             return isLive(first, peopleWithFaces: peopleWithFaces, clusterFaceCounts: clusterFaceCounts)
                 && isLive(second, peopleWithFaces: peopleWithFaces, clusterFaceCounts: clusterFaceCounts)
+        }
+    }
+
+    /// The stored questions whose two sides still exist in a prebuilt
+    /// ``PeopleFaceIndex`` (avoids loading every `FaceObservation` on the main
+    /// thread).
+    static func liveQuestions(in index: PeopleFaceIndex, people: [Person], defaults: any DecisionStore = LibraryDecisions.shared) -> [String] {
+        let visible = Set(people.filter { (person: Person) -> Bool in !person.hidden }.map(\.id))
+        return storedQuestions(defaults).filter { (key: String) -> Bool in
+            guard let (first, second) = sides(of: key) else { return false }
+            return isLive(first, in: index, visiblePeople: visible)
+                && isLive(second, in: index, visiblePeople: visible)
+        }
+    }
+
+    private static func isLive(_ side: PeoplePlannerSide, in index: PeopleFaceIndex, visiblePeople: Set<String>) -> Bool {
+        switch side {
+        case .person(let id): return visiblePeople.contains(id) && !index.faceIDs(personID: id).isEmpty
+        case .cluster(let id): return index.faceIDs(clusterID: id).count >= minimumCardFaces
         }
     }
 
@@ -395,6 +517,10 @@ enum PeopleStoreActions {
         let previousDeclinedPairs: [String]
         let previousGroupMembers: [String: Set<String>]
         let previousSourceAvatarData: Data?
+        let recreatesSourcePerson: Bool
+        let sourceKeyFaceOwner: String
+        let targetKeyFaceOwner: String
+        let previousSameCards: [String]
     }
 
     static func merge(
@@ -439,6 +565,7 @@ enum PeopleStoreActions {
         let previousRelations = PeopleRelationStore.relations(defaults)
         let previousQuestions = storedQuestions(defaults)
         let previousDeclined = defaults.stringArray(forKey: declinedPairsKey) ?? []
+        let previousSameCards = defaults.stringArray(forKey: sameCardsKey) ?? []
         let previousGroupMembers = PeopleGroupStore.allMembers(defaults: defaults)
         let previousSourceAvatarData = avatars?.data(personID: sourceID)
 
@@ -523,29 +650,36 @@ enum PeopleStoreActions {
             previousQuestions: previousQuestions,
             previousDeclinedPairs: previousDeclined,
             previousGroupMembers: previousGroupMembers,
-            previousSourceAvatarData: previousSourceAvatarData
+            previousSourceAvatarData: previousSourceAvatarData,
+            recreatesSourcePerson: true,
+            sourceKeyFaceOwner: sourceID,
+            targetKeyFaceOwner: targetID,
+            previousSameCards: previousSameCards
         )
     }
 
-    /// Reverses a previous `mergeWithUndoSnapshot`, recreating the deleted
-    /// source `Person` and restoring faces, rejections, smart-group rules,
-    /// relations, key faces, questions, groups and avatar.
+    /// Reverses a previous `mergeWithUndoSnapshot` or
+    /// `answerSameWithUndoSnapshot`, recreating a deleted source `Person` when
+    /// applicable and restoring faces, rejections, smart-group rules,
+    /// relations, key faces, questions, same-card answers, groups and avatar.
     static func restore(
         _ snapshot: MergePeopleSnapshot,
         context: ModelContext,
         defaults: any DecisionStore = LibraryDecisions.shared,
         avatars: PersonAvatarFiles? = nil
     ) {
-        let existingPeople = (try? context.fetch(FetchDescriptor<Person>())) ?? []
-        if !existingPeople.contains(where: { $0.id == snapshot.sourceID }) {
-            let restored = Person(
-                id: snapshot.sourceID,
-                name: snapshot.sourceName,
-                hidden: snapshot.sourceHidden,
-                createdAt: snapshot.sourceCreatedAt,
-                updatedAt: snapshot.sourceUpdatedAt
-            )
-            context.insert(restored)
+        if snapshot.recreatesSourcePerson {
+            let existingPeople = (try? context.fetch(FetchDescriptor<Person>())) ?? []
+            if !existingPeople.contains(where: { $0.id == snapshot.sourceID }) {
+                let restored = Person(
+                    id: snapshot.sourceID,
+                    name: snapshot.sourceName,
+                    hidden: snapshot.sourceHidden,
+                    createdAt: snapshot.sourceCreatedAt,
+                    updatedAt: snapshot.sourceUpdatedAt
+                )
+                context.insert(restored)
+            }
         }
         let faceIDs = snapshot.faces.map(\.id)
         if !faceIDs.isEmpty {
@@ -577,9 +711,11 @@ enum PeopleStoreActions {
         } else if filters.string(forKey: filterKey) == snapshot.targetID {
             filters.removeObject(forKey: filterKey)
         }
-        setKeepSeparate(snapshot.sourceID, snapshot.sourceWasKeepSeparate, defaults: defaults)
-        setKeyFace(snapshot.previousSourceKeyFaceID, for: snapshot.sourceID, defaults: defaults)
-        setKeyFace(snapshot.previousTargetKeyFaceID, for: snapshot.targetID, defaults: defaults)
+        if snapshot.recreatesSourcePerson {
+            setKeepSeparate(snapshot.sourceID, snapshot.sourceWasKeepSeparate, defaults: defaults)
+        }
+        setKeyFace(snapshot.previousSourceKeyFaceID, for: snapshot.sourceKeyFaceOwner, defaults: defaults)
+        setKeyFace(snapshot.previousTargetKeyFaceID, for: snapshot.targetKeyFaceOwner, defaults: defaults)
         PeopleRelationStore.save(snapshot.previousRelations, defaults: defaults)
         if snapshot.previousQuestions.isEmpty {
             defaults.removeObject(forKey: questionsKey)
@@ -590,6 +726,11 @@ enum PeopleStoreActions {
             defaults.removeObject(forKey: declinedPairsKey)
         } else {
             defaults.set(snapshot.previousDeclinedPairs, forKey: declinedPairsKey)
+        }
+        if snapshot.previousSameCards.isEmpty {
+            defaults.removeObject(forKey: sameCardsKey)
+        } else {
+            defaults.set(snapshot.previousSameCards, forKey: sameCardsKey)
         }
         PeopleGroupStore.replaceAllMembers(snapshot.previousGroupMembers, defaults: defaults)
         if let data = snapshot.previousSourceAvatarData {

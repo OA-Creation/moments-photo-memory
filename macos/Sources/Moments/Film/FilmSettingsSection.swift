@@ -21,6 +21,7 @@ struct FilmSettingsSection: View {
     @State private var choosingInvite = false
     @State private var inviteAutoConfirm = false
     @State private var showingCharactersRedraw = false
+    @State private var showingRelayInfo = false
     @State private var anchor = SharingPickerAnchor.Holder()
 
     /// Unified auto-confirm toggle title used in both the partner device row
@@ -34,6 +35,17 @@ struct FilmSettingsSection: View {
     /// row and the invite setup popover.
     static var autoConfirmDetail: String {
         String(localized: "No need to confirm. You get a notification when one starts.")
+    }
+
+    /// Privacy and relay disclosure text, shown inline when linked and folded
+    /// into the `?` help popover while unlinked so Settings stays slim.
+    static var relayPrivacyExplanation: String {
+        String(localized: "To make a chapter's film, its memories, replies, places, route, who is in each photo and smaller copies of its photos go through your relay to the AI model you choose. Never the originals, file names or face data. This Mac's key stays in its keychain.")
+    }
+
+    /// When unlinked, the 4-line privacy footer folds into the `?` popover.
+    static func showsInlinePrivacyFooter(isLinked: Bool) -> Bool {
+        isLinked
     }
 
     var body: some View {
@@ -52,9 +64,11 @@ struct FilmSettingsSection: View {
         } header: {
             Text(String(localized: "Chapter Films"))
         } footer: {
-            Text(String(localized: "To make a chapter's film, its memories, replies, places, route, who is in each photo and smaller copies of its photos go through your relay to the AI model you choose. Never the originals, file names or face data. This Mac's key stays in its keychain."))
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
+            if Self.showsInlinePrivacyFooter(isLinked: studio.link != nil) {
+                Text(Self.relayPrivacyExplanation)
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+            }
         }
     }
 
@@ -65,6 +79,20 @@ struct FilmSettingsSection: View {
             LabeledContent(String(localized: "Relay")) {
                 HStack(spacing: 8) {
                     Text(String(localized: "Not connected")).foregroundStyle(Paper.muted)
+                    Button {
+                        showingRelayInfo.toggle()
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                            .foregroundStyle(Paper.muted)
+                            .inlineIcon()
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "How Chapter Films relay works", defaultValue: "How Chapter Films relay works"))
+                    .accessibilityLabel(String(localized: "How Chapter Films relay works", defaultValue: "How Chapter Films relay works"))
+                    .accessibilityIdentifier("settings.film.relay.help")
+                    .popover(isPresented: $showingRelayInfo, arrowEdge: .bottom) {
+                        relayPrivacyPopover
+                    }
                     if studio.isBusy { WaitingIndicator() }
                     Button(String(localized: "Import Invite…")) {
                         inviteProblem = nil
@@ -78,6 +106,22 @@ struct FilmSettingsSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.film.relay")
         )
+    }
+
+    private var relayPrivacyPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Chapter Films"))
+                .font(.headline)
+                .foregroundStyle(Paper.ink)
+            Text(Self.relayPrivacyExplanation)
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 320)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.film.relay.help.popover")
     }
 
     private func importInvite(_ url: URL) async {

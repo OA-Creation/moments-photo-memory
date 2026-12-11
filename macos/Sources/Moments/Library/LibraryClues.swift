@@ -434,59 +434,62 @@ struct LibraryPeopleStrip: View {
     }
 
     var body: some View {
-        if !entries.isEmpty {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: Self.spacing) {
-                        ForEach(entries) { (entry: PeopleStripEntry) in
-                            if entry.id == firstUnnamedID {
-                                // A hairline between the people with a name
-                                // and the groups that still ask for one.
-                                Rectangle()
-                                    .fill(Paper.rule)
-                                    .frame(width: 1, height: Self.faceSize - 12)
-                                    .padding(.top, 6)
-                                    .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 12) {
+            PeopleMergeSuggestionBar()
+            if !entries.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: Self.spacing) {
+                            ForEach(entries) { (entry: PeopleStripEntry) in
+                                if entry.id == firstUnnamedID {
+                                    // A hairline between the people with a name
+                                    // and the groups that still ask for one.
+                                    Rectangle()
+                                        .fill(Paper.rule)
+                                        .frame(width: 1, height: Self.faceSize - 12)
+                                        .padding(.top, 6)
+                                        .accessibilityHidden(true)
+                                }
+                                Button { open(entry) } label: { label(entry) }
+                                    .buttonStyle(.plain)
+                                    .help(Self.tooltip(entry))
+                                    .accessibilityLabel(entry.name ?? String(localized: "Who is this?"))
+                                    .accessibilityIdentifier("library.person." + (entry.name ?? "unnamed"))
+                                    .id(entry.id)
                             }
-                            Button { open(entry) } label: { label(entry) }
-                                .buttonStyle(.plain)
-                                .help(Self.tooltip(entry))
-                                .accessibilityLabel(entry.name ?? String(localized: "Who is this?"))
-                                .accessibilityIdentifier("library.person." + (entry.name ?? "unnamed"))
-                                .id(entry.id)
+                        }
+                        .padding(.vertical, 2)
+                        .padding(.horizontal, 2)
+                        .id(Self.startID)
+                        .onGeometryChange(for: CGRect.self, of: { (geometry: GeometryProxy) -> CGRect in geometry.frame(in: .named(Self.space)) }) { (frame: CGRect) in
+                            metrics.rowFrame = frame
+                            scheduleEdgeSync()
                         }
                     }
-                    .padding(.vertical, 2)
-                    .padding(.horizontal, 2)
-                    .id(Self.startID)
-                    .onGeometryChange(for: CGRect.self, of: { (geometry: GeometryProxy) -> CGRect in geometry.frame(in: .named(Self.space)) }) { (frame: CGRect) in
-                        metrics.rowFrame = frame
+                    .scrollIndicators(.never)
+                    .coordinateSpace(.named(Self.space))
+                    .onGeometryChange(for: CGFloat.self, of: { (geometry: GeometryProxy) -> CGFloat in geometry.size.width }) { (width: CGFloat) in
+                        metrics.visibleWidth = width
                         scheduleEdgeSync()
                     }
-                }
-                .scrollIndicators(.never)
-                .coordinateSpace(.named(Self.space))
-                .onGeometryChange(for: CGFloat.self, of: { (geometry: GeometryProxy) -> CGFloat in geometry.size.width }) { (width: CGFloat) in
-                    metrics.visibleWidth = width
-                    scheduleEdgeSync()
-                }
-                .mask { edgeFade }
-                .overlay(alignment: .topLeading) {
-                    if hasEarlier {
-                        pageButton(forward: false) { page(forward: false, proxy: proxy) }
+                    .mask { edgeFade }
+                    .overlay(alignment: .topLeading) {
+                        if hasEarlier {
+                            pageButton(forward: false) { page(forward: false, proxy: proxy) }
+                        }
                     }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if hasLater {
-                        pageButton(forward: true) { page(forward: true, proxy: proxy) }
+                    .overlay(alignment: .topTrailing) {
+                        if hasLater {
+                            pageButton(forward: true) { page(forward: true, proxy: proxy) }
+                        }
                     }
+                    .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasEarlier)
+                    .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasLater)
                 }
-                .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasEarlier)
-                .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasLater)
+                .padding(.bottom, 20)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("library.people")
             }
-            .padding(.bottom, 20)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("library.people")
         }
     }
 
@@ -581,6 +584,279 @@ struct LibraryPeopleStrip: View {
             personID: entry.personID,
             clusterID: entry.clusterID
         )
+    }
+}
+
+/// One live "same person?" merge suggestion resolved for display above the
+/// Library's people strip.
+struct PeopleMergeSuggestion: Identifiable {
+    let pairKey: String
+    let primary: Side
+    let secondary: Side
+
+    var id: String { pairKey }
+
+    struct Side {
+        let plannerSide: PeoplePlannerSide
+        let name: String?
+        let cover: FaceObservation?
+        let photoCount: Int
+    }
+
+    var prompt: String {
+        if let name = primary.name, !name.isEmpty {
+            return String(localized: "people.merge.sameAs", defaultValue: "Same person as \(name)?")
+        }
+        return String(localized: "Are these the same person?", defaultValue: "Are these the same person?")
+    }
+
+    var undoMessage: String {
+        if let name = primary.name, !name.isEmpty {
+            return String(localized: "Merged into “\(name)”")
+        }
+        return String(localized: "Merged people", defaultValue: "Merged people")
+    }
+
+    @MainActor
+    static func load(
+        store: LibraryStore,
+        people: [Person],
+        defaults: any DecisionStore = LibraryDecisions.shared,
+        excluding skippedKeys: Set<String> = []
+    ) async -> [PeopleMergeSuggestion] {
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        let liveKeys: [String] = PeopleStoreActions.liveQuestions(in: index, people: people, defaults: defaults)
+            .filter { !skippedKeys.contains($0) }
+        guard !liveKeys.isEmpty else { return [] }
+
+        let names: [String: String] = PeopleStrip.names(people)
+        let keyFaces: [String: String] = PeopleStrip.keyFaces(defaults)
+
+        func makeSide(_ side: PeoplePlannerSide) -> Side {
+            switch side {
+            case .person(let personID):
+                let coverID = index.coverFaceID(personID: personID, keyFaceID: keyFaces[personID])
+                return Side(
+                    plannerSide: side,
+                    name: names[personID],
+                    cover: coverID.flatMap { store.face(id: $0) },
+                    photoCount: index.photoIDs(personID: personID).count
+                )
+            case .cluster(let clusterID):
+                let groupKey = PeopleStoreActions.groupKey(clusterID)
+                let coverID = index.coverFaceID(clusterID: clusterID, keyFaceID: keyFaces[groupKey])
+                return Side(
+                    plannerSide: side,
+                    name: nil,
+                    cover: coverID.flatMap { store.face(id: $0) },
+                    photoCount: index.photoIDs(clusterID: clusterID).count
+                )
+            }
+        }
+
+        return liveKeys.compactMap { pairKey -> PeopleMergeSuggestion? in
+            guard let (first, second) = PeopleStoreActions.sides(of: pairKey) else { return nil }
+            let ordered: (PeoplePlannerSide, PeoplePlannerSide)
+            switch (first, second) {
+            case (.cluster, .person):
+                ordered = (second, first)
+            default:
+                ordered = (first, second)
+            }
+            return PeopleMergeSuggestion(
+                pairKey: pairKey,
+                primary: makeSide(ordered.0),
+                secondary: makeSide(ordered.1)
+            )
+        }
+    }
+
+    /// Merges the pair with a lossless ``PeopleStoreActions.MergePeopleSnapshot``
+    /// and registers an 8-second hover-pausing floating Undo pill + `⌘Z` entry.
+    @MainActor
+    @discardableResult
+    static func performMerge(
+        _ suggestion: PeopleMergeSuggestion,
+        store: LibraryStore,
+        selection: SelectionModel,
+        context: ModelContext,
+        defaults: any DecisionStore = LibraryDecisions.shared,
+        undoManager: UndoManager? = nil,
+        onRestore: (@MainActor () -> Void)? = nil
+    ) -> PeopleStoreActions.MergePeopleSnapshot? {
+        guard let (first, second) = PeopleStoreActions.sides(of: suggestion.pairKey) else { return nil }
+        let clusterIDs: Set<String> = Set([first, second].compactMap { side in
+            if case .cluster(let id) = side { return id }
+            return nil
+        })
+        let observations: [FaceObservation] = store.faces { (face: FaceFacts) -> Bool in
+            guard face.personID == nil, let clusterID = face.clusterID else { return false }
+            return clusterIDs.contains(clusterID)
+        }
+        let snapshot = PeopleStoreActions.answerSameWithUndoSnapshot(
+            suggestion.pairKey,
+            observations: observations,
+            context: context,
+            defaults: defaults
+        )
+        store.relationsChanged()
+        if let snapshot {
+            selection.recordCorrection(
+                CorrectionUndo(
+                    message: suggestion.undoMessage,
+                    actionName: String(localized: "Merge"),
+                    lifetime: CorrectionUndoBar.peopleMergeLifetime,
+                    restore: { restoreContext in
+                        PeopleStoreActions.restore(
+                            snapshot,
+                            context: restoreContext,
+                            defaults: defaults,
+                            avatars: PersonAvatarFiles.standard
+                        )
+                        store.relationsChanged()
+                        onRestore?()
+                    }
+                ),
+                context: context,
+                undoManager: undoManager
+            )
+        }
+        return snapshot
+    }
+}
+
+/// Calm single-line warm-paper merge suggestion bar above the people strip.
+/// Occupies zero space when there are no live "same person?" questions.
+struct PeopleMergeSuggestionBar: View {
+    @Environment(LibraryStore.self) private var store
+    @Environment(SelectionModel.self) private var selection
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Query(sort: \Person.name) private var people: [Person]
+    @State private var suggestions: [PeopleMergeSuggestion] = []
+    @State private var skippedInSession: Set<String> = []
+    @State private var decisionRevision = 0
+
+    private var reloadKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(store.refreshCount)
+        hasher.combine(store.keyFaceRevision)
+        hasher.combine(decisionRevision)
+        hasher.combine(skippedInSession.count)
+        for person in people {
+            hasher.combine(person.id)
+            hasher.combine(person.name)
+            hasher.combine(person.hidden)
+        }
+        return hasher.finalize()
+    }
+
+    var body: some View {
+        Group {
+            if let current = suggestions.first {
+                HStack(alignment: .center, spacing: 12) {
+                    HStack(spacing: -6) {
+                        PersonFace(face: current.primary.cover, size: 30)
+                            .overlay { Circle().stroke(Paper.raised, lineWidth: 1.5) }
+                        PersonFace(face: current.secondary.cover, size: 30)
+                            .overlay { Circle().stroke(Paper.raised, lineWidth: 1.5) }
+                    }
+                    .accessibilityHidden(true)
+
+                    Text(current.prompt)
+                        .font(.callout)
+                        .foregroundStyle(Paper.ink)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 8) {
+                        Button(String(localized: "Yes, Merge", defaultValue: "Yes, Merge")) {
+                            merge(current)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("library.people.merge.yes")
+
+                        Button(String(localized: "Not Same", defaultValue: "Not Same")) {
+                            decline(current)
+                        }
+                        .controlSize(.small)
+                        .accessibilityIdentifier("library.people.merge.no")
+
+                        Button(String(localized: "Skip", defaultValue: "Skip")) {
+                            skip(current)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Paper.muted)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("library.people.merge.skip")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous)
+                        .fill(Paper.raised)
+                        .shadow(color: Paper.shadow.opacity(0.06), radius: 4, y: 1)
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("library.people.merge.bar")
+            }
+        }
+        .task(id: reloadKey) {
+            let loaded = await PeopleMergeSuggestion.load(
+                store: store,
+                people: people,
+                excluding: skippedInSession
+            )
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                suggestions = loaded
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            guard let key = note.object as? String,
+                  key == PeopleStoreActions.questionsKey || key == PeopleStoreActions.declinedPairsKey else { return }
+            decisionRevision &+= 1
+        }
+    }
+
+    private func merge(_ suggestion: PeopleMergeSuggestion) {
+        let pairKey = suggestion.pairKey
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            suggestions.removeAll { $0.pairKey == pairKey }
+        }
+        PeopleMergeSuggestion.performMerge(
+            suggestion,
+            store: store,
+            selection: selection,
+            context: modelContext,
+            onRestore: {
+                skippedInSession.remove(pairKey)
+                decisionRevision &+= 1
+            }
+        )
+        decisionRevision &+= 1
+    }
+
+    private func decline(_ suggestion: PeopleMergeSuggestion) {
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            suggestions.removeAll { $0.pairKey == suggestion.pairKey }
+        }
+        PeopleStoreActions.answerDifferent(suggestion.pairKey)
+        decisionRevision &+= 1
+    }
+
+    private func skip(_ suggestion: PeopleMergeSuggestion) {
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            suggestions.removeAll { $0.pairKey == suggestion.pairKey }
+        }
+        skippedInSession.insert(suggestion.pairKey)
+        PeopleStoreActions.skip(suggestion.pairKey)
+        decisionRevision &+= 1
     }
 }
 
@@ -847,6 +1123,7 @@ struct LibraryScopeHeading: View {
                         CorrectionUndo(
                             message: String(localized: "Merged into “\(shownName)”"),
                             actionName: String(localized: "Merge"),
+                            lifetime: CorrectionUndoBar.peopleMergeLifetime,
                             restore: { context in
                                 PeopleStoreActions.restore(snapshot, context: context, avatars: PersonAvatarFiles.standard)
                                 store.relationsChanged()
