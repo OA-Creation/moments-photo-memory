@@ -75,15 +75,13 @@ public struct PhotosImporter {
         let status = await requestAccess()
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
         let includes = ScreenshotImportChoice.includesScreenshots()
-        let found = try await source.fetchAssets(selection: selection)
-        let assets = found.filter {
-            !$0.isSkippedOnImport
-                && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
-                    localIdentifier: $0.localIdentifier,
-                    cloudIdentifier: $0.cloudIdentifier
-                )
-        }
-        return PhotosImportPreview(selection: selection, count: assets.count, screenshotCount: found.count - assets.count, includesScreenshots: includes)
+        let counts = try await source.previewCount(selection: selection, includesScreenshots: includes)
+        return PhotosImportPreview(
+            selection: selection,
+            count: counts.count,
+            screenshotCount: counts.screenshotCount,
+            includesScreenshots: includes
+        )
     }
 
     /// `followingEdits` reads photos already in the library again after an

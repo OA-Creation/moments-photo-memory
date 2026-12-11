@@ -191,6 +191,8 @@ public protocol PhotosAssetSource: AnyObject {
     func requestAuthorization() async -> PhotosAuthorizationStatus
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor]
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor]
+    /// Fast count of assets in `selection` without reading per-asset resources or cloud identifiers.
+    func previewCount(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> (count: Int, screenshotCount: Int)
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String]
     /// Every asset an import of `selection` would bring in (never a
     /// screenshot), with its date: what the library is compared against when
@@ -223,6 +225,23 @@ public protocol PhotosAssetSource: AnyObject {
 
 public extension PhotosAssetSource {
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor] { [] }
+    func previewCount(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> (count: Int, screenshotCount: Int) {
+        let found = try await fetchAssets(selection: selection)
+        var count = 0
+        var screenshotCount = 0
+        for asset in found {
+            guard !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                localIdentifier: asset.localIdentifier,
+                cloudIdentifier: asset.cloudIdentifier
+            ) else { continue }
+            if !includesScreenshots && asset.mediaSubtypes.contains(.screenshot) {
+                screenshotCount += 1
+            } else {
+                count += 1
+            }
+        }
+        return (count: count, screenshotCount: screenshotCount)
+    }
     /// The identifiers among `identifiers` that an import of `selection`
     /// would bring in: inside the selection, and not screenshots.
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String] {
