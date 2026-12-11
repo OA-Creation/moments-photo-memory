@@ -1,0 +1,774 @@
+// high-risk: sharing: uploads and fetches on-demand 720p motion clips and chapter films via CloudKit
+import CloudKit
+import Foundation
+import MomentsCore
+import os
+
+/// Abstraction over targeted CloudKit operations for on-demand binary media
+/// (`CKModifyRecordsOperation` for uploads and single-record
+/// `CKFetchRecordsOperation` for 100% on-demand downloads), enabling
+/// deterministic headless unit tests without touching iCloud.
+protocol OnDemandCloudMediaBackend: Sendable {
+    func ensureZone(_ zoneID: CKRecordZone.ID) async throws
+    func saveRecord(_ record: CKRecord) async throws
+    func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord?
+}
+
+/// Live CloudKit backend using targeted `CKModifyRecordsOperation` and
+/// `CKFetchRecordsOperation` so large binary media (720p clips & Chapter Films)
+/// are never bulk-fetched by metadata sync.
+struct CloudKitOnDemandMediaBackend: OnDemandCloudMediaBackend {
+    let database: CKDatabase
+
+    func ensureZone(_ zoneID: CKRecordZone.ID) async throws {
+        let result = try await database.modifyRecordZones(saving: [CKRecordZone(zoneID: zoneID)], deleting: [])
+        if case .failure(let error)? = result.saveResults[zoneID] {
+            throw error
+        }
+    }
+
+    func saveRecord(_ record: CKRecord) async throws {
+        let recordID = record.recordID
+        let recordError = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            let operation = CKModifyRecordsOperation(recordsToSave: [record], recordIDsToDelete: nil)
+            operation.savePolicy = .allKeys
+            operation.isAtomic = false
+            operation.qualityOfService = .utility
+            operation.perRecordSaveBlock = { id, result in
+                if id == recordID, case .failure(let error) = result {
+                    recordError.withLock { $0 = error }
+                }
+            }
+            operation.modifyRecordsResultBlock = { result in
+                if let itemError = recordError.withLock({ $0 }) {
+                    continuation.resume(throwing: itemError)
+                    return
+                }
+                switch result {
+                case .success:
+                    continuation.resume(returning: ())
+                case .failure(let error):
+                    continuation.resume(throwing: error)
+                }
+            }
+            database.add(operation)
+        }
+    }
+
+    func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? {
+        struct FetchBox {
+            var record: CKRecord?
+            var error: (any Error)?
+        }
+        let box = OSAllocatedUnfairLock(initialState: FetchBox())
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CKRecord?, any Error>) in
+            let operation = CKFetchRecordsOperation(recordIDs: [id])
+            operation.qualityOfService = .userInitiated
+            operation.perRecordResultBlock = { fetchedID, result in
+                guard fetchedID == id else { return }
+                switch result {
+                case .success(let record):
+                    box.withLock { $0.record = record }
+                case .failure(let error):
+                    box.withLock { $0.error = error }
+                }
+            }
+            operation.fetchRecordsResultBlock = { result in
+                let snapshot = box.withLock { $0 }
+                if let record = snapshot.record {
+                    continuation.resume(returning: record)
+                    return
+                }
+                if let itemError = snapshot.error {
+                    if Self.isNotFound(itemError) {
+                        continuation.resume(returning: nil)
+                    } else {
+                        continuation.resume(throwing: itemError)
+                    }
+                    return
+                }
+                switch result {
+                case .success:
+                    continuation.resume(returning: nil)
+                case .failure(let error):
+                    if Self.isNotFound(error) {
+                        continuation.resume(returning: nil)
+                    } else {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+            database.add(operation)
+        }
+    }
+
+    private static func isNotFound(_ error: any Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        return ckError.code == .unknownItem || ckError.code == .zoneNotFound || ckError.code == .userDeletedZone
+    }
+}
+
+enum OnDemandCloudMediaError: Error, Equatable, Sendable {
+    case emptyKey
+    case missingSourceFile
+    case transcodeFailed
+    case backendUnavailable
+    case recordEncodingFailed
+}
+
+/// Manages 100% on-demand CloudKit `CKAsset` storage and local LRU-budgeted
+/// caching for:
+/// - **C-05**: Compressed 720p shared videos and Live Photo motion clips
+///   (`motion-<mediaID>` in `moments-shared`, deployed `PreviewAsset` type).
+/// - **C-19**: Generated Chapter Film `.mp4` files (`film-<chapterID>-v<version>`
+///   in `moments-own-previews` as encrypted `OwnPreviewAsset`, and in
+///   `moments-shared` as `PreviewAsset` when the chapter is shared).
+///
+/// Cache folders are always marked `isExcludedFromBackup = true` and governed
+/// by ``MediaCacheBudget`` (`500 MB`, `1 GB` default, `5 GB`, or `.unlimited`).
+actor OnDemandCloudMediaStore {
+    static let shared = OnDemandCloudMediaStore()
+
+    /// Breakdown of local sync & media cache disk usage for Settings (`C-14`).
+    struct LocalFootprint: Equatable, Sendable {
+        let onDemandMediaBytes: Int64
+        let sharedPreviewsBytes: Int64
+        let thumbnailCacheBytes: Int64
+
+        var totalBytes: Int64 {
+            onDemandMediaBytes + sharedPreviewsBytes + thumbnailCacheBytes
+        }
+    }
+
+    static var defaultCacheFolder: URL {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") || UnitTestHostDelegate.isUnitTestHost {
+            return FileManager.default.temporaryDirectory
+                .appending(path: "MomentsTestOnDemandMedia-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
+        }
+        #endif
+        return MomentsPersistence.defaultStoreFolder()
+            .appending(path: "OnDemandMediaCache", directoryHint: .isDirectory)
+    }
+
+    private static let uploadedFilmKeysDefaultsKey = "moments.ondemand.uploadedFilmKeys.v1"
+
+    let cacheFolder: URL
+    private let thumbnailCacheFolder: URL?
+    private let defaults: UserDefaults
+    private let now: @Sendable () -> Date
+
+    private var ownBackend: (any OnDemandCloudMediaBackend)?
+    private var ownZoneID: CKRecordZone.ID?
+    private var ownNameKey: Data?
+    private var ownZoneEnsured = false
+
+    private var sharedBackend: (any OnDemandCloudMediaBackend)?
+    private var sharedZoneID: CKRecordZone.ID?
+
+    private var inFlightFetches: [String: Task<URL?, Never>] = [:]
+
+    init(
+        cacheFolder: URL = OnDemandCloudMediaStore.defaultCacheFolder,
+        thumbnailCacheFolder: URL? = ThumbnailCache.diskCacheDirectory,
+        defaults: UserDefaults = .standard,
+        ownBackend: (any OnDemandCloudMediaBackend)? = nil,
+        ownZoneID: CKRecordZone.ID? = nil,
+        ownNameKey: Data? = nil,
+        sharedBackend: (any OnDemandCloudMediaBackend)? = nil,
+        sharedZoneID: CKRecordZone.ID? = nil,
+        now: @escaping @Sendable () -> Date = { .now }
+    ) {
+        self.cacheFolder = cacheFolder
+        self.thumbnailCacheFolder = thumbnailCacheFolder
+        self.defaults = defaults
+        self.ownBackend = ownBackend
+        self.ownZoneID = ownZoneID
+        self.ownNameKey = ownNameKey
+        self.sharedBackend = sharedBackend
+        self.sharedZoneID = sharedZoneID
+        self.now = now
+    }
+
+    /// Configures live or test backends for `moments-own-previews` and/or
+    /// `moments-shared`.
+    func configure(
+        ownBackend: (any OnDemandCloudMediaBackend)? = nil,
+        ownZoneID: CKRecordZone.ID? = nil,
+        ownNameKey: Data? = nil,
+        sharedBackend: (any OnDemandCloudMediaBackend)? = nil,
+        sharedZoneID: CKRecordZone.ID? = nil
+    ) {
+        self.ownBackend = ownBackend
+        self.ownZoneID = ownZoneID
+        self.ownNameKey = ownNameKey
+        self.ownZoneEnsured = false
+        self.sharedBackend = sharedBackend
+        self.sharedZoneID = sharedZoneID
+    }
+
+    /// Convenience bridge for wiring live `CKDatabase` instances.
+    func configure(
+        privateDatabase: CKDatabase,
+        ownNameKey: Data,
+        sharedDatabase: CKDatabase? = nil,
+        sharedZoneID: CKRecordZone.ID? = nil
+    ) {
+        let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
+        configure(
+            ownBackend: CloudKitOnDemandMediaBackend(database: privateDatabase),
+            ownZoneID: ownZone,
+            ownNameKey: ownNameKey,
+            sharedBackend: sharedDatabase.map { CloudKitOnDemandMediaBackend(database: $0) },
+            sharedZoneID: sharedZoneID
+        )
+    }
+
+    var isOwnBackendConfigured: Bool {
+        ownBackend != nil && ownZoneID != nil && ownNameKey != nil
+    }
+
+    var isSharedBackendConfigured: Bool {
+        sharedBackend != nil && sharedZoneID != nil
+    }
+
+    // MARK: - Cache Paths & Backup Exclusion
+
+    nonisolated static func cachedFileURL(forKey logicalKey: String, in folder: URL) -> URL {
+        folder.appending(path: OnDemandCloudMediaKey.cacheFileName(for: logicalKey, fileExtension: "mp4"))
+    }
+
+    nonisolated func cachedFileURL(forKey logicalKey: String) -> URL {
+        Self.cachedFileURL(forKey: logicalKey, in: cacheFolder)
+    }
+
+    nonisolated static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    /// Routes an already-downloaded on-demand media payload into `cacheFolder`
+    /// without touching `SharedPreviews/*.jpg`, enforcing ``MediaCacheBudget``.
+    @discardableResult
+    static func storePayloadInCache(
+        _ data: Data,
+        logicalKey: String,
+        in folder: URL = defaultCacheFolder,
+        thumbnailCacheFolder: URL? = ThumbnailCache.diskCacheDirectory,
+        defaults: UserDefaults = .standard,
+        now: Date = .now
+    ) throws -> URL {
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        excludeFromBackup(folder)
+        let target = cachedFileURL(forKey: logicalKey, in: folder)
+        try data.write(to: target, options: .atomic)
+        excludeFromBackup(target)
+        try? manager.setAttributes([.modificationDate: now], ofItemAtPath: target.path)
+        _ = enforceBudget(
+            in: folder,
+            thumbnailCacheFolder: thumbnailCacheFolder,
+            budget: MediaCacheBudget.current(in: defaults),
+            pinnedPaths: [target.path]
+        )
+        return target
+    }
+
+    /// Removes one cached on-demand media file from disk.
+    nonisolated static func removeCachedPayload(forKey logicalKey: String, in folder: URL = defaultCacheFolder) {
+        let target = cachedFileURL(forKey: logicalKey, in: folder)
+        try? FileManager.default.removeItem(at: target)
+    }
+
+    // MARK: - C-05: Shared 720p Motion Clip Upload & On-Demand Pull
+
+    /// Compresses `sourceFileURL` to a metadata-free 720p clip (never uploading
+    /// 4K originals), caches it locally, and uploads it to `moments-shared`
+    /// under the deployed `PreviewAsset` record type with logical key
+    /// `motion-<mediaID>`.
+    @discardableResult
+    func uploadSharedMotionClip(
+        mediaID: String,
+        sourceFileURL: URL,
+        maxByteCount: Int64 = SharedPreviewProducer.maxMotionClipByteCount
+    ) async throws -> URL {
+        guard !mediaID.isEmpty else { throw OnDemandCloudMediaError.emptyKey }
+        guard FileManager.default.fileExists(atPath: sourceFileURL.path) else {
+            throw OnDemandCloudMediaError.missingSourceFile
+        }
+        guard let sharedBackend, let sharedZoneID else {
+            throw OnDemandCloudMediaError.backendUnavailable
+        }
+        let logicalKey = OnDemandCloudMediaKey.motionKey(mediaID: mediaID)
+        try prepareCacheFolder()
+        let destination = cachedFileURL(forKey: logicalKey)
+        guard let exported = await SharedPreviewProducer.exportCompressedMotionClip(
+            fromFileURL: sourceFileURL,
+            to: destination,
+            maxByteCount: maxByteCount
+        ) else {
+            throw OnDemandCloudMediaError.transcodeFailed
+        }
+        touchAccessTimestamp(at: exported)
+        try await uploadAsset(
+            at: exported,
+            logicalKey: logicalKey,
+            space: .shared,
+            backend: sharedBackend,
+            zoneID: sharedZoneID,
+            recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey)
+        )
+        _ = enforceCacheBudget(pinnedKeys: [logicalKey])
+        return exported
+    }
+
+    /// Produces a compressed 720p clip for a PhotoKit video, Live Photo paired
+    /// video, or folder-imported video and uploads it to `moments-shared`.
+    /// Returns `nil` when the local source is not yet available on this device.
+    @discardableResult
+    func uploadSharedMotionClip(source: SharedPreviewProducer.MotionSource) async throws -> URL? {
+        guard !source.mediaID.isEmpty else { throw OnDemandCloudMediaError.emptyKey }
+        guard let sharedBackend, let sharedZoneID else {
+            throw OnDemandCloudMediaError.backendUnavailable
+        }
+        let logicalKey = OnDemandCloudMediaKey.motionKey(mediaID: source.mediaID)
+        try prepareCacheFolder()
+        let destination = cachedFileURL(forKey: logicalKey)
+        guard let exported = await SharedPreviewProducer.produceMotionClip(source, to: destination) else {
+            return nil
+        }
+        touchAccessTimestamp(at: exported)
+        try await uploadAsset(
+            at: exported,
+            logicalKey: logicalKey,
+            space: .shared,
+            backend: sharedBackend,
+            zoneID: sharedZoneID,
+            recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey)
+        )
+        _ = enforceCacheBudget(pinnedKeys: [logicalKey])
+        return exported
+    }
+
+    /// Fetches a shared 720p video / Live Photo motion clip 100% on demand:
+    /// checks local cache first (updating LRU access time with zero network
+    /// calls), deduplicates concurrent fetches, downloads only the single
+    /// `CKRecord.ID` via `CKFetchRecordsOperation`, and enforces
+    /// ``MediaCacheBudget``.
+    func fetchMotionClipOnDemand(mediaID: String) async -> URL? {
+        guard !mediaID.isEmpty else { return nil }
+        let logicalKey = OnDemandCloudMediaKey.motionKey(mediaID: mediaID)
+        if let hit = cachedFileIfPresent(forKey: logicalKey) {
+            touchAccessTimestamp(at: hit)
+            return hit
+        }
+        guard let sharedBackend, let sharedZoneID else { return nil }
+        let recordID = CKRecord.ID(
+            recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey),
+            zoneID: sharedZoneID
+        )
+        return await deduplicatedFetch(logicalKey: logicalKey) { [self] in
+            await self.downloadAndCache(
+                logicalKey: logicalKey,
+                targets: [(backend: sharedBackend, recordID: recordID, space: .shared)]
+            )
+        }
+    }
+
+    // MARK: - C-19: Chapter Film Cloud Persistence & On-Demand Pull
+
+    /// Uploads a generated Chapter Film `.mp4` as an encrypted `CKAsset` to
+    /// `moments-own-previews` (`OwnPreviewAsset`, keyed `od-*` record name) and,
+    /// when `isSharedChapter` is true and the shared backend is configured, also
+    /// to `moments-shared` (`PreviewAsset`) so the partner can watch on demand.
+    func uploadChapterFilm(
+        chapterID: String,
+        version: String,
+        filmURL: URL,
+        isSharedChapter: Bool
+    ) async throws {
+        guard !chapterID.isEmpty, !version.isEmpty else { throw OnDemandCloudMediaError.emptyKey }
+        guard Self.isNonEmptyFile(at: filmURL) else { throw OnDemandCloudMediaError.missingSourceFile }
+        let logicalKey = OnDemandCloudMediaKey.filmKey(chapterID: chapterID, version: version)
+
+        var uploadedAny = false
+        if let ownBackend, let ownZoneID, let ownNameKey {
+            if !ownZoneEnsured {
+                try await ownBackend.ensureZone(ownZoneID)
+                ownZoneEnsured = true
+            }
+            let recordName = OnDemandCloudMediaKey.ownRecordName(logicalKey: logicalKey, key: ownNameKey)
+            try await uploadAsset(
+                at: filmURL,
+                logicalKey: logicalKey,
+                space: .ownPreviews,
+                backend: ownBackend,
+                zoneID: ownZoneID,
+                recordName: recordName
+            )
+            uploadedAny = true
+            markFilmUploaded(syncMarkerKey(logicalKey: logicalKey, shared: false))
+        }
+
+        if isSharedChapter, let sharedBackend, let sharedZoneID {
+            let recordName = OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey)
+            try await uploadAsset(
+                at: filmURL,
+                logicalKey: logicalKey,
+                space: .shared,
+                backend: sharedBackend,
+                zoneID: sharedZoneID,
+                recordName: recordName
+            )
+            uploadedAny = true
+            markFilmUploaded(syncMarkerKey(logicalKey: logicalKey, shared: true))
+        }
+
+        if !uploadedAny {
+            throw OnDemandCloudMediaError.backendUnavailable
+        }
+    }
+
+    /// Scans `folder` for local Chapter Film `.mp4` artifacts not yet marked as
+    /// uploaded and uploads each to iCloud in the background. Returns the count
+    /// of newly uploaded artifacts.
+    @discardableResult
+    func uploadUnsyncedFilms(
+        in folder: FilmFolder,
+        isChapterShared: @Sendable (String) -> Bool
+    ) async -> Int {
+        guard isOwnBackendConfigured || isSharedBackendConfigured else { return 0 }
+        let artifacts = folder.localFilmArtifacts()
+        var uploaded = 0
+        for artifact in artifacts {
+            if Task.isCancelled { break }
+            let logicalKey = OnDemandCloudMediaKey.filmKey(chapterID: artifact.chapterID, version: artifact.versionID)
+            let shared = isChapterShared(artifact.chapterID)
+            let needsOwn = isOwnBackendConfigured && !wasFilmUploaded(syncMarkerKey(logicalKey: logicalKey, shared: false))
+            let needsShared = shared && isSharedBackendConfigured && !wasFilmUploaded(syncMarkerKey(logicalKey: logicalKey, shared: true))
+            guard needsOwn || needsShared else { continue }
+            do {
+                try await uploadChapterFilm(
+                    chapterID: artifact.chapterID,
+                    version: artifact.versionID,
+                    filmURL: artifact.filmURL,
+                    isSharedChapter: shared
+                )
+                uploaded += 1
+            } catch {
+                MomentsLog.error(.sharing, "ondemand-film-upload-failed", error: error)
+            }
+        }
+        return uploaded
+    }
+
+    /// Fetches a Chapter Film `.mp4` on demand: returns `localFilmURL` when
+    /// already present on this Mac, else checks the local LRU cache (touching
+    /// access timestamp), else downloads on demand from CloudKit (`moments-own-previews`
+    /// and/or `moments-shared`) and enforces ``MediaCacheBudget``.
+    func fetchFilmOnDemand(
+        chapterID: String,
+        version: String,
+        localFilmURL: URL? = nil,
+        preferSharedZone: Bool = false
+    ) async -> URL? {
+        guard !chapterID.isEmpty, !version.isEmpty else { return nil }
+        if let localFilmURL, Self.isNonEmptyFile(at: localFilmURL) {
+            return localFilmURL
+        }
+        let logicalKey = OnDemandCloudMediaKey.filmKey(chapterID: chapterID, version: version)
+        if let hit = cachedFileIfPresent(forKey: logicalKey) {
+            touchAccessTimestamp(at: hit)
+            return hit
+        }
+
+        var targets: [(backend: any OnDemandCloudMediaBackend, recordID: CKRecord.ID, space: SyncSpace)] = []
+        if let ownBackend, let ownZoneID, let ownNameKey {
+            let ownID = CKRecord.ID(
+                recordName: OnDemandCloudMediaKey.ownRecordName(logicalKey: logicalKey, key: ownNameKey),
+                zoneID: ownZoneID
+            )
+            targets.append((ownBackend, ownID, .ownPreviews))
+        }
+        if let sharedBackend, let sharedZoneID {
+            let sharedID = CKRecord.ID(
+                recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: logicalKey),
+                zoneID: sharedZoneID
+            )
+            targets.append((sharedBackend, sharedID, .shared))
+        }
+        if preferSharedZone, targets.count == 2 {
+            targets.reverse()
+        }
+        guard !targets.isEmpty else { return nil }
+
+        return await deduplicatedFetch(logicalKey: logicalKey) { [self] in
+            await self.downloadAndCache(logicalKey: logicalKey, targets: targets)
+        }
+    }
+
+    // MARK: - Budget Enforcement & Footprint Reporting
+
+    /// Enforces the active (or specified) ``MediaCacheBudget`` across the
+    /// on-demand media cache and optional `ThumbnailCache` disk directory.
+    /// Skips eviction completely when budget is `.unlimited`.
+    @discardableResult
+    func enforceCacheBudget(
+        budget: MediaCacheBudget? = nil,
+        pinnedKeys: Set<String> = []
+    ) -> MediaCacheBudget.EvictionPlan {
+        let activeBudget = budget ?? MediaCacheBudget.current(in: defaults)
+        let pinnedPaths = Set(pinnedKeys.map { cachedFileURL(forKey: $0).path })
+        return Self.enforceBudget(
+            in: cacheFolder,
+            thumbnailCacheFolder: thumbnailCacheFolder,
+            budget: activeBudget,
+            pinnedPaths: pinnedPaths
+        )
+    }
+
+    /// Pure disk-eviction runner usable from both actor methods and static
+    /// cache writers. Evicts oldest-accessed files across `cacheFolder` and
+    /// `thumbnailCacheFolder` when total usage exceeds `budget`.
+    @discardableResult
+    nonisolated static func enforceBudget(
+        in cacheFolder: URL,
+        thumbnailCacheFolder: URL? = nil,
+        budget: MediaCacheBudget,
+        pinnedPaths: Set<String> = []
+    ) -> MediaCacheBudget.EvictionPlan {
+        let manager = FileManager.default
+        var directories = [cacheFolder]
+        if let thumb = thumbnailCacheFolder,
+           thumb.standardizedFileURL != cacheFolder.standardizedFileURL {
+            directories.append(thumb)
+        }
+
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .contentAccessDateKey]
+        var entries: [MediaCacheBudget.Entry] = []
+        var urlsByPath: [String: URL] = [:]
+
+        for directory in directories {
+            guard manager.fileExists(atPath: directory.path) else { continue }
+            excludeFromBackup(directory)
+            guard let urls = try? manager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: Array(keys),
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for url in urls {
+                guard let values = try? url.resourceValues(forKeys: keys),
+                      values.isRegularFile == true else { continue }
+                let size = Int64(values.fileSize ?? 0)
+                // Prefer contentModificationDate (updated on every on-demand
+                // cache hit) and fall back to contentAccessDate for thumbnails.
+                let lastUsed: Date
+                if directory.standardizedFileURL == cacheFolder.standardizedFileURL {
+                    lastUsed = values.contentModificationDate ?? values.contentAccessDate ?? .distantPast
+                } else {
+                    lastUsed = values.contentAccessDate ?? values.contentModificationDate ?? .distantPast
+                }
+                entries.append(MediaCacheBudget.Entry(id: url.path, byteCount: size, lastAccessedAt: lastUsed))
+                urlsByPath[url.path] = url
+            }
+        }
+
+        let plan = MediaCacheBudget.evictionPlan(entries: entries, budget: budget, pinnedIDs: pinnedPaths)
+        for path in plan.evictedIDs {
+            if let url = urlsByPath[path] {
+                try? manager.removeItem(at: url)
+            }
+        }
+        return plan
+    }
+
+    /// Fast total byte-size calculator across Moments' local sync preview and
+    /// media caches (`OnDemandMediaCache`, `SharedPreviews`, and `Thumbnails`)
+    /// so Settings (`C-14`) can display a single reassuring footprint summary.
+    nonisolated static func localSyncAndCacheFootprintBytes(
+        onDemandCacheFolder: URL? = defaultCacheFolder,
+        sharedPreviewsFolder: URL? = SharedPreviewFiles.defaultFolder,
+        thumbnailCacheFolder: URL? = ThumbnailCache.diskCacheDirectory
+    ) -> Int64 {
+        localSyncAndCacheFootprint(
+            onDemandCacheFolder: onDemandCacheFolder,
+            sharedPreviewsFolder: sharedPreviewsFolder,
+            thumbnailCacheFolder: thumbnailCacheFolder
+        ).totalBytes
+    }
+
+    /// Detailed breakdown of local sync and media cache byte usage.
+    nonisolated static func localSyncAndCacheFootprint(
+        onDemandCacheFolder: URL? = defaultCacheFolder,
+        sharedPreviewsFolder: URL? = SharedPreviewFiles.defaultFolder,
+        thumbnailCacheFolder: URL? = ThumbnailCache.diskCacheDirectory
+    ) -> LocalFootprint {
+        LocalFootprint(
+            onDemandMediaBytes: directoryByteSize(onDemandCacheFolder),
+            sharedPreviewsBytes: directoryByteSize(sharedPreviewsFolder),
+            thumbnailCacheBytes: directoryByteSize(thumbnailCacheFolder)
+        )
+    }
+
+    nonisolated static func directoryByteSize(_ folder: URL?) -> Int64 {
+        guard let folder else { return 0 }
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: folder.path),
+              let enumerator = manager.enumerator(
+                at: folder,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { continue }
+            total += Int64(values.fileSize ?? 0)
+        }
+        return total
+    }
+
+    // MARK: - Private Helpers
+
+    private func prepareCacheFolder() throws {
+        try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        Self.excludeFromBackup(cacheFolder)
+    }
+
+    private func cachedFileIfPresent(forKey logicalKey: String) -> URL? {
+        let url = cachedFileURL(forKey: logicalKey)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        if Self.isNonEmptyFile(at: url) {
+            return url
+        }
+        try? FileManager.default.removeItem(at: url)
+        return nil
+    }
+
+    private func touchAccessTimestamp(at url: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
+    }
+
+    private func uploadAsset(
+        at fileURL: URL,
+        logicalKey: String,
+        space: SyncSpace,
+        backend: any OnDemandCloudMediaBackend,
+        zoneID: CKRecordZone.ID,
+        recordName: String
+    ) async throws {
+        guard let byteSize = Self.fileByteSize(at: fileURL), byteSize > 0 else {
+            throw OnDemandCloudMediaError.missingSourceFile
+        }
+        let asset = SyncAssetRef(
+            sha256: "",
+            byteCount: Int(min(byteSize, Int64(Int.max))),
+            pixelWidth: 0,
+            pixelHeight: 0
+        )
+        var syncRecord = SharedPreview.record(mediaID: logicalKey, asset: asset, updatedAt: now())
+        syncRecord.fields[SyncSchema.idField] = .string(syncRecord.id)
+        let stamped = SyncFormat.stamped(syncRecord, format: SyncFormat.current)
+        guard let ckRecord = CloudKitRecordCoding.ckRecord(
+            from: stamped,
+            space: space,
+            recordName: recordName,
+            zoneID: zoneID,
+            systemFields: nil,
+            assetFile: { _ in fileURL }
+        ) else {
+            throw OnDemandCloudMediaError.recordEncodingFailed
+        }
+        try await backend.saveRecord(ckRecord)
+    }
+
+    private func deduplicatedFetch(
+        logicalKey: String,
+        operation: @escaping @Sendable () async -> URL?
+    ) async -> URL? {
+        if let existing = inFlightFetches[logicalKey] {
+            return await existing.value
+        }
+        let task = Task<URL?, Never> {
+            await operation()
+        }
+        inFlightFetches[logicalKey] = task
+        let result = await task.value
+        inFlightFetches.removeValue(forKey: logicalKey)
+        return result
+    }
+
+    private func downloadAndCache(
+        logicalKey: String,
+        targets: [(backend: any OnDemandCloudMediaBackend, recordID: CKRecord.ID, space: SyncSpace)]
+    ) async -> URL? {
+        for target in targets {
+            do {
+                guard let ckRecord = try await target.backend.fetchRecord(with: target.recordID) else {
+                    continue
+                }
+                guard CloudKitRecordCoding.stringField("mediaID", in: ckRecord, type: .previewAsset, space: target.space) == logicalKey else {
+                    MomentsLog.notice(.sharing, "ondemand-media-key-mismatch")
+                    continue
+                }
+                guard let ckAsset = ckRecord["preview"] as? CKAsset,
+                      let assetURL = ckAsset.fileURL,
+                      Self.isNonEmptyFile(at: assetURL) else {
+                    continue
+                }
+                try prepareCacheFolder()
+                let destination = cachedFileURL(forKey: logicalKey)
+                let tempURL = cacheFolder.appending(path: ".download-\(UUID().uuidString).mp4")
+                let manager = FileManager.default
+                defer { try? manager.removeItem(at: tempURL) }
+                try manager.copyItem(at: assetURL, to: tempURL)
+                if manager.fileExists(atPath: destination.path) {
+                    _ = try manager.replaceItemAt(destination, withItemAt: tempURL)
+                } else {
+                    try manager.moveItem(at: tempURL, to: destination)
+                }
+                Self.excludeFromBackup(destination)
+                touchAccessTimestamp(at: destination)
+                _ = enforceCacheBudget(pinnedKeys: [logicalKey])
+                return destination
+            } catch {
+                MomentsLog.error(.sharing, "ondemand-media-fetch-failed", error: error)
+            }
+        }
+        return nil
+    }
+
+    private func syncMarkerKey(logicalKey: String, shared: Bool) -> String {
+        (shared ? "shared:" : "own:") + logicalKey
+    }
+
+    private func wasFilmUploaded(_ marker: String) -> Bool {
+        (defaults.stringArray(forKey: Self.uploadedFilmKeysDefaultsKey) ?? []).contains(marker)
+    }
+
+    private func markFilmUploaded(_ marker: String) {
+        var seen = defaults.stringArray(forKey: Self.uploadedFilmKeysDefaultsKey) ?? []
+        guard !seen.contains(marker) else { return }
+        seen.append(marker)
+        defaults.set(Array(seen.suffix(500)), forKey: Self.uploadedFilmKeysDefaultsKey)
+    }
+
+    nonisolated private static func fileByteSize(at url: URL) -> Int64? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let number = attributes[.size] as? NSNumber else {
+            return nil
+        }
+        return number.int64Value
+    }
+
+    nonisolated private static func isNonEmptyFile(at url: URL) -> Bool {
+        guard let size = fileByteSize(at: url) else { return false }
+        return size > 0
+    }
+}
