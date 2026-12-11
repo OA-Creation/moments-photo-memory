@@ -617,3 +617,37 @@ enum FootprintsFocus {
         return nearest
     }
 }
+
+/// Year-scrubber filtering for the Map and Footprints summaries (`A-09`).
+/// Shown when geotagged photos span at least two distinct calendar years.
+enum FootprintsYearFilter {
+    /// Minimum distinct years required before the map year scrubber appears.
+    static let minimumYears = 2
+
+    /// Distinct capture years present in `facts`, sorted ascending.
+    /// Undated photos (`.distantPast` / `nil`) are ignored.
+    static func years(in facts: [MapPhotoFacts], calendar: Calendar = .current) -> [Int] {
+        var found = Set<Int>()
+        for fact in facts {
+            guard let date = fact.date, date != .distantPast else { continue }
+            let year = calendar.component(.year, from: date)
+            if year >= 1900 && year <= 2100 {
+                found.insert(year)
+            }
+        }
+        return found.sorted()
+    }
+
+    /// Filters `facts` to those captured in `year`, or returns all when `year` is `nil`.
+    static func filtering(
+        _ facts: [MapPhotoFacts],
+        year: Int?,
+        calendar: Calendar = .current
+    ) -> [MapPhotoFacts] {
+        guard let year else { return facts }
+        return facts.filter { fact in
+            guard let date = fact.date, date != .distantPast else { return false }
+            return calendar.component(.year, from: date) == year
+        }
+    }
+}

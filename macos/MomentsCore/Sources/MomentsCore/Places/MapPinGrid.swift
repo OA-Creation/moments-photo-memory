@@ -3,6 +3,49 @@ import Foundation
 /// Pins on a zoomed-out map: clusters whose centres share a grid cell become
 /// one pin, so the globe shows a few dozen pins instead of hundreds.
 public enum MapPinGrid {
+    /// Summary used to label a merged pin when multiple distinct cities or
+    /// places fall into the same grid cell (e.g. `"Casablanca"` + `3` more).
+    public struct MergedLabelInfo: Equatable, Sendable {
+        public let primaryName: String
+        public let extraPlaceCount: Int
+
+        public init(primaryName: String, extraPlaceCount: Int) {
+            self.primaryName = primaryName
+            self.extraPlaceCount = max(0, extraPlaceCount)
+        }
+    }
+
+    /// Picks the primary city/place name (the member with the most photos,
+    /// ties broken by earliest date then id) and counts how many other distinct
+    /// named places were merged into the same pin.
+    public static func mergedLabelInfo(
+        members: [PlaceCluster],
+        nameOf: (PlaceCluster) -> String?,
+        unknownName: String
+    ) -> MergedLabelInfo {
+        let foldedUnknown = SearchFolding.fold(unknownName)
+        let ranked = members.sorted { lhs, rhs in
+            if lhs.stopIDs.count != rhs.stopIDs.count { return lhs.stopIDs.count > rhs.stopIDs.count }
+            if lhs.firstDate != rhs.firstDate { return lhs.firstDate < rhs.firstDate }
+            return lhs.id < rhs.id
+        }
+        var distinctNames: [String] = []
+        var seenFolded = Set<String>()
+        for member in ranked {
+            guard let raw = nameOf(member)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { continue }
+            let folded = SearchFolding.fold(raw)
+            guard !folded.isEmpty, folded != foldedUnknown else { continue }
+            if seenFolded.insert(folded).inserted {
+                distinctNames.append(raw)
+            }
+        }
+        guard let primary = distinctNames.first else {
+            return MergedLabelInfo(primaryName: unknownName, extraPlaceCount: 0)
+        }
+        return MergedLabelInfo(primaryName: primary, extraPlaceCount: max(0, distinctNames.count - 1))
+    }
     public static func merge(_ clusters: [PlaceCluster], cellDegrees: Double) -> [PlaceCluster] {
         guard cellDegrees.isFinite, cellDegrees > 0 else { return clusters }
 

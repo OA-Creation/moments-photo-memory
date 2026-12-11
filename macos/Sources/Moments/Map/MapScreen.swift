@@ -90,6 +90,10 @@ struct MapScreen: View {
     @State private var world = MapWorldState()
     /// Created once per screen; it reads its cache file from disk.
     @State private var geocodeResolver: FootprintsGeocodeResolver?
+    /// Active year filter from the bottom scrubber (`nil` = all years).
+    @State private var selectedYear: Int? = nil
+    /// Distinct years present in the current map scope before year filtering.
+    @State private var availableYears: [Int] = []
 
     private let viewModel = PlacesViewModel()
 
@@ -113,6 +117,7 @@ struct MapScreen: View {
         hasher.combine(selection.mapScopeGeneration)
         hasher.combine(selection.libraryFiltersActive)
         if selection.libraryFiltersActive { hasher.combine(selection.visibleGeneration) }
+        hasher.combine(selectedYear)
         hasher.combine(viewModel.level(for: latitudeDelta))
         return hasher.finalize()
     }
@@ -188,8 +193,13 @@ struct MapScreen: View {
             let delta = latitudeDelta
             let model = viewModel
             let entries = NearestPlaceIndex(places: places)
+            let requestedYear = selectedYear
+            let calendar = Calendar.current
             let built = await Task.detached(priority: .userInitiated) {
-                let ordered: [MapPhotoFacts] = MapPhotoStops.ordered(facts, visibleIDs: scopedIDs)
+                let allOrdered: [MapPhotoFacts] = MapPhotoStops.ordered(facts, visibleIDs: scopedIDs)
+                let years: [Int] = FootprintsYearFilter.years(in: allOrdered, calendar: calendar)
+                let effectiveYear: Int? = requestedYear.flatMap { years.contains($0) ? $0 : nil }
+                let ordered: [MapPhotoFacts] = FootprintsYearFilter.filtering(allOrdered, year: effectiveYear, calendar: calendar)
                 let stops: [PhotoStop] = MapPhotoStops.stops(ordered, manualCoordinates: manual)
                 let footprints = FootprintsInput(stops: MapPhotoStops.footprintStops(ordered, manualCoordinates: manual))
                 let snapshot = model.snapshot(stops: stops, latitudeDelta: delta)
@@ -197,9 +207,11 @@ struct MapScreen: View {
                 for cluster in snapshot.clusters {
                     names[cluster.id] = Self.displayName(of: cluster, index: entries)
                 }
-                return (snapshot: snapshot, names: names, footprints: footprints)
+                return (snapshot: snapshot, names: names, footprints: footprints, years: years, effectiveYear: effectiveYear)
             }.value
             guard !Task.isCancelled else { return }
+            if availableYears != built.years { availableYears = built.years }
+            if selectedYear != built.effectiveYear { selectedYear = built.effectiveYear }
             itemsByID = store.itemsByID
             manualIDs = Set(manual.keys)
             clusterNames = built.names
@@ -286,7 +298,13 @@ struct MapScreen: View {
             .padding(.top, 1)
             .clipped()
             .overlay(alignment: .top) { topBar }
-            .overlay(alignment: .bottom) { bottomStrip }
+            .overlay(alignment: .bottom) {
+                if selectedCluster != nil, !selectedItems.isEmpty {
+                    bottomStrip
+                } else {
+                    yearScrubberBar
+                }
+            }
             .overlay(alignment: .bottomLeading) { manualLegend }
             #if DEBUG
             .background {
@@ -508,7 +526,7 @@ struct MapScreen: View {
             .padding(.vertical, 6)
             .background(Paper.raised.opacity(0.94), in: Capsule())
             .padding(.leading, 12)
-            .padding(.bottom, 32)
+            .padding(.bottom, availableYears.count >= FootprintsYearFilter.minimumYears ? 48 : 32)
             .allowsHitTesting(false)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("map.legend.manual")
@@ -898,6 +916,57 @@ struct MapScreen: View {
         }
     }
 
+    /// Slim warm-glass year-filter pill bar along the bottom of the map
+    /// (`All · 2024 · 2025 · 2026`), shown only when geotagged photos span at
+    /// least two distinct years and no place photo strip is open.
+    @ViewBuilder
+    private var yearScrubberBar: some View {
+        if availableYears.count >= FootprintsYearFilter.minimumYears {
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    yearPill(label: String(localized: "All"), year: nil)
+                        .accessibilityIdentifier("map.year.all")
+                    ForEach(availableYears, id: \.self) { year in
+                        yearPill(label: String(year), year: year)
+                            .accessibilityIdentifier("map.year.\(year)")
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+            }
+            .scrollIndicators(.never)
+            .fixedSize(horizontal: true, vertical: true)
+            .frame(maxWidth: 520)
+            .background(Paper.raised.opacity(0.94), in: Capsule())
+            .shadow(color: Paper.shadow.opacity(0.14), radius: 10, y: 3)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("map.yearScrubber")
+            .transition(.opacity)
+        }
+    }
+
+    private func yearPill(label: String, year: Int?) -> some View {
+        let isSelected = selectedYear == year
+        return Button {
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                selectedClusterID = nil
+                selectedYear = year
+            }
+        } label: {
+            Text(verbatim: label)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(isSelected ? Paper.accent.opacity(0.12) : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     /// No pins: none of the photos this map was opened for has a location.
     private var emptyState: some View {
         PaperEmptyState(
@@ -1033,23 +1102,49 @@ struct MapScreen: View {
         }
     }
 
-    /// Rebuilds one view's merged-pin names and counts from scratch: a merged
-    /// pin takes its first member's name and counts all its photos.
+    /// Rebuilds one view's merged-pin names and counts from scratch: when a
+    /// merged pin combines multiple distinct cities/places, labels it with the
+    /// largest city plus the count of additional places instead of showing only
+    /// one city name (`A-09`).
     private func updateMergedEntries(for pins: [PlaceCluster], members: [PlaceCluster], prefix: String) {
-        let clusterByFirstStop = Dictionary(
-            members.compactMap { cluster in cluster.stopIDs.first.map { ($0, cluster.id) } },
-            uniquingKeysWith: { first, _ in first }
-        )
+        var memberByStopID: [String: PlaceCluster] = [:]
+        for member in members {
+            for stopID in member.stopIDs where memberByStopID[stopID] == nil {
+                memberByStopID[stopID] = member
+            }
+        }
+        let unknown = String(localized: "Unknown place")
         var names = mergedNames.filter { !$0.key.hasPrefix(prefix) }
         var counts = mergedCounts.filter { !$0.key.hasPrefix(prefix) }
         for cluster in pins where cluster.id.hasPrefix(Self.mergedPinPrefix) {
-            let firstMember = cluster.stopIDs.first.flatMap { clusterByFirstStop[$0] }
-            names[prefix + cluster.id] = firstMember.flatMap { clusterNames[$0] }
-                ?? String(localized: "Unknown place")
+            var seenMemberIDs = Set<String>()
+            var mergedMembers: [PlaceCluster] = []
+            for stopID in cluster.stopIDs {
+                if let member = memberByStopID[stopID], seenMemberIDs.insert(member.id).inserted {
+                    mergedMembers.append(member)
+                }
+            }
+            let info = MapPinGrid.mergedLabelInfo(
+                members: mergedMembers,
+                nameOf: { member in clusterNames[member.id] ?? member.name },
+                unknownName: unknown
+            )
+            names[prefix + cluster.id] = Self.formatMergedClusterLabel(
+                primaryName: info.primaryName,
+                extraPlaceCount: info.extraPlaceCount
+            )
             counts[prefix + cluster.id] = stacks.foldedCount(cluster.stopIDs)
         }
         if names != mergedNames { mergedNames = names }
         if counts != mergedCounts { mergedCounts = counts }
+    }
+
+    /// Formats a merged globe pin label: `"<TopCity>"` when all merged stops
+    /// share one place, or localized `"<TopCity> & N more"` when multiple
+    /// distinct cities/places are grouped together.
+    nonisolated static func formatMergedClusterLabel(primaryName: String, extraPlaceCount: Int) -> String {
+        guard extraPlaceCount > 0 else { return primaryName }
+        return String(format: String(localized: "%1$@ & %2$lld more"), primaryName, Int64(extraPlaceCount))
     }
 
     private func clearMergedEntries(withPrefix prefix: String) {

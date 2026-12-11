@@ -25,6 +25,12 @@ import SwiftData
 enum LibrarySearchIndex {
     // MARK: What a search asks
 
+    /// Matching photo IDs together with multi-signal relevance scores.
+    struct SearchMatchResult: Equatable, Sendable {
+        let ids: Set<String>
+        let scores: [String: Int]
+    }
+
     /// The photos that match `query`, or nil when it has no words (then the
     /// search narrows nothing).
     static func matchingIDs(
@@ -36,6 +42,28 @@ enum LibrarySearchIndex {
         calendar: Calendar = .current,
         now: Date = Date()
     ) -> Set<String>? {
+        matchingResult(
+            query: query,
+            store: store,
+            people: people,
+            personIndex: personIndex,
+            context: context,
+            calendar: calendar,
+            now: now
+        )?.ids
+    }
+
+    /// The photos that match `query` along with multi-signal relevance scores
+    /// for `Relevance | Time` sorting; nil when the query has no substantive words.
+    static func matchingResult(
+        query: String,
+        store: LibraryStore,
+        people: [Person],
+        personIndex: [String: Set<String>],
+        context: ModelContext,
+        calendar: Calendar = .current,
+        now: Date = Date()
+    ) -> SearchMatchResult? {
         let referenceDay = NaturalSearchQueryParser.CalendarDay.today(calendar: calendar, now: now)
         let parsed = NaturalSearchQueryParser.parse(query, referenceDay: referenceDay)
         guard !parsed.isEmpty else { return nil }
@@ -48,7 +76,8 @@ enum LibrarySearchIndex {
         // library waits for the slices.
         state.readPending(budget: Self.keystrokeBudget)
         scheduleSlices(state)
-        guard var found: Set<String> = state.index.ids(matching: query, referenceDay: referenceDay) else { return nil }
+        guard var scores: [String: Int] = state.index.scoredIDs(matching: query, referenceDay: referenceDay) else { return nil }
+        var found = Set(scores.keys)
         // Photos not read yet: the old search, so none is missing meanwhile.
         let unread: [String] = state.pending.filter { !state.index.contains($0) }
         if !unread.isEmpty {
@@ -60,13 +89,37 @@ enum LibrarySearchIndex {
                 if let placeID = item.place?.id, let ancestors = state.placeAncestorsByID[placeID] {
                     extras += ancestors
                 }
-                if LibraryFilterEngine.matchesSearch(item, query, extras: extras) { found.insert(id) }
+                if let sceneWords = state.sceneTerms[id] {
+                    extras += sceneWords
+                }
+                if LibraryFilterEngine.matchesSearch(item, query, extras: extras) {
+                    found.insert(id)
+                    let boost = (item.isFavorite ? 15 : 0) + (item.hasWrittenMemory ? 10 : 0)
+                    scores[id] = max(scores[id] ?? 0, 50 + boost)
+                }
             }
             #if DEBUG
             PageProbe.tally("search matched photos not indexed yet")
             #endif
         }
-        return found
+        return SearchMatchResult(ids: found, scores: scores)
+    }
+
+    /// Merges newly classified visual scene search terms into the live index
+    /// and schedules incremental chunk refreshes without blocking typing.
+    static func applySceneTerms(_ updates: [String: [String]]) {
+        guard let state, !updates.isEmpty else { return }
+        var touched = Set<String>()
+        for (id, terms) in updates {
+            let value: [String]? = terms.isEmpty ? nil : terms
+            if state.sceneTerms[id] != value {
+                state.sceneTerms[id] = value
+                if state.fields[id] != nil { touched.insert(id) }
+            }
+        }
+        guard !touched.isEmpty else { return }
+        state.refresh(touched, budget: refreshBudget)
+        scheduleSlices(state)
     }
 
     /// Starts reading the library into the index, a slice at a time, so it
@@ -264,6 +317,9 @@ enum LibrarySearchIndex {
         state.names = prepared.names
         state.exactNames = prepared.exactNames
         state.placeAncestorsByID = prepared.placeAncestorsByID
+        #if os(macOS)
+        state.sceneTerms = VisualSceneTagger.shared.termsByPhoto
+        #endif
         state.pending = prepared.pending
         state.pendingSet = prepared.pendingSet
         state.photoRevision = photoRevision
@@ -273,6 +329,9 @@ enum LibrarySearchIndex {
         #if DEBUG
         PageProbe.tally("search: prepare (off main)", seconds: CACurrentMediaTime() - offMainStarted)
         PageProbe.job("search: prepare", since: installStarted)
+        #endif
+        #if os(macOS)
+        VisualSceneTagger.shared.start(container: container)
         #endif
         // If anything changed while preparing off-main, pick up only the delta.
         var currentPlaceHasher = Hasher()
@@ -465,6 +524,8 @@ enum LibrarySearchIndex {
         var index = SearchIndex()
         var fields: [String: Fields] = [:]
         var tags: [String: [String]] = [:]
+        /// Trilingual visual scene terms classified off-main via `VNClassifyImageRequest`.
+        var sceneTerms: [String: [String]] = [:]
         var names: [String: [String]] = [:]
         var exactNames: [String: [String]] = [:]
         var memberships: [String: [String]] = [:]
@@ -1117,17 +1178,32 @@ enum LibrarySearchIndex {
                 placeKeys: Set(allPlaceNames.map(WrittenTextIndex.placeKey(for:)).filter { !$0.isEmpty }),
                 placeID: own.placeID
             ))
-            var texts: [String] = own.texts
-            if !ancestors.isEmpty { texts += ancestors }
             let offlineNames = offlinePlaceNames(latitude: own.latitude, longitude: own.longitude)
+            let photoTags = tags[id] ?? []
+            let photoNames = names[id] ?? []
+            let tiered = book.tieredTexts(for: photo)
+
+            // Tier 1 (Primary): place names, offline country/town names, photo
+            // title, chapter/trip titles, user tags, and people names/relations.
+            var texts: [String] = allPlaceNames
             if !offlineNames.isEmpty { texts += offlineNames }
             if !own.title.isEmpty { texts.append(own.title) }
-            let photoTags = tags[id] ?? []
+            if !tiered.titles.isEmpty { texts += tiered.titles }
             if !photoTags.isEmpty { texts += photoTags }
-            let photoNames = names[id] ?? []
             if !photoNames.isEmpty { texts += photoNames }
-            let written = book.lookup.texts(for: photo)
-            if !written.isEmpty { texts += written }
+            let primaryTextCount = texts.count
+
+            // Tier 2 (Memory body): photo, day, chapter and place memories.
+            if !tiered.memories.isEmpty { texts += tiered.memories }
+            let memoryTextCount = tiered.memories.count
+
+            // Tier 3 (Secondary): comments/replies, visual scene search terms,
+            // per-photo date strings, and controlled pinyin expansions.
+            if !tiered.comments.isEmpty { texts += tiered.comments }
+            if let sceneWords = sceneTerms[id], !sceneWords.isEmpty {
+                texts += sceneWords
+            }
+            if !own.texts.isEmpty { texts += own.texts }
 
             // Controlled Pinyin expansion on high-SNR structured terms ONLY
             // (place names, offline place names, tags, and each person's primary
@@ -1152,13 +1228,16 @@ enum LibrarySearchIndex {
                 }
             }
 
+            let hasWritten = own.hasWrittenMemory || !tiered.titles.isEmpty || !tiered.memories.isEmpty || !tiered.comments.isEmpty
             let meta = SearchPhotoMeta(
                 dayKey: own.searchDayKey,
                 exactTokens: exactTokens,
                 isVideo: own.isVideo,
                 isLivePhoto: own.isLivePhoto,
                 isFavorite: own.isFavorite,
-                hasWrittenMemory: own.hasWrittenMemory || !written.isEmpty
+                hasWrittenMemory: hasWritten,
+                primaryTextCount: primaryTextCount,
+                memoryTextCount: memoryTextCount
             )
             return (texts, meta)
         }
@@ -1216,6 +1295,9 @@ enum LibrarySearchIndex {
             Self.state?.sliceTask?.cancel()
             Self.state?.cancelBackgroundReads()
             state = State(store: store, calendar: calendar)
+            #if os(macOS)
+            state.sceneTerms = VisualSceneTagger.shared.termsByPhoto
+            #endif
             Self.state = state
         }
         var touched = Set<String>()
