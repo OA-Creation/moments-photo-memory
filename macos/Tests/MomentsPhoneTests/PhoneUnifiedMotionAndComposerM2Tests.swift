@@ -456,6 +456,173 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         XCTAssertFalse(pager.isCollapsed)
     }
 
+    // MARK: Route 1 genuine UITabBarController interactive transition policy & coordinator
+
+    func testNativeTabInteractiveTransitionPolicyAndCoordinatorGuardrails() {
+        // 1. Touch guardrails: 24pt leading edge, UITabBar, horizontal scroll view,
+        //    text input, non-root stack, modal, and active transition all reject cleanly.
+        XCTAssertTrue(
+            PhoneNativeTabSwipePolicy.isTouchAllowed(
+                leadingEdgeDistance: 24,
+                isInsideTabBar: false,
+                isInsideHorizontalScrollView: false,
+                isInsideTextInputOrControl: false,
+                hasActiveTextInputFirstResponder: false,
+                isAtRoot: true,
+                isShowingModalOrSettings: false,
+                isTransitioning: false
+            )
+        )
+        XCTAssertFalse(
+            PhoneNativeTabSwipePolicy.isTouchAllowed(
+                leadingEdgeDistance: 23.5,
+                isInsideTabBar: false,
+                isInsideHorizontalScrollView: false,
+                isInsideTextInputOrControl: false,
+                hasActiveTextInputFirstResponder: false,
+                isAtRoot: true,
+                isShowingModalOrSettings: false,
+                isTransitioning: false
+            )
+        )
+        XCTAssertFalse(
+            PhoneNativeTabSwipePolicy.isTouchAllowed(
+                leadingEdgeDistance: 120,
+                isInsideTabBar: true,
+                isInsideHorizontalScrollView: false,
+                isInsideTextInputOrControl: false,
+                hasActiveTextInputFirstResponder: false,
+                isAtRoot: true,
+                isShowingModalOrSettings: false,
+                isTransitioning: false
+            )
+        )
+        XCTAssertFalse(
+            PhoneNativeTabSwipePolicy.isTouchAllowed(
+                leadingEdgeDistance: 120,
+                isInsideTabBar: false,
+                isInsideHorizontalScrollView: true,
+                isInsideTextInputOrControl: false,
+                hasActiveTextInputFirstResponder: false,
+                isAtRoot: true,
+                isShowingModalOrSettings: false,
+                isTransitioning: false
+            )
+        )
+        XCTAssertFalse(
+            PhoneNativeTabSwipePolicy.isTouchAllowed(
+                leadingEdgeDistance: 120,
+                isInsideTabBar: false,
+                isInsideHorizontalScrollView: false,
+                isInsideTextInputOrControl: false,
+                hasActiveTextInputFirstResponder: false,
+                isAtRoot: false,
+                isShowingModalOrSettings: false,
+                isTransitioning: false
+            )
+        )
+
+        // 2. Angle lock (1.25x), LTR & RTL adjacent tab resolution, and boundary clamp.
+        XCTAssertEqual(
+            PhoneNativeTabSwipePolicy.targetTabIndex(currentIndex: 0, tabCount: 3, velocityX: -200, velocityY: 100, isRightToLeft: false),
+            1
+        )
+        XCTAssertNil(
+            PhoneNativeTabSwipePolicy.targetTabIndex(currentIndex: 0, tabCount: 3, velocityX: 200, velocityY: 0, isRightToLeft: false)
+        )
+        XCTAssertNil(
+            PhoneNativeTabSwipePolicy.targetTabIndex(currentIndex: 2, tabCount: 3, velocityX: -200, velocityY: 0, isRightToLeft: false)
+        )
+        XCTAssertNil(
+            PhoneNativeTabSwipePolicy.targetTabIndex(currentIndex: 1, tabCount: 3, velocityX: -120, velocityY: 100, isRightToLeft: false)
+        )
+        XCTAssertEqual(
+            PhoneNativeTabSwipePolicy.targetTabIndex(currentIndex: 0, tabCount: 3, velocityX: 200, velocityY: 0, isRightToLeft: true),
+            1
+        )
+        XCTAssertEqual(
+            PhoneNativeTabSwipePolicy.targetTabIndex(currentIndex: 1, tabCount: 3, velocityX: -200, velocityY: 0, isRightToLeft: true),
+            0
+        )
+
+        // 3. Visual slide sign, 1:1 progress math, and release finish/cancel thresholds.
+        let ltrForward = PhoneNativeTabSwipePolicy.visualSlideSign(fromIndex: 0, toIndex: 1, isRightToLeft: false)
+        XCTAssertEqual(ltrForward, 1)
+        XCTAssertEqual(
+            PhoneNativeTabSwipePolicy.interactiveProgress(translationX: -195, containerWidth: 390, visualSlideSign: ltrForward),
+            0.5,
+            accuracy: 0.001
+        )
+        XCTAssertTrue(
+            PhoneNativeTabSwipePolicy.shouldFinishTransition(progress: 0.30, velocityX: 0, visualSlideSign: ltrForward)
+        )
+        XCTAssertFalse(
+            PhoneNativeTabSwipePolicy.shouldFinishTransition(progress: 0.25, velocityX: -100, visualSlideSign: ltrForward)
+        )
+        XCTAssertTrue(
+            PhoneNativeTabSwipePolicy.shouldFinishTransition(progress: 0.10, velocityX: -450, visualSlideSign: ltrForward)
+        )
+        XCTAssertFalse(
+            PhoneNativeTabSwipePolicy.shouldFinishTransition(progress: 0.45, velocityX: 500, visualSlideSign: ltrForward)
+        )
+
+        let rtlForward = PhoneNativeTabSwipePolicy.visualSlideSign(fromIndex: 0, toIndex: 1, isRightToLeft: true)
+        XCTAssertEqual(rtlForward, -1)
+        XCTAssertEqual(
+            PhoneNativeTabSwipePolicy.interactiveProgress(translationX: 195, containerWidth: 390, visualSlideSign: rtlForward),
+            0.5,
+            accuracy: 0.001
+        )
+
+        // 4. UITabBarControllerDelegate proxy: preserves existing delegate, returns nil on direct
+        //    UITabBar taps/scrubs (100% pure native Apple Liquid Glass water-drop behavior), and
+        //    returns slide animator + UIPercentDrivenInteractiveTransition ONLY during active drag.
+        final class SpyTabBarDelegate: NSObject, UITabBarControllerDelegate {
+            var didSelectCount = 0
+            func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+                didSelectCount += 1
+            }
+        }
+
+        let tabController = UITabBarController()
+        let vc0 = UINavigationController(rootViewController: UIViewController())
+        let vc1 = UINavigationController(rootViewController: UIViewController())
+        let vc2 = UINavigationController(rootViewController: UIViewController())
+        tabController.viewControllers = [vc0, vc1, vc2]
+        let spyDelegate = SpyTabBarDelegate()
+        tabController.delegate = spyDelegate
+
+        var committedIndices: [Int] = []
+        let coordinator = PhoneNativeTabTransitionCoordinator.attach(
+            to: tabController,
+            isAtRoot: { true },
+            onTabCommitted: { committedIndices.append($0) }
+        )
+
+        // Direct non-interactive UITabBar tap/scrub returns nil animationController
+        XCTAssertNil(
+            coordinator.tabBarController(tabController, animationControllerForTransitionFrom: vc0, to: vc1)
+        )
+
+        // Delegate forwarding still delivers didSelect to SwiftUI's original delegate
+        coordinator.tabBarController(tabController, didSelect: vc1)
+        XCTAssertEqual(spyDelegate.didSelectCount, 1)
+        XCTAssertEqual(committedIndices, [1])
+
+        // Active interactive drag returns PhoneNativeTabSlideAnimator + UIPercentDrivenInteractiveTransition
+        coordinator.beginTestInteractiveTransition(visualSlideSign: 1, sourceIndex: 0, targetIndex: 1)
+        let animator = coordinator.tabBarController(tabController, animationControllerForTransitionFrom: vc0, to: vc1)
+        XCTAssertTrue(animator is PhoneNativeTabSlideAnimator)
+        if let animator {
+            let interaction = coordinator.tabBarController(tabController, interactionControllerFor: animator)
+            XCTAssertTrue(interaction is UIPercentDrivenInteractiveTransition)
+        }
+        coordinator.endTestInteractiveTransition()
+        XCTAssertNil(
+            coordinator.tabBarController(tabController, animationControllerForTransitionFrom: vc0, to: vc1)
+        )
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         condition: () async -> Bool

@@ -57,19 +57,16 @@ struct RecentPage: View {
         let videoDurationsByPhotoID: [String: Double] = dayResult.videoDurationsByPhotoID
         let livePhotoIDs: Set<String> = dayResult.livePhotoIDs
 
-        ZStack(alignment: .bottom) {
-            Paper.canvas.ignoresSafeArea()
-            content(
-                shelfState: shelfState,
-                feed: feed,
-                partnerName: partnerName,
-                peopleModel: peopleModel,
-                dayGroups: dayGroups,
-                videoPhotoIDs: videoPhotoIDs,
-                videoDurationsByPhotoID: videoDurationsByPhotoID,
-                livePhotoIDs: livePhotoIDs
-            )
-        }
+        content(
+            shelfState: shelfState,
+            feed: feed,
+            partnerName: partnerName,
+            peopleModel: peopleModel,
+            dayGroups: dayGroups,
+            videoPhotoIDs: videoPhotoIDs,
+            videoDurationsByPhotoID: videoDurationsByPhotoID,
+            livePhotoIDs: livePhotoIDs
+        )
         .foregroundStyle(Paper.ink)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -191,8 +188,12 @@ struct RecentPage: View {
     ) -> some View {
         if shelfState == .noSharedChapters {
             NoSharedChaptersView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Paper.canvas.ignoresSafeArea())
         } else if !shelf.isBuilt {
             WaitingIndicator()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Paper.canvas.ignoresSafeArea())
         } else if shelf.cards.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {

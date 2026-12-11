@@ -141,27 +141,26 @@ final class WritingUITests: PhoneUITestCase {
         captureVerificationScreenshot(named: "sim-m2b-3-keyboard-multiline-1a")
     }
 
-    /// Verifies Item 111 Approved `4A`:
-    /// 1. 120Hz continuous horizontal pager visibly slides `Recent` and `Chapters`
-    ///    side-by-side while gliding the floating Liquid-Glass bottom capsule
-    ///    midway between `Recent` and `Chapters`.
-    /// 2. Tapping bottom tab buttons (`tab.moments`, `tab.recent`, `tab.chapters`)
-    ///    slides cleanly and exposes `app.tabBars.buttons[identifier]`.
+    /// Verifies Item 111 Route 1:
+    /// 1. Genuine UIKit `UIPercentDrivenInteractiveTransition` slides `Recent` and
+    ///    `Chapters` 1:1 side-by-side under Apple's native Liquid Glass `TabView`.
+    /// 2. Tapping genuine native tab bar buttons (`tab.moments`, `tab.recent`,
+    ///    `tab.chapters`) switches cleanly across all 3 root tabs while preserving
+    ///    each tab's own toolbar and scroll-under Liquid Glass chrome.
     func testContinuousHorizontalPagerDragSlidesPagesAndBottomPillInSync() {
         launch()
 
         _ = expect("recent.title", "app should launch on Recent tab")
-        let chaptersTabButton: XCUIElement = app.buttons.matching(identifier: "tab.chapters").firstMatch
         XCTAssertTrue(
-            chaptersTabButton.waitForExistence(timeout: 5),
-            "custom Liquid-Glass tab bar should expose tab.chapters button"
+            app.tabBars.firstMatch.waitForExistence(timeout: 5),
+            "genuine native TabView should render a system UITabBar"
         )
         settle(0.4)
         captureVerificationScreenshot(named: "sim-4a-swipe-1")
 
         // Drag halfway (~50% screen width) from Recent toward Chapters and hold
         // so the mid-swipe framebuffer screenshot captures BOTH pages side-by-side
-        // AND the bottom Liquid-Glass pill halfway between Recent and Chapters.
+        // under Apple's genuine floating Liquid Glass tab bar.
         let window: XCUIElement = app.windows.firstMatch
         let dragStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.28))
         let dragMidpoint = window.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.28))
@@ -176,29 +175,27 @@ final class WritingUITests: PhoneUITestCase {
             app.swipeLeft()
         }
         _ = expect("chapters.count", "Chapters page should be visible after horizontal swipe")
+        _ = expect("chapters.filter.open", "Chapters tab should show its own Filter toolbar item")
         settle(0.4)
         captureVerificationScreenshot(named: "sim-4a-swipe-3")
 
-        // Tapping bottom tab buttons glides cleanly across all 3 tabs, and scrolling down on
-        // Moments collapses to the bottom-left orb while mid-list scroll-up immediately expands.
+        // Tapping native tab bar items switches cleanly across Moments, Recent, and Chapters.
         XCTAssertTrue(openTab("tab.moments"), "tapping Moments tab should succeed")
         _ = expect("moments.title", "Moments page should be visible after tapping tab.moments")
+        _ = expect("moments.filter.open", "Moments tab should show its own Filter toolbar item")
         let scrollUpStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
         let scrollUpEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
         scrollUpStart.press(forDuration: 0.02, thenDragTo: scrollUpEnd, withVelocity: .default, thenHoldForDuration: 0)
-        _ = expect("phone.tabBar.orb", "scrolling down on Moments should collapse tab bar into bottom-left orb")
-        // Gentle mid-list scroll back up (without returning to top) immediately re-expands.
+        // Gentle mid-list scroll back up keeps native TabView responsive.
         let scrollDownStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.40))
         let scrollDownEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.58))
         scrollDownStart.press(forDuration: 0.02, thenDragTo: scrollDownEnd, withVelocity: .slow, thenHoldForDuration: 0)
-        _ = expect("tab.recent", "scrolling up mid-list on Moments should immediately expand the 3-tab bar")
 
         XCTAssertTrue(openTab("tab.recent"), "tapping Recent tab should succeed")
         _ = expect("recent.title", "Recent page should be visible after tapping tab.recent")
 
-        // Verify Scheme 1 directional collapse into bottom-left Liquid-Glass orb on Chapters
-        // (using joining scenario where JoiningBanner + StatusNoticeStack + 3 cards scroll
-        // cleanly past top) and instant re-expansion on orb tap.
+        // Verify Chapters renders cleanly with its inline warm-paper search capsule
+        // (and without navigation-bar .searchable interfering with iOS 26 minimize orb).
         launch(scenario: "joining")
         XCTAssertTrue(openTab("tab.chapters"), "tapping Chapters tab in joining scenario should succeed")
         _ = expect("chapters.joining", "joining scenario should display JoiningBanner on Chapters")
@@ -206,13 +203,8 @@ final class WritingUITests: PhoneUITestCase {
         let chaptersDragStart = joinWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
         let chaptersDragEnd = joinWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
         chaptersDragStart.press(forDuration: 0.02, thenDragTo: chaptersDragEnd, withVelocity: .default, thenHoldForDuration: 0)
-        let chaptersOrb: XCUIElement = expect("phone.tabBar.orb", "scrolling down on Chapters should collapse tab bar into bottom-left orb")
         settle(0.35)
         captureVerificationScreenshot(named: "sim-4a-chapters-orb")
-
-        // Tapping the bottom-left orb immediately expands the full 3-tab capsule bar.
-        chaptersOrb.tap()
-        _ = expect("tab.moments", "tapping bottom-left orb on Chapters should immediately expand the full 3-tab capsule")
     }
 
     private func captureVerificationScreenshot(named name: String) {
