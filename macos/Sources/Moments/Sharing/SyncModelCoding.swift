@@ -457,6 +457,9 @@ enum SyncModelCoding {
             let ids = SyncedReadStateStore.decode(rawValue)
             return ids.isEmpty ? nil : SyncedReadStateStore.encode(ids)
         }
+        if let boolValue = rawValue as? Bool {
+            return boolValue ? "true" : "false"
+        }
         if let string = rawValue as? String {
             return string.isEmpty ? nil : string
         }
@@ -658,8 +661,12 @@ enum CrossDeviceSyncKeys {
     static let recentReadActivityIDs = "moments.recent.readActivityIDs"
     static let filmAvailablePrefix = "moments.film.available."
     static let photosCloudIDShardPrefix = "moments.sync.photosCloudIDs."
+    static let partnerAssetBindingShardPrefix = "moments.sync.partnerAssetBindings."
+    static let partnerAutoSaveToPhotosKey = "moments.partner.autoSaveToPhotos"
+    static let partnerMomentsAlbumCloudIDKey = "moments.partner.momentsAlbumCloudID"
     static let syncedDecisionRecordPrefix = "moments.decision:"
     static let photosCloudIDShardCount = 32
+    static let partnerAssetBindingShardCount = 32
 
     static func recentDraftKey(cloudIdentifier: String) -> String {
         recentDraftPrefix + cloudIdentifier
@@ -686,6 +693,11 @@ enum CrossDeviceSyncKeys {
         return String(format: "%@%02x", photosCloudIDShardPrefix, shard)
     }
 
+    static func partnerAssetBindingShardKey(forMediaID mediaID: String) -> String {
+        let shard = Int(SyncDigest.value(mediaID) % UInt64(partnerAssetBindingShardCount))
+        return String(format: "%@%02x", partnerAssetBindingShardPrefix, shard)
+    }
+
     static func syncedDecisionRecordID(forKey key: String) -> String {
         syncedDecisionRecordPrefix + key
     }
@@ -700,9 +712,12 @@ enum CrossDeviceSyncKeys {
         key == TripCoverChoice.defaultsKey
             || key == TripCoverFocusChoice.defaultsKey
             || key == recentReadActivityIDs
+            || key == partnerAutoSaveToPhotosKey
+            || key == partnerMomentsAlbumCloudIDKey
             || key.hasPrefix(recentDraftPrefix)
             || key.hasPrefix(filmAvailablePrefix)
             || key.hasPrefix(photosCloudIDShardPrefix)
+            || key.hasPrefix(partnerAssetBindingShardPrefix)
     }
 
     static func encodeStringMap(_ map: [String: String]) -> String? {

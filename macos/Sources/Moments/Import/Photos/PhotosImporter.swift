@@ -76,7 +76,13 @@ public struct PhotosImporter {
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
         let includes = ScreenshotImportChoice.includesScreenshots()
         let found = try await source.fetchAssets(selection: selection)
-        let assets = found.filter { !$0.isSkippedOnImport }
+        let assets = found.filter {
+            !$0.isSkippedOnImport
+                && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                    localIdentifier: $0.localIdentifier,
+                    cloudIdentifier: $0.cloudIdentifier
+                )
+        }
         return PhotosImportPreview(selection: selection, count: assets.count, screenshotCount: found.count - assets.count, includesScreenshots: includes)
     }
 
@@ -97,8 +103,20 @@ public struct PhotosImporter {
         // screenshots" (`ScreenshotImportChoice`); then they come in as
         // ordinary photos. Ones imported before stay as they are.
         let includesScreenshots = ScreenshotImportChoice.includesScreenshots()
-        let assets = try await source.fetchAssets(selection: selection).filter { !$0.isSkippedOnImport }
-        guard !assets.isEmpty else { throw PhotosImportError.noAssets }
+        let fetched = try await source.fetchAssets(selection: selection)
+        let assets = fetched.filter {
+            !$0.isSkippedOnImport
+                && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                    localIdentifier: $0.localIdentifier,
+                    cloudIdentifier: $0.cloudIdentifier
+                )
+        }
+        if assets.isEmpty {
+            if case .identifiers = selection {
+                return ImportSummary(importedCount: 0, skippedCount: fetched.count, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
+            }
+            throw PhotosImportError.noAssets
+        }
         progress(ImportProgress(phase: .scanning, completed: assets.count, total: assets.count, message: String(localized: "Found Apple Photos assets")))
 
         let context = ModelContext(container)

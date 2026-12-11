@@ -121,9 +121,11 @@ struct ThumbnailSource: Sendable, Equatable {
     }
 
     init(item: MediaItem) {
+        let resolvedPhotosLocalIdentifier: String? = item.photosLocalIdentifier
+            ?? (SyncModelCoding.isOwnPhoto(item) ? nil : PartnerAssetBindingStore.shared.localIdentifier(for: item.id))
         self.init(
             id: item.id,
-            photosLocalIdentifier: item.photosLocalIdentifier,
+            photosLocalIdentifier: resolvedPhotosLocalIdentifier,
             bookmark: item.originalBookmarkData,
             sharedPreview: SharedPreviewFiles.previewURL(for: item),
             isSyncedPhoto: SyncModelCoding.isFromZone(item)

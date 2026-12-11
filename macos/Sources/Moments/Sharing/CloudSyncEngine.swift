@@ -1645,6 +1645,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             Task { @MainActor in
                 LibraryDecisions.shared.reloadFromStore()
             }
+            if !PartnerPhotosAutoSaver.isAutomatedTestHost {
+                Task {
+                    await PartnerPhotosAutoSaver.shared.noteSyncedBindingsUpdated()
+                }
+            }
+        }
+        if saved, touchedSpaces.contains(.shared), !PartnerPhotosAutoSaver.isAutomatedTestHost {
+            Task {
+                await PartnerPhotosAutoSaver.shared.scheduleScanIfNeeded()
+            }
         }
         for space in touchedSpaces {
             if let slot = slotsBySpace[space] {
@@ -2362,6 +2372,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             store.refreshPreviews(mediaIDs: [mediaID])
             Task { @MainActor in
                 await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
+            }
+            if !PartnerPhotosAutoSaver.isAutomatedTestHost {
+                let targetID: String? = if !SharedPreview.isOnDemandMediaKey(mediaID) {
+                    mediaID
+                } else if mediaID.hasPrefix(OnDemandCloudMediaKey.motionPrefix) {
+                    String(mediaID.dropFirst(OnDemandCloudMediaKey.motionPrefix.count))
+                } else {
+                    nil
+                }
+                if let targetID, !targetID.isEmpty {
+                    Task {
+                        await PartnerPhotosAutoSaver.shared.noteMediaAvailable(mediaID: targetID)
+                    }
+                }
             }
             return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
         }

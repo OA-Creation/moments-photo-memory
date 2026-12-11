@@ -143,7 +143,10 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
             (try? await photoSource.importableAssets(in: .all)) ?? []
         }.value
         let dated: [PhotosLibraryCandidate] = candidates
-            .filter { (candidate: PhotosLibraryCandidate) -> Bool in candidate.creationDate != nil }
+            .filter { (candidate: PhotosLibraryCandidate) -> Bool in
+                candidate.creationDate != nil
+                    && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: candidate.localIdentifier)
+            }
             .sorted { (lhs: PhotosLibraryCandidate, rhs: PhotosLibraryCandidate) -> Bool in
                 let leftDate: Date = lhs.creationDate ?? .distantPast
                 let rightDate: Date = rhs.creationDate ?? .distantPast
@@ -154,11 +157,18 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
         let topIDs: [String] = top.map(\.localIdentifier)
         let metadataByID: [String: AssetMediaMetadata] = await Self.resolveMediaMetadata(for: topIDs, source: photoSource)
         let cloudIDs: [String: String] = await cloudIdentifiers(forLocalIdentifiers: topIDs)
-        return top.map { (candidate: PhotosLibraryCandidate) -> RecentSystemAsset in
+        return top.compactMap { (candidate: PhotosLibraryCandidate) -> RecentSystemAsset? in
             let meta: AssetMediaMetadata? = metadataByID[candidate.localIdentifier]
+            let resolvedCloudID: String? = cloudIDs[candidate.localIdentifier] ?? meta?.cloudIdentifier
+            if PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                localIdentifier: candidate.localIdentifier,
+                cloudIdentifier: resolvedCloudID
+            ) {
+                return nil
+            }
             return RecentSystemAsset(
                 localIdentifier: candidate.localIdentifier,
-                cloudIdentifier: cloudIDs[candidate.localIdentifier] ?? meta?.cloudIdentifier,
+                cloudIdentifier: resolvedCloudID,
                 creationDate: candidate.creationDate,
                 isVideo: meta?.isVideo ?? false,
                 duration: meta?.duration,

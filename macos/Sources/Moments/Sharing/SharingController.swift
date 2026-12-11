@@ -289,6 +289,9 @@ final class SharingController {
         guard modelContainer == nil else { return }
         modelContainer = container
         Self.current = self
+        Task {
+            await PartnerPhotosAutoSaver.shared.configure(container: container)
+        }
         #if DEBUG
         // UI tests: this chapter shows as recorded together. Nothing talks to iCloud.
         if let tripID = UserDefaults.standard.string(forKey: "MomentsUITestSharedChapter"), !tripID.isEmpty {
@@ -1825,7 +1828,15 @@ final class SharingController {
             }
         }
 
+        if !removedMediaIDs.isEmpty {
+            try? PartnerAssetBindingStore.removeBindings(forMediaIDs: removedMediaIDs, in: context)
+        }
+
         try context.save()
+
+        if !removedMediaIDs.isEmpty {
+            PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: removedMediaIDs)
+        }
 
         for mediaID in removedMediaIDs {
             previews?.remove(mediaID: mediaID)

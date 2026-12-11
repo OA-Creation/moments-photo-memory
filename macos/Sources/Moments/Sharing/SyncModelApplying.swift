@@ -77,6 +77,8 @@ struct SyncModelApplier {
             var left: Set<SyncRecordKey> = [key]
             for memory in item.memories { left.formUnion(Self.goesWith(memory)) }
             context.delete(item)
+            try? PartnerAssetBindingStore.removeBindings(forMediaIDs: [id], in: context)
+            PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: [id])
             return left
         case .place:
             guard let place = try find(Place.self, #Predicate { $0.id == id }), !Self.isUsedHere(place) else { return [] }
@@ -567,6 +569,33 @@ struct SyncModelApplier {
                 value: merged.isEmpty ? nil : SyncedReadStateStore.encode(merged),
                 updatedAt: stamp
             )
+            return
+        }
+
+        if decisionKey.hasPrefix(CrossDeviceSyncKeys.partnerAssetBindingShardPrefix) {
+            let incomingMap = PartnerAssetBindingShardCodec.decode(payload)
+            let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
+            let localMap = existingRow
+                .flatMap { LibraryDecisions.decode($0.value) as? String }
+                .map(PartnerAssetBindingShardCodec.decode) ?? [:]
+            let merged = PartnerAssetBindingShardCodec.merge(local: localMap, incoming: incomingMap)
+            try writeDecision(
+                key: decisionKey,
+                value: PartnerAssetBindingShardCodec.encode(merged),
+                updatedAt: stamp
+            )
+            PartnerAssetBindingStore.shared.ingestSyncedBindings(merged)
+            return
+        }
+
+        if decisionKey == CrossDeviceSyncKeys.partnerMomentsAlbumCloudIDKey {
+            let cleaned = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            try writeDecision(
+                key: decisionKey,
+                value: cleaned.isEmpty ? nil : cleaned,
+                updatedAt: stamp
+            )
+            PartnerAssetBindingStore.shared.setAlbumCloudIdentifier(cleaned.isEmpty ? nil : cleaned)
             return
         }
 

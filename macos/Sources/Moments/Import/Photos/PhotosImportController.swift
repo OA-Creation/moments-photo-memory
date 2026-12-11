@@ -313,10 +313,19 @@ public final class PhotosImportController {
         // Restored in Photos after Moments followed its deletion: the photo
         // comes back, it is not a new one (also after following was turned
         // off, so it is not left to be deleted for good).
-        let restoring = !event.insertedLocalIdentifiers.isEmpty
-            ? Set(event.insertedLocalIdentifiers).intersection(PhotosDeletedWithPhotos.identifiers())
+        let insertedWithoutPartnerEcho = event.insertedLocalIdentifiers.filter {
+            !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: $0)
+        }
+        if !event.insertedLocalIdentifiers.isEmpty {
+            let insertedIDs = event.insertedLocalIdentifiers
+            Task {
+                await PartnerPhotosAutoSaver.shared.notifyPhotosLibraryInserted(insertedIDs)
+            }
+        }
+        let restoring = !insertedWithoutPartnerEcho.isEmpty
+            ? Set(insertedWithoutPartnerEcho).intersection(PhotosDeletedWithPhotos.identifiers())
             : []
-        let added = event.insertedLocalIdentifiers.filter { !restoring.contains($0) }
+        let added = insertedWithoutPartnerEcho.filter { !restoring.contains($0) }
         guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty || !added.isEmpty else {
             queueInsertedIdentifiers(added)
             return
@@ -938,10 +947,12 @@ public final class PhotosImportController {
     /// imported, does not show up as a new photo.
     private func insertedIdentifiers(in identifiers: [String]) async -> [String] {
         guard !identifiers.isEmpty, lastImportSelection != nil else { return [] }
-        // Removed from Moments for good: never new again, even when Photos'
-        // history still lists it as added.
+        // Removed from Moments for good, or written into Apple Photos by
+        // Moments for a partner-shared photo: never new own photos.
         let removed = PhotosRemovedInMoments.identifiers()
-        let identifiers = identifiers.filter { !removed.contains($0) }
+        let identifiers = identifiers.filter {
+            !removed.contains($0) && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: $0)
+        }
         guard !identifiers.isEmpty, let selection = lastImportSelection else { return [] }
         do {
             return try await importer.source.filterLocalIdentifiers(identifiers, in: selection)
@@ -1089,7 +1100,9 @@ public final class PhotosImportController {
                         known: known,
                         removedInMoments: PhotosRemovedInMoments.identifiers(),
                         caughtUpAt: caughtUpAt
-                    )
+                    ).filter {
+                        !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: $0)
+                    }
                 } else {
                     // Nothing could be compared: keep the old token, so the
                     // next launch looks again instead of skipping ahead.
