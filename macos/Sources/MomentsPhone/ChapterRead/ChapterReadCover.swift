@@ -13,6 +13,7 @@ struct ChapterReadCover: View {
     let subtitle: String
     let isShared: Bool
     let height: CGFloat
+    var topClearance: CGFloat = 0
     let scrollSpaceName: String
     let onBottomEdgeChange: (Double) -> Void
 
@@ -24,50 +25,44 @@ struct ChapterReadCover: View {
 
     var body: some View {
         let space: String = scrollSpaceName
-        return ZStack(alignment: .bottomLeading) {
-            Color.clear
-                .frame(height: height)
-                .overlay {
-                    coverPhoto
-                }
-                .clipped()
-                .accessibilityHidden(true)
-
-            LinearGradient(
-                stops: [
-                    .init(color: Paper.shadow.opacity(0.28), location: 0),
-                    .init(color: .clear, location: 0.28),
-                    .init(color: .clear, location: 0.48),
-                    .init(color: Paper.shadow.opacity(0.56), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .bottom, spacing: 12) {
-                    titleBlock
-                    Spacer(minLength: 8)
-                    if isShared {
-                        sharedChip
-                    }
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    titleBlock
-                    if isShared {
-                        sharedChip
-                    }
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .bottom, spacing: 12) {
+                titleBlock
+                Spacer(minLength: 8)
+                if isShared {
+                    sharedChip
                 }
             }
-            .padding(.horizontal, PhoneMetrics.textInset)
-            .padding(.bottom, 20)
-            .opacity(titleShown ? 1 : 0)
-            .offset(y: titleShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterTitleRise))
+            VStack(alignment: .leading, spacing: 10) {
+                titleBlock
+                if isShared {
+                    sharedChip
+                }
+            }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
+        .padding(.horizontal, PhoneMetrics.textInset)
+        .padding(.top, topClearance)
+        .padding(.bottom, 20)
+        .opacity(titleShown ? 1 : 0)
+        .offset(y: titleShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterTitleRise))
+        .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
+        .background {
+            ZStack {
+                coverPhoto
+                LinearGradient(
+                    stops: [
+                        .init(color: Paper.shadow.opacity(0.28), location: 0),
+                        .init(color: .clear, location: 0.28),
+                        .init(color: .clear, location: 0.48),
+                        .init(color: Paper.shadow.opacity(0.56), location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+            }
+            .accessibilityHidden(true)
+        }
         .clipped()
         .onGeometryChange(for: Double.self) { (proxy: GeometryProxy) -> Double in
             Double(proxy.frame(in: .named(space)).maxY)
@@ -206,11 +201,13 @@ struct ChapterReadTopBar: View {
         HStack(spacing: 10) {
             PhoneGlassButton(
                 "Back",
-                symbol: "chevron.left",
+                symbol: "chevron.backward",
                 glass: isCollapsed ? .regular : .onPhoto,
                 iconOnly: true,
                 action: onBack
             )
+            .fixedSize()
+            .layoutPriority(1)
             .accessibilityIdentifier("chapter.back")
 
             if isCollapsed {
@@ -220,6 +217,7 @@ struct ChapterReadTopBar: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: activeFilterCount > 0 ? .leading : .center)
+                    .layoutPriority(0)
                     .transition(.opacity)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("chapter.bar.title")
@@ -228,6 +226,8 @@ struct ChapterReadTopBar: View {
             }
 
             filterButton
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
         .padding(.horizontal, PhoneMetrics.screenInset)
         .padding(.top, 6)

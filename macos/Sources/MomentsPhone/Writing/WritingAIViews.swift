@@ -43,7 +43,7 @@ struct WritingPlaceMetadataRow: View {
         if !place.isEmpty || !dateText.isEmpty || placeState.isAICorrected || placeState.description != nil {
             VStack(alignment: .leading, spacing: 6) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
                         if !place.isEmpty {
                             placeNameView(place, lineLimit: 1)
                         }
@@ -56,7 +56,7 @@ struct WritingPlaceMetadataRow: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
                             if !place.isEmpty {
                                 placeNameView(place, lineLimit: nil)
                             }
@@ -119,8 +119,7 @@ struct WritingPlaceMetadataRow: View {
             Image(systemName: "text.quote")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(isShowingDescription ? Paper.ink : Paper.accent)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -196,35 +195,25 @@ struct WritingAIPlaceFixBadge: View {
 
     var body: some View {
         let transitionKind: WritingAIMotion.BadgeTransition = WritingAIMotion.badgeTransition(reduceMotion: reduceMotion)
-        let content = HStack(spacing: 6) {
-            Image(systemName: "sparkles")
-                .foregroundStyle(Paper.accent)
-                .accessibilityLabel(Text(verbatim: "AI"))
-
-            if let correctedFrom, !correctedFrom.isEmpty {
-                Text("AI · was \(correctedFrom)")
-                    .foregroundStyle(Paper.muted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(verbatim: "AI")
-                    .foregroundStyle(Paper.muted)
+        let fill: Color = Paper.well.opacity(colorScheme == .dark ? 0.85 : 0.90)
+        let content = ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                badgeLabel(lineLimit: 1)
+                undoButton
             }
+            .padding(.horizontal, 10)
+            .background(fill, in: Capsule())
 
-            Button("Undo", action: onUndo)
-                .buttonStyle(.plain)
-                .underline()
-                .foregroundStyle(Paper.accent)
-                .accessibilityHint("Take back what AI added from this memory")
-                .accessibilityIdentifier("writing.ai.placeFix.undo")
+            VStack(alignment: .leading, spacing: 4) {
+                badgeLabel(lineLimit: nil)
+                undoButton
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
         }
         .font(.caption.weight(.medium))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            Paper.well.opacity(colorScheme == .dark ? 0.85 : 0.90),
-            in: Capsule()
-        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.ai.placeFix")
 
@@ -236,6 +225,37 @@ struct WritingAIPlaceFixBadge: View {
             content
                 .transition(.opacity)
         }
+    }
+
+    private func badgeLabel(lineLimit: Int?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(Paper.accent)
+                .accessibilityLabel(Text(verbatim: "AI"))
+
+            if let correctedFrom, !correctedFrom.isEmpty {
+                Text("AI · was \(correctedFrom)")
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(verbatim: "AI")
+                    .foregroundStyle(Paper.muted)
+            }
+        }
+    }
+
+    private var undoButton: some View {
+        Button("Undo", action: onUndo)
+            .buttonStyle(.plain)
+            .underline()
+            .foregroundStyle(Paper.accent)
+            .fixedSize()
+            .padding(.vertical, 8)
+            .frame(minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
+            .accessibilityHint("Take back what AI added from this memory")
+            .accessibilityIdentifier("writing.ai.placeFix.undo")
     }
 }
 
@@ -251,28 +271,15 @@ struct WritingPlaceDescriptionCard: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "quote.opening")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Paper.accent)
-                    .accessibilityHidden(true)
-
-                Text("About this place")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Paper.muted)
-
-                Spacer(minLength: 0)
-
-                if let noteID = description.undoNoteID {
-                    Button("Undo") {
-                        onUndo(noteID)
-                    }
-                    .buttonStyle(.plain)
-                    .underline()
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Paper.accent)
-                    .accessibilityHint("Take back what AI added from this memory")
-                    .accessibilityIdentifier("writing.place.aboutUndo")
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 6) {
+                    aboutTitleLabel(lineLimit: 1)
+                    Spacer(minLength: 8)
+                    aboutUndoButton
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    aboutTitleLabel(lineLimit: nil)
+                    aboutUndoButton
                 }
             }
 
@@ -287,6 +294,40 @@ struct WritingPlaceDescriptionCard: View {
         .background(Paper.well.opacity(colorScheme == .dark ? 0.55 : 0.72), in: shape)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.place.aboutCard")
+    }
+
+    private func aboutTitleLabel(lineLimit: Int?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "quote.opening")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.accent)
+                .accessibilityHidden(true)
+
+            Text("About this place")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Paper.muted)
+                .lineLimit(lineLimit)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var aboutUndoButton: some View {
+        if let noteID = description.undoNoteID {
+            Button("Undo") {
+                onUndo(noteID)
+            }
+            .buttonStyle(.plain)
+            .underline()
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Paper.accent)
+            .fixedSize()
+            .padding(.vertical, 8)
+            .frame(minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
+            .accessibilityHint("Take back what AI added from this memory")
+            .accessibilityIdentifier("writing.place.aboutUndo")
+        }
     }
 }
 

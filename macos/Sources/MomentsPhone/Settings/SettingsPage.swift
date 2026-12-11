@@ -9,6 +9,7 @@ import SwiftUI
 /// live in `PhoneSettingsRule`.
 struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhonePeople.self) private var people: PhonePeople?
@@ -120,29 +121,46 @@ struct SettingsPage: View {
     }
 
     private func partnerRow(_ model: PhoneSettingsRule.Presentation) -> some View {
-        HStack(spacing: 12) {
-            partnerAvatar
-            VStack(alignment: .leading, spacing: 2) {
-                Text(partnerHeadingText(model.partnerHeading))
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Paper.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let subtitle = partnerSubtitleText(model.partnerSubtitle) {
-                    Text(subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(Paper.muted)
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 12) {
+                        partnerAvatar
+                        partnerIdentityText(model)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    partnerBadgeView(model.partnerBadge)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    partnerAvatar
+                    partnerIdentityText(model)
+                    Spacer(minLength: 8)
+                    partnerBadgeView(model.partnerBadge)
                 }
             }
-            Spacer(minLength: 8)
-            partnerBadgeView(model.partnerBadge)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("settings.partner")
+    }
+
+    private func partnerIdentityText(_ model: PhoneSettingsRule.Presentation) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(partnerHeadingText(model.partnerHeading))
+                .font(.body.weight(.medium))
+                .foregroundStyle(Paper.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let subtitle = partnerSubtitleText(model.partnerSubtitle) {
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var partnerAvatar: some View {
@@ -282,7 +300,7 @@ struct SettingsPage: View {
                                     .font(.subheadline)
                                     .foregroundStyle(Paper.muted)
                                     .lineLimit(1)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(Paper.muted)
                                     .accessibilityHidden(true)
@@ -298,7 +316,7 @@ struct SettingsPage: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(Paper.muted)
                                     .accessibilityHidden(true)
@@ -358,7 +376,7 @@ struct SettingsPage: View {
                             .font(.body)
                             .foregroundStyle(Paper.ink)
                         Spacer(minLength: 8)
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(Paper.muted)
                             .accessibilityHidden(true)

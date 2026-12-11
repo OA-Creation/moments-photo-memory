@@ -17,6 +17,7 @@ struct RecentPage: View {
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneRouter.self) private var router
+    @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.recentPeople) private var injectedPeople
     @Environment(\.scenePhase) private var scenePhase
@@ -46,7 +47,12 @@ struct RecentPage: View {
         let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
             from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
         )
-        let dayGroups: [RecentDayGroup] = buildDayGroups(chapterLookup: inputs.chapterByDayKey)
+        let dayResult = buildDayGroups(
+            chapterLookup: inputs.chapterByDayKey,
+            libraryPhotoByLocalID: inputs.libraryPhotoByLocalID
+        )
+        let dayGroups: [RecentDayGroup] = dayResult.groups
+        let videoPhotoIDs: Set<String> = dayResult.videoPhotoIDs
 
         ZStack(alignment: .bottom) {
             Paper.canvas.ignoresSafeArea()
@@ -55,7 +61,8 @@ struct RecentPage: View {
                 feed: feed,
                 partnerName: partnerName,
                 peopleModel: peopleModel,
-                dayGroups: dayGroups
+                dayGroups: dayGroups,
+                videoPhotoIDs: videoPhotoIDs
             )
             if let arrival = partnerArrival {
                 RecentPartnerToastView(arrival: arrival, partnerName: partnerName) {
@@ -103,7 +110,8 @@ struct RecentPage: View {
                 dayGroup: group,
                 dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
                 initialText: dayMemoryStore.dayMemory(for: group.dayKey),
-                photosController: photosController
+                photosController: photosController,
+                videoPhotoIDs: videoPhotoIDs
             ) { (savedText: String) in
                 dayMemoryStore.saveDayMemory(savedText, for: group.dayKey)
             }
@@ -113,7 +121,8 @@ struct RecentPage: View {
             RecentLocalPhotoSheet(
                 photo: photo,
                 initialText: dayMemoryStore.localPhotoMemory(for: photo.id),
-                photosController: photosController
+                photosController: photosController,
+                isVideo: videoPhotoIDs.contains(photo.id)
             ) { (savedText: String) in
                 dayMemoryStore.saveLocalPhotoMemory(savedText, for: photo.id)
             }
@@ -127,7 +136,8 @@ struct RecentPage: View {
         feed: RecentFeed,
         partnerName: String,
         peopleModel: RecentPeopleStripModel,
-        dayGroups: [RecentDayGroup]
+        dayGroups: [RecentDayGroup],
+        videoPhotoIDs: Set<String>
     ) -> some View {
         if photosController.isActive {
             stage2ScrollContent(
@@ -135,7 +145,8 @@ struct RecentPage: View {
                 feed: feed,
                 partnerName: partnerName,
                 peopleModel: peopleModel,
-                dayGroups: dayGroups
+                dayGroups: dayGroups,
+                videoPhotoIDs: videoPhotoIDs
             )
         } else {
             stage1Content(
@@ -219,7 +230,8 @@ struct RecentPage: View {
         feed: RecentFeed,
         partnerName: String,
         peopleModel: RecentPeopleStripModel,
-        dayGroups: [RecentDayGroup]
+        dayGroups: [RecentDayGroup],
+        videoPhotoIDs: Set<String>
     ) -> some View {
         ScrollViewReader { (proxy: ScrollViewProxy) in
             VStack(spacing: 0) {
@@ -251,7 +263,7 @@ struct RecentPage: View {
                             unwrittenSection(chapters: feed.unwritten)
                         }
 
-                        localPhotosSection(feed: feed, dayGroups: dayGroups)
+                        localPhotosSection(feed: feed, dayGroups: dayGroups, videoPhotoIDs: videoPhotoIDs)
                     }
                     .padding(.top, 12)
                     .padding(.bottom, 32)
@@ -269,7 +281,11 @@ struct RecentPage: View {
     }
 
     @ViewBuilder
-    private func localPhotosSection(feed: RecentFeed, dayGroups: [RecentDayGroup]) -> some View {
+    private func localPhotosSection(
+        feed: RecentFeed,
+        dayGroups: [RecentDayGroup],
+        videoPhotoIDs: Set<String>
+    ) -> some View {
         if photosController.authorization.showsDeniedNotice {
             RecentPhotosDeniedView {
                 photosController.openAppSettings()
@@ -282,6 +298,7 @@ struct RecentPage: View {
                         group: group,
                         dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
                         photosController: photosController,
+                        videoPhotoIDs: videoPhotoIDs,
                         onOpenPhoto: { openDayPhoto($0) },
                         onOpenChapter: { openChapter(id: $0) },
                         onWriteDay: { writingDayGroup = $0 }
@@ -449,19 +466,23 @@ struct RecentPage: View {
     }
 
     private func buildDayGroups(
-        chapterLookup: [String: (id: String, name: String)]
-    ) -> [RecentDayGroup] {
+        chapterLookup: [String: (id: String, name: String)],
+        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink]
+    ) -> (groups: [RecentDayGroup], videoPhotoIDs: Set<String>) {
         guard photosController.isActive, photosController.authorization.canShowPhotos else {
-            return []
+            return ([], [])
         }
         _ = dayMemoryStore.revision
+        var videoPhotoIDs: Set<String> = []
         let photos: [RecentLocalPhoto] = photosController.assets.map { (asset: RecentSystemAsset) -> RecentLocalPhoto in
             let dayKey: String? = asset.creationDate.map { RecentStage2Feed.dayKey(for: $0, calendar: calendar) }
             let shelfChapter: (id: String, name: String)? = dayKey.flatMap { chapterLookup[$0] }
-            let resolvedChapterID: String? = asset.chapterID ?? shelfChapter?.id
-            let resolvedChapterName: String? = asset.chapterName ?? shelfChapter?.name
+            let matchedLibrary: RecentLibraryPhotoLink? = libraryPhotoByLocalID[asset.localIdentifier]
+            let resolvedLibraryPhotoID: String? = asset.libraryPhotoID ?? matchedLibrary?.photoID
+            let resolvedChapterID: String? = asset.chapterID ?? matchedLibrary?.chapterID ?? shelfChapter?.id
+            let resolvedChapterName: String? = asset.chapterName ?? matchedLibrary?.chapterName ?? shelfChapter?.name
 
-            let libraryPhoto: TimelineItemSnapshot? = asset.libraryPhotoID.flatMap { shelf.photo(id: $0) }
+            let libraryPhoto: TimelineItemSnapshot? = resolvedLibraryPhotoID.flatMap { shelf.photo(id: $0) }
             let libraryMemories: [TimelineMemorySnippet] = libraryPhoto?.memories.filter { (memory: TimelineMemorySnippet) -> Bool in
                 !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             } ?? []
@@ -472,11 +493,14 @@ struct RecentPage: View {
                 hasOwnMemory: hasLibraryOwn || hasLocalOwn || asset.writers == .me || asset.writers == .both,
                 hasPartnerMemory: hasLibraryPartner || asset.writers == .partner || asset.writers == .both
             )
-            let syncedPeople: Set<String> = asset.libraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
+            let syncedPeople: Set<String> = resolvedLibraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
+            if asset.isVideo || matchedLibrary?.isVideo == true || libraryPhoto?.kindRaw == MediaKind.video.rawValue {
+                videoPhotoIDs.insert(asset.id)
+            }
             return RecentLocalPhoto(
                 id: asset.id,
                 localAssetID: asset.localIdentifier,
-                libraryPhotoID: asset.libraryPhotoID,
+                libraryPhotoID: resolvedLibraryPhotoID,
                 date: asset.creationDate,
                 chapterID: resolvedChapterID,
                 chapterName: resolvedChapterName,
@@ -484,22 +508,25 @@ struct RecentPage: View {
                 personIDs: asset.personIDs.union(syncedPeople)
             )
         }
-        return RecentStage2Feed.groupByDay(
+        let groups: [RecentDayGroup] = RecentStage2Feed.groupByDay(
             photos: photos,
             dayMemories: dayMemoryStore.dayMemories,
             filterPersonID: selectedPersonID,
             calendar: calendar
         )
+        return (groups, videoPhotoIDs)
     }
 
     private func buildInputs() -> (
         activities: [RecentActivityInput],
         chapters: [RecentChapterInput],
-        chapterByDayKey: [String: (id: String, name: String)]
+        chapterByDayKey: [String: (id: String, name: String)],
+        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink]
     ) {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
         var chapterByDayKey: [String: (id: String, name: String)] = [:]
+        var libraryPhotoByLocalID: [String: RecentLibraryPhotoLink] = [:]
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
 
@@ -511,6 +538,16 @@ struct RecentPage: View {
             for photo in chapter.orderedItems {
                 if let key = photo.dayKey, chapterByDayKey[key] == nil {
                     chapterByDayKey[key] = (id: chapter.id, name: chapter.name)
+                }
+                if let localID = thumbnails.source(for: photo.id)?.photosLocalIdentifier,
+                   !localID.isEmpty,
+                   libraryPhotoByLocalID[localID] == nil {
+                    libraryPhotoByLocalID[localID] = RecentLibraryPhotoLink(
+                        photoID: photo.id,
+                        chapterID: chapter.id,
+                        chapterName: chapter.name,
+                        isVideo: photo.kindRaw == MediaKind.video.rawValue
+                    )
                 }
                 let hasWritten: Bool = photo.memories.contains { (memory: TimelineMemorySnippet) -> Bool in
                     !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -536,37 +573,14 @@ struct RecentPage: View {
                     }
                     guard !memory.memoryID.isEmpty else { continue }
                     let comments: [PhoneComment] = commentsByMemory[memory.memoryID] ?? []
-                    let ownCommentIDs: Set<String> = Set(comments.filter(\.isOwn).map(\.id))
-                    for comment in comments where !comment.isOwn {
-                        if let parentID = comment.parentCommentID {
-                            guard ownCommentIDs.contains(parentID) else { continue }
-                            activities.append(RecentActivityInput(
-                                id: comment.id,
-                                kind: .reply,
-                                isOwn: false,
-                                chapterID: chapter.id,
-                                chapterName: chapter.name,
-                                photoID: photo.id,
-                                memoryID: memory.memoryID,
-                                text: comment.text,
-                                writtenAt: comment.createdAt,
-                                sortDate: comment.createdAt
-                            ))
-                        } else if memory.isOwn {
-                            activities.append(RecentActivityInput(
-                                id: comment.id,
-                                kind: .comment,
-                                isOwn: false,
-                                chapterID: chapter.id,
-                                chapterName: chapter.name,
-                                photoID: photo.id,
-                                memoryID: memory.memoryID,
-                                text: comment.text,
-                                writtenAt: comment.createdAt,
-                                sortDate: comment.createdAt
-                            ))
-                        }
-                    }
+                    activities.append(contentsOf: RecentPartnerCommentActivity.activities(
+                        from: comments,
+                        memoryID: memory.memoryID,
+                        memoryIsOwn: memory.isOwn,
+                        chapterID: chapter.id,
+                        chapterName: chapter.name,
+                        photoID: photo.id
+                    ))
                 }
             }
 
@@ -577,6 +591,82 @@ struct RecentPage: View {
             ))
         }
 
-        return (activities, chapters, chapterByDayKey)
+        return (activities, chapters, chapterByDayKey, libraryPhotoByLocalID)
+    }
+}
+
+/// Synced library photo metadata keyed by Apple Photos `localIdentifier`,
+/// linking local `Recent` assets to their `ChapterShelf` photo, chapter,
+/// writers, people, and video type.
+struct RecentLibraryPhotoLink: Equatable, Sendable {
+    let photoID: String
+    let chapterID: String
+    let chapterName: String
+    let isVideo: Bool
+}
+
+/// Pure selection of partner comments and nested replies for `Recent` "What's
+/// new": walks `parentCommentID` ancestor chains so chained partner replies
+/// under a thread involving the current user (or under an own memory) are never
+/// silently dropped.
+enum RecentPartnerCommentActivity {
+    static func activities(
+        from comments: [PhoneComment],
+        memoryID: String,
+        memoryIsOwn: Bool,
+        chapterID: String,
+        chapterName: String,
+        photoID: String
+    ) -> [RecentActivityInput] {
+        guard !comments.isEmpty else { return [] }
+        let byID: [String: PhoneComment] = Dictionary(
+            comments.map { ($0.id, $0) },
+            uniquingKeysWith: { (first: PhoneComment, _: PhoneComment) -> PhoneComment in first }
+        )
+
+        func hasOwnAncestor(startingFrom parentID: String) -> Bool {
+            var currentID: String? = parentID
+            var seen: Set<String> = []
+            while let id = currentID, seen.insert(id).inserted, let ancestor = byID[id] {
+                if ancestor.isOwn {
+                    return true
+                }
+                currentID = ancestor.parentCommentID
+            }
+            return false
+        }
+
+        var result: [RecentActivityInput] = []
+        for comment in comments where !comment.isOwn {
+            if let parentID = comment.parentCommentID {
+                guard memoryIsOwn || hasOwnAncestor(startingFrom: parentID) else { continue }
+                result.append(RecentActivityInput(
+                    id: comment.id,
+                    kind: .reply,
+                    isOwn: false,
+                    chapterID: chapterID,
+                    chapterName: chapterName,
+                    photoID: photoID,
+                    memoryID: memoryID,
+                    text: comment.text,
+                    writtenAt: comment.createdAt,
+                    sortDate: comment.createdAt
+                ))
+            } else if memoryIsOwn {
+                result.append(RecentActivityInput(
+                    id: comment.id,
+                    kind: .comment,
+                    isOwn: false,
+                    chapterID: chapterID,
+                    chapterName: chapterName,
+                    photoID: photoID,
+                    memoryID: memoryID,
+                    text: comment.text,
+                    writtenAt: comment.createdAt,
+                    sortDate: comment.createdAt
+                ))
+            }
+        }
+        return result
     }
 }

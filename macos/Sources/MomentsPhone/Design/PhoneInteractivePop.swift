@@ -65,6 +65,25 @@ enum PhoneInteractivePopPolicy {
         return !otherRecognizerOnNavView
     }
 
+    /// Decides whether an interactive pop recognizer should receive a touch.
+    /// The leading-edge recognizer stays active everywhere when the stack can
+    /// pop, while iOS 26's full-content pop recognizer yields to horizontal
+    /// scroll views, text inputs, UIControls, and any active text-input first
+    /// responder so typing, cursor dragging, and selection are never hijacked.
+    static func shouldReceiveTouch(
+        isEdgePopRecognizer: Bool,
+        isInsideHorizontalScrollView: Bool,
+        isInsideTextInputOrControl: Bool,
+        hasActiveTextInputFirstResponder: Bool
+    ) -> Bool {
+        if isEdgePopRecognizer {
+            return true
+        }
+        return !isInsideHorizontalScrollView
+            && !isInsideTextInputOrControl
+            && !hasActiveTextInputFirstResponder
+    }
+
     /// Locks the axis of `WritingPage`'s vertical pull-down dismiss drag so
     /// leading-edge swipe-back or horizontal swipes never fight with
     /// `UINavigationController` pop or jitter the full-screen photo.
@@ -238,16 +257,19 @@ final class PhoneInteractivePopCoordinator: NSObject, UIGestureRecognizerDelegat
               nav.presentedViewController == nil else {
             return false
         }
-        // If this is the full-content pop recognizer (not the leading-edge one),
-        // yield to any horizontally scrollable view under the touch.
-        if gestureRecognizer === nav.interactiveContentPopGestureRecognizer,
-           Self.isInsideHorizontalScrollView(touch.view) {
-            return false
+        let isEdgePop: Bool = gestureRecognizer === nav.interactivePopGestureRecognizer
+        if !isEdgePop {
+            return PhoneInteractivePopPolicy.shouldReceiveTouch(
+                isEdgePopRecognizer: false,
+                isInsideHorizontalScrollView: Self.isInsideHorizontalScrollView(touch.view),
+                isInsideTextInputOrControl: Self.isInsideTextInputOrControl(touch.view),
+                hasActiveTextInputFirstResponder: Self.hasActiveTextInputFirstResponder(in: nav.view.window ?? nav.view)
+            )
         }
         return true
     }
 
-    private static func isInsideHorizontalScrollView(_ view: UIView?) -> Bool {
+    static func isInsideHorizontalScrollView(_ view: UIView?) -> Bool {
         var current: UIView? = view
         while let candidate = current {
             if let scrollView = candidate as? UIScrollView,
@@ -258,6 +280,46 @@ final class PhoneInteractivePopCoordinator: NSObject, UIGestureRecognizerDelegat
             current = candidate.superview
         }
         return false
+    }
+
+    static func isInsideTextInputOrControl(_ view: UIView?) -> Bool {
+        var current: UIView? = view
+        while let candidate = current {
+            if isTextInput(candidate) || candidate is UIControl {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    static func hasActiveTextInputFirstResponder(in root: UIView?) -> Bool {
+        guard let root else { return false }
+        var stack: [UIView] = [root]
+        while let current = stack.popLast() {
+            if current.isFirstResponder, isInsideTextInput(current) {
+                return true
+            }
+            if !current.subviews.isEmpty {
+                stack.append(contentsOf: current.subviews)
+            }
+        }
+        return false
+    }
+
+    private static func isInsideTextInput(_ view: UIView?) -> Bool {
+        var current: UIView? = view
+        while let candidate = current {
+            if isTextInput(candidate) {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    private static func isTextInput(_ view: UIView) -> Bool {
+        view is UITextView || view is UITextField || view is UITextInput
     }
 
     func gestureRecognizer(

@@ -17,6 +17,9 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
     @Environment(\.phoneSheetFillsScreen) private var fillsScreen
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var leadingWidth: CGFloat = 0
+    @State private var trailingWidth: CGFloat = 0
 
     init(
         _ titleKey: LocalizedStringKey,
@@ -45,21 +48,48 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
     }
 
     var body: some View {
+        let balancedSideWidth: CGFloat = dynamicTypeSize.isAccessibilitySize
+            ? 0
+            : min(max(leadingWidth, trailingWidth), 76)
         VStack(spacing: 0) {
-            ZStack {
+            HStack(alignment: .center, spacing: 8) {
+                ZStack(alignment: .leading) {
+                    if balancedSideWidth > 0 {
+                        Color.clear.frame(width: balancedSideWidth, height: 1)
+                    }
+                    leading
+                        .fixedSize()
+                        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                            proxy.size.width
+                        } action: { (width: CGFloat) in
+                            leadingWidth = width
+                        }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
                 title
                     .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                    .minimumScaleFactor(0.82)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, PhoneMetrics.control + 8)
+                    .frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)
-                HStack {
-                    leading
-                    Spacer(minLength: 0)
+
+                ZStack(alignment: .trailing) {
+                    if balancedSideWidth > 0 {
+                        Color.clear.frame(width: balancedSideWidth, height: 1)
+                    }
                     trailing
+                        .fixedSize()
+                        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                            proxy.size.width
+                        } action: { (width: CGFloat) in
+                            trailingWidth = width
+                        }
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .frame(minHeight: 52)
             .padding(.horizontal, 18)

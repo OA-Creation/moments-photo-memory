@@ -37,6 +37,7 @@ struct PhoneNotice<Actions: View>: View {
     let symbol: String
     var message: Text?
     @ViewBuilder var actions: Actions
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(_ titleKey: LocalizedStringKey, symbol: String, message: Text? = nil, @ViewBuilder actions: () -> Actions) {
         self.init(title: Text(titleKey), symbol: symbol, message: message, actions: actions())
@@ -72,8 +73,21 @@ struct PhoneNotice<Actions: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if Actions.self != EmptyView.self {
-                HStack(spacing: 6) {
-                    actions
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            actions
+                        }
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                actions
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                actions
+                            }
+                        }
+                    }
                 }
                 .padding(.top, 8)
             }

@@ -28,6 +28,7 @@ struct ChaptersFilterSheet: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var avatarColumnWidth: CGFloat = 64
 
     init(
         entries: [ChapterFilterEntry],
@@ -80,7 +81,7 @@ struct ChaptersFilterSheet: View {
                 }
                 .accessibilityIdentifier("chapters.filter.close")
             } else {
-                PhoneGlassButton("Back", symbol: "chevron.left", iconOnly: true) {
+                PhoneGlassButton("Back", symbol: "chevron.backward", iconOnly: true) {
                     withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
                         pane = .main
                     }
@@ -191,7 +192,7 @@ struct ChaptersFilterSheet: View {
                     .foregroundStyle(isSelected ? Paper.accent : Paper.muted)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Paper.muted)
                     .accessibilityHidden(true)
@@ -242,10 +243,11 @@ struct ChaptersFilterSheet: View {
                                 Text(person.name)
                                     .font(.caption)
                                     .foregroundStyle(selected ? Paper.accent : Paper.ink)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
                                     .truncationMode(.tail)
                             }
-                            .frame(width: 56)
+                            .frame(width: min(avatarColumnWidth, 128))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -272,9 +274,10 @@ struct ChaptersFilterSheet: View {
                                 Text("More")
                                     .font(.caption)
                                     .foregroundStyle(Paper.muted)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
                             }
-                            .frame(width: 56)
+                            .frame(width: min(avatarColumnWidth, 128))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -315,7 +318,8 @@ struct ChaptersFilterSheet: View {
                             Text(person.name)
                                 .font(.body)
                                 .foregroundStyle(Paper.ink)
-                                .lineLimit(1)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             if selected {
                                 Image(systemName: "checkmark")
@@ -462,41 +466,65 @@ struct ChaptersFilterSheet: View {
 private struct MemorySegmentBar: View {
     @Binding var selection: ChapterMemoryFilter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(ChapterMemoryFilter.allCases, id: \.self) { (option: ChapterMemoryFilter) in
-                let selected: Bool = selection == option
-                Button {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        selection = option
-                    }
-                } label: {
-                    Text(label(for: option))
-                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Paper.ink : Paper.muted)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background {
-                            if selected {
+        let isAccessibility: Bool = dynamicTypeSize.isAccessibilitySize
+        Group {
+            if isAccessibility {
+                VStack(spacing: 4) {
+                    segmentButtons(isAccessibility: true)
+                }
+                .padding(4)
+                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+            } else {
+                HStack(spacing: 4) {
+                    segmentButtons(isAccessibility: false)
+                }
+                .padding(4)
+                .background(Paper.well, in: Capsule())
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func segmentButtons(isAccessibility: Bool) -> some View {
+        ForEach(ChapterMemoryFilter.allCases, id: \.self) { (option: ChapterMemoryFilter) in
+            let selected: Bool = selection == option
+            Button {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    selection = option
+                }
+            } label: {
+                Text(label(for: option))
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Paper.ink : Paper.muted)
+                    .lineLimit(isAccessibility ? nil : 2)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: isAccessibility)
+                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background {
+                        if selected {
+                            if isAccessibility {
+                                RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
+                                    .fill(Paper.raised)
+                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
+                            } else {
                                 Capsule()
                                     .fill(Paper.raised)
                                     .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
                             }
                         }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("chapters.filter.memory.\(option.rawValue)")
+                    }
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("chapters.filter.memory.\(option.rawValue)")
         }
-        .padding(4)
-        .background(Paper.well, in: Capsule())
     }
 
     private func label(for option: ChapterMemoryFilter) -> LocalizedStringKey {
