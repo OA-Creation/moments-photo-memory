@@ -45,16 +45,19 @@ final class PhonePeople {
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let avatars: PersonAvatarFiles?
+    @ObservationIgnored private let authorNamesDefaults: UserDefaults?
     @ObservationIgnored private let avatarCache = NSCache<NSString, UIImage>()
 
     init(
         store: LibraryStore,
         context: ModelContext,
-        avatars: PersonAvatarFiles? = PersonAvatarFiles.standard
+        avatars: PersonAvatarFiles? = PersonAvatarFiles.standard,
+        authorNamesDefaults: UserDefaults? = .standard
     ) {
         self.store = store
         self.context = context
         self.avatars = avatars
+        self.authorNamesDefaults = authorNamesDefaults
         avatarCache.countLimit = 128
     }
 
@@ -64,6 +67,7 @@ final class PhonePeople {
         hasher.combine(store.serial)
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.keyFaceRevision)
+        hasher.combine(store.relationRevision)
         hasher.combine(store.writtenTextRevision)
         return hasher.finalize()
     }
@@ -153,6 +157,10 @@ final class PhonePeople {
             let cmp = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
             if cmp != .orderedSame { return cmp == .orderedAscending }
             return lhs.id < rhs.id
+        }
+
+        if let authorNamesDefaults {
+            AuthorNamesFollowPeople.apply(people: fetchedPeople, relations: relations, defaults: authorNamesDefaults)
         }
 
         avatarCache.removeAllObjects()

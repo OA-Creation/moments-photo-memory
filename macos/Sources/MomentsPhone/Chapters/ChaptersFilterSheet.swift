@@ -18,7 +18,9 @@ struct ChaptersFilterSheet: View {
         case place
     }
 
-    private static let maxInlinePeople = 5
+    /// Maximum total slots (avatars + optional "More") that fit comfortably
+    /// inside a 390pt iPhone sheet without horizontal overflow.
+    private static let maxInlineSlots = 5
 
     @State private var draft: ChapterFilter
     @State private var pane: Pane = .main
@@ -105,7 +107,7 @@ struct ChaptersFilterSheet: View {
     // MARK: Main pane
 
     private var mainPane: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             if !people.isEmpty {
                 peopleSection
             }
@@ -205,8 +207,9 @@ struct ChaptersFilterSheet: View {
     // MARK: People row & picker pane (mock-up A6)
 
     private var peopleSection: some View {
-        let visiblePeople: [PhonePeople.Entry] = Array(people.prefix(Self.maxInlinePeople))
-        let hasMore: Bool = people.count > Self.maxInlinePeople
+        let hasMore: Bool = people.count > Self.maxInlineSlots
+        let visibleCount: Int = hasMore ? max(1, Self.maxInlineSlots - 1) : people.count
+        let visiblePeople: [PhonePeople.Entry] = Array(people.prefix(visibleCount))
         return VStack(alignment: .leading, spacing: 10) {
             Text("People")
                 .font(.footnote)
@@ -214,7 +217,7 @@ struct ChaptersFilterSheet: View {
                 .padding(.horizontal, 4)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
                     ForEach(visiblePeople) { (person: PhonePeople.Entry) in
                         let selected: Bool = draft.personIDs.contains(person.id)
                         Button {

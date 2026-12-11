@@ -84,9 +84,11 @@ struct WritingPage: View {
                         }
 
                         PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
-                    } else {
+                    } else if !shelf.isBuilt {
                         Paper.canvas
                         WaitingIndicator()
+                    } else {
+                        Paper.canvas
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
@@ -97,11 +99,16 @@ struct WritingPage: View {
             // panel cleanly above the system keyboard.
             GeometryReader { (proxy: GeometryProxy) in
                 VStack(spacing: 0) {
-                    topBar(isFavorite: isFavorite)
+                    topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .padding(.top, 8)
 
-                    Spacer(minLength: 0)
+                    if photo == nil && shelf.isBuilt {
+                        unavailablePhotoState
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
 
                     if let photo {
                         bottomPanel(
@@ -157,22 +164,77 @@ struct WritingPage: View {
 
     // MARK: Top glass controls
 
-    private func topBar(isFavorite: Bool) -> some View {
-        HStack(spacing: 12) {
-            PhoneGlassButton("Back", symbol: "chevron.left", glass: .onPhoto, iconOnly: true) {
+    private func topBar(isFavorite: Bool, hasPhoto: Bool) -> some View {
+        let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
+        return HStack(spacing: 12) {
+            PhoneGlassButton("Back", symbol: "chevron.left", glass: hasPhoto ? .onPhoto : .regular, iconOnly: true) {
                 actions.leaveWriting(for: photoID)
                 dismiss()
             }
             .accessibilityIdentifier("writing.back")
-            .scaleEffect(backShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
-            .opacity(backShown ? 1 : 0)
+            .scaleEffect(backShown || showBackImmediately || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+            .opacity(backShown || showBackImmediately ? 1 : 0)
 
             Spacer(minLength: 0)
 
-            trailingControl(isFavorite: isFavorite)
-                .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
-                .opacity(trailingShown ? 1 : 0)
+            if hasPhoto {
+                trailingControl(isFavorite: isFavorite)
+                    .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
+                    .opacity(trailingShown ? 1 : 0)
+            }
         }
+    }
+
+    private var unavailablePhotoState: some View {
+        let recoverableDraft: String = actions.memoryText(for: photoID).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ScrollView {
+            VStack(spacing: 16) {
+                PaperEmptyState(
+                    symbol: "photo",
+                    title: String(localized: "The photo could not be loaded.")
+                ) {
+                    PhoneActionButton("Back", kind: .plain, size: .small) {
+                        actions.leaveWriting(for: photoID)
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("writing.unavailable.back")
+                }
+
+                if !recoverableDraft.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Your memory of this photo")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Paper.muted)
+                            Spacer(minLength: 8)
+                            ShareLink(item: recoverableDraft) {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Paper.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("writing.unavailable.shareDraft")
+                        }
+                        Text(verbatim: recoverableDraft)
+                            .font(PaperType.memory)
+                            .foregroundStyle(Paper.ink)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("writing.unavailable.draft")
+                    }
+                    .padding(16)
+                    .background(
+                        Paper.well,
+                        in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+                    )
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                }
+            }
+            .padding(.vertical, 24)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("writing.unavailable")
     }
 
     @ViewBuilder

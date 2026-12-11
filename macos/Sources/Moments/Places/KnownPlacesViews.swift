@@ -10,6 +10,7 @@ import SwiftUI
 /// touched again.
 struct KnownPlacesSettingsSection: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(LibraryStore.self) private var libraryStore: LibraryStore?
     @State private var book = KnownPlaceStore.book()
     /// `nil` while the photos are searched.
     @State private var found: [FoundPlace]?
@@ -203,9 +204,103 @@ struct KnownPlacesSettingsSection: View {
     }
 
     private func search() async {
-        let items = (try? modelContext.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
-        hasLocatedPhotos = items.contains { $0.latitude != nil && $0.longitude != nil }
-        found = await KnownPlaceStore.findPlaces(items: items, book: book)
+        let currentBook = book
+        if let libraryStore,
+           let result: (hasLocated: Bool, places: [FoundPlace]) = await PlacePhotoSource.read(
+               from: libraryStore,
+               { (photos: PlacePhotoSource.Photos) -> (Bool, [FoundPlace]) in
+                   let hasLocated = !photos.stops.isEmpty
+                   guard hasLocated else { return (false, []) }
+                   var segmenter = TripSegmenter()
+                   currentBook.apply(to: &segmenter)
+                   let foundPlaces = segmenter.homeCandidates(photos.stops).map { (candidate: HomeCandidate) -> FoundPlace in
+                       FoundPlace(
+                           candidate: candidate,
+                           name: PlacePhotoSource.cityName(ofPhotoIDs: candidate.photoIDs, tables: photos.tables)
+                       )
+                   }
+                   return (true, foundPlaces)
+               }
+           ) {
+            guard !Task.isCancelled else { return }
+            hasLocatedPhotos = result.hasLocated
+            found = result.places
+            return
+        }
+
+        let container: ModelContainer = modelContext.container
+        let result: (hasLocated: Bool, places: [FoundPlace]) = await Self.searchOffMain(
+            container: container,
+            book: currentBook
+        )
+        guard !Task.isCancelled else { return }
+        hasLocatedPhotos = result.hasLocated
+        found = result.places
+    }
+
+    /// Runs a lightweight `propertiesToFetch` query off `@MainActor` so opening
+    /// Settings never hydrates tens of thousands of `MediaItem` rows on the UI
+    /// thread.
+    static func searchOffMain(
+        container: ModelContainer,
+        book: KnownPlaceBook
+    ) async -> (hasLocated: Bool, places: [FoundPlace]) {
+        await Task.detached(priority: .utility) { () -> (Bool, [FoundPlace]) in
+            let backgroundContext = ModelContext(container)
+            var descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.deletedAt == nil && $0.latitude != nil && $0.longitude != nil }
+            )
+            descriptor.propertiesToFetch = [\.id, \.captureDate, \.latitude, \.longitude, \.deletedAt]
+            let located: [MediaItem] = (try? backgroundContext.fetch(descriptor)) ?? []
+            guard !Task.isCancelled else { return (false, []) }
+            let hasLocated: Bool = !located.isEmpty
+            guard hasLocated else { return (false, []) }
+
+            var stops: [PhotoStop] = []
+            stops.reserveCapacity(located.count)
+            for item in located {
+                guard let date = item.captureDate,
+                      let latitude = item.latitude,
+                      let longitude = item.longitude else { continue }
+                stops.append(PhotoStop(
+                    id: item.id,
+                    date: date,
+                    coordinate: GeoPoint(latitude: latitude, longitude: longitude)
+                ))
+            }
+            guard !stops.isEmpty, !Task.isCancelled else { return (hasLocated, []) }
+
+            var segmenter = TripSegmenter()
+            book.apply(to: &segmenter)
+            let candidates: [HomeCandidate] = segmenter.homeCandidates(stops)
+            guard !candidates.isEmpty, !Task.isCancelled else { return (hasLocated, []) }
+
+            let byID: [String: MediaItem] = Dictionary(
+                located.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let places: [FoundPlace] = candidates.map { (candidate: HomeCandidate) -> FoundPlace in
+                let candidateItems: [MediaItem] = candidate.photoIDs.compactMap { byID[$0] }
+                let city: String = KnownPlaceStore.mostCommonCity(candidateItems.count) { (index: Int) -> String? in
+                    resolvedCityName(of: candidateItems[index])
+                }
+                return FoundPlace(candidate: candidate, name: city)
+            }
+            return (hasLocated, places)
+        }.value
+    }
+
+    private nonisolated static func resolvedCityName(of item: MediaItem) -> String? {
+        var current: Place? = item.place
+        var depth = 0
+        var nearest: String?
+        while let place = current, depth < 4 {
+            if place.kind == .city, let name = PlaceDisplayName.resolvedName(of: place) { return name }
+            if nearest == nil { nearest = PlaceDisplayName.resolvedName(of: place) }
+            current = place.parent
+            depth += 1
+        }
+        return nearest
     }
 }
 

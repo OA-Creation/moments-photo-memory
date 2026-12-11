@@ -98,6 +98,9 @@ final class PhoneActions {
     /// Debounce pause before a typed memory draft saves to SwiftData,
     /// matching the Mac's `MemoryEditor`.
     static let defaultAutosaveDelay: Duration = .milliseconds(550)
+    /// `UserDefaults` key storing unsent comment/reply drafts across app
+    /// background termination.
+    static let commentDraftsDefaultsKey = "moments.phone.commentDrafts.v1"
 
     /// In-progress memory text by photo ID, kept above tab and stack switches
     /// so leaving a photo never drops what was typed.
@@ -124,6 +127,7 @@ final class PhoneActions {
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let notes: PhotoNoteService
     @ObservationIgnored private let autosaveDelay: Duration
+    @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
 
@@ -144,13 +148,18 @@ final class PhoneActions {
         context: ModelContext,
         notes: PhotoNoteService,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
+        commentDraftsDefaults: UserDefaults? = nil,
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) {
         self.store = store
         self.context = context
         self.notes = notes
         self.autosaveDelay = autosaveDelay
+        self.commentDraftsDefaults = commentDraftsDefaults
         self.onLocalSave = onLocalSave
+        if let persisted = commentDraftsDefaults?.dictionary(forKey: Self.commentDraftsDefaultsKey) as? [String: String] {
+            self.commentDrafts = persisted.filter { !$0.value.isEmpty }
+        }
     }
 
     // MARK: Writing memories
@@ -282,19 +291,21 @@ final class PhoneActions {
 
     /// Starts (or resumes) a writing sitting for `photoID`. Calling this
     /// again after switching away and returning keeps the in-progress draft
-    /// and original `textAtStart` intact.
+    /// and original `textAtStart` intact. Does not populate `memoryDrafts`
+    /// until the person actually edits so viewing an unwritten photo never
+    /// shadows a memory synced later from Mac.
     func beginWriting(for photoID: String) {
         if writingSessions[photoID] != nil { return }
         let stored: Memory? = liveItem(id: photoID)?.ownMemory
-        let initial: String = memoryDrafts[photoID] ?? stored?.text ?? ""
+        let existingDraft: String? = memoryDrafts[photoID]
+        let initial: String = existingDraft ?? stored?.text ?? ""
         writingSessions[photoID] = WritingSession(
             baseline: stored.map(LibraryMemorySnapshot.init(memory:)),
             textAtStart: initial,
-            wasEdited: memoryDrafts[photoID] != nil,
+            wasEdited: existingDraft != nil,
             keptPreviousText: false,
             saveTask: nil
         )
-        memoryDrafts[photoID] = initial
     }
 
     /// Updates the in-progress draft for `photoID` and schedules a debounced
@@ -303,7 +314,8 @@ final class PhoneActions {
         if writingSessions[photoID] == nil {
             beginWriting(for: photoID)
         }
-        guard memoryDrafts[photoID] != text else { return }
+        let current: String = memoryDrafts[photoID] ?? writingSessions[photoID]?.textAtStart ?? ""
+        guard current != text else { return }
         memoryDrafts[photoID] = text
         writingSessions[photoID]?.wasEdited = true
         scheduleDraftSave(for: photoID)
@@ -326,11 +338,18 @@ final class PhoneActions {
     }
 
     /// Called when the writing view disappears (switching tabs, pushing or
-    /// popping back): saves any pending draft locally while keeping the
-    /// sitting alive so returning resumes cleanly.
+    /// popping back): drops an unedited sitting cleanly so no empty draft
+    /// hides memories synced later, or saves any edited draft locally while
+    /// keeping the sitting alive so returning resumes cleanly.
     @discardableResult
     func leaveWriting(for photoID: String) -> Bool {
-        saveDraft(for: photoID)
+        if let session = writingSessions[photoID], !session.wasEdited {
+            session.saveTask?.cancel()
+            writingSessions.removeValue(forKey: photoID)
+            memoryDrafts.removeValue(forKey: photoID)
+            return true
+        }
+        return saveDraft(for: photoID)
     }
 
     /// Finishes writing on `photoID` ("Done"): cancels any pending pause
@@ -391,7 +410,7 @@ final class PhoneActions {
         guard let item = liveItem(id: photoID), var session = writingSessions[photoID] else {
             return false
         }
-        let newText: String = memoryDrafts[photoID] ?? ""
+        let newText: String = memoryDrafts[photoID] ?? session.textAtStart
         let memory: Memory? = item.ownMemory
         let stored: LibraryMemorySnapshot? = memory.map(LibraryMemorySnapshot.init(memory:))
         if let stored, !stored.isAuthoredByCurrentUser {
@@ -517,6 +536,96 @@ final class PhoneActions {
         } else {
             commentDrafts[key] = text
         }
+        persistCommentDrafts()
+    }
+
+    /// Every non-empty comment text grouped by memory ID in one SwiftData fetch,
+    /// avoiding O(N) per-memory queries during Moments projection and search.
+    func commentTextsByMemoryID() -> [String: [String]] {
+        _ = commentsRevision
+        _ = store.writtenTextRevision
+        var descriptor = FetchDescriptor<Comment>()
+        descriptor.propertiesToFetch = [\.memoryID, \.text]
+        let rows: [Comment] = (try? context.fetch(descriptor)) ?? []
+        var grouped: [String: [String]] = [:]
+        for row in rows {
+            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            grouped[row.memoryID, default: []].append(trimmed)
+        }
+        return grouped
+    }
+
+    /// Every comment grouped by memory ID (oldest first) in one SwiftData fetch,
+    /// for views like Recent that scan activity across many memories.
+    func commentsByMemoryID() -> [String: [PhoneComment]] {
+        _ = commentsRevision
+        _ = store.writtenTextRevision
+        let descriptor = FetchDescriptor<Comment>(
+            sortBy: [SortDescriptor(\Comment.createdAt), SortDescriptor(\Comment.id)]
+        )
+        let rows: [Comment] = (try? context.fetch(descriptor)) ?? []
+        var grouped: [String: [PhoneComment]] = [:]
+        for row in rows {
+            grouped[row.memoryID, default: []].append(PhoneComment(row))
+        }
+        return grouped
+    }
+
+    /// Maps each stored memory ID to its `updatedAt` timestamp in one batch fetch
+    /// so Recent sorts partner memories by when they were written.
+    func memoryUpdatedDates() -> [String: Date] {
+        _ = store.writtenTextRevision
+        _ = store.chapterSourcesRevision
+        var descriptor = FetchDescriptor<Memory>()
+        descriptor.propertiesToFetch = [\.id, \.updatedAt]
+        let rows: [Memory] = (try? context.fetch(descriptor)) ?? []
+        var dates: [String: Date] = [:]
+        dates.reserveCapacity(rows.count)
+        for row in rows {
+            dates[row.id] = row.updatedAt
+        }
+        return dates
+    }
+
+    /// Whole-chapter and day-level memories (`CollectionMemory`) for `chapterID`
+    /// and its day keys, ordered oldest-first for `ChapterReadPage`.
+    func collectionMemories(
+        forChapter chapterID: String,
+        dayKeys: Set<String> = []
+    ) -> [ChapterReadCollectionMemory] {
+        _ = store.writtenTextRevision
+        _ = store.chapterSourcesRevision
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
+        )
+        let rows: [CollectionMemory] = (try? context.fetch(descriptor)) ?? []
+        return rows.compactMap { (row: CollectionMemory) -> ChapterReadCollectionMemory? in
+            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            switch row.scope {
+            case .trip:
+                guard row.scopeKey == chapterID else { return nil }
+                return ChapterReadCollectionMemory(
+                    id: row.id,
+                    scope: .trip,
+                    scopeKey: row.scopeKey,
+                    text: trimmed,
+                    isOwn: AuthorNames.isLocal(row.authorAccountID)
+                )
+            case .day:
+                guard dayKeys.isEmpty || dayKeys.contains(row.scopeKey) else { return nil }
+                return ChapterReadCollectionMemory(
+                    id: row.id,
+                    scope: .day,
+                    scopeKey: row.scopeKey,
+                    text: trimmed,
+                    isOwn: AuthorNames.isLocal(row.authorAccountID)
+                )
+            default:
+                return nil
+            }
+        }
     }
 
     /// Every comment under `memoryID`, oldest first.
@@ -571,6 +680,7 @@ final class PhoneActions {
         }
         onLocalSave([SyncRecordKey(.comment, comment.id)], [])
         commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
+        persistCommentDrafts()
         commentsRevision &+= 1
         return PhoneComment(comment)
     }
@@ -599,6 +709,25 @@ final class PhoneActions {
         return liveItem(id: photoID)?.isFavorite ?? false
     }
 
+    /// All photo IDs currently marked as favorite by this person in one batch fetch.
+    func favoritePhotoIDs() -> Set<String> {
+        _ = favoritesRevision
+        _ = store.favoriteRevision
+        let accountID: String = MomentsAccount.localID
+        let descriptor = FetchDescriptor<Favorite>(
+            predicate: #Predicate<Favorite> { $0.accountID == accountID && $0.isFavorite }
+        )
+        let rows: [Favorite] = (try? context.fetch(descriptor)) ?? []
+        var ids = Set<String>()
+        ids.reserveCapacity(rows.count)
+        for row in rows {
+            if let mediaID = row.mediaID ?? row.mediaItem?.id {
+                ids.insert(mediaID)
+            }
+        }
+        return ids
+    }
+
     /// Sets `photoID`'s favorite state locally. Returns false when the photo
     /// is missing or saving failed.
     @discardableResult
@@ -624,6 +753,15 @@ final class PhoneActions {
     }
 
     // MARK: Lookups
+
+    private func persistCommentDrafts() {
+        guard let commentDraftsDefaults else { return }
+        if commentDrafts.isEmpty {
+            commentDraftsDefaults.removeObject(forKey: Self.commentDraftsDefaultsKey)
+        } else {
+            commentDraftsDefaults.set(commentDrafts, forKey: Self.commentDraftsDefaultsKey)
+        }
+    }
 
     private func liveItem(id: String) -> MediaItem? {
         if let item: MediaItem = store.liveItem(id: id) { return item }

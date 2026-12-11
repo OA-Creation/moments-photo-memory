@@ -203,32 +203,31 @@ struct ChapterReadTopBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
+        HStack(spacing: 10) {
+            PhoneGlassButton(
+                "Back",
+                symbol: "chevron.left",
+                glass: isCollapsed ? .regular : .onPhoto,
+                iconOnly: true,
+                action: onBack
+            )
+            .accessibilityIdentifier("chapter.back")
+
             if isCollapsed {
                 Text(verbatim: title)
                     .font(PaperType.heading)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
-                    .padding(.horizontal, PhoneMetrics.control + 16)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: activeFilterCount > 0 ? .leading : .center)
                     .transition(.opacity)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("chapter.bar.title")
-            }
-
-            HStack(spacing: 10) {
-                PhoneGlassButton(
-                    "Back",
-                    symbol: "chevron.left",
-                    glass: isCollapsed ? .regular : .onPhoto,
-                    iconOnly: true,
-                    action: onBack
-                )
-                .accessibilityIdentifier("chapter.back")
-
+            } else {
                 Spacer(minLength: 8)
-
-                filterButton
             }
+
+            filterButton
         }
         .padding(.horizontal, PhoneMetrics.screenInset)
         .padding(.top, 6)

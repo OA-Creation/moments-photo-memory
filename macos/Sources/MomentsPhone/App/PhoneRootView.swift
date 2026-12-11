@@ -111,6 +111,11 @@ private struct PhoneSessionView: View {
                 Tab(entry.title, systemImage: entry.symbol, value: entry) {
                     NavigationStack(path: path(of: entry)) {
                         root(of: entry)
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                if path(of: entry).wrappedValue.isEmpty {
+                                    StatusLayer(topPadding: 8, bottomPadding: 4)
+                                }
+                            }
                             .navigationDestination(for: PhoneRoute.self) { (route: PhoneRoute) in
                                 destination(route, in: entry)
                             }
@@ -133,11 +138,6 @@ private struct PhoneSessionView: View {
         .phoneTabBar()
         .background(Paper.canvas.ignoresSafeArea())
         .foregroundStyle(Paper.ink)
-        // Only floating notices (offline, C6) sit over every page; syncing
-        // (C7) and update needed (C11) live in the Chapters list instead.
-        .overlay(alignment: .top) {
-            StatusLayer()
-        }
     }
 
     private func path(of tab: PhoneTab) -> Binding<[PhoneRoute]> {
@@ -154,10 +154,8 @@ private struct PhoneSessionView: View {
         case .recent:
             RecentPage()
         case .chapters:
-            ChaptersStatusHost {
-                ChaptersPage()
-                    .environment(\.chapterZoomNamespace, chapterZoomNamespace)
-            }
+            ChaptersPage()
+                .environment(\.chapterZoomNamespace, chapterZoomNamespace)
         case .moments:
             MomentsPage()
         }
@@ -165,19 +163,24 @@ private struct PhoneSessionView: View {
 
     @ViewBuilder
     private func destination(_ route: PhoneRoute, in tab: PhoneTab) -> some View {
-        switch route {
-        case .chapter(let chapterID):
-            if tab == .chapters {
-                ChapterReadPage(chapterID: chapterID)
-                    .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
-                    .phoneInteractivePopEnabled()
-            } else {
-                ChapterReadPage(chapterID: chapterID)
+        Group {
+            switch route {
+            case .chapter(let chapterID):
+                if tab == .chapters {
+                    ChapterReadPage(chapterID: chapterID)
+                        .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
+                        .phoneInteractivePopEnabled()
+                } else {
+                    ChapterReadPage(chapterID: chapterID)
+                        .phoneInteractivePopEnabled()
+                }
+            case .photo(let photoID, let memoryID):
+                WritingPage(photoID: photoID, memoryID: memoryID)
                     .phoneInteractivePopEnabled()
             }
-        case .photo(let photoID, let memoryID):
-            WritingPage(photoID: photoID, memoryID: memoryID)
-                .phoneInteractivePopEnabled()
+        }
+        .overlay(alignment: .top) {
+            StatusLayer(topPadding: PhoneMetrics.control + 12)
         }
     }
 }

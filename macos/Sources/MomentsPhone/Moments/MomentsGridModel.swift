@@ -109,7 +109,9 @@ enum MomentsGridProjection {
         personIDsByPhoto: [String: Set<String>] = [:],
         includeComments: Bool = true
     ) -> [MomentsSectionInput] {
-        shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
+        let commentsByMemory: [String: [String]] = includeComments ? actions.commentTextsByMemoryID() : [:]
+        let favoriteIDs: Set<String> = actions.favoritePhotoIDs()
+        return shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
             guard let chapter: TimelineTrip = shelf.chapter(id: card.id) else { return nil }
             let isDailyLife: Bool = chapter.isUnsorted
             let sectionChapterID: String? = isDailyLife ? nil : chapter.id
@@ -144,12 +146,8 @@ enum MomentsGridProjection {
                         var commentTexts: [String] = []
                         if includeComments {
                             for memory in item.memories where !memory.memoryID.isEmpty {
-                                let comments: [PhoneComment] = actions.comments(for: memory.memoryID)
-                                for comment in comments {
-                                    let trimmed: String = comment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmed.isEmpty {
-                                        commentTexts.append(trimmed)
-                                    }
+                                if let comments = commentsByMemory[memory.memoryID] {
+                                    commentTexts.append(contentsOf: comments)
                                 }
                             }
                         }
@@ -161,7 +159,7 @@ enum MomentsGridProjection {
                             title: item.title,
                             date: item.date,
                             isVideo: item.kindRaw == MediaKind.video.rawValue,
-                            isFavorite: actions.isFavorite(photoID: item.id),
+                            isFavorite: favoriteIDs.contains(item.id),
                             writers: writers,
                             placeNames: itemPlaces,
                             memoryTexts: memoryTexts,
@@ -193,7 +191,7 @@ enum MomentsGridProjection {
         searchQuery: String = "",
         calendar: Calendar = .autoupdatingCurrent
     ) -> [MomentsGridSection] {
-        let tokens: [String] = searchTokens(from: searchQuery)
+        let foldedTokens: [String] = searchTokens(from: searchQuery).map(foldForSearch)
         let orderedInputs: [MomentsSectionInput] = sortSectionsNewestFirst(inputs)
         var result: [MomentsGridSection] = []
         result.reserveCapacity(orderedInputs.count)
@@ -203,7 +201,7 @@ enum MomentsGridProjection {
                 if filter.isActive, !filter.matches(photo: entry.filterFact, calendar: calendar) {
                     return false
                 }
-                if !tokens.isEmpty, !matchesSearch(entry, tokens: tokens, calendar: calendar) {
+                if !foldedTokens.isEmpty, !matchesFoldedSearch(entry, foldedTokens: foldedTokens, calendar: calendar) {
                     return false
                 }
                 return true
@@ -211,10 +209,10 @@ enum MomentsGridProjection {
             guard !matching.isEmpty else { continue }
             let sortedPhotos: [MomentsPhotoEntry] = sortPhotosNewestFirst(matching)
             let dates: [Date] = sortedPhotos.compactMap(\.date)
-            let effectiveStart: Date? = filter.isActive || !tokens.isEmpty
+            let effectiveStart: Date? = filter.isActive || !foldedTokens.isEmpty
                 ? (dates.min() ?? input.startDate)
                 : (input.startDate ?? dates.min())
-            let effectiveEnd: Date? = filter.isActive || !tokens.isEmpty
+            let effectiveEnd: Date? = filter.isActive || !foldedTokens.isEmpty
                 ? (dates.max() ?? input.endDate)
                 : (input.endDate ?? dates.max())
             result.append(MomentsGridSection(
@@ -259,27 +257,43 @@ enum MomentsGridProjection {
             .filter { !$0.isEmpty }
     }
 
+    /// Normalizes a string for diacritic- and case-insensitive search so
+    /// `"betonnage"` matches `"Bétonnage"` and `"cafe"` matches `"Café"`.
+    static func foldForSearch(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+    }
+
     /// True when every search token matches at least one searchable field of
-    /// `entry` (chapter name, place names, memories, comments, title, or year).
+    /// `entry` (chapter name, place names, memories, comments, title, or year),
+    /// ignoring case and diacritics.
     static func matchesSearch(
         _ entry: MomentsPhotoEntry,
         tokens: [String],
         calendar: Calendar = .autoupdatingCurrent
     ) -> Bool {
         guard !tokens.isEmpty else { return true }
+        return matchesFoldedSearch(entry, foldedTokens: tokens.map(foldForSearch), calendar: calendar)
+    }
+
+    private static func matchesFoldedSearch(
+        _ entry: MomentsPhotoEntry,
+        foldedTokens: [String],
+        calendar: Calendar
+    ) -> Bool {
+        guard !foldedTokens.isEmpty else { return true }
         var haystack: [String] = []
-        if !entry.chapterName.isEmpty { haystack.append(entry.chapterName) }
-        if !entry.title.isEmpty { haystack.append(entry.title) }
-        haystack.append(contentsOf: entry.placeNames)
-        haystack.append(contentsOf: entry.memoryTexts)
-        haystack.append(contentsOf: entry.commentTexts)
+        if !entry.chapterName.isEmpty { haystack.append(foldForSearch(entry.chapterName)) }
+        if !entry.title.isEmpty { haystack.append(foldForSearch(entry.title)) }
+        for place in entry.placeNames { haystack.append(foldForSearch(place)) }
+        for memory in entry.memoryTexts { haystack.append(foldForSearch(memory)) }
+        for comment in entry.commentTexts { haystack.append(foldForSearch(comment)) }
         if let date = entry.date {
             let year: Int = calendar.component(.year, from: date)
             haystack.append(String(year))
         }
-        return tokens.allSatisfy { (token: String) -> Bool in
+        return foldedTokens.allSatisfy { (token: String) -> Bool in
             haystack.contains { (field: String) -> Bool in
-                field.localizedCaseInsensitiveContains(token)
+                field.contains(token)
             }
         }
     }

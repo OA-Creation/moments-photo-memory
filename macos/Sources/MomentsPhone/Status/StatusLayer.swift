@@ -5,6 +5,9 @@ import SwiftUI
 /// Syncing (C7) and update needed (C11) scroll with the Chapters list instead
 /// (`StatusNoticeStack`). When nothing floats, nothing is drawn.
 struct StatusLayer: View {
+    var topPadding: CGFloat = PhoneMetrics.control + 12
+    var bottomPadding: CGFloat = 0
+
     @Environment(PhoneStatus.self) private var status
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -22,7 +25,8 @@ struct StatusLayer: View {
                     }
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
-                .padding(.top, PhoneMetrics.control + 12)
+                .padding(.top, topPadding)
+                .padding(.bottom, bottomPadding)
             }
         }
         .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: notices)
@@ -41,40 +45,11 @@ struct StatusNoticeStack: View {
     var body: some View {
         if !StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty {
             InlineStatusNoticeList(horizontalInset: horizontalInset)
-                .preference(key: InlineStatusHostedKey.self, value: true)
         }
     }
 }
 
-/// Temporary host around `ChaptersPage` until U1 embeds `StatusNoticeStack()`
-/// inside the Chapters scroll view. Once `ChaptersPage` mounts
-/// `StatusNoticeStack()`, `InlineStatusHostedKey` disables this fallback
-/// automatically so notices never appear twice.
-struct ChaptersStatusHost<Content: View>: View {
-    @ViewBuilder var content: Content
-    @Environment(PhoneStatus.self) private var status
-    @Environment(ChapterShelf.self) private var shelf
-    @State private var hostsInlineStatus = false
-
-    var body: some View {
-        let isJoining: Bool = status.shelf(hasChapters: shelf.mayHoldChapters) == .joining
-        let hasInlineNotices: Bool = !StatusNoticePresentation.inlineNotices(for: status.facts).isEmpty
-        content
-            .environment(\.inlineStatusInJoiningBanner, !hostsInlineStatus)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !hostsInlineStatus && !isJoining && hasInlineNotices {
-                    InlineStatusNoticeList(horizontalInset: PhoneMetrics.screenInset)
-                        .padding(.vertical, 8)
-                }
-            }
-            .onPreferenceChange(InlineStatusHostedKey.self) { (hosted: Bool) in
-                hostsInlineStatus = hosted
-            }
-    }
-}
-
-/// Renders inline notices (`.updateNeeded`, `.syncing`) without setting
-/// `InlineStatusHostedKey`, so fallback hosts never oscillate.
+/// Renders inline notices (`.updateNeeded`, `.syncing`).
 struct InlineStatusNoticeList: View {
     var horizontalInset: CGFloat = 0
 
@@ -233,21 +208,6 @@ struct UnsentMemoryMark: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("status.unsent")
     }
-}
-
-private struct InlineStatusHostedKey: PreferenceKey {
-    static let defaultValue = false
-
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = value || nextValue()
-    }
-}
-
-extension EnvironmentValues {
-    /// True while the placeholder Chapters page has not yet mounted
-    /// `StatusNoticeStack()`, so `JoiningBanner` keeps inline notices ordered
-    /// below it (joining above, syncing below).
-    @Entry var inlineStatusInJoiningBanner: Bool = false
 }
 
 private extension StatusNotice {

@@ -71,6 +71,7 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
                     .padding(.bottom, 20)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .foregroundStyle(Paper.ink)
         .tint(Paper.accent)

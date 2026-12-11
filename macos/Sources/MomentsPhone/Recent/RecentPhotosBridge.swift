@@ -358,9 +358,11 @@ final class SyntheticRecentPhotosProvider: RecentPhotosProvider {
 final class RecentDayMemoryStore {
     static let dayMemoriesDefaultsKey = "moments.phone.recent.dayMemories.v1"
     static let localPhotoMemoriesDefaultsKey = "moments.phone.recent.localPhotoMemories.v1"
+    static let readIDsDefaultsKey = "moments.phone.recent.readIDs.v1"
 
     private(set) var dayMemories: [String: String]
     private(set) var localPhotoMemories: [String: String]
+    private(set) var readIDs: Set<String>
     private(set) var revision = 0
 
     @ObservationIgnored private let defaults: UserDefaults?
@@ -369,6 +371,7 @@ final class RecentDayMemoryStore {
         self.defaults = defaults
         self.dayMemories = (defaults?.dictionary(forKey: Self.dayMemoriesDefaultsKey) as? [String: String]) ?? [:]
         self.localPhotoMemories = (defaults?.dictionary(forKey: Self.localPhotoMemoriesDefaultsKey) as? [String: String]) ?? [:]
+        self.readIDs = Set(defaults?.stringArray(forKey: Self.readIDsDefaultsKey) ?? [])
     }
 
     static func liveOrInMemory(mode: RecentPhotosLaunchMode = .current) -> RecentDayMemoryStore {
@@ -407,6 +410,18 @@ final class RecentDayMemoryStore {
             localPhotoMemories[photoID] = trimmed
         }
         defaults?.set(localPhotoMemories, forKey: Self.localPhotoMemoriesDefaultsKey)
+        revision &+= 1
+    }
+
+    func markRead(_ ids: some Sequence<String>) {
+        var changed = false
+        for id in ids where !id.isEmpty {
+            if readIDs.insert(id).inserted {
+                changed = true
+            }
+        }
+        guard changed else { return }
+        defaults?.set(Array(readIDs).sorted(), forKey: Self.readIDsDefaultsKey)
         revision &+= 1
     }
 }

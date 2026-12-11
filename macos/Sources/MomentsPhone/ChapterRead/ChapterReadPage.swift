@@ -95,15 +95,20 @@ struct ChapterReadPage: View {
             photoInputs.map { ($0.id, $0) },
             uniquingKeysWith: { (first: ChapterReadPhotoInput, _: ChapterReadPhotoInput) -> ChapterReadPhotoInput in first }
         )
-        let tripMemories: [ChapterReadCollectionMemory] = collectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in
+        let dayKeys: Set<String> = Set(chapter.days.compactMap(\.memoryKey))
+        let resolvedCollectionMemories: [ChapterReadCollectionMemory] = collectionMemories.isEmpty
+            ? actions.collectionMemories(forChapter: chapter.id, dayKeys: dayKeys)
+            : collectionMemories
+        let tripMemories: [ChapterReadCollectionMemory] = resolvedCollectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in
             memory.scope == .trip && memory.scopeKey == chapter.id
         }
         let dayMemoriesByKey: [String: [ChapterReadCollectionMemory]] = Dictionary(
-            grouping: collectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in memory.scope == .day },
+            grouping: resolvedCollectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in memory.scope == .day },
             by: \.scopeKey
         )
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
         let activeDay: TimelineDay? = currentReadingDay(in: visibleDays)
+        let availablePeople: [PhonePeople.Entry] = chapterPeople(for: photoInputs)
 
         return ZStack(alignment: .top) {
             ScrollView {
@@ -142,7 +147,14 @@ struct ChapterReadPage: View {
                                 title: String(localized: "No matching photos"),
                                 message: String(localized: "Try changing your filters.")
                             ) {
-                                EmptyView()
+                                if !filter.isEmpty {
+                                    PhoneActionButton("Clear filters", kind: .plain, size: .small) {
+                                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                            filter = ChapterReadFilter()
+                                        }
+                                    }
+                                    .accessibilityIdentifier("chapter.filter.clear")
+                                }
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
@@ -176,6 +188,7 @@ struct ChapterReadPage: View {
                     .offset(y: bodyShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterBodyRise))
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: scrollSpaceName)
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom) {
@@ -217,13 +230,13 @@ struct ChapterReadPage: View {
             ChapterReadFilterSheet(
                 initialFilter: filter,
                 photos: photoInputs,
-                people: chapterPeople(for: photoInputs),
+                people: availablePeople,
                 dayOptions: dayFilterOptions(for: chapter),
                 placeOptions: placeFilterOptions(for: chapter)
             ) { (updated: ChapterReadFilter) in
                 filter = updated
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents([availablePeople.isEmpty ? .medium : .fraction(0.75), .large])
         }
     }
 

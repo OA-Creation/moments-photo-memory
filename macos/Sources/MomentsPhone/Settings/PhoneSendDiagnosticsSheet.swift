@@ -66,20 +66,22 @@ struct PhoneSendDiagnosticsSheet: View {
     }
 
     private var reportPreview: some View {
-        ScrollView {
+        let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+        return ScrollView {
             Text(verbatim: report.text)
                 .font(.caption.monospaced())
                 .foregroundStyle(Paper.ink)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(14)
-                .accessibilityIdentifier("diagnostics.preview")
         }
         .frame(minHeight: 220, maxHeight: 340)
-        .background(
-            Paper.well,
-            in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-        )
+        .background(Paper.well, in: shape)
+        .clipShape(shape)
+        .contentShape(shape)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: report.text))
+        .accessibilityIdentifier("diagnostics.preview")
     }
 
     @ViewBuilder

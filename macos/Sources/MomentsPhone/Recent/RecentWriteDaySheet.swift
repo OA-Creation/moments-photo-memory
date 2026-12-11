@@ -12,7 +12,12 @@ struct RecentWriteDaySheet: View {
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var text: String
+    @State private var lastPersistedText: String
+    @State private var hasEdited = false
+    @State private var didExplicitlyFinish = false
+    @State private var autosaveTask: Task<Void, Never>?
     @State private var sentTrigger = 0
     @FocusState private var isEditorFocused: Bool
 
@@ -31,6 +36,11 @@ struct RecentWriteDaySheet: View {
         self.photosController = photosController
         self.onSave = onSave
         _text = State(initialValue: initialText)
+        _lastPersistedText = State(initialValue: initialText)
+    }
+
+    private var hasUnsavedEdits: Bool {
+        hasEdited && text.trimmingCharacters(in: .whitespacesAndNewlines) != lastPersistedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -41,6 +51,7 @@ struct RecentWriteDaySheet: View {
             }
         } leading: {
             PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                flushDraftIfNonEmpty()
                 dismiss()
             }
             .accessibilityIdentifier("recent.writeDay.close")
@@ -50,9 +61,27 @@ struct RecentWriteDaySheet: View {
             }
             .accessibilityIdentifier("recent.writeDay.done")
         }
+        .interactiveDismissDisabled(hasUnsavedEdits)
         .phoneFeedback(.memorySent, trigger: sentTrigger)
         .onAppear {
             isEditorFocused = true
+        }
+        .onChange(of: text) { (_: String, updated: String) in
+            guard updated != lastPersistedText else { return }
+            hasEdited = true
+            scheduleAutosave()
+        }
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase != .active {
+                flushDraftIfNonEmpty()
+            }
+        }
+        .onDisappear {
+            autosaveTask?.cancel()
+            autosaveTask = nil
+            if !didExplicitlyFinish {
+                flushDraftIfNonEmpty()
+            }
         }
     }
 
@@ -95,12 +124,36 @@ struct RecentWriteDaySheet: View {
         }
     }
 
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        autosaveTask = Task { @MainActor in
+            try? await Task.sleep(for: PhoneActions.defaultAutosaveDelay)
+            guard !Task.isCancelled else { return }
+            flushDraftIfNonEmpty()
+        }
+    }
+
+    private func flushDraftIfNonEmpty() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasEdited, !trimmed.isEmpty, trimmed != lastPersistedText.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return
+        }
+        lastPersistedText = text
+        onSave(text)
+    }
+
     private func saveAndClose() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        didExplicitlyFinish = true
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let before: String = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed != before, !trimmed.isEmpty {
             sentTrigger += 1
         }
+        lastPersistedText = text
         onSave(text)
         dismiss()
     }
@@ -116,7 +169,12 @@ struct RecentLocalPhotoSheet: View {
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var text: String
+    @State private var lastPersistedText: String
+    @State private var hasEdited = false
+    @State private var didExplicitlyFinish = false
+    @State private var autosaveTask: Task<Void, Never>?
     @State private var sentTrigger = 0
     @FocusState private var isEditorFocused: Bool
 
@@ -131,6 +189,11 @@ struct RecentLocalPhotoSheet: View {
         self.photosController = photosController
         self.onSave = onSave
         _text = State(initialValue: initialText)
+        _lastPersistedText = State(initialValue: initialText)
+    }
+
+    private var hasUnsavedEdits: Bool {
+        hasEdited && text.trimmingCharacters(in: .whitespacesAndNewlines) != lastPersistedText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -167,26 +230,73 @@ struct RecentLocalPhotoSheet: View {
             }
         } leading: {
             PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                flushDraftIfNonEmpty()
                 dismiss()
             }
             .accessibilityIdentifier("recent.localPhoto.close")
         } trailing: {
             PhoneGlassButton("Done", glass: .prominent) {
-                let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let before: String = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed != before, !trimmed.isEmpty {
-                    sentTrigger += 1
-                }
-                onSave(text)
-                dismiss()
+                saveAndClose()
             }
             .accessibilityIdentifier("recent.localPhoto.done")
         }
+        .interactiveDismissDisabled(hasUnsavedEdits)
         .phoneFeedback(.memorySent, trigger: sentTrigger)
         .onAppear {
             if initialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 isEditorFocused = true
             }
         }
+        .onChange(of: text) { (_: String, updated: String) in
+            guard updated != lastPersistedText else { return }
+            hasEdited = true
+            scheduleAutosave()
+        }
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase != .active {
+                flushDraftIfNonEmpty()
+            }
+        }
+        .onDisappear {
+            autosaveTask?.cancel()
+            autosaveTask = nil
+            if !didExplicitlyFinish {
+                flushDraftIfNonEmpty()
+            }
+        }
+    }
+
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        autosaveTask = Task { @MainActor in
+            try? await Task.sleep(for: PhoneActions.defaultAutosaveDelay)
+            guard !Task.isCancelled else { return }
+            flushDraftIfNonEmpty()
+        }
+    }
+
+    private func flushDraftIfNonEmpty() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasEdited, !trimmed.isEmpty, trimmed != lastPersistedText.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return
+        }
+        lastPersistedText = text
+        onSave(text)
+    }
+
+    private func saveAndClose() {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+        didExplicitlyFinish = true
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let before: String = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != before, !trimmed.isEmpty {
+            sentTrigger += 1
+        }
+        lastPersistedText = text
+        onSave(text)
+        dismiss()
     }
 }
