@@ -3,6 +3,7 @@ import AVKit
 import Combine
 import MomentsCore
 import Photos
+import PhotosUI
 import SwiftData
 import SwiftUI
 
@@ -51,6 +52,18 @@ struct PhotoViewer: View {
     /// play says why.
     @State private var playbackWatch: Task<Void, Never>?
     @State private var scopedURL: URL?
+    /// Live Photo motion playback (A-13): folder paired `.MOV` or Apple Photos `PHLivePhoto`.
+    @State private var livePhoto: PHLivePhoto?
+    @State private var livePhotoRequest = UUID()
+    @State private var livePhotoRequestID: PHImageRequestID?
+    @State private var liveVideoPlayer: AVPlayer?
+    @State private var liveScopedURL: URL?
+    @State private var livePlaybackEndObserver: NSObjectProtocol?
+    @State private var isPlayingLivePhoto = false
+    @State private var isLivePhotoMuted = false
+    @State private var isHoveringLivePill = false
+    @State private var isPressingLivePhoto = false
+    @State private var liveHoldTask: Task<Void, Never>?
     @State private var isHovering = false
     @State private var zoom = ViewerZoom()
     /// The zoom at the start of a pinch, and the offset at the start of a drag.
@@ -133,6 +146,21 @@ struct PhotoViewer: View {
     }
 
     var body: some View {
+        viewerShell
+            .onChange(of: zoom.isZoomed) { _, zoomed in
+                if zoomed, isPlayingLivePhoto {
+                    stopLivePhotoPlayback()
+                }
+            }
+            .onDisappear {
+                flight?.retire(viewerID)
+                stopVideo()
+                removeEventMonitor()
+                stacks.dismissLastChange()
+            }
+    }
+
+    private var viewerShell: some View {
         ZStack {
             // The window dims behind the card; a click there closes it.
             Paper.shadow.opacity(0.18)
@@ -207,24 +235,8 @@ struct PhotoViewer: View {
             if page(1) { PageProbe.pagesTurned += 1 }
         }
         #endif
-        .onKeyPress(.space) {
-            guard !isTyping else { return .ignored }
-            switch Self.spaceAction(isVideo: item?.kind == .video, player: player) {
-            case .togglePlayback:
-                if let player {
-                    if player.rate == 0 {
-                        player.play()
-                    } else {
-                        player.pause()
-                    }
-                }
-                return .handled
-            case .ignore:
-                return .handled
-            case .close:
-                close()
-                return .handled
-            }
+        .onKeyPress(keys: [.space]) { press in
+            handleSpaceKey(press)
         }
         // Delete asks first, ⌘⌫ deletes at once; the next photo opens.
         .onKeyPress(keys: [.delete, .deleteForward]) { press in
@@ -267,12 +279,6 @@ struct PhotoViewer: View {
             nextImage = nil
             previousImage = nil
             Task { await loadNeighbours() }
-        }
-        .onDisappear {
-            flight?.retire(viewerID)
-            stopVideo()
-            removeEventMonitor()
-            stacks.dismissLastChange()
         }
     }
 
@@ -374,6 +380,11 @@ struct PhotoViewer: View {
                         .id(live.itemID)
                         .allowsHitTesting(false)
                         .transition(.opacity)
+                }
+                if currentLivePhotoSource != nil, player == nil, image != nil, pageOffset == 0, !zoom.isZoomed {
+                    livePhotoPill
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(16)
                 }
                 pagingButtons
             }
@@ -746,6 +757,21 @@ struct PhotoViewer: View {
                     .interpolation(.high)
                     .opacity(sharpOpacity)
                     .id(revealID)
+                if isPlayingLivePhoto {
+                    if let liveVideoPlayer {
+                        LivePhotoAVPlayerView(player: liveVideoPlayer)
+                            .allowsHitTesting(false)
+                    } else if let livePhoto {
+                        LivePhotoKitView(
+                            livePhoto: livePhoto,
+                            isPlaying: isPlayingLivePhoto,
+                            isMuted: isLivePhotoMuted
+                        ) {
+                            stopLivePhotoPlayback()
+                        }
+                        .allowsHitTesting(false)
+                    }
+                }
             }
             .frame(width: fitted.width, height: fitted.height)
             // Where the photo is, for the flight out of and back into its cell.
@@ -770,6 +796,27 @@ struct PhotoViewer: View {
                     }
                 }
             })
+            .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 12, pressing: { pressing in
+                guard currentLivePhotoSource != nil, !zoom.isZoomed else { return }
+                if pressing {
+                    liveHoldTask?.cancel()
+                    liveHoldTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled, currentLivePhotoSource != nil, !zoom.isZoomed else { return }
+                        isPressingLivePhoto = true
+                        startLivePhotoPlayback()
+                    }
+                } else {
+                    liveHoldTask?.cancel()
+                    liveHoldTask = nil
+                    if isPressingLivePhoto {
+                        isPressingLivePhoto = false
+                        if !isHoveringLivePill {
+                            stopLivePhotoPlayback()
+                        }
+                    }
+                }
+            }, perform: {})
             .simultaneousGesture(magnify)
             .simultaneousGesture(pan)
             .clipped()
@@ -836,8 +883,91 @@ struct PhotoViewer: View {
         .accessibilityIdentifier(identifier)
     }
 
+    enum LivePhotoSource: Equatable {
+        case pairedBookmark(Data)
+        case photosAsset(String)
+    }
+
+    static func livePhotoSource(for item: MediaItem) -> LivePhotoSource? {
+        guard item.kind != .video else { return nil }
+        if let bookmark = item.pairedVideoBookmarkData, !bookmark.isEmpty {
+            return .pairedBookmark(bookmark)
+        }
+        guard item.kind == .live,
+              let localIdentifier = item.photosLocalIdentifier,
+              !localIdentifier.isEmpty else { return nil }
+        #if DEBUG
+        if StressLibrary.isSynthetic(localIdentifier) { return nil }
+        #endif
+        return .photosAsset(localIdentifier)
+    }
+
+    private var currentLivePhotoSource: LivePhotoSource? {
+        item.flatMap(Self.livePhotoSource(for:))
+    }
+
+    /// Subtle warm-glass `[◎ LIVE]` pill: hovering or clicking plays the 3-second
+    /// Live Photo motion with audio (plus an inline mute toggle while active).
+    private var livePhotoPill: some View {
+        HStack(spacing: 6) {
+            Button {
+                if isPlayingLivePhoto {
+                    stopLivePhotoPlayback()
+                } else {
+                    startLivePhotoPlayback()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isPlayingLivePhoto ? "livephoto.play" : "livephoto")
+                        .font(.caption.weight(.semibold))
+                    Text(verbatim: "LIVE")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(isPlayingLivePhoto ? Paper.accent : Paper.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Hover, hold or press Space to play Live Photo"))
+            .accessibilityLabel(String(localized: "Live Photo"))
+            .accessibilityIdentifier("viewer.livePhoto.badge")
+
+            if isPlayingLivePhoto || isHoveringLivePill {
+                Button {
+                    isLivePhotoMuted.toggle()
+                    liveVideoPlayer?.isMuted = isLivePhotoMuted
+                } label: {
+                    Image(systemName: isLivePhotoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isLivePhotoMuted ? String(localized: "Unmute") : String(localized: "Mute"))
+                .accessibilityLabel(isLivePhotoMuted ? String(localized: "Unmute") : String(localized: "Mute"))
+                .accessibilityIdentifier("viewer.livePhoto.mute")
+            }
+        }
+        .background(.regularMaterial, in: Capsule())
+        .background(Paper.raised.opacity(0.45), in: Capsule())
+        .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
+        .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
+        .onHover { hovering in
+            isHoveringLivePill = hovering
+            if hovering {
+                startLivePhotoPlayback()
+            } else if !isPressingLivePhoto {
+                stopLivePhotoPlayback()
+            }
+        }
+    }
+
     enum SpaceAction: Equatable {
         case togglePlayback
+        case toggleLivePhoto
         case ignore
         case close
     }
@@ -845,9 +975,24 @@ struct PhotoViewer: View {
     /// Spacebar toggles playback for videos (never closing the viewer while a
     /// video is open or loading), and closes the viewer for still photos.
     static func spaceAction(isVideo: Bool, player: AVPlayer?) -> SpaceAction {
+        spaceAction(isVideo: isVideo, isLivePhoto: false, player: player)
+    }
+
+    /// Spacebar (or Option+Space) toggles Live Photo playback on playable Live
+    /// Photos, toggles video playback on videos, and closes still photos.
+    static func spaceAction(
+        isVideo: Bool,
+        isLivePhoto: Bool,
+        player: AVPlayer?,
+        modifiers: EventModifiers = []
+    ) -> SpaceAction {
         if isVideo {
             return player != nil ? .togglePlayback : .ignore
         }
+        if isLivePhoto {
+            return .toggleLivePhoto
+        }
+        _ = modifiers
         return .close
     }
 
@@ -899,6 +1044,38 @@ struct PhotoViewer: View {
         selection.anchorItemID = cell
         selection.viewerRequest?.itemID = id
         isFocused = true
+    }
+
+    private func handleSpaceKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isTyping else { return .ignored }
+        switch Self.spaceAction(
+            isVideo: item?.kind == .video,
+            isLivePhoto: currentLivePhotoSource != nil,
+            player: player,
+            modifiers: press.modifiers
+        ) {
+        case .togglePlayback:
+            if let player {
+                if player.rate == 0 {
+                    player.play()
+                } else {
+                    player.pause()
+                }
+            }
+            return .handled
+        case .toggleLivePhoto:
+            if isPlayingLivePhoto {
+                stopLivePhotoPlayback()
+            } else {
+                startLivePhotoPlayback()
+            }
+            return .handled
+        case .ignore:
+            return .handled
+        case .close:
+            close()
+            return .handled
+        }
     }
 
     private func close() {
@@ -1102,6 +1279,7 @@ struct PhotoViewer: View {
     }
 
     private func stopVideo() {
+        stopLivePhoto()
         videoRequest = UUID()
         if let requestID = videoRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
@@ -1114,6 +1292,105 @@ struct PhotoViewer: View {
         player = nil
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
+    }
+
+    private func startLivePhotoPlayback() {
+        guard !zoom.isZoomed, let item, let source = Self.livePhotoSource(for: item) else { return }
+        isPlayingLivePhoto = true
+        switch source {
+        case .pairedBookmark(let bookmark):
+            if let existing = liveVideoPlayer {
+                existing.isMuted = isLivePhotoMuted
+                existing.seek(to: .zero)
+                existing.play()
+                return
+            }
+            guard let resolved = try? OriginalMediaBookmark.resolve(bookmark),
+                  FileManager.default.fileExists(atPath: resolved.url.path) else {
+                isPlayingLivePhoto = false
+                return
+            }
+            if resolved.url.startAccessingSecurityScopedResource() { liveScopedURL = resolved.url }
+            let opened = AVPlayer(url: resolved.url)
+            opened.isMuted = isLivePhotoMuted
+            opened.actionAtItemEnd = .pause
+            if let existingObserver = livePlaybackEndObserver {
+                NotificationCenter.default.removeObserver(existingObserver)
+            }
+            if let playerItem = opened.currentItem {
+                livePlaybackEndObserver = NotificationCenter.default.addObserver(
+                    forName: .AVPlayerItemDidPlayToEndTime,
+                    object: playerItem,
+                    queue: .main
+                ) { _ in
+                    MainActor.assumeIsolated {
+                        guard liveVideoPlayer === opened else { return }
+                        stopLivePhotoPlayback()
+                    }
+                }
+            }
+            liveVideoPlayer = opened
+            opened.play()
+        case .photosAsset(let localIdentifier):
+            if livePhoto != nil {
+                return
+            }
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+                isPlayingLivePhoto = false
+                return
+            }
+            let options = PHLivePhotoRequestOptions()
+            options.deliveryMode = .highQualityFormat
+            options.isNetworkAccessAllowed = true
+            let requestedID = item.id
+            let token = UUID()
+            livePhotoRequest = token
+            let target = CGSize(width: max(areaSize.width * 2, 1600), height: max(areaSize.height * 2, 1200))
+            livePhotoRequestID = PHImageManager.default().requestLivePhoto(
+                for: asset,
+                targetSize: target,
+                contentMode: .aspectFit,
+                options: options
+            ) { result, _ in
+                DispatchQueue.main.async {
+                    guard livePhotoRequest == token, selection.viewerRequest?.itemID == requestedID else { return }
+                    livePhotoRequestID = nil
+                    if let result {
+                        livePhoto = result
+                    } else {
+                        isPlayingLivePhoto = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopLivePhotoPlayback() {
+        isPlayingLivePhoto = false
+        liveVideoPlayer?.pause()
+        liveVideoPlayer?.seek(to: .zero)
+    }
+
+    private func stopLivePhoto() {
+        liveHoldTask?.cancel()
+        liveHoldTask = nil
+        isPressingLivePhoto = false
+        isHoveringLivePill = false
+        isPlayingLivePhoto = false
+        livePhotoRequest = UUID()
+        if let requestID = livePhotoRequestID {
+            PHImageManager.default().cancelImageRequest(requestID)
+            livePhotoRequestID = nil
+        }
+        if let observer = livePlaybackEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+            livePlaybackEndObserver = nil
+        }
+        liveVideoPlayer?.pause()
+        liveVideoPlayer = nil
+        livePhoto = nil
+        liveScopedURL?.stopAccessingSecurityScopedResource()
+        liveScopedURL = nil
     }
 
     /// Why the original of `item` didn't come, once a load came back
@@ -1297,5 +1574,81 @@ private struct VideoPlayerView: NSViewRepresentable {
 
     func updateNSView(_ view: AVPlayerView, context: Context) {
         if view.player !== player { view.player = player }
+    }
+}
+
+/// Borderless chrome-free player for folder-imported Live Photo paired `.MOV` clips.
+private struct LivePhotoAVPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .none
+        view.videoGravity = .resizeAspect
+        view.showsFullScreenToggleButton = false
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+
+/// AppKit `PHLivePhotoView` bridge for Apple Photos Live Photos.
+private struct LivePhotoKitView: NSViewRepresentable {
+    let livePhoto: PHLivePhoto
+    let isPlaying: Bool
+    let isMuted: Bool
+    let onPlaybackEnd: () -> Void
+
+    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
+        var onPlaybackEnd: () -> Void
+        var isCurrentlyPlaying = false
+
+        init(onPlaybackEnd: @escaping () -> Void) {
+            self.onPlaybackEnd = onPlaybackEnd
+        }
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView, willBeginPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            isCurrentlyPlaying = true
+        }
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            isCurrentlyPlaying = false
+            let finish = onPlaybackEnd
+            DispatchQueue.main.async { finish() }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPlaybackEnd: onPlaybackEnd)
+    }
+
+    func makeNSView(context: Context) -> PHLivePhotoView {
+        let view = PHLivePhotoView()
+        view.contentMode = .aspectFit
+        view.delegate = context.coordinator
+        view.livePhoto = livePhoto
+        view.isMuted = isMuted
+        if isPlaying {
+            view.startPlayback(with: .full)
+        }
+        return view
+    }
+
+    func updateNSView(_ view: PHLivePhotoView, context: Context) {
+        context.coordinator.onPlaybackEnd = onPlaybackEnd
+        if view.livePhoto !== livePhoto {
+            view.livePhoto = livePhoto
+        }
+        if view.isMuted != isMuted {
+            view.isMuted = isMuted
+        }
+        if isPlaying, !context.coordinator.isCurrentlyPlaying {
+            view.startPlayback(with: .full)
+        } else if !isPlaying, context.coordinator.isCurrentlyPlaying {
+            view.stopPlayback()
+        }
     }
 }
