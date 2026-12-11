@@ -4,17 +4,14 @@ import UIKit
 
 /// One photo full-screen with its memories, where this person writes theirs
 /// (mock-ups B1–B3, C10, N4, motion E1–E4, and Item 106 Option 1):
-/// - Single persistent fixed-viewport `ZStack` media stage (`.ignoresSafeArea()`
-///   + `.ignoresSafeArea(.keyboard)`) so the uncropped `.scaledToFit()` photo
-///   never shrinks, reloads, or jumps vertically across open, horizontal swipe,
-///   fullscreen toggle, or keyboard rise/fall.
-/// - Native 120Hz horizontal paging across the chapter's photos backed by
-///   `PhoneThumbnails.bestCachedImage(for:)` on Frame 0 and post-settle
-///   neighbor pre-warming (`i-1`, `i+1`).
-/// - Claude-style 1→6 line floating warm-paper glass capsule in composing mode
-///   (resting compactly at the bottom so >90% of the photo shines unobstructed,
-///   gliding above the keyboard over the unshrunk photo on tap, with swipe-down
-///   keyboard dismiss and an optional full-sheet essay editor).
+/// - Single persistent fixed-viewport `ZStack` media stage anchored at physical
+///   window `(0, 0)` with locked `UIWindowScene` dimensions (`.ignoresSafeArea(.all)`)
+///   so `TabBar` / `NavigationBar` visibility changes during push/pop move the
+///   photo by 0.0pt.
+/// - Resting centered full-width `.scaledToFit()` photo when keyboard is closed,
+///   gliding smoothly upward via pure GPU `.offset(y:)` right below `<` / `Done`
+///   without shrinking when keyboard opens, paired with a compact 1→9 line
+///   upward-growing floating warm-paper card (Item 106 Approved 1A).
 struct WritingPage: View {
     let photoID: String
     let memoryID: String?
@@ -63,7 +60,10 @@ struct WritingPage: View {
     @State private var isDraggingVertically = false
     @State private var crossedCloseThreshold = false
     @State private var favoritePulse = false
-    @State private var fixedScreenHeight: CGFloat = Self.initialWindowHeight()
+    @State private var fixedWindowSize: CGSize = Self.currentWindowMetrics().size
+    @State private var fixedSafeTop: CGFloat = Self.currentWindowMetrics().safeTop
+    @State private var loadedAspectRatioByPhotoID: [String: Double] = [:]
+    @State private var pendingFocusOnTypingAppear = false
 
     // Fullscreen viewing, pinch-to-zoom, and native media playback (A-12).
     @State private var isChromeHidden = false
@@ -148,131 +148,141 @@ struct WritingPage: View {
             : 1
         let fullscreen: Bool = isImmersiveFullscreen
         let stageBackgroundTone: Color = fullscreen ? Paper.shadow : Paper.canvas
+        let fullViewport = WritingComposerMetrics.mediaViewportDimensions(
+            screenWidth: Double(fixedWindowSize.width),
+            screenHeight: Double(fixedWindowSize.height)
+        )
+        let fullViewportSize = CGSize(width: fullViewport.width, height: fullViewport.height)
+        let quantizedLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(
+            for: fullViewportSize,
+            scale: displayScale
+        )
 
-        ZStack {
-            // Layer 0: Persistent full-screen backdrop tone.
-            stageBackgroundTone
-                .opacity(dragOpacity)
-                .ignoresSafeArea()
-                .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: fullscreen)
+        ZStack(alignment: .topLeading) {
+            // Layer 0 + Layer 1: Persistent full-window backdrop & media stage
+            // locked to `fixedWindowSize` from `UIWindowScene` and anchored at
+            // `.topLeading` `(0, 0)` with `.ignoresSafeArea(.all)`. Because it
+            // NEVER reads a child `GeometryReader`, restoring the 83pt bottom
+            // TabBar on Frame 0 of pop moves the photo by 0.0pt.
+            Color.clear
+                .overlay(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        stageBackgroundTone
+                            .opacity(dragOpacity)
+                            .frame(width: fullViewportSize.width, height: fullViewportSize.height)
+                            .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: fullscreen)
 
-            // Layer 1: Persistent fixed-viewport media stage.
-            // Both `.ignoresSafeArea()` and `.ignoresSafeArea(.keyboard)` live
-            // ONLY here so `stageProxy.size` is always the exact physical screen
-            // bounds and NEVER shrinks or jumps across chrome/overlay/keyboard
-            // transitions.
-            GeometryReader { (stageProxy: GeometryProxy) in
-                let fullViewport = WritingComposerMetrics.mediaViewportDimensions(
-                    screenWidth: Double(stageProxy.size.width),
-                    screenHeight: Double(stageProxy.size.height)
-                )
-                let fullViewportSize = CGSize(width: fullViewport.width, height: fullViewport.height)
-                let quantizedLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(
-                    for: fullViewportSize,
-                    scale: displayScale
-                )
-
-                Group {
-                    if photo != nil {
-                        fixedViewportMediaStage(
-                            activeID: currentID,
-                            viewportSize: fullViewportSize,
-                            backgroundTone: stageBackgroundTone,
-                            dragScale: dragScale
-                        )
-                    } else if !shelf.isBuilt {
-                        WaitingIndicator()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        unavailablePhotoState
-                            .padding(.top, PhoneMetrics.control + 48)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Group {
+                            if photo != nil {
+                                fixedViewportMediaStage(
+                                    activeID: currentID,
+                                    viewportSize: fullViewportSize,
+                                    backgroundTone: stageBackgroundTone,
+                                    dragScale: dragScale
+                                )
+                            } else if !shelf.isBuilt {
+                                WaitingIndicator()
+                                    .frame(width: fullViewportSize.width, height: fullViewportSize.height)
+                            } else {
+                                unavailablePhotoState
+                                    .padding(.top, fixedSafeTop + PhoneMetrics.control + 48)
+                                    .frame(width: fullViewportSize.width, height: fullViewportSize.height)
+                            }
+                        }
+                        .frame(width: fullViewportSize.width, height: fullViewportSize.height, alignment: .topLeading)
                     }
+                    .frame(width: fullViewportSize.width, height: fullViewportSize.height, alignment: .topLeading)
                 }
-                .frame(width: fullViewportSize.width, height: fullViewportSize.height)
-                .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
-                    proxy.size.height
-                } action: { (height: CGFloat) in
-                    if height > 0, abs(height - fixedScreenHeight) > 0.5 {
-                        fixedScreenHeight = height
-                    }
-                }
+                .ignoresSafeArea(.all)
                 .task(id: "\(currentID)|\(shelf.revision)") {
                     await resolveMediaPlayback(for: currentID, screenSize: fullViewportSize)
                 }
                 .task(id: "\(currentID)|\(chapterPhotoIDs.count)|\(quantizedLongEdge)") {
                     await prewarmAdjacentPhotos(around: currentID, longEdgePixels: quantizedLongEdge)
                 }
-            }
-            .ignoresSafeArea()
-            .ignoresSafeArea(.keyboard)
 
-            // Layer 2: Paper plane sent animation centered over the unshrunk photo.
-            if photo != nil {
-                PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
-                    .allowsHitTesting(false)
+            // Layers 2–5: Safe-area-aware chrome & floating overlays.
+            ZStack {
+                // Layer 2: Paper plane sent animation centered over the unshrunk photo.
+                if photo != nil {
+                    PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
+                        .allowsHitTesting(false)
+                        .ignoresSafeArea(.keyboard)
+                }
+
+                // Layer 3: Fullscreen video controls (when chrome is hidden on a video).
+                if fullscreen, photo != nil, case .playableVideo = playbackMode {
+                    VStack {
+                        Spacer(minLength: 0)
+                        videoControlsBar(dragFadeOpacity: dragFadeOpacity)
+                            .padding(.bottom, 32)
+                    }
                     .ignoresSafeArea(.keyboard)
-            }
+                }
 
-            // Layer 3: Fullscreen video controls (when chrome is hidden on a video).
-            if fullscreen, photo != nil, case .playableVideo = playbackMode {
+                // Layer 4: Top floating glass bar (respects top safe area, ignores keyboard).
                 VStack {
+                    topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .padding(.top, 8)
                     Spacer(minLength: 0)
-                    videoControlsBar(dragFadeOpacity: dragFadeOpacity)
-                        .padding(.bottom, 32)
                 }
                 .ignoresSafeArea(.keyboard)
-            }
-
-            // Layer 4: Top floating glass bar (respects top safe area, ignores keyboard).
-            VStack {
-                topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
-                    .padding(.horizontal, PhoneMetrics.screenInset)
-                    .padding(.top, 8)
-                Spacer(minLength: 0)
-            }
-            .ignoresSafeArea(.keyboard)
-            .opacity(fullscreen ? 0 : 1)
-            .allowsHitTesting(!fullscreen)
-            .animation(
-                Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
-                value: fullscreen
-            )
-
-            // Layer 5: Floating bottom overlay (Claude 1→6 line capsule or compact
-            // reading card). Respects bottom safe area AND keyboard safe area ONLY
-            // here so it glides smoothly over the lower portion of the unshrunk photo!
-            if let photo {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-
-                    if mode == .reading, case .playableVideo = playbackMode {
-                        videoControlsBar(dragFadeOpacity: dragFadeOpacity)
-                            .padding(.bottom, 10)
-                            .transition(.opacity)
-                    }
-
-                    floatingBottomOverlay(
-                        photo: photo,
-                        memories: memories,
-                        screenHeight: fixedScreenHeight
-                    )
-                    .padding(.horizontal, PhoneMetrics.screenInset)
-                    .padding(.bottom, 10)
-                    .offset(y: panelShown || reduceMotion ? 0 : 48)
-                    .opacity(panelShown ? 1 : 0)
-                    .opacity(dragFadeOpacity)
-                }
-                .background(alignment: .bottom) {
-                    bottomLegibilityScrim(opacity: panelShown ? dragFadeOpacity : 0)
-                }
                 .opacity(fullscreen ? 0 : 1)
                 .allowsHitTesting(!fullscreen)
                 .animation(
                     Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
                     value: fullscreen
                 )
+
+                // Layer 5: Floating bottom overlay (Approved 1A 1→9 line upward-growing
+                // compact card or reading card). Respects bottom safe area AND keyboard
+                // safe area ONLY here so it rides flush above the keyboard!
+                if let photo {
+                    GeometryReader { (overlayProxy: GeometryProxy) in
+                        let topBarReserve: CGFloat = PhoneMetrics.control + 20
+                        VStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: topBarReserve)
+                                .allowsHitTesting(false)
+
+                            Spacer(minLength: 0)
+
+                            if mode == .reading, case .playableVideo = playbackMode {
+                                videoControlsBar(dragFadeOpacity: dragFadeOpacity)
+                                    .padding(.bottom, 10)
+                                    .transition(.opacity)
+                            }
+
+                            floatingBottomOverlay(
+                                photo: photo,
+                                memories: memories,
+                                screenHeight: fullViewportSize.height,
+                                availableOverlayHeight: overlayProxy.size.height
+                            )
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                            .padding(.bottom, (mode == .typing && isEditorFocused) ? 8 : 10)
+                            .offset(y: panelShown || reduceMotion ? 0 : 48)
+                            .opacity(panelShown ? 1 : 0)
+                            .opacity(dragFadeOpacity)
+                        }
+                        .frame(width: overlayProxy.size.width, height: overlayProxy.size.height, alignment: .bottom)
+                        .background(alignment: .bottom) {
+                            bottomLegibilityScrim(opacity: panelShown ? dragFadeOpacity : 0)
+                        }
+                    }
+                    .opacity(fullscreen ? 0 : 1)
+                    .allowsHitTesting(!fullscreen)
+                    .animation(
+                        Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                        value: fullscreen
+                    )
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            refreshWindowMetrics()
         }
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -281,6 +291,7 @@ struct WritingPage: View {
         .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
+            refreshWindowMetrics()
             let canonical: String = activePhotoID
             if pagedPhotoID != canonical {
                 pagedPhotoID = canonical
@@ -407,6 +418,18 @@ struct WritingPage: View {
         let cellScale: CGFloat = isActive ? (effectiveZoomScale * dragScale) : 1
         let cellOffsetY: CGFloat = isActive ? (totalZoomOffset.height + dragTranslationY) : 0
         let cellOffsetX: CGFloat = isActive ? totalZoomOffset.width : 0
+        let isTypingKeyboardUp: Bool = isActive && mode == .typing && isEditorFocused
+        let topClearance: CGFloat = fixedSafeTop + PhoneMetrics.control + 16
+        let typingPhotoOffsetY: CGFloat = isTypingKeyboardUp
+            ? CGFloat(
+                WritingComposerMetrics.typingPhotoVerticalOffset(
+                    windowWidth: Double(viewportSize.width),
+                    windowHeight: Double(viewportSize.height),
+                    imageAspectRatio: resolvedAspectRatio(for: pageID),
+                    topClearance: Double(topClearance)
+                )
+            )
+            : 0
 
         return ZStack {
             mediaBackdrop(
@@ -415,6 +438,8 @@ struct WritingPage: View {
                 screenSize: viewportSize,
                 backgroundTone: backgroundTone
             )
+            .offset(y: typingPhotoOffsetY)
+            .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
             .scaleEffect(cellScale)
             .offset(x: cellOffsetX, y: cellOffsetY)
             .contentShape(Rectangle())
@@ -453,6 +478,11 @@ struct WritingPage: View {
                 onBrightnessChange: { (brightness: Double?) in
                     if isActive {
                         photoBrightness = brightness
+                    }
+                },
+                onAspectRatioChange: { (ratio: Double) in
+                    if loadedAspectRatioByPhotoID[pageID] != ratio {
+                        loadedAspectRatioByPhotoID[pageID] = ratio
                     }
                 }
             )
@@ -707,7 +737,8 @@ struct WritingPage: View {
     private func floatingBottomOverlay(
         photo: TimelineItemSnapshot,
         memories: [WritingMemoryItem],
-        screenHeight: CGFloat
+        screenHeight: CGFloat,
+        availableOverlayHeight: CGFloat
     ) -> some View {
         let currentID: String = activePhotoID
         let writingTargetID: String = ownWritingTargetID
@@ -748,7 +779,8 @@ struct WritingPage: View {
             case .typing:
                 claudeFloatingComposerCapsule(
                     placeState: placeState,
-                    dateText: dateText
+                    dateText: dateText,
+                    availableOverlayHeight: availableOverlayHeight
                 )
             case .reading:
                 floatingReadingCard(
@@ -790,12 +822,21 @@ struct WritingPage: View {
 
     private func claudeFloatingComposerCapsule(
         placeState: WritingPlaceBannerState,
-        dateText: String
+        dateText: String,
+        availableOverlayHeight: CGFloat
     ) -> some View {
         let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
+        let inputWellShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
         let tintOpacity: Double = colorScheme == .dark ? 0.78 : 0.84
+        let overlayTopBarClearance: CGFloat = PhoneMetrics.control + 24
+        let maxCapsuleHeight: CGFloat = CGFloat(
+            WritingComposerMetrics.typingOverlayMaxHeight(
+                availableAboveKeyboard: Double(availableOverlayHeight),
+                topClearance: Double(overlayTopBarClearance)
+            )
+        )
 
-        return VStack(alignment: .leading, spacing: 6) {
+        let capsuleContent = VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 WritingPlaceMetadataRow(
                     placeState: placeState,
@@ -845,18 +886,53 @@ struct WritingPage: View {
                 .lineLimit(WritingComposerMetrics.lineLimitRange)
                 .focused($isEditorFocused)
                 .accessibilityIdentifier("writing.editor")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background {
+                    inputWellShape
+                        .fill(Paper.canvas.opacity(colorScheme == .dark ? 0.55 : 0.72))
+                        .onTapGesture {
+                            isEditorFocused = true
+                        }
+                }
+                .overlay(
+                    inputWellShape.strokeBorder(
+                        Paper.ink.opacity(0.08),
+                        lineWidth: 0.5
+                    )
+                    .allowsHitTesting(false)
+                )
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
+
+        return ViewThatFits(in: .vertical) {
+            capsuleContent
+                .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                capsuleContent
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: maxCapsuleHeight)
+        }
         .glassEffect(.regular.tint(Paper.raised.opacity(tintOpacity)), in: capsuleShape)
         .overlay(
             capsuleShape.strokeBorder(
                 Paper.ink.opacity(colorScheme == .dark ? 0.10 : 0.06),
                 lineWidth: 0.5
             )
+            .allowsHitTesting(false)
         )
         .simultaneousGesture(capsuleKeyboardDismissGesture)
+        .onAppear {
+            if pendingFocusOnTypingAppear {
+                pendingFocusOnTypingAppear = false
+                isEditorFocused = true
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.panel.typing")
     }
@@ -1242,10 +1318,18 @@ struct WritingPage: View {
         hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
         draftHasUnsavedEdits = false
         isShowingPlaceDescription = false
+        pendingFocusOnTypingAppear = true
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             mode = .typing
         }
         isEditorFocused = true
+        Task { @MainActor in
+            await Task.yield()
+            if mode == .typing, pendingFocusOnTypingAppear {
+                pendingFocusOnTypingAppear = false
+                isEditorFocused = true
+            }
+        }
     }
 
     private func togglePlaceDescription() {
@@ -1458,17 +1542,48 @@ struct WritingPage: View {
         }
     }
 
+    private func resolvedAspectRatio(for photoID: String) -> Double? {
+        if let loaded = loadedAspectRatioByPhotoID[photoID], loaded.isFinite, loaded > 0 {
+            return loaded
+        }
+        if let shelfRatio = shelf.aspectRatio(for: photoID), shelfRatio.isFinite, shelfRatio > 0 {
+            return shelfRatio
+        }
+        if let cached = thumbnails.bestCachedImage(for: photoID),
+           cached.size.width > 0, cached.size.height > 0 {
+            let ratio = Double(cached.size.width / cached.size.height)
+            if ratio.isFinite, ratio > 0 {
+                return ratio
+            }
+        }
+        return nil
+    }
+
+    private func refreshWindowMetrics() {
+        let metrics = Self.currentWindowMetrics()
+        if abs(metrics.size.width - fixedWindowSize.width) > 0.5 || abs(metrics.size.height - fixedWindowSize.height) > 0.5 {
+            fixedWindowSize = metrics.size
+        }
+        if abs(metrics.safeTop - fixedSafeTop) > 0.5 {
+            fixedSafeTop = metrics.safeTop
+        }
+    }
+
     @MainActor
-    private static func initialWindowHeight() -> CGFloat {
+    private static func currentWindowMetrics() -> (size: CGSize, safeTop: CGFloat) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        if let height = activeScene?.keyWindow?.bounds.height, height > 0 {
-            return height
+        let keyWindow: UIWindow? = activeScene?.keyWindow ?? activeScene?.windows.first
+        let size: CGSize
+        if let windowSize = keyWindow?.bounds.size, windowSize.width > 0, windowSize.height > 0 {
+            size = windowSize
+        } else if let screenSize = activeScene?.screen.bounds.size, screenSize.width > 0, screenSize.height > 0 {
+            size = screenSize
+        } else {
+            size = CGSize(width: 393, height: 852)
         }
-        if let height = activeScene?.screen.bounds.height, height > 0 {
-            return height
-        }
-        return 852
+        let safeTop: CGFloat = keyWindow?.safeAreaInsets.top ?? 59
+        return (size: size, safeTop: safeTop)
     }
 }
 

@@ -619,13 +619,6 @@ struct ChapterReadPhotoTile: View {
             .clipShape(shape)
             .writerDot(writers)
             .contentShape(shape)
-            .simultaneousGesture(
-                TapGesture().onEnded {
-                    if let picture {
-                        thumbnails.registerHotTexture(for: photoID, image: picture)
-                    }
-                }
-            )
             .task(id: "\(photoID)-\(thumbnails.edition(of: photoID))") {
                 fallbackFocus = nil
                 if let cached: ThumbnailImage = thumbnails.cachedImage(for: photoID, size: target, scale: displayScale) {

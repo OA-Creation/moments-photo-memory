@@ -4,11 +4,91 @@ import XCTest
 final class WritingComposerMetricsM2Tests: XCTestCase {
     func testClaudeCapsuleLineLimitsAndInitialAutoFocusPolicy() {
         XCTAssertEqual(WritingComposerMetrics.initialLineLimit, 1)
-        XCTAssertEqual(WritingComposerMetrics.maximumLineLimit, 6)
-        XCTAssertEqual(WritingComposerMetrics.lineLimitRange, 1...6)
+        XCTAssertEqual(WritingComposerMetrics.maximumLineLimit, 9)
+        XCTAssertEqual(WritingComposerMetrics.lineLimitRange, 1...9)
         XCTAssertFalse(
             WritingComposerMetrics.autoFocusOnInitialOpen,
             "initial open keeps keyboard closed for 120Hz push and >90% unobstructed photo"
+        )
+    }
+
+    func testTypingPhotoVerticalOffsetGlidesFullWidthPhotosUnderTopBarWithoutSlidingPortraitsDown() {
+        let windowW = 393.0
+        let windowH = 852.0
+        let topClearance = 119.0 // safeTop 59 + control 44 + 16
+
+        // 4:3 landscape photo: fittedH = 294.75, restingTopY = 278.625 -> glides up to y = 119 (-159.625)
+        let landscapeOffset = WritingComposerMetrics.typingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 4.0 / 3.0,
+            topClearance: topClearance
+        )
+        XCTAssertEqual(landscapeOffset, -159.625, accuracy: 0.01)
+
+        // Nil aspect ratio falls back to 4:3
+        let fallbackOffset = WritingComposerMetrics.typingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: nil,
+            topClearance: topClearance
+        )
+        XCTAssertEqual(fallbackOffset, landscapeOffset, accuracy: 0.001)
+
+        // 3:4 portrait photo: fittedH = 524, restingTopY = 164 -> glides up by -45pt
+        let portrait34Offset = WritingComposerMetrics.typingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 3.0 / 4.0,
+            topClearance: topClearance
+        )
+        XCTAssertEqual(portrait34Offset, -45.0, accuracy: 0.01)
+
+        // 9:16 tall portrait photo: fittedH = 698.67, restingTopY = 76.67 < 119 -> stays at 0 (never slides down)
+        let tallPortraitOffset = WritingComposerMetrics.typingPhotoVerticalOffset(
+            windowWidth: windowW,
+            windowHeight: windowH,
+            imageAspectRatio: 9.0 / 16.0,
+            topClearance: topClearance
+        )
+        XCTAssertEqual(tallPortraitOffset, 0.0, accuracy: 0.001)
+
+        // Invalid inputs return 0 cleanly
+        XCTAssertEqual(
+            WritingComposerMetrics.typingPhotoVerticalOffset(
+                windowWidth: .nan,
+                windowHeight: windowH,
+                imageAspectRatio: 4.0 / 3.0,
+                topClearance: topClearance
+            ),
+            0.0
+        )
+        XCTAssertEqual(
+            WritingComposerMetrics.typingPhotoVerticalOffset(
+                windowWidth: 0,
+                windowHeight: windowH,
+                imageAspectRatio: 4.0 / 3.0,
+                topClearance: topClearance
+            ),
+            0.0
+        )
+    }
+
+    func testTypingOverlayMaxHeightRespectsTopClearanceAndMinimumFloor() {
+        XCTAssertEqual(
+            WritingComposerMetrics.typingOverlayMaxHeight(availableAboveKeyboard: 516, topClearance: 119),
+            397,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            WritingComposerMetrics.typingOverlayMaxHeight(availableAboveKeyboard: 200, topClearance: 119),
+            140,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            WritingComposerMetrics.typingOverlayMaxHeight(availableAboveKeyboard: .nan, topClearance: 119),
+            140,
+            accuracy: 0.01
         )
     }
 

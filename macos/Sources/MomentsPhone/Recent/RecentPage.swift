@@ -32,6 +32,7 @@ struct RecentPage: View {
     @State private var writingDayGroup: RecentDayGroup?
     @State private var writingLocalPhoto: RecentLocalPhoto?
     @State private var browsingDayGroup: RecentDayGroup?
+    @State private var pendingDaySheetPhoto: RecentLocalPhoto?
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
@@ -129,7 +130,12 @@ struct RecentPage: View {
             }
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $browsingDayGroup) { (group: RecentDayGroup) in
+        .sheet(item: $browsingDayGroup, onDismiss: {
+            if let pending = pendingDaySheetPhoto {
+                pendingDaySheetPhoto = nil
+                openDayPhoto(pending)
+            }
+        }) { (group: RecentDayGroup) in
             RecentDayAllPhotosSheet(
                 dayGroup: group,
                 dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
@@ -138,10 +144,7 @@ struct RecentPage: View {
                 videoDurationsByPhotoID: videoDurationsByPhotoID,
                 livePhotoIDs: livePhotoIDs
             ) { (selected: RecentLocalPhoto) in
-                Task { @MainActor in
-                    await Task.yield()
-                    openDayPhoto(selected)
-                }
+                pendingDaySheetPhoto = selected
             }
             .presentationDetents([.medium, .large])
         }
@@ -574,6 +577,11 @@ struct RecentPage: View {
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
         let mediaIndex: PhoneRecentMediaIndex = actions.recentMediaIndex()
+        var localIDsByMediaID: [String: [String]] = [:]
+        localIDsByMediaID.reserveCapacity(mediaIndex.mediaIDByLocalID.count)
+        for (localID, mediaID) in mediaIndex.mediaIDByLocalID where !localID.isEmpty {
+            localIDsByMediaID[mediaID, default: []].append(localID)
+        }
 
         var chapterByPhotoID: [String: (id: String, name: String)] = [:]
         for card in shelf.cards {
@@ -587,6 +595,27 @@ struct RecentPage: View {
                 }
                 if let key = photo.dayKey, chapterByDayKey[key] == nil {
                     chapterByDayKey[key] = (id: chapter.id, name: chapter.name)
+                }
+                let badge: PhoneMediaBadge? = mediaIndex.badgesByMediaID[photo.id]
+                let link = RecentLibraryPhotoLink(
+                    photoID: photo.id,
+                    chapterID: chapter.id,
+                    chapterName: chapter.name,
+                    isVideo: photo.kindRaw == MediaKind.video.rawValue || badge?.isVideo == true,
+                    duration: badge?.duration,
+                    isLivePhoto: photo.kindRaw == MediaKind.live.rawValue || badge?.isLivePhoto == true
+                )
+                for candidateID in shelf.foldedPhotoIDs(for: photo.id) {
+                    if let localIDs = localIDsByMediaID[candidateID] {
+                        for localID in localIDs where libraryPhotoByLocalID[localID] == nil {
+                            libraryPhotoByLocalID[localID] = link
+                        }
+                    }
+                    if let boundLocalID = PartnerAssetBindingStore.shared.localIdentifier(for: candidateID),
+                       !boundLocalID.isEmpty,
+                       libraryPhotoByLocalID[boundLocalID] == nil {
+                        libraryPhotoByLocalID[boundLocalID] = link
+                    }
                 }
                 let hasWritten: Bool = photo.memories.contains { (memory: TimelineMemorySnippet) -> Bool in
                     !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -631,10 +660,11 @@ struct RecentPage: View {
         }
 
         for (localID, mediaID) in mediaIndex.mediaIDByLocalID where libraryPhotoByLocalID[localID] == nil {
-            let chapterInfo = chapterByPhotoID[mediaID]
-            let badge = mediaIndex.badgesByMediaID[mediaID]
+            let canonicalID: String = shelf.primaryPhotoID(for: mediaID)
+            let chapterInfo = chapterByPhotoID[canonicalID] ?? chapterByPhotoID[mediaID]
+            let badge = mediaIndex.badgesByMediaID[canonicalID] ?? mediaIndex.badgesByMediaID[mediaID]
             libraryPhotoByLocalID[localID] = RecentLibraryPhotoLink(
-                photoID: mediaID,
+                photoID: canonicalID,
                 chapterID: chapterInfo?.id,
                 chapterName: chapterInfo?.name,
                 isVideo: badge?.isVideo ?? false,
@@ -643,10 +673,11 @@ struct RecentPage: View {
             )
         }
         for (cloudID, mediaID) in mediaIndex.mediaIDByCloudID where libraryPhotoByCloudID[cloudID] == nil {
-            let chapterInfo = chapterByPhotoID[mediaID]
-            let badge = mediaIndex.badgesByMediaID[mediaID]
+            let canonicalID: String = shelf.primaryPhotoID(for: mediaID)
+            let chapterInfo = chapterByPhotoID[canonicalID] ?? chapterByPhotoID[mediaID]
+            let badge = mediaIndex.badgesByMediaID[canonicalID] ?? mediaIndex.badgesByMediaID[mediaID]
             libraryPhotoByCloudID[cloudID] = RecentLibraryPhotoLink(
-                photoID: mediaID,
+                photoID: canonicalID,
                 chapterID: chapterInfo?.id,
                 chapterName: chapterInfo?.name,
                 isVideo: badge?.isVideo ?? false,

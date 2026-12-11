@@ -54,6 +54,7 @@ private struct PhoneSessionView: View {
 
     @State private var knownPartnerActivityIDs: Set<String>?
     @State private var partnerToast: PhonePartnerToastPresentation?
+    @State private var tabSwipeHapticTrigger = 0
 
     var body: some View {
         Group {
@@ -167,6 +168,19 @@ private struct PhoneSessionView: View {
                 Tab(entry.title, systemImage: entry.symbol, value: entry) {
                     NavigationStack(path: path(of: entry)) {
                         root(of: entry)
+                            .phoneRootTabSwipe(
+                                isEnabled: {
+                                    router.tab == entry && router.isAtRoot(of: entry) && !router.isShowingSettings
+                                },
+                                onSwipeEnded: { (translation: CGPoint, velocity: CGPoint, isRTL: Bool) in
+                                    handleRootTabSwipe(
+                                        from: entry,
+                                        translation: translation,
+                                        velocity: velocity,
+                                        isRightToLeft: isRTL
+                                    )
+                                }
+                            )
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if path(of: entry).wrappedValue.isEmpty {
                                     StatusLayer(topPadding: 8, bottomPadding: 4)
@@ -192,6 +206,7 @@ private struct PhoneSessionView: View {
             }
         }
         .phoneTabBar()
+        .sensoryFeedback(.selection, trigger: tabSwipeHapticTrigger)
         .overlay(alignment: .bottom) {
             if let toast = partnerToast {
                 RecentPartnerToastView(
@@ -241,6 +256,29 @@ private struct PhoneSessionView: View {
             partnerToast = nil
         }
         PhonePartnerActivityTracker.navigate(to: toast, on: router)
+    }
+
+    private func handleRootTabSwipe(
+        from tab: PhoneTab,
+        translation: CGPoint,
+        velocity: CGPoint,
+        isRightToLeft: Bool
+    ) {
+        guard router.tab == tab,
+              let targetTab = PhoneRootTabSwipePolicy.nextTab(
+                from: tab,
+                translationX: translation.x,
+                translationY: translation.y,
+                velocityX: velocity.x,
+                isAtRoot: router.isAtRoot(of: tab) && !router.isShowingSettings,
+                isRightToLeft: isRightToLeft
+              ) else {
+            return
+        }
+        tabSwipeHapticTrigger += 1
+        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+            router.tab = targetTab
+        }
     }
 
     private func path(of tab: PhoneTab) -> Binding<[PhoneRoute]> {
@@ -313,6 +351,56 @@ enum PhoneTab: String, CaseIterable, Identifiable, Hashable {
     }
 
     var identifier: String { "tab.\(rawValue)" }
+}
+
+/// Pure decision rules for root-tab horizontal swipe switching
+/// (`Recent ↔ Chapters ↔ Moments`, Item 106 Approved 2A).
+enum PhoneRootTabSwipePolicy {
+    static let minimumDistance: CGFloat = 24
+    static let commitDistance: CGFloat = 56
+    static let commitVelocity: CGFloat = 420
+    static let horizontalAngleRatio: CGFloat = 1.6
+
+    /// Returns the adjacent destination tab when a horizontal root-tab swipe
+    /// clears the angle-lock and distance/velocity commit thresholds, or `nil`
+    /// when blocked (not at root, vertical/diagonal drag, below threshold, or
+    /// already at the leading/trailing edge tab).
+    static func nextTab(
+        from current: PhoneTab,
+        translationX: CGFloat,
+        translationY: CGFloat = 0,
+        velocityX: CGFloat,
+        isAtRoot: Bool,
+        isRightToLeft: Bool
+    ) -> PhoneTab? {
+        guard isAtRoot,
+              translationX.isFinite,
+              translationY.isFinite,
+              velocityX.isFinite else {
+            return nil
+        }
+        let absX: CGFloat = abs(translationX)
+        let absY: CGFloat = abs(translationY)
+        guard absX >= minimumDistance,
+              absX > absY * horizontalAngleRatio else {
+            return nil
+        }
+        let passesDistance: Bool = absX >= commitDistance
+        let passesFlick: Bool = abs(velocityX) >= commitVelocity && (velocityX * translationX) > 0
+        guard passesDistance || passesFlick else {
+            return nil
+        }
+        let movesNext: Bool = isRightToLeft ? (translationX > 0) : (translationX < 0)
+        let allTabs: [PhoneTab] = PhoneTab.allCases
+        guard let currentIndex = allTabs.firstIndex(of: current) else {
+            return nil
+        }
+        let targetIndex: Int = currentIndex + (movesNext ? 1 : -1)
+        guard allTabs.indices.contains(targetIndex) else {
+            return nil
+        }
+        return allTabs[targetIndex]
+    }
 }
 
 /// Root-level presentation payload for the all-tab partner arrival toast (`A-15`).

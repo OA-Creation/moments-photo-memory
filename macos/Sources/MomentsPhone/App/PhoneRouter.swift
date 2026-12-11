@@ -69,6 +69,15 @@ final class PhoneRouter {
         isShowingSettings = true
     }
 
+    /// True when `tab` has no pushed destinations on its `NavigationStack`.
+    func isAtRoot(of tab: PhoneTab) -> Bool {
+        switch tab {
+        case .recent: recentPath.isEmpty
+        case .chapters: chaptersPath.isEmpty
+        case .moments: momentsPath.isEmpty
+        }
+    }
+
     /// Moves to the root of the Chapters tab so the joining banner and
     /// arriving shared chapters appear right away.
     func showChaptersForJoining() {
