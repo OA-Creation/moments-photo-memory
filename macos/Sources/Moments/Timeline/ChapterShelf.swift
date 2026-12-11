@@ -512,6 +512,12 @@ final class ChapterShelf {
     @ObservationIgnored private var computedFocusByPhoto: [String: CoverFocus] = [:]
     /// Burst stack index computed off-main from `PhotoRecord`s during shelf build.
     @ObservationIgnored private var stackIndex: PhotoStackIndex = .empty
+    /// Cross-partner duplicate resolution across chapters on the shelf.
+    @ObservationIgnored private var duplicateResolution: CrossPartnerDuplicateResolution = .empty
+    /// Maps each memory ID to its true owning `MediaItem.id` (for folded edit routing).
+    @ObservationIgnored private var memoryOwnerByID: [String: String] = [:]
+    /// Primary photo IDs whose folded group (primary or counterpart) is favorited.
+    @ObservationIgnored private var mergedFavoriteIDs: Set<String> = []
     /// Offline trilingual place & country names per chapter ID for search.
     @ObservationIgnored private var offlinePlacesByChapterID: [String: [String]] = [:]
     @ObservationIgnored private var decisionObserver: NSObjectProtocol?
@@ -578,23 +584,75 @@ final class ChapterShelf {
         return chapters[id]
     }
 
-    /// The chapter a photo is in, if any.
+    /// The chapter a photo is in, if any (resolving folded counterparts).
     func chapterID(containingPhoto photoID: String) -> String? {
         _ = revision
-        return photos[photoID]?.chapterID
+        if let direct = photos[photoID]?.chapterID { return direct }
+        return photos[duplicateResolution.primaryID(for: photoID)]?.chapterID
     }
 
-    /// One photo on the shelf, with its memories, for the page that opens it.
+    /// One photo on the shelf, with its merged memories, for the page that opens it.
     func photo(id: String) -> TimelineItemSnapshot? {
         _ = revision
-        return photos[id]?.photo
+        if let direct = photos[id]?.photo { return direct }
+        return photos[duplicateResolution.primaryID(for: id)]?.photo
     }
 
-    /// The photo a memory is written on, from the replica's records; nil
+    /// Canonical display photo ID when `photoID` was folded as a cross-partner
+    /// duplicate counterpart; otherwise returns `photoID` unchanged.
+    func primaryPhotoID(for photoID: String) -> String {
+        _ = revision
+        return duplicateResolution.primaryID(for: photoID)
+    }
+
+    /// Folded partner counterpart `MediaItem.id`s merged into `photoID`.
+    func counterpartIDs(for photoID: String) -> [String] {
+        _ = revision
+        return duplicateResolution.counterpartIDs(for: photoID)
+    }
+
+    /// Every `MediaItem.id` in the folded group containing `photoID` (primary first).
+    func foldedPhotoIDs(for photoID: String) -> [String] {
+        _ = revision
+        return duplicateResolution.allIDs(for: photoID)
+    }
+
+    /// True when `photoID` or any folded cross-partner duplicate counterpart is favorited.
+    func isMergedFavorite(photoID: String) -> Bool {
+        _ = revision
+        let primary = duplicateResolution.primaryID(for: photoID)
+        return mergedFavoriteIDs.contains(primary)
+    }
+
+    /// Target `MediaItem.id` for writing or editing this person's own memory:
+    /// edits an existing own memory on its true `MediaItem` (even if that sits on
+    /// a counterpart), and routes brand-new own memories to the primary item.
+    func ownWritingTargetPhotoID(for photoID: String) -> String {
+        _ = revision
+        let primary = duplicateResolution.primaryID(for: photoID)
+        let snippets = photos[primary]?.photo.memories ?? []
+        let ownSnippets = snippets.filter {
+            $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if ownSnippets.contains(where: { (memoryOwnerByID[$0.memoryID] ?? primary) == primary }) {
+            return primary
+        }
+        if let counterpartOwn = ownSnippets.first, let ownerItemID = memoryOwnerByID[counterpartOwn.memoryID] {
+            return ownerItemID
+        }
+        return primary
+    }
+
+    /// The photo a memory is written on, from the replica's records (mapped to
+    /// its folded primary when part of a cross-partner duplicate pair); nil
     /// while they cannot answer or when the memory is not here.
     func photoID(ofMemory memoryID: String) -> String? {
+        _ = revision
         guard let snapshot: ReplicaSnapshot = store.photoReplica.photosSnapshot() else { return nil }
-        return snapshot.tables.memoryByRow.values.first { (memory: MemoryRecord) -> Bool in memory.id == memoryID }?.photoID
+        guard let rawPhotoID = snapshot.tables.memoryByRow.values.first(where: { (memory: MemoryRecord) -> Bool in
+            memory.id == memoryID
+        })?.photoID else { return nil }
+        return duplicateResolution.primaryID(for: rawPhotoID)
     }
 
     // MARK: Cover resolution, framing focus, aspect ratios & burst stacks
@@ -616,7 +674,7 @@ final class ChapterShelf {
         let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
         guard let hand = chosen[chapterID], !hand.isEmpty else { return false }
         if let chapter = chapters[chapterID] {
-            return chapter.containsItem(id: hand)
+            return chapter.containsItem(id: hand) || chapter.containsItem(id: duplicateResolution.primaryID(for: hand))
         }
         return true
     }
@@ -668,15 +726,19 @@ final class ChapterShelf {
         return aspectRatios[photoID]
     }
 
-    /// Collapsed burst-stack slots for one chapter day.
+    /// Collapsed burst-stack slots for one chapter day (with cross-partner
+    /// duplicate counterparts folded silently with zero stack count badge).
     func daySlots(
         orderedPhotoIDs: [String],
         unpackedPhotoIDs: Set<String>,
         expandedStackIDs: Set<String> = []
     ) -> [ChapterDaySlot] {
         _ = revision
+        let dedupedIDs: [String] = duplicateResolution.isEmpty
+            ? orderedPhotoIDs
+            : duplicateResolution.foldOrderedIDs(orderedPhotoIDs)
         return ChapterBurstGrouping.group(
-            orderedIDs: orderedPhotoIDs,
+            orderedIDs: dedupedIDs,
             stackIndex: stackIndex,
             unpackedPhotoIDs: unpackedPhotoIDs,
             expandedStackIDs: expandedStackIDs
@@ -852,7 +914,7 @@ final class ChapterShelf {
         let book = ChapterCoverStore.book(defaults: decisions)
         cards = cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
-            let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book)
+            let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)
             return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers)
         }
         decisionRevision &+= 1
@@ -892,13 +954,16 @@ final class ChapterShelf {
                 snapshot.withPlaceHint(snapshot.chapterPlaceHint(in: index))
             }
             let document = TimelineBuilder(calendar: calendar).build(items: hinted, trips: sourceTrips)
-            let shelved = ChapterShelf.shelved(document)
+            let rawShelved = ChapterShelf.shelved(document)
+            let folded = ChapterShelf.foldCrossPartnerDuplicates(in: rawShelved, snapshot: replicaSnapshot)
+            let shelved = folded.chapters
             let aspects = ChapterShelf.extractAspectRatios(from: replicaSnapshot)
             let faceFocuses = ChapterShelf.extractFaceFocuses(from: replicaSnapshot)
             let stacks = ChapterShelf.buildStackIndex(
                 from: replicaSnapshot,
                 analysis: analysisEntries,
-                decisions: stackDecisions
+                decisions: stackDecisions,
+                excludingIDs: Set(folded.resolution.primaryByCounterpart.keys)
             )
             let offlinePlaces = ChapterShelf.extractOfflinePlaces(for: shelved)
             return ShelfBuildOutput(
@@ -906,6 +971,9 @@ final class ChapterShelf {
                 aspectRatios: aspects,
                 faceFocuses: faceFocuses,
                 stackIndex: stacks,
+                duplicateResolution: folded.resolution,
+                memoryOwnerByID: folded.memoryOwnerByID,
+                mergedFavoriteIDs: folded.mergedFavoriteIDs,
                 offlinePlacesByChapterID: offlinePlaces
             )
         }.value
@@ -923,11 +991,14 @@ final class ChapterShelf {
         aspectRatios = built.aspectRatios
         faceFocusByPhoto = built.faceFocuses
         stackIndex = built.stackIndex
+        duplicateResolution = built.duplicateResolution
+        memoryOwnerByID = built.memoryOwnerByID
+        mergedFavoriteIDs = built.mergedFavoriteIDs
         offlinePlacesByChapterID = built.offlinePlacesByChapterID
         let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
         let book = ChapterCoverStore.book(defaults: decisions)
         cards = shelved.map { (chapter: TimelineTrip) -> ChapterCard in
-            let coverIDs = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book)
+            let coverIDs = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: built.duplicateResolution)
             return ChapterCard(
                 chapter: chapter,
                 isShared: sharedChapterIDs?.contains(chapter.id) ?? true,
@@ -947,7 +1018,241 @@ final class ChapterShelf {
         let aspectRatios: [String: Double]
         let faceFocuses: [String: CoverFocus]
         let stackIndex: PhotoStackIndex
+        let duplicateResolution: CrossPartnerDuplicateResolution
+        let memoryOwnerByID: [String: String]
+        let mergedFavoriteIDs: Set<String>
         let offlinePlacesByChapterID: [String: [String]]
+    }
+
+    struct CrossPartnerFoldResult: Sendable {
+        let chapters: [TimelineTrip]
+        let resolution: CrossPartnerDuplicateResolution
+        let memoryOwnerByID: [String: String]
+        let mergedFavoriteIDs: Set<String>
+    }
+
+    /// Folds cross-partner duplicate photo/video pairs per chapter (keeping the
+    /// own/local original as primary with zero burst stack badge) and unions
+    /// memories and favorites from folded counterparts onto the primary snapshot.
+    nonisolated static func foldCrossPartnerDuplicates(
+        in chapters: [TimelineTrip],
+        snapshot: ReplicaSnapshot?
+    ) -> CrossPartnerFoldResult {
+        guard let snapshot, !chapters.isEmpty else {
+            return CrossPartnerFoldResult(
+                chapters: chapters,
+                resolution: .empty,
+                memoryOwnerByID: [:],
+                mergedFavoriteIDs: []
+            )
+        }
+
+        var recordByID: [String: PhotoRecord] = [:]
+        recordByID.reserveCapacity(snapshot.tables.recordByRow.count)
+        for (_, record) in snapshot.tables.recordByRow where !record.isDeleted {
+            recordByID[record.id] = record
+        }
+
+        var memoriesByPhotoID: [String: [MemoryRecord]] = [:]
+        for (_, memory) in snapshot.tables.memoryByRow {
+            guard let photoID = memory.photoID else { continue }
+            memoriesByPhotoID[photoID, default: []].append(memory)
+        }
+
+        var foldedChapters: [TimelineTrip] = []
+        foldedChapters.reserveCapacity(chapters.count)
+        var chapterResolutions: [CrossPartnerDuplicateResolution] = []
+        var memoryOwnerByID: [String: String] = [:]
+        var mergedFavorites = Set<String>()
+
+        for (_, record) in recordByID where record.isFavorite {
+            mergedFavorites.insert(record.id)
+        }
+
+        for chapter in chapters {
+            let items = chapter.orderedItems
+            var hasOwn = false
+            var hasPartner = false
+            var candidates: [CrossPartnerDuplicateCandidate] = []
+            candidates.reserveCapacity(items.count)
+
+            for item in items {
+                guard let record = recordByID[item.id] else { continue }
+                let isOwn: Bool = record.ownerAccountID.map { $0 == MomentsAccount.localID }
+                    ?? (record.sourceRaw != SyncModelCoding.sharedSourceRaw)
+                if isOwn { hasOwn = true } else { hasPartner = true }
+                let location: GeoPoint? = {
+                    guard let lat = record.latitude, let lon = record.longitude,
+                          lat.isFinite, lon.isFinite else { return nil }
+                    return GeoPoint(latitude: lat, longitude: lon)
+                }()
+                candidates.append(CrossPartnerDuplicateCandidate(
+                    id: record.id,
+                    isOwn: isOwn,
+                    hasLocalOriginal: record.sourceRaw != SyncModelCoding.sharedSourceRaw,
+                    ownerAccountID: record.ownerAccountID,
+                    mediaKind: CrossPartnerMediaKind(kindRaw: record.kindRaw),
+                    captureDate: record.effectiveCaptureDate,
+                    width: record.width,
+                    height: record.height,
+                    duration: record.duration,
+                    perceptualHash: record.perceptualHash,
+                    location: location,
+                    isFavorite: record.isFavorite,
+                    isScreenshot: record.isScreenshot
+                ))
+            }
+
+            guard hasOwn && hasPartner else {
+                foldedChapters.append(chapter)
+                continue
+            }
+
+            let resolution = CrossPartnerDuplicateResolver.resolve(candidates)
+            guard !resolution.isEmpty else {
+                foldedChapters.append(chapter)
+                continue
+            }
+
+            chapterResolutions.append(resolution)
+            let snapshotByID: [String: TimelineItemSnapshot] = Dictionary(
+                items.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+
+            // Build merged primary snapshots for every folded group in this chapter.
+            var mergedPrimaryByID: [String: TimelineItemSnapshot] = [:]
+            for group in resolution.groups {
+                guard let primary = snapshotByID[group.representativeID] else { continue }
+                if group.isFavorite {
+                    mergedFavorites.insert(group.representativeID)
+                }
+
+                var memoryEntries: [CrossPartnerMemoryEntry] = []
+                var rawAuthorByMemoryID: [String: String] = [:]
+                for memberID in group.allIDs {
+                    if let records = memoriesByPhotoID[memberID], !records.isEmpty {
+                        for memory in records {
+                            rawAuthorByMemoryID[memory.id] = memory.authorRaw
+                            let authorKey = memory.isOwn ? MomentsAccount.localID : "partner:\(memory.authorRaw)"
+                            memoryEntries.append(CrossPartnerMemoryEntry(
+                                id: memory.id,
+                                mediaItemID: memberID,
+                                authorAccountID: authorKey,
+                                isOwn: memory.isOwn,
+                                text: memory.text,
+                                createdAt: memory.createdAt,
+                                updatedAt: memory.updatedAt
+                            ))
+                        }
+                    } else if let memberSnap = snapshotByID[memberID] {
+                        for (index, snippet) in memberSnap.memories.enumerated() {
+                            let id = snippet.memoryID.isEmpty ? "\(memberID)-snippet-\(index)" : snippet.memoryID
+                            rawAuthorByMemoryID[id] = snippet.authorRaw
+                            let authorKey = snippet.isOwn ? MomentsAccount.localID : "partner:\(snippet.authorRaw)"
+                            memoryEntries.append(CrossPartnerMemoryEntry(
+                                id: id,
+                                mediaItemID: memberID,
+                                authorAccountID: authorKey,
+                                isOwn: snippet.isOwn,
+                                text: snippet.text,
+                                createdAt: memberSnap.date ?? .distantPast
+                            ))
+                        }
+                    }
+                }
+
+                let mergedEntries = CrossPartnerDuplicateResolver.mergeMemories(
+                    memoryEntries,
+                    primaryID: group.representativeID
+                )
+                for entry in mergedEntries {
+                    memoryOwnerByID[entry.id] = entry.mediaItemID
+                }
+
+                let mergedSnippets: [TimelineMemorySnippet] = mergedEntries.enumerated().map { index, entry in
+                    TimelineMemorySnippet(
+                        id: "\(primary.id)-memory-\(index)",
+                        text: entry.text,
+                        authorRaw: rawAuthorByMemoryID[entry.id] ?? (entry.isOwn ? MemoryAuthor.me.rawValue : MemoryAuthor.partner.rawValue),
+                        isOwn: entry.isOwn,
+                        memoryID: entry.id
+                    )
+                }
+
+                let resolvedPlaceHint: String? = primary.placeHint
+                    ?? group.counterpartIDs.compactMap { snapshotByID[$0]?.placeHint }.first
+
+                mergedPrimaryByID[primary.id] = TimelineItemSnapshot(
+                    id: primary.id,
+                    title: primary.title,
+                    date: primary.date,
+                    latitude: primary.latitude,
+                    longitude: primary.longitude,
+                    kindRaw: primary.kindRaw,
+                    tripID: primary.tripID,
+                    placeHint: resolvedPlaceHint,
+                    memories: mergedSnippets,
+                    dayKey: primary.dayKey
+                )
+            }
+
+            // Rebuild chapter days dropping folded counterpart items and substituting merged primaries.
+            var newDays: [TimelineDay] = []
+            newDays.reserveCapacity(chapter.days.count)
+            for day in chapter.days {
+                var keptEvents: [TimelineEvent] = []
+                var hasPhotos = false
+                for event in day.events {
+                    switch event {
+                    case let .place(place):
+                        var nextItems: [TimelineItemSnapshot] = []
+                        nextItems.reserveCapacity(place.items.count)
+                        for item in place.items {
+                            if resolution.isCounterpart(item.id) {
+                                continue
+                            }
+                            nextItems.append(mergedPrimaryByID[item.id] ?? item)
+                        }
+                        guard !nextItems.isEmpty else { continue }
+                        hasPhotos = true
+                        keptEvents.append(.place(TimelinePlace(
+                            id: place.id,
+                            date: place.date,
+                            name: place.name,
+                            cityName: place.cityName,
+                            items: nextItems
+                        )))
+                    case .travel:
+                        keptEvents.append(event)
+                    }
+                }
+                guard hasPhotos else { continue }
+                while case .some(.travel) = keptEvents.first { keptEvents.removeFirst() }
+                while case .some(.travel) = keptEvents.last { keptEvents.removeLast() }
+                newDays.append(TimelineDay(
+                    id: day.id,
+                    date: day.date,
+                    events: keptEvents,
+                    memoryKey: day.memoryKey
+                ))
+            }
+
+            foldedChapters.append(TimelineTrip(
+                id: chapter.id,
+                name: chapter.name,
+                days: newDays,
+                startDate: chapter.startDate,
+                plannedEndDate: chapter.plannedEndDate
+            ))
+        }
+
+        return CrossPartnerFoldResult(
+            chapters: foldedChapters,
+            resolution: CrossPartnerDuplicateResolution.combining(chapterResolutions),
+            memoryOwnerByID: memoryOwnerByID,
+            mergedFavoriteIDs: mergedFavorites
+        )
     }
 
     /// Resolves up to 3 cover photo IDs for `chapter`:
@@ -956,12 +1261,15 @@ final class ChapterShelf {
     nonisolated static func resolvedCoverPhotoIDs(
         for chapter: TimelineTrip,
         chosen: [String: String],
-        book: ChapterCoverBook
+        book: ChapterCoverBook,
+        resolution: CrossPartnerDuplicateResolution = .empty
     ) -> [String] {
         var result: [String] = []
         var seen = Set<String>()
-        func appendIfValid(_ id: String?) {
-            guard let id, !id.isEmpty, chapter.containsItem(id: id), seen.insert(id).inserted else { return }
+        func appendIfValid(_ rawID: String?) {
+            guard let rawID, !rawID.isEmpty else { return }
+            let id = resolution.primaryID(for: rawID)
+            guard chapter.containsItem(id: id), seen.insert(id).inserted else { return }
             result.append(id)
         }
         appendIfValid(chosen[chapter.id])
@@ -1024,11 +1332,13 @@ final class ChapterShelf {
     nonisolated private static func buildStackIndex(
         from snapshot: ReplicaSnapshot?,
         analysis: [String: PhotoStackAnalysis],
-        decisions: [StackDecision]
+        decisions: [StackDecision],
+        excludingIDs: Set<String> = []
     ) -> PhotoStackIndex {
         guard let snapshot else { return .empty }
         var stackPhotos: [StackPhoto] = []
-        for (_, record) in snapshot.tables.recordByRow where !record.isDeleted && record.kind != .video && !record.isScreenshot {
+        for (_, record) in snapshot.tables.recordByRow
+            where !record.isDeleted && record.kind != .video && !record.isScreenshot && !excludingIDs.contains(record.id) {
             let entry = analysis[record.id]
             stackPhotos.append(StackPhoto(
                 id: record.id,

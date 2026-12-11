@@ -69,11 +69,19 @@ struct WritingPage: View {
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
     private var activePhotoID: String {
-        currentPhotoID ?? photoID
+        shelf.primaryPhotoID(for: currentPhotoID ?? photoID)
+    }
+
+    /// True target `MediaItem.id` for own-memory edits/writes: updates an
+    /// existing own memory on whichever folded item owns it, and writes a
+    /// brand-new own memory to `activePhotoID` (the primary item).
+    private var ownWritingTargetID: String {
+        shelf.ownWritingTargetPhotoID(for: activePhotoID)
     }
 
     private var activeMemoryID: String? {
-        activePhotoID == photoID ? memoryID : nil
+        let initialCanonical = shelf.primaryPhotoID(for: photoID)
+        return (activePhotoID == photoID || activePhotoID == initialCanonical) ? memoryID : nil
     }
 
     private var effectiveZoomScale: CGFloat {
@@ -96,9 +104,10 @@ struct WritingPage: View {
     var body: some View {
         let _ = shelf.cards
         let currentID: String = activePhotoID
+        let writingTargetID: String = ownWritingTargetID
         let photo: TimelineItemSnapshot? = shelf.photo(id: currentID)
         let memories: [WritingMemoryItem] = orderedMemories(for: photo)
-        let isFavorite: Bool = actions.isFavorite(photoID: currentID)
+        let isFavorite: Bool = shelf.foldedPhotoIDs(for: currentID).contains { actions.isFavorite(photoID: $0) }
         let dragScale: CGFloat = reduceMotion ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
         let dragOpacity: Double = PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
         let fullscreen: Bool = isImmersiveFullscreen
@@ -234,15 +243,15 @@ struct WritingPage: View {
         .onDisappear {
             videoController.stop()
             livePhotoLoader.stop()
-            actions.leaveWriting(for: activePhotoID)
+            actions.leaveWriting(for: ownWritingTargetID)
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase != .active {
                 videoController.pause()
-                actions.saveDraft(for: activePhotoID)
+                actions.saveDraft(for: ownWritingTargetID)
             }
         }
-        .onChange(of: actions.draftSavedCount[activePhotoID] ?? 0) { (old: Int, new: Int) in
+        .onChange(of: actions.draftSavedCount[writingTargetID] ?? 0) { (old: Int, new: Int) in
             if new > old {
                 withAnimation(Motion.fadeIn) {
                     draftHasUnsavedEdits = false
@@ -384,7 +393,7 @@ struct WritingPage: View {
             PhoneGlassButton("Back", symbol: "chevron.backward", glass: .regular, iconOnly: true) {
                 videoController.stop()
                 livePhotoLoader.stop()
-                actions.leaveWriting(for: activePhotoID)
+                actions.leaveWriting(for: ownWritingTargetID)
                 dismiss()
             }
             .accessibilityIdentifier("writing.back")
@@ -423,7 +432,7 @@ struct WritingPage: View {
     }
 
     private var unavailablePhotoState: some View {
-        let recoverableDraft: String = actions.memoryText(for: activePhotoID).trimmingCharacters(in: .whitespacesAndNewlines)
+        let recoverableDraft: String = actions.memoryText(for: ownWritingTargetID).trimmingCharacters(in: .whitespacesAndNewlines)
         return ScrollView {
             VStack(spacing: 16) {
                 PaperEmptyState(
@@ -431,7 +440,7 @@ struct WritingPage: View {
                     title: String(localized: "The photo could not be loaded.")
                 ) {
                     PhoneActionButton("Back", kind: .plain, size: .small) {
-                        actions.leaveWriting(for: activePhotoID)
+                        actions.leaveWriting(for: ownWritingTargetID)
                         dismiss()
                     }
                     .accessibilityIdentifier("writing.unavailable.back")
@@ -506,8 +515,13 @@ struct WritingPage: View {
         containerHeight: CGFloat
     ) -> some View {
         let currentID: String = activePhotoID
-        let supplementary: WritingSupplementaryData = writingSupplementary(currentID)
-        let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: currentID)
+        let writingTargetID: String = ownWritingTargetID
+        let supplementary: WritingSupplementaryData = Self.mergedSupplementary(
+            primaryID: currentID,
+            counterpartIDs: shelf.counterpartIDs(for: currentID),
+            lookup: writingSupplementary
+        )
+        let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: writingTargetID) ?? actions.placeFix(for: currentID)
         let placeState: WritingPlaceBannerState = WritingAIStateLayout.placeState(
             photoID: currentID,
             basePlace: photo.placeHint,
@@ -518,12 +532,12 @@ struct WritingPage: View {
         )
         let aiBadge: WritingAIStatusBadge = WritingAIStateLayout.statusBadge(
             aiEnabled: aiEnabled,
-            isOrganizing: actions.isOrganizingMemory(for: currentID),
+            isOrganizing: actions.isOrganizingMemory(for: writingTargetID) || actions.isOrganizingMemory(for: currentID),
             placeState: placeState
         )
         let aiReminder: WritingAIReminderPresentation? = WritingAIStateLayout.reminder(
             aiEnabled: aiEnabled,
-            failure: actions.organizeReminder(for: currentID)
+            failure: actions.organizeReminder(for: writingTargetID) ?? actions.organizeReminder(for: currentID)
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
         let maxPanelHeight: CGFloat = WritingPanelMetrics.maxPanelHeight(containerHeight: containerHeight)
@@ -611,13 +625,13 @@ struct WritingPage: View {
     }
 
     private var draftBinding: Binding<String> {
-        let currentID: String = activePhotoID
+        let targetID: String = ownWritingTargetID
         return Binding(
-            get: { actions.memoryText(for: currentID) },
+            get: { actions.memoryText(for: targetID) },
             set: { (newText: String) in
-                guard newText != actions.memoryText(for: currentID) else { return }
+                guard newText != actions.memoryText(for: targetID) else { return }
                 draftHasUnsavedEdits = true
-                actions.updateDraft(newText, for: currentID)
+                actions.updateDraft(newText, for: targetID)
             }
         )
     }
@@ -862,25 +876,47 @@ struct WritingPage: View {
     // MARK: Actions & lifecycle
 
     private func orderedMemories(for photo: TimelineItemSnapshot?) -> [WritingMemoryItem] {
-        let currentID: String = activePhotoID
+        let writingTargetID: String = ownWritingTargetID
         let stored: [WritingMemoryInput] = (photo?.memories ?? []).map { (snippet: TimelineMemorySnippet) in
             WritingMemoryInput(memoryID: snippet.memoryID, text: snippet.text, isOwn: snippet.isOwn)
         }
         return WritingPageLayout.orderedMemories(
             from: stored,
-            ownMemoryText: actions.memoryText(for: currentID),
+            ownMemoryText: actions.memoryText(for: writingTargetID),
             unsentMemoryIDs: status.unsentMemoryIDs,
             openedMemoryID: activeMemoryID
         )
     }
 
+    static func mergedSupplementary(
+        primaryID: String,
+        counterpartIDs: [String],
+        lookup: (String) -> WritingSupplementaryData
+    ) -> WritingSupplementaryData {
+        let base = lookup(primaryID)
+        guard !counterpartIDs.isEmpty else { return base }
+        var versions = base.versionsByMemoryID
+        for counterpartID in counterpartIDs {
+            let extra = lookup(counterpartID)
+            for (memoryID, history) in extra.versionsByMemoryID where versions[memoryID] == nil {
+                versions[memoryID] = history
+            }
+        }
+        return WritingSupplementaryData(
+            correctedFrom: base.correctedFrom,
+            placeDescription: base.placeDescription,
+            versionsByMemoryID: versions
+        )
+    }
+
     private func configureIfNeeded(photo: TimelineItemSnapshot?) {
         let currentID: String = activePhotoID
+        let writingTargetID: String = ownWritingTargetID
         guard configuredPhotoID != currentID, let photo else { return }
         configuredPhotoID = currentID
-        lastFinishedCount = actions.memoryFinishedCount[currentID] ?? 0
-        let hasActiveDraft: Bool = actions.isWriting(photoID: currentID) || actions.memoryDrafts[currentID] != nil
-        let hasOwnMemory: Bool = !actions.memoryText(for: currentID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        lastFinishedCount = actions.memoryFinishedCount[writingTargetID] ?? 0
+        let hasActiveDraft: Bool = actions.isWriting(photoID: writingTargetID) || actions.memoryDrafts[writingTargetID] != nil
+        let hasOwnMemory: Bool = !actions.memoryText(for: writingTargetID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || photo.memories.contains { (snippet: TimelineMemorySnippet) in
                 snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
@@ -892,8 +928,8 @@ struct WritingPage: View {
         mode = initial
         if initial == .typing {
             isChromeHidden = false
-            actions.beginWriting(for: currentID)
-            hasSavedDraftInSitting = (actions.draftSavedCount[currentID] ?? 0) > 0
+            actions.beginWriting(for: writingTargetID)
+            hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
             draftHasUnsavedEdits = false
             isEditorFocused = true
         }
@@ -901,10 +937,12 @@ struct WritingPage: View {
 
     private func switchToPhoto(_ nextPhotoID: String) {
         let previousID: String = activePhotoID
-        guard nextPhotoID != previousID else { return }
+        let nextCanonicalID: String = shelf.primaryPhotoID(for: nextPhotoID)
+        guard nextCanonicalID != previousID else { return }
+        let previousWritingTargetID: String = shelf.ownWritingTargetPhotoID(for: previousID)
         videoController.stop()
         livePhotoLoader.stop()
-        actions.leaveWriting(for: previousID)
+        actions.leaveWriting(for: previousWritingTargetID)
         isShowingPlaceDescription = false
         focusedCommentTarget = nil
         activeCommentTarget = nil
@@ -913,13 +951,13 @@ struct WritingPage: View {
         zoomOffset = .zero
         livePanOffset = .zero
         pagingDragOffsetX = 0
-        currentPhotoID = nextPhotoID
+        currentPhotoID = nextCanonicalID
         configuredPhotoID = nil
-        configureIfNeeded(photo: shelf.photo(id: nextPhotoID))
+        configureIfNeeded(photo: shelf.photo(id: nextCanonicalID))
     }
 
     private func startEditing() {
-        let currentID: String = activePhotoID
+        let writingTargetID: String = ownWritingTargetID
         videoController.pause()
         focusedCommentTarget = nil
         isChromeHidden = false
@@ -927,8 +965,8 @@ struct WritingPage: View {
         liveMagnification = 1.0
         zoomOffset = .zero
         livePanOffset = .zero
-        actions.beginWriting(for: currentID)
-        hasSavedDraftInSitting = (actions.draftSavedCount[currentID] ?? 0) > 0
+        actions.beginWriting(for: writingTargetID)
+        hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
         draftHasUnsavedEdits = false
         isShowingPlaceDescription = false
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
@@ -955,14 +993,14 @@ struct WritingPage: View {
     }
 
     private func finishWriting() {
-        let currentID: String = activePhotoID
-        let saved: Bool = actions.finishWriting(for: currentID)
+        let writingTargetID: String = ownWritingTargetID
+        let saved: Bool = actions.finishWriting(for: writingTargetID)
         guard saved else { return }
         isEditorFocused = false
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             mode = .reading
         }
-        let finishedNow: Int = actions.memoryFinishedCount[currentID] ?? 0
+        let finishedNow: Int = actions.memoryFinishedCount[writingTargetID] ?? 0
         if finishedNow > lastFinishedCount {
             lastFinishedCount = finishedNow
             sentPlaneTrigger += 1
@@ -970,7 +1008,18 @@ struct WritingPage: View {
     }
 
     private func toggleFavorite() {
-        guard actions.toggleFavorite(for: activePhotoID) != nil else { return }
+        let currentID: String = activePhotoID
+        let foldedIDs: [String] = shelf.foldedPhotoIDs(for: currentID)
+        let favoritedIDs: [String] = foldedIDs.filter { actions.isFavorite(photoID: $0) }
+        var didToggle = false
+        if !favoritedIDs.isEmpty {
+            for id in favoritedIDs {
+                if actions.toggleFavorite(for: id) != nil { didToggle = true }
+            }
+        } else {
+            didToggle = actions.toggleFavorite(for: currentID) != nil
+        }
+        guard didToggle else { return }
         guard !reduceMotion else { return }
         withAnimation(Motion.pop) {
             favoritePulse = true
@@ -1104,7 +1153,7 @@ struct WritingPage: View {
                     if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
                         videoController.stop()
                         livePhotoLoader.stop()
-                        actions.leaveWriting(for: activePhotoID)
+                        actions.leaveWriting(for: ownWritingTargetID)
                         dismiss()
                     } else {
                         withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {

@@ -109,17 +109,23 @@ struct PhotoViewer: View {
     /// stacks change, so hovering and swiping stay cheap.
     @State private var paging = StackPaging.empty
 
+    /// The active item ID mapped into `paging` (resolving folded cross-partner
+    /// counterpart IDs to their displayed primary when present in the strip).
+    private var pagingItemID: String {
+        paging.page(of: live.itemID) != nil ? live.itemID : stacks.primaryID(for: live.itemID)
+    }
+
     /// The open photo's stack as the screen showed it: its shots, oldest first.
-    private var stackShots: [String] { paging.shots(of: live.itemID) }
+    private var stackShots: [String] { paging.shots(of: pagingItemID) }
 
     /// The burst the open photo belongs to, when the screen showed more than
     /// one of its shots.
     private var stack: PhotoStack? {
-        stackShots.count > 1 ? stacks.stack(containing: live.itemID) : nil
+        stackShots.count > 1 ? stacks.stack(containing: pagingItemID) : nil
     }
 
     /// Where the open photo sits among the pages, whichever shot of a stack is open.
-    private var index: Int? { paging.page(of: live.itemID) }
+    private var index: Int? { paging.page(of: pagingItemID) }
 
     private var hasPrevious: Bool { neighbourID(-1) != nil }
     private var hasNext: Bool { neighbourID(1) != nil }
@@ -127,14 +133,16 @@ struct PhotoViewer: View {
     /// The photo an arrow or swipe leads to: inside a stack its next shot,
     /// as the strip shows them, then the next page.
     private func neighbourID(_ offset: Int) -> String? {
-        paging.neighbour(of: live.itemID, offset: offset)
+        paging.neighbour(of: pagingItemID, offset: offset)
     }
 
     /// Screens hand over every photo they show, a stack's shots included;
-    /// the viewer folds them the way the grid does.
+    /// the viewer folds cross-partner duplicates and burst stacks the way the
+    /// grid does.
     @discardableResult
     private func rebuildPaging() -> StackPaging {
-        let next = StackPaging(order: live.itemIDs, stacks: stacks.index)
+        let ordered = stacks.duplicates.isEmpty ? live.itemIDs : stacks.duplicates.foldOrderedIDs(live.itemIDs)
+        let next = StackPaging(order: ordered, stacks: stacks.index)
         if next != paging { paging = next }
         return next
     }
@@ -142,7 +150,8 @@ struct PhotoViewer: View {
     /// The cell that stands for a photo in the grid: a stack's cover, or its
     /// first shot shown when the cover was filtered out.
     private func gridCell(_ id: String, in paging: StackPaging) -> String {
-        paging.page(of: id).map { paging.pages[$0].id } ?? id
+        let canonical = paging.page(of: id) != nil ? id : stacks.primaryID(for: id)
+        return paging.page(of: canonical).map { paging.pages[$0].id } ?? canonical
     }
 
     var body: some View {
@@ -686,14 +695,31 @@ struct PhotoViewer: View {
     }
 
     /// The right-hand column: when, where, who, and the words written for
-    /// this photo, each editable in place.
+    /// this photo (and any folded cross-partner duplicate counterpart), each
+    /// editable in place.
     @ViewBuilder
     private var infoPanel: some View {
         if let item {
-            PhotoInfoPanel(item: item, libraryState: libraryState, isEditing: $isEditingInfo, entrance: !hasEntered)
-                .id(item.id)
+            let counterparts = counterpartItems(for: item)
+            PhotoInfoPanel(
+                item: item,
+                counterpartItems: counterparts,
+                libraryState: libraryState,
+                isEditing: $isEditingInfo,
+                entrance: !hasEntered
+            )
+            .id(item.id)
         } else {
             Color.clear
+        }
+    }
+
+    private func counterpartItems(for item: MediaItem) -> [MediaItem] {
+        let counterpartIDs = stacks.foldedGroupIDs(for: item.id).filter { $0 != item.id }
+        guard !counterpartIDs.isEmpty else { return [] }
+        return counterpartIDs.compactMap { id -> MediaItem? in
+            guard let found = model(id), found.deletedAt == nil else { return nil }
+            return found
         }
     }
 

@@ -12,6 +12,9 @@ struct PhotoInfoPanel: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(LibraryStore.self) private var store
     let item: MediaItem
+    /// Folded cross-partner duplicate counterparts whose memories and comments
+    /// merge seamlessly into this photo's Memory section.
+    let counterpartItems: [MediaItem]
     let libraryState: LibraryViewState
     /// True while one of the column's own fields is being typed in, so the
     /// viewer leaves Esc and the arrow keys to that field.
@@ -39,8 +42,15 @@ struct PhotoInfoPanel: View {
         case place, tripName, faceName
     }
 
-    init(item: MediaItem, libraryState: LibraryViewState, isEditing: Binding<Bool>, entrance: Bool = false) {
+    init(
+        item: MediaItem,
+        counterpartItems: [MediaItem] = [],
+        libraryState: LibraryViewState,
+        isEditing: Binding<Bool>,
+        entrance: Bool = false
+    ) {
         self.item = item
+        self.counterpartItems = counterpartItems
         self.libraryState = libraryState
         _isEditing = isEditing
         self.entrance = entrance
@@ -79,7 +89,11 @@ struct PhotoInfoPanel: View {
                         .entrance(3, active: entrance)
                 }
                 row(String(localized: "Memory")) {
-                    PhotoMemories(item: item, state: libraryState, isLarge: true)
+                    if counterpartItems.isEmpty {
+                        PhotoMemories(item: item, state: libraryState, isLarge: true)
+                    } else {
+                        MergedPhotoMemories(primary: item, counterparts: counterpartItems, state: libraryState)
+                    }
                 }
                 .entrance(hasPeople ? 4 : 3, active: entrance)
             }
@@ -599,6 +613,163 @@ struct PhotoInfoPanel: View {
 
     private func save() {
         modelContext.saveOrReport()
+    }
+
+    struct MergedMemoryState {
+        let orderedMemories: [Memory]
+        let ownTargetItem: MediaItem
+        let ownMemory: Memory?
+    }
+
+    /// Computes chronological merged memories across `primary` and folded
+    /// cross-partner `counterparts`, routing own-memory edits to whichever item
+    /// holds the existing own memory (or `primary` for a brand-new memory).
+    static func mergedMemoryState(primary: MediaItem, counterparts: [MediaItem]) -> MergedMemoryState {
+        let allItems: [MediaItem] = [primary] + counterparts.filter { $0.id != primary.id && $0.deletedAt == nil }
+        var memoryByID: [String: Memory] = [:]
+        var itemByID: [String: MediaItem] = [:]
+        var entries: [CrossPartnerMemoryEntry] = []
+
+        for mediaItem in allItems {
+            itemByID[mediaItem.id] = mediaItem
+            for memory in mediaItem.memories {
+                memoryByID[memory.id] = memory
+                let authorKey = memory.authorAccountID
+                    ?? (memory.isOwn ? MomentsAccount.localID : "partner:\(memory.authorRaw)")
+                entries.append(CrossPartnerMemoryEntry(
+                    id: memory.id,
+                    mediaItemID: mediaItem.id,
+                    authorAccountID: authorKey,
+                    isOwn: memory.isOwn,
+                    text: memory.text,
+                    createdAt: memory.createdAt,
+                    updatedAt: memory.updatedAt
+                ))
+            }
+        }
+
+        let mergedEntries = CrossPartnerDuplicateResolver.mergeMemories(entries, primaryID: primary.id)
+        let targetID = CrossPartnerDuplicateResolver.ownWritingTargetID(primaryID: primary.id, memories: mergedEntries)
+        let ownTargetItem = itemByID[targetID] ?? primary
+        let orderedMemories = mergedEntries.compactMap { memoryByID[$0.id] }
+        return MergedMemoryState(
+            orderedMemories: orderedMemories,
+            ownTargetItem: ownTargetItem,
+            ownMemory: ownTargetItem.ownMemory
+        )
+    }
+}
+
+/// Seamless dual-author memory list for a photo paired with cross-partner
+/// duplicate counterparts: displays memories from all folded items in natural
+/// chronological order (each with its own reply thread routed to its real
+/// `Memory.id`), while routing edits of an existing own memory to its real
+/// `MediaItem` and new own memories to `primary`.
+private struct MergedPhotoMemories: View {
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    let primary: MediaItem
+    let counterparts: [MediaItem]
+    let state: LibraryViewState
+
+    var body: some View {
+        let merged = PhotoInfoPanel.mergedMemoryState(primary: primary, counterparts: counterparts)
+        let ownID = merged.ownMemory?.id
+        let showsNames = merged.orderedMemories.contains { !$0.isOwn }
+        let includesEditableOwn = merged.orderedMemories.contains { $0.id == ownID }
+
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(merged.orderedMemories, id: \.id) { memory in
+                if let ownID, memory.id == ownID {
+                    ownEditorSection(
+                        targetItem: merged.ownTargetItem,
+                        own: memory,
+                        showsNames: showsNames
+                    )
+                } else {
+                    otherMemorySection(memory: memory, showsNames: showsNames)
+                }
+            }
+            if !includesEditableOwn {
+                ownEditorSection(
+                    targetItem: merged.ownTargetItem,
+                    own: merged.ownMemory,
+                    showsNames: showsNames
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func otherMemorySection(memory: Memory, showsNames: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            MemoryByline(
+                memory: memory,
+                showsName: showsNames,
+                name: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
+            )
+            MergedMemoryText(memoryID: memory.id, text: memory.text, isOwn: memory.isOwn)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(LibraryPalette.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("library.memory.other.\(memory.id)")
+            MemoryComments(memory: memory, isLarge: true)
+                .padding(.leading, 12)
+        }
+    }
+
+    @ViewBuilder
+    private func ownEditorSection(targetItem: MediaItem, own: Memory?, showsNames: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let own {
+                MemoryByline(
+                    memory: own,
+                    showsName: showsNames,
+                    name: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
+                )
+            } else if showsNames {
+                Text(AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName))
+                    .font(.caption)
+                    .foregroundStyle(LibraryPalette.accent)
+                    .lineLimit(1)
+            }
+            MemoryEditor(item: targetItem, state: state, isLarge: true)
+            AINotOrganizedLine(item: targetItem)
+            if let own {
+                MemoryComments(memory: own, isLarge: true)
+                    .padding(.leading, 12)
+            }
+        }
+    }
+}
+
+private struct MergedMemoryText: View {
+    let memoryID: String
+    let text: String
+    let isOwn: Bool
+    @State private var inks: Bool
+
+    init(memoryID: String, text: String, isOwn: Bool) {
+        self.memoryID = memoryID
+        self.text = text
+        self.isOwn = isOwn
+        _inks = State(initialValue: !isOwn && InkReveal.isArmed(InkReveal.memoryKey(memoryID)))
+    }
+
+    var body: some View {
+        let key: String = InkReveal.memoryKey(memoryID)
+        Group {
+            if !isOwn, inks {
+                InkRevealText(text: text, once: key).id(key)
+            } else {
+                Text(text)
+            }
+        }
+        .onChange(of: InkReveal.isArmed(key)) { _, armed in
+            if !isOwn, armed { inks = true }
+        }
     }
 }
 
