@@ -160,7 +160,41 @@ public struct PhotosImporter {
             ))
         }
         progress(ImportProgress(phase: .readingMetadata, completed: freshAssets.count, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
-        let fresh = mapped
+
+        // Own photos synced from another device via `moments-own` arrive with
+        // `sourceRaw == "shared"`, `isOwnPhoto == true`, and no local Apple
+        // Photos identifier. Re-bind matching incoming assets in place so
+        // device swaps never duplicate the library or drop memories/favorites.
+        let unlinkedOwnSynced = existing.filter { item in
+            item.photosLocalIdentifier == nil
+                && SyncModelCoding.isFromZone(item)
+                && SyncModelCoding.isOwnPhoto(item)
+        }
+        let reboundByLocalID = matchUnlinkedOwnSyncedItems(
+            mapped: mapped,
+            unlinkedOwnSynced: unlinkedOwnSynced,
+            alreadyLinkedLocalIDs: existingPhotos
+        )
+        if !reboundByLocalID.isEmpty {
+            for entry in mapped {
+                guard let existingItem = reboundByLocalID[entry.asset.localIdentifier] else { continue }
+                rebindOwnSyncedItem(
+                    existingItem,
+                    to: entry,
+                    recoverDeleted: !isIncrementalRefresh,
+                    recoveredCount: &recoveredCount
+                )
+            }
+        }
+        let fresh = reboundByLocalID.isEmpty
+            ? mapped
+            : mapped.filter { reboundByLocalID[$0.asset.localIdentifier] == nil }
+        let totalSkippedCount = assets.count - fresh.count - recoveredCount
+        guard !fresh.isEmpty else {
+            try context.save()
+            progress(ImportProgress(phase: .finished, completed: mapped.count, total: mapped.count, message: String(localized: "Apple Photos import is already up to date")))
+            return ImportSummary(importedCount: recoveredCount, skippedCount: totalSkippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [])
+        }
 
         let metadata = fresh.map(\.metadata)
         let organizer = ImportOrganizer(
@@ -220,7 +254,7 @@ public struct PhotosImporter {
         )
         return ImportSummary(
             importedCount: fresh.count + recoveredCount,
-            skippedCount: skippedCount,
+            skippedCount: totalSkippedCount,
             tripCount: summaries.count,
             placeCount: saveResult.insertedPlaceIDs.count,
             collectionCount: plan.collectionCount,
@@ -228,6 +262,151 @@ public struct PhotosImporter {
             trips: summaries,
             joined: joined
         )
+    }
+
+    private func matchUnlinkedOwnSyncedItems(
+        mapped: [PhotosMappedAsset],
+        unlinkedOwnSynced: [MediaItem],
+        alreadyLinkedLocalIDs: Set<String>
+    ) -> [String: MediaItem] {
+        guard !unlinkedOwnSynced.isEmpty else { return [:] }
+        let candidates = mapped.filter { !alreadyLinkedLocalIDs.contains($0.asset.localIdentifier) }
+        guard !candidates.isEmpty else { return [:] }
+
+        var matched: [String: MediaItem] = [:]
+        var claimedExistingIDs = Set<String>()
+
+        let orderedExisting = unlinkedOwnSynced.sorted { lhs, rhs in
+            let lhsDeleted = lhs.deletedAt != nil
+            let rhsDeleted = rhs.deletedAt != nil
+            if lhsDeleted != rhsDeleted { return !lhsDeleted }
+            return lhs.id < rhs.id
+        }
+
+        // Prefer an exact Apple Photos cloud identifier match when present.
+        var existingByCloudID: [String: [MediaItem]] = [:]
+        for item in orderedExisting {
+            if let cloudID = item.photosCloudIdentifier, !cloudID.isEmpty {
+                existingByCloudID[cloudID, default: []].append(item)
+            }
+        }
+        if !existingByCloudID.isEmpty {
+            for entry in candidates {
+                guard let cloudID = entry.asset.cloudIdentifier, !cloudID.isEmpty,
+                      let pool = existingByCloudID[cloudID],
+                      let target = pool.first(where: { !claimedExistingIDs.contains($0.id) }) else {
+                    continue
+                }
+                matched[entry.asset.localIdentifier] = target
+                claimedExistingIDs.insert(target.id)
+            }
+        }
+
+        let remainingIncoming = candidates.filter { matched[$0.asset.localIdentifier] == nil }
+        guard !remainingIncoming.isEmpty else { return matched }
+
+        let matcher = SamePhotoMatcher()
+        let incomingByJoinID = Dictionary(remainingIncoming.compactMap { entry -> (String, (PhotosMappedAsset, JoinPhoto))? in
+            guard let date = entry.metadata.exactCaptureDate else { return nil }
+            let location: GeoPoint? = {
+                guard let lat = entry.metadata.latitude, let lon = entry.metadata.longitude else { return nil }
+                return GeoPoint(latitude: lat, longitude: lon)
+            }()
+            let joinID = "incoming:\(entry.asset.localIdentifier)"
+            let photo = JoinPhoto(
+                id: joinID,
+                captureDate: date,
+                location: location,
+                pixelWidth: entry.metadata.width,
+                pixelHeight: entry.metadata.height,
+                isVideo: entry.metadata.kind == .video,
+                duration: entry.metadata.duration,
+                perceptualHash: entry.perceptualHash,
+                fileChecksum: nil
+            )
+            return (joinID, (entry, photo))
+        }, uniquingKeysWith: { first, _ in first })
+        guard !incomingByJoinID.isEmpty else { return matched }
+
+        func matchPass(against pool: [MediaItem]) {
+            let unclaimedIncoming = incomingByJoinID.values
+                .filter { matched[$0.0.asset.localIdentifier] == nil }
+                .map(\.1)
+            guard !unclaimedIncoming.isEmpty else { return }
+
+            var existingByJoinID: [String: MediaItem] = [:]
+            var existingPhotos: [JoinPhoto] = []
+            for item in pool where !claimedExistingIDs.contains(item.id) {
+                guard let date = item.captureDate ?? item.userCorrectedCaptureDateUTC else { continue }
+                let location: GeoPoint? = {
+                    guard let lat = item.latitude, let lon = item.longitude else { return nil }
+                    return GeoPoint(latitude: lat, longitude: lon)
+                }()
+                let joinID = "existing:\(item.id)"
+                existingByJoinID[joinID] = item
+                existingPhotos.append(JoinPhoto(
+                    id: joinID,
+                    captureDate: date,
+                    location: location,
+                    pixelWidth: item.width,
+                    pixelHeight: item.height,
+                    isVideo: item.kind == .video,
+                    duration: item.duration,
+                    perceptualHash: item.perceptualHash,
+                    fileChecksum: item.originalContentHash
+                ))
+            }
+            guard !existingPhotos.isEmpty else { return }
+
+            let pairs = matcher.pairs(unclaimedIncoming, in: existingPhotos)
+            for (incomingJoinID, existingJoinID) in pairs {
+                guard let incomingEntry = incomingByJoinID[incomingJoinID]?.0,
+                      let existingItem = existingByJoinID[existingJoinID],
+                      !claimedExistingIDs.contains(existingItem.id) else { continue }
+                matched[incomingEntry.asset.localIdentifier] = existingItem
+                claimedExistingIDs.insert(existingItem.id)
+            }
+        }
+
+        matchPass(against: orderedExisting.filter { $0.deletedAt == nil })
+        matchPass(against: orderedExisting.filter { $0.deletedAt != nil })
+        return matched
+    }
+
+    private func rebindOwnSyncedItem(
+        _ existing: MediaItem,
+        to mapped: PhotosMappedAsset,
+        recoverDeleted: Bool,
+        recoveredCount: inout Int
+    ) {
+        let asset = mapped.asset
+        existing.photosLocalIdentifier = asset.localIdentifier
+        existing.photosCloudIdentifier = asset.cloudIdentifier
+        existing.photosAlbumIdentifiersRaw = encodeAlbumIDs(asset.albumIdentifiers)
+        existing.photosMediaSubtypesRaw = asset.mediaSubtypes.rawValue
+        existing.photosAssetMissing = false
+        existing.source = .photos
+        if existing.title.isEmpty {
+            existing.title = mapped.metadata.fileName
+        }
+        if existing.perceptualHash == nil, let perceptualHash = mapped.perceptualHash {
+            existing.perceptualHash = perceptualHash
+        }
+        if existing.captureDateSourceRaw == nil {
+            existing.captureDateSourceRaw = mapped.metadata.captureDateSource.rawValue
+        }
+        if existing.originalCaptureDateUTC == nil {
+            existing.originalCaptureDateUTC = mapped.metadata.exactCaptureDate
+        }
+        if existing.importedAt == nil {
+            existing.importedAt = .now
+        }
+        if recoverDeleted, existing.deletedAt != nil, RecentlyDeleted.canDelete(existing) {
+            existing.deletedAt = nil
+            existing.deletedBy = nil
+            recoveredCount += 1
+        }
+        existing.updatedAt = .now
     }
 
     /// How many small thumbnails are asked of Photos at once. Photos answers
