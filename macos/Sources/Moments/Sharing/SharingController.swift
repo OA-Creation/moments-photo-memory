@@ -2142,6 +2142,8 @@ final class SharingController {
         let ownZoneRecreated: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
+                self.ownPreviewSyncTask?.cancel()
+                self.ownPreviewSyncTask = nil
                 if let transport = self.ownPreviewTransport {
                     await transport.resetKnownServerState()
                 }
@@ -2469,10 +2471,12 @@ final class SharingController {
                     if await shared.syncNow(readZone: readZone) { ranAny = true }
                 }
                 let privateFetchedBefore = await capturedPrivate?.fetchedBatchCount ?? 0
+                let ownDeletionsBefore = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 if let priv = capturedPrivate {
                     if await priv.syncNow(readZone: readZone) { ranAny = true }
                 }
                 let privateFetchedAfter = await capturedPrivate?.fetchedBatchCount ?? 0
+                let ownDeletionsAfter = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
                 #if os(macOS)
@@ -2482,6 +2486,7 @@ final class SharingController {
                 }
                 #endif
                 if !self.phonePushOnly,
+                   ownDeletionsBefore == ownDeletionsAfter,
                    let output = ownPreviewOutput,
                    output.didReconcileOwn,
                    let transport {

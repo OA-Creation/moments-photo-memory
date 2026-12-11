@@ -1044,3 +1044,610 @@ enum ConflictRevisionStore {
         return backup
     }
 }
+
+// MARK: - Unbacked Own-Zone Ghost Shell Eviction (iCloud Storage Wipe Recovery)
+
+/// Cleans up unbacked synced own-zone shell records when the user deletes
+/// Moments' iCloud data (`moments-own` purged/deleted from System Settings or
+/// `CKError.userDeletedZone` / `.zoneNotFound`), while preserving 100% of any
+/// locally backed photos, accessible Apple Photos assets, shared-zone records,
+/// and user-written memories/notes/comments.
+enum OwnZoneGhostEviction {
+    struct Result: Equatable, Sendable {
+        var evictedMediaCount = 0
+        var evictedFaceCount = 0
+        var evictedPersonCount = 0
+        var evictedTripCount = 0
+        var evictedPlaceCount = 0
+        var evictedTagCount = 0
+        var evictedUserGroupCount = 0
+        var evictedDecisionCount = 0
+        var modifiedDecisions = false
+
+        var evictedAny: Bool {
+            evictedMediaCount > 0
+                || evictedFaceCount > 0
+                || evictedPersonCount > 0
+                || evictedTripCount > 0
+                || evictedPlaceCount > 0
+                || evictedTagCount > 0
+                || evictedUserGroupCount > 0
+                || evictedDecisionCount > 0
+        }
+    }
+
+    static func evictUnbackedGhosts(
+        in context: ModelContext,
+        ownZoneBaseKeys: Set<SyncRecordKey>,
+        otherZonesHold: (SyncRecordKey) -> Bool,
+        previews: SharedPreviewFiles?,
+        avatars: PersonAvatarFiles?,
+        photosSource: (any PhotosAssetSource)?
+    ) async throws -> Result {
+        var result = Result()
+
+        let allItems = try context.fetch(FetchDescriptor<MediaItem>())
+        let allMemories = try context.fetch(FetchDescriptor<Memory>())
+        let allComments = try context.fetch(FetchDescriptor<Comment>())
+        let allPhotoNotes = try context.fetch(FetchDescriptor<PhotoNote>())
+        let allCollectionMemories = try context.fetch(FetchDescriptor<CollectionMemory>())
+        let allPlaceNotes = try context.fetch(FetchDescriptor<PlaceNote>())
+        let allTrips = try context.fetch(FetchDescriptor<Trip>())
+        let allFaces = try context.fetch(FetchDescriptor<FaceObservation>())
+        let allPeople = try context.fetch(FetchDescriptor<Person>())
+        let allDecisions = try context.fetch(FetchDescriptor<LocalDecision>())
+
+        // 1. Collect every media item and trip protected by user-written text.
+        var memoryIDsWithWrittenComments = Set<String>()
+        for comment in allComments where hasNonEmptyText(comment.text) {
+            memoryIDsWithWrittenComments.insert(comment.memoryID)
+        }
+
+        var writtenMediaIDs = Set<String>()
+        for memory in allMemories {
+            let hasContent = hasNonEmptyText(memory.text) || memoryIDsWithWrittenComments.contains(memory.id)
+            if hasContent, let mediaID = memory.mediaItem?.id ?? memory.mediaID {
+                writtenMediaIDs.insert(mediaID)
+            }
+        }
+        for note in allPhotoNotes where hasNonEmptyText(note.text) {
+            writtenMediaIDs.insert(note.mediaID)
+        }
+
+        var tripIDsWithWrittenMemories = Set<String>()
+        var hasAnyWrittenCollectionMemory = false
+        for memory in allCollectionMemories where hasNonEmptyText(memory.text) {
+            hasAnyWrittenCollectionMemory = true
+            switch memory.scope {
+            case .trip:
+                tripIDsWithWrittenMemories.insert(memory.scopeKey)
+            case .photo:
+                writtenMediaIDs.insert(memory.scopeKey)
+            case .day:
+                break
+            }
+        }
+        let hasAnyWrittenPlaceNote = allPlaceNotes.contains { hasNonEmptyText($0.text) }
+
+        // 2. Identify candidate synced own-zone items for batch PhotoKit lookup.
+        let ownSyncedCandidates = allItems.filter { item in
+            SyncModelCoding.isOwnPhoto(item)
+                && SyncModelCoding.isFromZone(item)
+                && !otherZonesHold(SyncRecordKey(.mediaItem, item.id))
+        }
+
+        var presentPhotosLocalIDs = Set<String>()
+        var presentPhotosCloudIDs = Set<String>()
+        if let photosSource, photosSource.authorizationStatus.canRead, !ownSyncedCandidates.isEmpty {
+            let localIDs = Array(Set(ownSyncedCandidates.compactMap { item -> String? in
+                let trimmed = item.photosLocalIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (trimmed?.isEmpty == false) ? trimmed : nil
+            }))
+            if !localIDs.isEmpty {
+                presentPhotosLocalIDs = (try? await photosSource.presentLocalIdentifiers(localIDs)) ?? []
+            }
+
+            let unresolvedCloudIDs = Array(Set(ownSyncedCandidates.compactMap { item -> String? in
+                if let local = item.photosLocalIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   presentPhotosLocalIDs.contains(local) {
+                    return nil
+                }
+                let trimmed = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (trimmed?.isEmpty == false) ? trimmed : nil
+            }))
+            if !unresolvedCloudIDs.isEmpty {
+                let resolved = await photosSource.localIdentifiers(forCloudIdentifiers: unresolvedCloudIDs)
+                for (cloudID, localID) in resolved where !localID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    presentPhotosCloudIDs.insert(cloudID)
+                }
+            }
+        }
+
+        let mountedVolumes = OriginalMediaBookmark.mountedVolumes()
+
+        // 3. Classify MediaItems: preserve anything backed, local, shared, or carrying written memories.
+        var evictedItems: [MediaItem] = []
+        var survivingItems: [MediaItem] = []
+        for item in allItems {
+            let isOwnSynced = SyncModelCoding.isOwnPhoto(item) && SyncModelCoding.isFromZone(item)
+            guard isOwnSynced else {
+                survivingItems.append(item)
+                continue
+            }
+            if otherZonesHold(SyncRecordKey(.mediaItem, item.id)) {
+                survivingItems.append(item)
+                continue
+            }
+            if isLocallyBackedOrWritten(
+                item,
+                previews: previews,
+                mountedVolumes: mountedVolumes,
+                presentPhotosLocalIDs: presentPhotosLocalIDs,
+                presentPhotosCloudIDs: presentPhotosCloudIDs,
+                writtenMediaIDs: writtenMediaIDs,
+                tripIDsWithWrittenMemories: tripIDsWithWrittenMemories
+            ) {
+                survivingItems.append(item)
+                continue
+            }
+            evictedItems.append(item)
+        }
+
+        let evictedMediaIDs = Set(evictedItems.map(\.id))
+        let survivingMediaIDs = Set(survivingItems.map(\.id))
+        let survivingOwnMediaCount = survivingItems.reduce(0) { $0 + (SyncModelCoding.isOwnPhoto($1) ? 1 : 0) }
+        let evictedTripCandidateIDs = Set(evictedItems.compactMap { $0.trip?.id ?? $0.tripID })
+        let survivingItemTripIDs = Set(survivingItems.compactMap { $0.trip?.id ?? $0.tripID })
+
+        // 4. Delete evicted ghost MediaItems and their dangling child records.
+        if !evictedMediaIDs.isEmpty {
+            var evictedMemoryIDs = Set<String>()
+            for item in evictedItems {
+                for memory in item.memories { evictedMemoryIDs.insert(memory.id) }
+            }
+            for memory in allMemories {
+                if let mediaID = memory.mediaID, evictedMediaIDs.contains(mediaID) {
+                    evictedMemoryIDs.insert(memory.id)
+                    if memory.mediaItem == nil { context.delete(memory) }
+                }
+            }
+            if !evictedMemoryIDs.isEmpty {
+                for comment in allComments where evictedMemoryIDs.contains(comment.memoryID) {
+                    context.delete(comment)
+                }
+                for revision in try context.fetch(FetchDescriptor<MemoryRevision>())
+                where revision.memory == nil && revision.memoryID.map(evictedMemoryIDs.contains) == true {
+                    context.delete(revision)
+                }
+            }
+            for note in allPhotoNotes where evictedMediaIDs.contains(note.mediaID) {
+                context.delete(note)
+            }
+            for join in try context.fetch(FetchDescriptor<MediaTag>()) {
+                let mediaID = join.mediaItem?.id ?? join.mediaID
+                if let mediaID, evictedMediaIDs.contains(mediaID) {
+                    context.delete(join)
+                }
+            }
+            for favorite in try context.fetch(FetchDescriptor<Favorite>()) {
+                let mediaID = favorite.mediaItem?.id ?? favorite.mediaID
+                if let mediaID, evictedMediaIDs.contains(mediaID) {
+                    context.delete(favorite)
+                }
+            }
+            for override in try context.fetch(FetchDescriptor<PlaceOverride>()) {
+                let mediaID = override.mediaItem?.id ?? override.mediaID
+                if let mediaID, evictedMediaIDs.contains(mediaID) {
+                    context.delete(override)
+                }
+            }
+            for groupItem in try context.fetch(FetchDescriptor<UserGroupItem>())
+            where evictedMediaIDs.contains(groupItem.mediaID) {
+                context.delete(groupItem)
+            }
+            for scan in try context.fetch(FetchDescriptor<FaceScanRecord>())
+            where evictedMediaIDs.contains(scan.id) {
+                context.delete(scan)
+            }
+            for item in evictedItems {
+                context.delete(item)
+            }
+            result.evictedMediaCount = evictedItems.count
+            try? PartnerAssetBindingStore.removeBindings(forMediaIDs: evictedMediaIDs, in: context)
+            PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: evictedMediaIDs)
+        }
+
+        // 5. Delete dangling FaceObservations (belonging to evicted ghost media,
+        //    or synced faces whose photo is absent and carry no local crop/embedding).
+        var survivingFacePersonIDs = Set<String>()
+        var evictedFacePersonIDs = Set<String>()
+        for face in allFaces {
+            let onEvictedMedia = evictedMediaIDs.contains(face.mediaID)
+            let isDanglingSyncedFace = !survivingMediaIDs.contains(face.mediaID)
+                && face.cropData.isEmpty
+                && face.embedding.isEmpty
+                && ownZoneBaseKeys.contains(SyncRecordKey(.faceObservation, face.id))
+            if onEvictedMedia || isDanglingSyncedFace {
+                if let personID = face.personID { evictedFacePersonIDs.insert(personID) }
+                context.delete(face)
+                result.evictedFaceCount += 1
+            } else if let personID = face.personID {
+                survivingFacePersonIDs.insert(personID)
+            }
+        }
+
+        // 6. Delete now-empty synced Persons (0 surviving faces, and either unnamed
+        //    or tracked in ownZoneBaseKeys with evicted faces / empty own library).
+        var evictedPersonIDs = Set<String>()
+        var survivingPersonCount = 0
+        for person in allPeople {
+            if survivingFacePersonIDs.contains(person.id) {
+                survivingPersonCount += 1
+                continue
+            }
+            guard AuthorNames.isLocal(person.ownerAccountID) else {
+                survivingPersonCount += 1
+                continue
+            }
+            let hasName = hasNonEmptyText(person.name)
+            let wasSyncedInOwnZone = ownZoneBaseKeys.contains(SyncRecordKey(.person, person.id))
+            let shouldEvict = !hasName
+                || (wasSyncedInOwnZone && (evictedFacePersonIDs.contains(person.id) || survivingOwnMediaCount == 0))
+            if shouldEvict {
+                evictedPersonIDs.insert(person.id)
+                avatars?.remove(personID: person.id)
+                context.delete(person)
+                result.evictedPersonCount += 1
+            } else {
+                survivingPersonCount += 1
+            }
+        }
+
+        // 7. Delete now-empty Trips (0 surviving items, 0 written CollectionMemories,
+        //    not held by moments-shared, and either held evicted items or synced in ownZoneBaseKeys).
+        var evictedTripIDs = Set<String>()
+        var survivingOwnTripCount = 0
+        for trip in allTrips {
+            let hasSurvivingItems = survivingItemTripIDs.contains(trip.id)
+            let hasWrittenMemory = tripIDsWithWrittenMemories.contains(trip.id)
+            let heldByOtherZone = otherZonesHold(SyncRecordKey(.trip, trip.id))
+            if hasSurvivingItems || hasWrittenMemory || heldByOtherZone {
+                survivingOwnTripCount += 1
+                continue
+            }
+            let wasFromOwnZone = evictedTripCandidateIDs.contains(trip.id)
+                || ownZoneBaseKeys.contains(SyncRecordKey(.trip, trip.id))
+            if wasFromOwnZone {
+                evictedTripIDs.insert(trip.id)
+                context.delete(trip)
+                result.evictedTripCount += 1
+            } else {
+                survivingOwnTripCount += 1
+            }
+        }
+
+        // 8. Delete now-unreferenced synced Places and Tags so ghost places/tags
+        //    do not linger on the Map or tag lists.
+        if !evictedMediaIDs.isEmpty || !ownZoneBaseKeys.isEmpty {
+            let allPlaces = try context.fetch(FetchDescriptor<Place>())
+            var placeByID: [String: Place] = [:]
+            placeByID.reserveCapacity(allPlaces.count)
+            for place in allPlaces { placeByID[place.id] = place }
+
+            var survivingPlaceIDs = Set<String>()
+            func markPlaceChain(_ start: Place?) {
+                var current = start
+                var depth = 0
+                while let place = current, depth < 16 {
+                    guard survivingPlaceIDs.insert(place.id).inserted else { break }
+                    current = place.parent
+                    depth += 1
+                }
+            }
+            for item in survivingItems { markPlaceChain(item.place) }
+            let remainingOverrides = try context.fetch(FetchDescriptor<PlaceOverride>())
+            for override in remainingOverrides {
+                let mediaID = override.mediaItem?.id ?? override.mediaID
+                if let mediaID, evictedMediaIDs.contains(mediaID) { continue }
+                if let place = override.place {
+                    markPlaceChain(place)
+                } else if let placeID = override.placeID {
+                    markPlaceChain(placeByID[placeID])
+                }
+            }
+            let evictedPlaceCandidates = Set(evictedItems.compactMap { $0.place?.id })
+            for place in allPlaces where !survivingPlaceIDs.contains(place.id) {
+                guard !otherZonesHold(SyncRecordKey(.place, place.id)) else { continue }
+                if ownZoneBaseKeys.contains(SyncRecordKey(.place, place.id)) || evictedPlaceCandidates.contains(place.id) {
+                    context.delete(place)
+                    result.evictedPlaceCount += 1
+                }
+            }
+
+            let allTags = try context.fetch(FetchDescriptor<Tag>())
+            var survivingTagIDs = Set<String>()
+            for join in try context.fetch(FetchDescriptor<MediaTag>()) {
+                let mediaID = join.mediaItem?.id ?? join.mediaID
+                if let mediaID, evictedMediaIDs.contains(mediaID) { continue }
+                if let tagID = join.tag?.id ?? join.tagID {
+                    survivingTagIDs.insert(tagID)
+                }
+            }
+            for tag in allTags where !survivingTagIDs.contains(tag.id) {
+                guard !otherZonesHold(SyncRecordKey(.tag, tag.id)) else { continue }
+                if ownZoneBaseKeys.contains(SyncRecordKey(.tag, tag.id)) {
+                    context.delete(tag)
+                    result.evictedTagCount += 1
+                }
+            }
+        }
+
+        // 9. Clean up now-empty synced UserGroups when the own library is empty.
+        let remainingGroupItems = try context.fetch(FetchDescriptor<UserGroupItem>()).filter {
+            !evictedMediaIDs.contains($0.mediaID)
+        }
+        let populatedGroupIDs = Set(remainingGroupItems.map(\.groupID))
+        var survivingUserGroupCount = 0
+        for group in try context.fetch(FetchDescriptor<UserGroup>()) {
+            guard AuthorNames.isLocal(group.ownerAccountID),
+                  !otherZonesHold(SyncRecordKey(.userGroup, group.id)) else {
+                survivingUserGroupCount += 1
+                continue
+            }
+            let isEmptyGroup = !populatedGroupIDs.contains(group.id)
+            if isEmptyGroup && ownZoneBaseKeys.contains(SyncRecordKey(.userGroup, group.id)) && survivingOwnMediaCount == 0 {
+                context.delete(group)
+                result.evictedUserGroupCount += 1
+            } else {
+                survivingUserGroupCount += 1
+            }
+        }
+
+        // 10. Clean up synced LocalDecision rows that would otherwise re-queue
+        //     ghost metadata (photosCloudIDs shards, deleted person relations /
+        //     keyFaces / groups, deleted trip covers, and synced cache decisions
+        //     when zero surviving own content remains). Never deletes pre-import
+        //     user drafts (`moments.recent.draft.*`).
+        let hasAnySurvivingOwnContent = survivingOwnMediaCount > 0
+            || survivingPersonCount > 0
+            || survivingOwnTripCount > 0
+            || survivingUserGroupCount > 0
+            || hasAnyWrittenCollectionMemory
+            || hasAnyWrittenPlaceNote
+
+        let decisionsOutcome = cleanSyncedDecisions(
+            allDecisions,
+            evictedMediaIDs: evictedMediaIDs,
+            evictedPersonIDs: evictedPersonIDs,
+            evictedTripIDs: evictedTripIDs,
+            ownZoneBaseKeys: ownZoneBaseKeys,
+            hasAnySurvivingOwnContent: hasAnySurvivingOwnContent,
+            in: context
+        )
+        result.evictedDecisionCount = decisionsOutcome.deletedCount
+        result.modifiedDecisions = decisionsOutcome.modified
+
+        return result
+    }
+
+    private static func isLocallyBackedOrWritten(
+        _ item: MediaItem,
+        previews: SharedPreviewFiles?,
+        mountedVolumes: Set<String>,
+        presentPhotosLocalIDs: Set<String>,
+        presentPhotosCloudIDs: Set<String>,
+        writtenMediaIDs: Set<String>,
+        tripIDsWithWrittenMemories: Set<String>
+    ) -> Bool {
+        // 1. Readable local original file bookmark (or on a temporarily unplugged disk).
+        if hasBackingBookmark(item.originalBookmarkData, mountedVolumes: mountedVolumes)
+            || hasBackingBookmark(item.pairedVideoBookmarkData, mountedVolumes: mountedVolumes) {
+            return true
+        }
+        // 2. Existing non-empty local preview file on disk.
+        if let previews, SharedPreviewFiles.isNonEmptyFile(at: previews.url(mediaID: item.id)) {
+            return true
+        }
+        // 3. Accessible Apple Photos asset (only populated when `authorizationStatus.canRead == true`).
+        if let localID = item.photosLocalIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !localID.isEmpty,
+           presentPhotosLocalIDs.contains(localID) {
+            return true
+        }
+        if let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cloudID.isEmpty,
+           presentPhotosCloudIDs.contains(cloudID) {
+            return true
+        }
+        // 4. User-written memory, photo note, comment, draft, or trip memory.
+        if writtenMediaIDs.contains(item.id) || hasNonEmptyText(item.reviewMemoryDraft) {
+            return true
+        }
+        if let tripID = item.trip?.id ?? item.tripID, tripIDsWithWrittenMemories.contains(tripID) {
+            return true
+        }
+        return false
+    }
+
+    private static func hasBackingBookmark(_ data: Data?, mountedVolumes: Set<String>) -> Bool {
+        guard let data, !data.isEmpty else { return false }
+        if let path = OriginalMediaBookmark.recordedPath(data),
+           DiskVolumes.isDisconnected(path: path, mountedVolumes: mountedVolumes) {
+            return true
+        }
+        guard let resolved = try? OriginalMediaBookmark.resolve(data) else { return false }
+        let accessed = resolved.url.startAccessingSecurityScopedResource()
+        defer { if accessed { resolved.url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.fileExists(atPath: resolved.url.path)
+    }
+
+    private static func hasNonEmptyText(_ text: String?) -> Bool {
+        guard let text else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func cleanSyncedDecisions(
+        _ rows: [LocalDecision],
+        evictedMediaIDs: Set<String>,
+        evictedPersonIDs: Set<String>,
+        evictedTripIDs: Set<String>,
+        ownZoneBaseKeys: Set<SyncRecordKey>,
+        hasAnySurvivingOwnContent: Bool,
+        in context: ModelContext
+    ) -> (deletedCount: Int, modified: Bool) {
+        var deletedCount = 0
+        var modified = false
+        var deletedKeys = Set<String>()
+
+        func deleteDecision(_ row: LocalDecision) {
+            guard deletedKeys.insert(row.key).inserted else { return }
+            context.delete(row)
+            deletedCount += 1
+            modified = true
+        }
+
+        var byKey: [String: LocalDecision] = [:]
+        byKey.reserveCapacity(rows.count)
+        for row in rows { byKey[row.key] = row }
+
+        // Remove evicted media IDs from sharded `photosCloudIDs.*` LocalDecisions.
+        if !evictedMediaIDs.isEmpty {
+            for row in rows where row.key.hasPrefix(CrossDeviceSyncKeys.photosCloudIDShardPrefix) {
+                guard let raw = LibraryDecisions.decode(row.value) as? String else { continue }
+                var map = CrossDeviceSyncKeys.decodeStringMap(raw)
+                let before = map.count
+                for mediaID in evictedMediaIDs { map.removeValue(forKey: mediaID) }
+                guard map.count != before else { continue }
+                if map.isEmpty {
+                    deleteDecision(row)
+                } else if let encoded = CrossDeviceSyncKeys.encodeStringMap(map),
+                          let data = LibraryDecisions.encode(encoded) {
+                    row.value = data
+                    modified = true
+                }
+            }
+        }
+
+        // Remove evicted person IDs from relations, keyFaces, and people groups.
+        if !evictedPersonIDs.isEmpty {
+            if let row = byKey[PeopleDecisionKeys.relations],
+               var dict = LibraryDecisions.decode(row.value) as? [String: String] {
+                let before = dict.count
+                for id in evictedPersonIDs { dict.removeValue(forKey: id) }
+                if dict.count != before {
+                    if dict.isEmpty {
+                        deleteDecision(row)
+                    } else if let data = LibraryDecisions.encode(dict) {
+                        row.value = data
+                        modified = true
+                    }
+                }
+            }
+            if let row = byKey[PeopleDecisionKeys.keyFaces],
+               var dict = LibraryDecisions.decode(row.value) as? [String: String] {
+                let before = dict.count
+                for id in evictedPersonIDs { dict.removeValue(forKey: id) }
+                if dict.count != before {
+                    if dict.isEmpty {
+                        deleteDecision(row)
+                    } else if let data = LibraryDecisions.encode(dict) {
+                        row.value = data
+                        modified = true
+                    }
+                }
+            }
+            if let membersRow = byKey[PeopleDecisionKeys.groupMembers],
+               let membersData = LibraryDecisions.decode(membersRow.value) as? Data,
+               var decoded = try? JSONDecoder().decode([String: [String]].self, from: membersData) {
+                var changed = false
+                for (groupID, memberList) in decoded {
+                    let filtered = memberList.filter { !evictedPersonIDs.contains($0) }
+                    if filtered.count != memberList.count {
+                        changed = true
+                        if filtered.isEmpty {
+                            decoded.removeValue(forKey: groupID)
+                        } else {
+                            decoded[groupID] = filtered
+                        }
+                    }
+                }
+                if changed {
+                    if decoded.isEmpty {
+                        deleteDecision(membersRow)
+                    } else if let encoded = try? JSONEncoder().encode(decoded),
+                              let data = LibraryDecisions.encode(encoded) {
+                        membersRow.value = data
+                        modified = true
+                    }
+                }
+            }
+        }
+
+        // Remove evicted trip IDs from TripCoverChoice / TripCoverFocusChoice.
+        if !evictedTripIDs.isEmpty {
+            if let row = byKey[TripCoverChoice.defaultsKey],
+               let stored = LibraryDecisions.decode(row.value) as? String {
+                var choices = TripCoverChoice.decode(stored)
+                let before = choices.count
+                for id in evictedTripIDs { choices.removeValue(forKey: id) }
+                if choices.count != before {
+                    if choices.isEmpty {
+                        deleteDecision(row)
+                    } else if let data = LibraryDecisions.encode(TripCoverChoice.encode(choices)) {
+                        row.value = data
+                        modified = true
+                    }
+                }
+            }
+            if let row = byKey[TripCoverFocusChoice.defaultsKey],
+               let stored = LibraryDecisions.decode(row.value) as? String {
+                var focuses = TripCoverFocusChoice.decode(stored)
+                let before = focuses.count
+                for id in evictedTripIDs { focuses.removeValue(forKey: id) }
+                if focuses.count != before {
+                    if focuses.isEmpty {
+                        deleteDecision(row)
+                    } else if let data = LibraryDecisions.encode(TripCoverFocusChoice.encode(focuses)) {
+                        row.value = data
+                        modified = true
+                    }
+                }
+            }
+        }
+
+        // When zero surviving own content remains on this device (pure synced-down
+        // shell library), also clear synced PeopleGroups, KnownPlaceBook, and
+        // synced non-draft cache decisions that came from `moments-own` so
+        // `reconcile` queues 0 records instead of repopulating iCloud.
+        if !hasAnySurvivingOwnContent {
+            if let groupsRow = byKey[PeopleDecisionKeys.groups],
+               let groupsData = LibraryDecisions.decode(groupsRow.value) as? Data,
+               let groups = try? JSONDecoder().decode([PeopleGroup].self, from: groupsData),
+               !groups.isEmpty,
+               groups.allSatisfy({ ownZoneBaseKeys.contains(SyncRecordKey(.peopleGroup, $0.id)) }) {
+                deleteDecision(groupsRow)
+                if let membersRow = byKey[PeopleDecisionKeys.groupMembers] {
+                    deleteDecision(membersRow)
+                }
+                if let metaRow = byKey[SyncModelCoding.peopleGroupMetaKey] {
+                    deleteDecision(metaRow)
+                }
+            }
+
+            if let bookRow = byKey[KnownPlaceStore.key],
+               ownZoneBaseKeys.contains(SyncRecordKey(.knownPlaceBook, OwnZonePeopleCodec.knownPlaceBookRecordID)) {
+                deleteDecision(bookRow)
+            }
+
+            for row in rows where CrossDeviceSyncKeys.isSyncedDecisionKey(row.key) {
+                // Never delete pre-import user-written drafts.
+                if row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix) { continue }
+                let recordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: row.key)
+                guard ownZoneBaseKeys.contains(SyncRecordKey(.peopleGroup, recordID)) else { continue }
+                deleteDecision(row)
+            }
+        }
+
+        return (deletedCount, modified)
+    }
+}
