@@ -349,6 +349,16 @@ final class PhoneActions {
             memoryDrafts.removeValue(forKey: photoID)
             return true
         }
+        if liveItem(id: photoID) == nil {
+            if let session = writingSessions.removeValue(forKey: photoID) {
+                session.saveTask?.cancel()
+            }
+            if let draft = memoryDrafts[photoID],
+               draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                memoryDrafts.removeValue(forKey: photoID)
+            }
+            return false
+        }
         return saveDraft(for: photoID)
     }
 
@@ -439,31 +449,69 @@ final class PhoneActions {
             if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
             return true
         case .conflict:
-            guard let memory, stored?.isAuthoredByCurrentUser == true else { return true }
-            let revision = MemoryRevision(
-                text: memory.text,
-                editedBy: memory.updatedBy ?? MomentsAccount.localID,
-                baseRevision: memory.revision,
-                reason: "conflict",
-                memory: memory
-            )
-            context.insert(revision)
-            memory.text = newText
-            memory.updatedAt = .now
-            memory.updatedBy = MomentsAccount.localID
-            memory.revision += 1
-            savedMemory = memory
-            savedKeys.insert(SyncRecordKey(.memory, memory.id))
-            savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+            guard session.wasEdited else {
+                if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
+                return true
+            }
+            let trimmed: String = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let memory {
+                guard stored?.isAuthoredByCurrentUser == true else {
+                    if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
+                    return true
+                }
+                if trimmed.isEmpty {
+                    deletedKeys.insert(SyncRecordKey(.memory, memory.id))
+                    for revision in memory.revisions {
+                        deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+                    }
+                    context.delete(memory)
+                } else {
+                    let revision = MemoryRevision(
+                        text: memory.text,
+                        editedBy: memory.updatedBy ?? MomentsAccount.localID,
+                        baseRevision: memory.revision,
+                        reason: "conflict",
+                        memory: memory
+                    )
+                    context.insert(revision)
+                    memory.text = newText
+                    memory.updatedAt = .now
+                    memory.updatedBy = MomentsAccount.localID
+                    memory.revision += 1
+                    savedMemory = memory
+                    savedKeys.insert(SyncRecordKey(.memory, memory.id))
+                    savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+                }
+            } else if !trimmed.isEmpty {
+                // Remote sync deleted the baseline memory while the user was
+                // editing: rescue the user's words as a fresh memory so they
+                // persist locally and upload instead of silently evaporating.
+                let created = Memory(
+                    text: newText,
+                    author: .me,
+                    authorAccountID: MomentsAccount.localID,
+                    updatedBy: MomentsAccount.localID,
+                    mediaItem: item
+                )
+                context.insert(created)
+                savedMemory = created
+                savedKeys.insert(SyncRecordKey(.memory, created.id))
+            }
         case .delete:
-            guard let memory else { return true }
+            guard let memory else {
+                if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
+                return true
+            }
             deletedKeys.insert(SyncRecordKey(.memory, memory.id))
             for revision in memory.revisions {
                 deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }
             context.delete(memory)
         case .update:
-            guard let memory else { return true }
+            guard let memory else {
+                if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
+                return true
+            }
             if session.baseline != nil,
                LibraryMemoryPersistence.keepsPreviousText(previous: memory.text, new: newText, alreadyKept: session.keptPreviousText) {
                 let revision = MemoryRevision(
@@ -764,7 +812,9 @@ final class PhoneActions {
     }
 
     private func liveItem(id: String) -> MediaItem? {
-        if let item: MediaItem = store.liveItem(id: id) { return item }
+        if let item: MediaItem = store.liveItem(id: id) {
+            return item.deletedAt == nil ? item : nil
+        }
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id && $0.deletedAt == nil })
         descriptor.fetchLimit = 1
         return try? context.fetch(descriptor).first

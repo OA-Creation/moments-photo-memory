@@ -40,6 +40,7 @@ final class PhoneSession {
     typealias AcceptShare = @MainActor (ShareInvitation, SharingController) async -> AcceptOutcome
 
     private var library: PhoneLibrary?
+    private var defaults: UserDefaults = .standard
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
@@ -250,8 +251,12 @@ final class PhoneSession {
         )
         #endif
         session.library = library
+        session.defaults = defaults
         session.network = network
         session.lookUp = ask
+        sharing.onForeignAccountDetected = { [weak session] foreignAccountID in
+            session?.handleForeignAccountDetected(mark: PhoneAccount.mark(of: foreignAccountID))
+        }
         if let acceptShare {
             session.acceptShare = acceptShare
             session.usesCustomAcceptor = true
@@ -273,9 +278,31 @@ final class PhoneSession {
             self?.answered(check)
         }
         accountObserver = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] (_: Notification) in
-            Task { @MainActor in self?.askAgain() }
+            Task { @MainActor in self?.accountDidChange() }
         }
         network?.onReturn = { [weak self] in self?.askAgain() }
+    }
+
+    /// Responds to live `CKAccountChanged` notifications even after sharing
+    /// has connected, so `PhoneAccount.lastSeenKey` stays accurate and a
+    /// mid-session Apple Account switch immediately locks sync and freezes
+    /// the open library at `.otherAccount`.
+    func accountDidChange() {
+        guard sharing != nil else { return }
+        if status.connection != .connected {
+            askAgain()
+            return
+        }
+        guard !isAsking else {
+            asksOnceMore = true
+            return
+        }
+        isAsking = true
+        let ask: @MainActor () async -> PhoneAccount.Check = self.lookUp
+        Task { @MainActor [weak self] in
+            let check: PhoneAccount.Check = await ask()
+            self?.answered(check)
+        }
     }
 
     /// Asks iCloud again while sharing is not connected: the account
@@ -298,19 +325,67 @@ final class PhoneSession {
 
     private func answered(_ check: PhoneAccount.Check) {
         isAsking = false
-        settle(check)
+        if status.connection == .connected {
+            recheckConnectedAccount(check)
+        } else {
+            settle(check)
+        }
         if asksOnceMore {
             asksOnceMore = false
-            askAgain()
+            if status.connection == .connected {
+                accountDidChange()
+            } else {
+                askAgain()
+            }
+        }
+    }
+
+    private func recheckConnectedAccount(_ check: PhoneAccount.Check) {
+        switch check {
+        case .signedIn(let mark):
+            defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
+            if let library, !LibraryOwnership.maySync(owner: library.owner, account: mark) {
+                handleForeignAccountDetected(mark: mark)
+                if let sharing {
+                    Task { @MainActor in
+                        await sharing.lockForForeignAccountSwitch()
+                    }
+                }
+            }
+        case .signedOut:
+            status.accountHint = .signedOut
+        case .noICloudInThisBuild, .unknown:
+            break
+        }
+    }
+
+    /// Records a newly observed foreign account mark so the next launch
+    /// extends its wait and safely moves the previous account's library aside,
+    /// and freezes this session at `.otherAccount`.
+    func handleForeignAccountDetected(mark: String) {
+        defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
+        guard let library else { return }
+        if !LibraryOwnership.maySync(owner: library.owner, account: mark),
+           status.connection != .otherAccount {
+            status.connection = .otherAccount
+            if status.invitationState == .pending { status.invitationState = .idle }
+            MomentsLog.notice(.sharing, "phone-library-of-another-account")
         }
     }
 
     /// Sharing connects once and stays: when the account changes later, the
-    /// sync engine stops on its own, and a launch that hears iCloud in time
-    /// moves the library aside. Signed out, it waits for a sign-in (the account changing asks
-    /// again), so the welcome gives way to the library without a relaunch.
+    /// sync engine stops and locks on a foreign account, and a launch that
+    /// hears iCloud in time moves the library aside. Signed out, it waits for
+    /// a sign-in (the account changing asks again), so the welcome gives way
+    /// to the library without a relaunch.
     func settle(_ check: PhoneAccount.Check) {
         guard let sharing, let library, status.connection != .connected else { return }
+        if sharing.lockedForAccountSwitch {
+            if case .signedIn(let mark) = check {
+                defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
+            }
+            return
+        }
         // An answer that says nothing keeps what the last one said.
         if check != .unknown { status.accountHint = Self.hint(check) }
         switch check {
@@ -320,6 +395,7 @@ final class PhoneSession {
             sharing.configure(container: container)
             drainPendingInvitation()
         case .signedIn(let mark):
+            defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
             if library.owner == nil {
                 do {
                     try library.mark(owner: mark)
@@ -330,7 +406,7 @@ final class PhoneSession {
             }
             if LibraryOwnership.maySync(owner: library.owner, account: mark) {
                 status.connection = .connected
-                sharing.configure(container: container)
+                sharing.configure(container: container, expectedAccountMark: library.owner)
                 drainPendingInvitation()
             } else if status.connection != .otherAccount {
                 status.connection = .otherAccount

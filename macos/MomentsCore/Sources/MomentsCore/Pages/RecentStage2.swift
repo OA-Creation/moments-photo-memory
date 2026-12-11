@@ -231,6 +231,9 @@ public enum RecentDayHeadingKind: Equatable, Hashable, Sendable {
 /// iPhone Recent page (mock-ups A1, B4, C4, C5).
 public enum RecentStage2Feed {
     public static let defaultMaxDays = 60
+    /// Tolerance beyond `now` (24 hours) before a calendar day is treated as
+    /// a clock-corrupted future date and demoted below normal recent days.
+    public static let futureDateToleranceSeconds: TimeInterval = 86_400
 
     /// Stable `yyyy-MM-dd` day key in `calendar`.
     public static func dayKey(for date: Date, calendar: Calendar = .autoupdatingCurrent) -> String {
@@ -264,12 +267,16 @@ public enum RecentStage2Feed {
     /// Groups dated photos into day cards, newest day first, with 1-big +
     /// 2-small collage slots, overflow count `+N`, chapter ownership, and any
     /// saved day memories. Undated photos are omitted from day groups.
+    /// Anomalous future-dated groups (`dayStart > now + 24h`, such as broken
+    /// camera clock / 2038 EXIF timestamps) are demoted below normal recent
+    /// days so they never hijack the top of Recent.
     public static func groupByDay(
         photos: [RecentLocalPhoto],
         dayMemories: [String: String] = [:],
         filterPersonID: String? = nil,
         calendar: Calendar = .autoupdatingCurrent,
-        maxDays: Int = defaultMaxDays
+        maxDays: Int = defaultMaxDays,
+        now: Date = .now
     ) -> [RecentDayGroup] {
         guard maxDays > 0 else { return [] }
         var seenIDs: Set<String> = []
@@ -289,9 +296,15 @@ public enum RecentStage2Feed {
             }
         }
 
+        let futureCutoff: Date = now.addingTimeInterval(futureDateToleranceSeconds)
         let orderedKeys: [String] = grouped.keys.sorted { (lhs: String, rhs: String) -> Bool in
             let leftDate: Date = grouped[lhs]?.dayStart ?? .distantPast
             let rightDate: Date = grouped[rhs]?.dayStart ?? .distantPast
+            let leftIsFuture: Bool = futureCutoff < leftDate
+            let rightIsFuture: Bool = futureCutoff < rightDate
+            if leftIsFuture != rightIsFuture {
+                return !leftIsFuture
+            }
             if leftDate != rightDate {
                 return rightDate < leftDate
             }
