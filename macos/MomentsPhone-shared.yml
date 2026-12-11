@@ -93,6 +93,7 @@ targets:
       - path: Sources/Moments/Places/PlacesViewModel.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
+      - path: Sources/Moments/Sharing/OnDemandCloudMediaStore.swift
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
       - path: Sources/Moments/Sharing/OwnZoneKeychain.swift
       - path: Sources/Moments/Sharing/PartnerNotifier.swift

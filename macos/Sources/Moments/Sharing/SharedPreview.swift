@@ -72,6 +72,12 @@ enum SharedPreview {
     static func recordID(mediaID: String) -> String {
         "preview:" + mediaID
     }
+
+    /// True when `mediaID` addresses an on-demand binary media asset
+    /// (`motion-*`, `video-*`, or `film-*`) rather than a photo JPEG preview.
+    static func isOnDemandMediaKey(_ mediaID: String) -> Bool {
+        OnDemandCloudMediaKey.isOnDemandKey(mediaID)
+    }
 }
 
 /// Preview files on disk, one per photo, in the library's folder under
@@ -118,7 +124,15 @@ struct SharedPreviewFiles {
     /// it has arrived and is a readable image file.
     static func previewURL(for item: MediaItem) -> URL? {
         guard item.sourceRaw == SyncModelCoding.sharedSourceRaw else { return nil }
+        guard !SharedPreview.isOnDemandMediaKey(item.id) else { return nil }
         return presence.validatedURL(mediaID: item.id, in: standard)
+    }
+
+    /// Sibling cache folder used when an on-demand binary asset (`motion-*`,
+    /// `video-*`, `film-*`) arrives via `PreviewAsset` so it never enters
+    /// `SharedPreviews/*.jpg` or triggers ImageIO JPEG decoding.
+    var onDemandMediaCacheFolder: URL {
+        folder.deletingLastPathComponent().appending(path: "OnDemandMediaCache", directoryHint: .isDirectory)
     }
 
     /// Which previews are on disk, remembered per photo for the screens.
@@ -129,6 +143,13 @@ struct SharedPreviewFiles {
     }
 
     func write(_ data: Data, mediaID: String) throws -> URL {
+        if SharedPreview.isOnDemandMediaKey(mediaID) {
+            return try OnDemandCloudMediaStore.storePayloadInCache(
+                data,
+                logicalKey: mediaID,
+                in: onDemandMediaCacheFolder
+            )
+        }
         defer { Self.presence.forget(mediaID: mediaID) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Self.excludeFromBackup(folder)
@@ -145,10 +166,15 @@ struct SharedPreviewFiles {
     }
 
     func data(mediaID: String) -> Data? {
-        try? Data(contentsOf: url(mediaID: mediaID))
+        guard !SharedPreview.isOnDemandMediaKey(mediaID) else { return nil }
+        return try? Data(contentsOf: url(mediaID: mediaID))
     }
 
     func remove(mediaID: String) {
+        if SharedPreview.isOnDemandMediaKey(mediaID) {
+            OnDemandCloudMediaStore.removeCachedPayload(forKey: mediaID, in: onDemandMediaCacheFolder)
+            return
+        }
         try? FileManager.default.removeItem(at: url(mediaID: mediaID))
         Self.presence.forget(mediaID: mediaID)
     }
@@ -156,6 +182,10 @@ struct SharedPreviewFiles {
     func removeFiles(for mediaIDs: Set<String>) {
         guard !mediaIDs.isEmpty else { return }
         for mediaID in mediaIDs {
+            if SharedPreview.isOnDemandMediaKey(mediaID) {
+                OnDemandCloudMediaStore.removeCachedPayload(forKey: mediaID, in: onDemandMediaCacheFolder)
+                continue
+            }
             try? FileManager.default.removeItem(at: url(mediaID: mediaID))
             Self.presence.forget(mediaID: mediaID)
         }
@@ -187,6 +217,7 @@ final class PreviewPresence: Sendable {
 
     /// `files` is only worked out when the answer isn't known yet.
     func url(mediaID: String, in files: @autoclosure () -> SharedPreviewFiles?) -> URL? {
+        guard !SharedPreview.isOnDemandMediaKey(mediaID) else { return nil }
         let (known, generation) = state.withLock { ($0.found[mediaID], $0.generation) }
         if let known { return known }
         guard let files = files() else { return nil }
@@ -213,6 +244,7 @@ final class PreviewPresence: Sendable {
     /// Like ``url(mediaID:in:)``, but also verifies the file is a readable image
     /// with positive pixel dimensions, removing any 0-byte or corrupt file on disk.
     func validatedURL(mediaID: String, in files: @autoclosure () -> SharedPreviewFiles?) -> URL? {
+        guard !SharedPreview.isOnDemandMediaKey(mediaID) else { return nil }
         let (known, generation) = state.withLock { ($0.validatedFound[mediaID], $0.generation) }
         if let known { return known }
         guard let files = files() else { return nil }

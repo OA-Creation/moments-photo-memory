@@ -253,7 +253,7 @@ actor OwnPreviewTransport {
     /// deduplicating concurrent requests for the same `mediaID`, and writes it
     /// to ``SharedPreviewFiles``.
     func fetchPreview(mediaID: String) async -> URL? {
-        guard !mediaID.isEmpty else { return nil }
+        guard !mediaID.isEmpty, !SharedPreview.isOnDemandMediaKey(mediaID) else { return nil }
         let existingURL = previews.url(mediaID: mediaID)
         if FileManager.default.fileExists(atPath: existingURL.path) {
             if SharedPreviewFiles.isNonEmptyFile(at: existingURL) {
@@ -344,7 +344,9 @@ actor OwnPreviewTransport {
         }
 
         var namesToUpload = desiredByRecordName.keys.filter { !serverNames.contains($0) }.sorted()
-        let strayNames = serverNames.filter { desiredByRecordName[$0] == nil }.sorted()
+        let strayNames = serverNames.filter {
+            desiredByRecordName[$0] == nil && !OnDemandCloudMediaKey.isOnDemandOwnRecordName($0)
+        }.sorted()
 
         let degradedServerSources = sources.filter { source in
             let name = Self.recordName(mediaID: source.mediaID, key: nameKey)

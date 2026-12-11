@@ -11,6 +11,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import MomentsCore
 import Observation
 import os
 import UniformTypeIdentifiers
@@ -171,7 +172,10 @@ final class ThumbnailCache {
     }
     #endif
 
-    private static var defaultDirectory: URL? {
+    /// Default disk directory for cached thumbnails (nil only if unavailable).
+    nonisolated static var diskCacheDirectory: URL? { defaultDirectory }
+
+    nonisolated private static var defaultDirectory: URL? {
         #if DEBUG
         // UI and unit tests never write into the user's Application Support.
         let arguments = ProcessInfo.processInfo.arguments
@@ -450,7 +454,7 @@ final class ThumbnailCache {
         if shouldEvict {
             let directory = url.deletingLastPathComponent()
             Task.detached(priority: .background) {
-                _ = Self.evictDiskCacheIfNeeded(in: directory, maxBytes: Self.defaultDiskByteLimit)
+                _ = Self.evictDiskCacheIfNeeded(in: directory, budget: MediaCacheBudget.current())
             }
         }
     }
@@ -533,6 +537,17 @@ final class ThumbnailCache {
         try? mutable.setResourceValues(values)
     }
 
+    /// Evicts oldest-accessed cached thumbnail files in `directory` according
+    /// to `budget`. Skips eviction completely when `budget` is `.unlimited`.
+    @discardableResult
+    nonisolated static func evictDiskCacheIfNeeded(
+        in directory: URL,
+        budget: MediaCacheBudget
+    ) -> Int {
+        guard let maxBytes = budget.byteLimit else { return 0 }
+        return evictDiskCacheIfNeeded(in: directory, maxBytes: maxBytes)
+    }
+
     /// Evicts the oldest-accessed cached thumbnail files in `directory` when
     /// total disk usage exceeds `maxBytes`. Returns the number of evicted files.
     @discardableResult
@@ -605,7 +620,7 @@ final class ThumbnailCache {
                     try? manager.removeItem(at: directory.appending(path: name))
                 }
             }
-            Self.evictDiskCacheIfNeeded(in: directory, maxBytes: Self.defaultDiskByteLimit)
+            Self.evictDiskCacheIfNeeded(in: directory, budget: MediaCacheBudget.current())
         }
     }
 }

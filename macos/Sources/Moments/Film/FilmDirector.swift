@@ -20,6 +20,7 @@ final class FilmDirector {
 
     let studio: FilmStudio
     let folder: FilmFolder
+    let cloudMediaStore: OnDemandCloudMediaStore
     /// What this Mac remembers about each chapter's film, by chapter id.
     private(set) var records: [String: FilmChapterRecord] = [:]
     /// The relay's latest word on each chapter's run, by chapter id.
@@ -61,10 +62,16 @@ final class FilmDirector {
     /// True while the background partner-polling loop is running.
     var isWatchingPartner: Bool { watching != nil }
 
-    init(studio: FilmStudio, folder: FilmFolder, pollInterval: Duration = .seconds(15)) {
+    init(
+        studio: FilmStudio,
+        folder: FilmFolder,
+        pollInterval: Duration = .seconds(15),
+        cloudMediaStore: OnDemandCloudMediaStore = .shared
+    ) {
         self.studio = studio
         self.folder = folder
         self.pollInterval = pollInterval
+        self.cloudMediaStore = cloudMediaStore
         FilmStyle.folder = folder
         self.characters = folder.characters
         for record in folder.records() { records[record.chapterID] = record }
@@ -88,6 +95,71 @@ final class FilmDirector {
         pruneOrphanedChapters(container: container)
         follow()
         watchPartner()
+        scheduleUnsyncedFilmUploads(container: container)
+    }
+
+    /// Uploads any locally rendered Chapter Film `.mp4` files that have not yet
+    /// been persisted to iCloud (`moments-own-previews` and, when shared,
+    /// `moments-shared`). Safe to call repeatedly; skips already-uploaded items.
+    @discardableResult
+    func syncUnsyncedFilmsToCloud(isChapterShared: @escaping @Sendable (String) -> Bool) async -> Int {
+        await cloudMediaStore.uploadUnsyncedFilms(in: folder, isChapterShared: isChapterShared)
+    }
+
+    /// Queues a single newly rendered Chapter Film `.mp4` for asynchronous
+    /// background `CKAsset` upload to iCloud.
+    func scheduleFilmCloudUpload(chapterID: String, versionID: String, isShared: Bool) {
+        let filmURL = folder.filmURL(chapterID, version: versionID)
+        let store = cloudMediaStore
+        Task.detached(priority: .utility) {
+            let hasOwn = await store.isOwnBackendConfigured
+            let hasShared = await store.isSharedBackendConfigured
+            guard hasOwn || (isShared && hasShared) else {
+                return
+            }
+            do {
+                try await store.uploadChapterFilm(
+                    chapterID: chapterID,
+                    version: versionID,
+                    filmURL: filmURL,
+                    isSharedChapter: isShared
+                )
+            } catch {
+                MomentsLog.error(.trips, "film.cloud-upload", error: error)
+            }
+        }
+    }
+
+    /// Resolves a chapter's film `.mp4` on demand: returns the local copy when
+    /// already present on this Mac, otherwise fetches it from iCloud into the
+    /// `MediaCacheBudget`-governed on-demand cache.
+    func fetchFilmOnDemand(
+        chapterID: String,
+        version: String? = nil,
+        preferSharedZone: Bool = false
+    ) async -> URL? {
+        guard let versionID = version ?? records[chapterID]?.shownVersion?.id else { return nil }
+        let localURL = folder.filmURL(chapterID, version: versionID)
+        return await cloudMediaStore.fetchFilmOnDemand(
+            chapterID: chapterID,
+            version: versionID,
+            localFilmURL: localURL,
+            preferSharedZone: preferSharedZone
+        )
+    }
+
+    private func scheduleUnsyncedFilmUploads(container: ModelContainer) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost {
+            return
+        }
+        #endif
+        let sharedChapterIDs = Set(records.keys.filter { Self.isShared(chapterID: $0, container: container) })
+        let folder = self.folder
+        let store = self.cloudMediaStore
+        Task.detached(priority: .utility) {
+            _ = await store.uploadUnsyncedFilms(in: folder, isChapterShared: { sharedChapterIDs.contains($0) })
+        }
     }
 
     /// Removes film folders on disk whose chapter was permanently deleted,
@@ -810,6 +882,7 @@ final class FilmDirector {
                     try? folder.save(record)
                 }
                 records[chapterID] = record
+                scheduleFilmCloudUpload(chapterID: chapterID, versionID: version.id, isShared: job.share)
                 FilmNotifier.post(
                     title: String(format: String(localized: "“%@” is now a film"), record.title),
                     body: String(localized: "Open the chapter to watch it.")

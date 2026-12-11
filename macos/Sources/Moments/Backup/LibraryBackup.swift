@@ -11,6 +11,7 @@ import SQLite3
 ///     Moments.store          a self-contained SQLite copy (no -wal/-shm)
 ///     .Moments_SUPPORT/      SwiftData's external storage, when there is one
 ///     trip-corrections.jsonl the hand-correction log, when there is one
+///     Moments Films/         tiny film JSON scripts & records only (never *.mp4/*.mov)
 ///     decisions.plist        choices still kept in user defaults
 ///     backup.json            written last: what kind, when, which schema
 ///
@@ -18,6 +19,15 @@ import SQLite3
 struct LibraryLocation: Sendable {
     var storeURL: URL
     var correctionLogURL: URL
+    /// Optional `Moments Films/` directory whose lightweight JSON scripts and
+    /// records travel with the 14 rolling backups (excluding video binaries).
+    var filmsFolderURL: URL?
+
+    init(storeURL: URL, correctionLogURL: URL, filmsFolderURL: URL? = nil) {
+        self.storeURL = storeURL
+        self.correctionLogURL = correctionLogURL
+        self.filmsFolderURL = filmsFolderURL
+    }
 
     var folder: URL { storeURL.deletingLastPathComponent() }
     var backupsFolder: URL { folder.appending(path: "Backups", directoryHint: .isDirectory) }
@@ -33,8 +43,22 @@ struct LibraryLocation: Sendable {
     var storeName: String { storeURL.lastPathComponent }
     var supportName: String { "." + storeURL.deletingPathExtension().lastPathComponent + "_SUPPORT" }
 
+    static func defaultFilmsFolderURL() -> URL? {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") || UnitTestHostDelegate.isUnitTestHost {
+            return nil
+        }
+        #endif
+        return URL.applicationSupportDirectory.appending(path: "Moments Films", directoryHint: .isDirectory)
+    }
+
     static func live() throws -> LibraryLocation {
-        LibraryLocation(storeURL: try MomentsPersistence.defaultStoreURL(), correctionLogURL: TripCorrectionLog.defaultFileURL())
+        LibraryLocation(
+            storeURL: try MomentsPersistence.defaultStoreURL(),
+            correctionLogURL: TripCorrectionLog.defaultFileURL(),
+            filmsFolderURL: defaultFilmsFolderURL()
+        )
     }
 }
 
@@ -143,6 +167,9 @@ struct BackupRestoreNotice: Codable, Equatable {
 enum LibraryBackup {
     static let decisionsFileName = "decisions.plist"
     static let correctionLogFileName = "trip-corrections.jsonl"
+    /// Folder inside a backup archive storing only lightweight `.json` scripts
+    /// and chapter/character records from `Moments Films/` (never `.mp4`/`.mov`).
+    static let filmMetadataFolderName = "Moments Films"
     /// The schema from which covers, hand-placed photos and People answers
     /// are kept in the store rather than in user defaults.
     static let decisionsInStoreSchema = "9.0.0"
@@ -201,6 +228,13 @@ enum LibraryBackup {
             }
             if fileManager.fileExists(atPath: location.correctionLogURL.path) {
                 try fileManager.copyItem(at: location.correctionLogURL, to: incoming.appending(path: correctionLogFileName))
+            }
+            if let filmsFolder = location.filmsFolderURL,
+               fileManager.fileExists(atPath: filmsFolder.path) {
+                try copyLightweightFilmMetadata(
+                    from: filmsFolder,
+                    to: incoming.appending(path: filmMetadataFolderName, directoryHint: .isDirectory)
+                )
             }
             let decisions = try PropertyListSerialization.data(fromPropertyList: LibraryDecisionKeys.snapshot(defaults), format: .binary, options: 0)
             try decisions.write(to: incoming.appending(path: decisionsFileName), options: .atomic)
@@ -404,6 +438,13 @@ enum LibraryBackup {
                 try? fileManager.createDirectory(at: location.correctionLogURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? fileManager.copyItem(at: backupLog, to: location.correctionLogURL)
             }
+            // Restore missing film scripts and records without overwriting
+            // newer local files or touching local `.mp4` renders.
+            let backupFilms = backupFolder.appending(path: filmMetadataFolderName, directoryHint: .isDirectory)
+            if let filmsFolder = location.filmsFolderURL,
+               fileManager.fileExists(atPath: backupFilms.path) {
+                try? restoreMissingLightweightFilmMetadata(from: backupFilms, to: filmsFolder)
+            }
             // The backup itself is the copy from before any migration, so the
             // restored store needs no extra "before update" backup.
             if let data = try? JSONEncoder().encode(LibraryState(lastOpenedSchema: schemaVersion)) {
@@ -524,6 +565,66 @@ enum LibraryBackup {
             for case let file as URL in walker {
                 total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
             }
+        }
+        if let filmsFolder = location.filmsFolderURL,
+           fileManager.fileExists(atPath: filmsFolder.path) {
+            total += lightweightFilmMetadataSize(in: filmsFolder)
+        }
+        return total
+    }
+
+    /// Copies only tiny JSON metadata files (`script.json`, `record.json`,
+    /// `character.json`, `style.json`, manifests) from `Moments Films/`,
+    /// strictly excluding `*.mp4`, `*.mov`, `*.zip`, and images.
+    static func copyLightweightFilmMetadata(from source: URL, to destination: URL) throws {
+        try copyFilmJSONTree(from: source, to: destination, overwriteExisting: true)
+    }
+
+    /// Restores missing lightweight JSON film scripts & records from a backup
+    /// into `destination` without overwriting existing files or touching videos.
+    static func restoreMissingLightweightFilmMetadata(from source: URL, to destination: URL) throws {
+        try copyFilmJSONTree(from: source, to: destination, overwriteExisting: false)
+    }
+
+    private static func copyFilmJSONTree(from source: URL, to destination: URL, overwriteExisting: Bool) throws {
+        let fileManager = FileManager.default
+        let names = try fileManager.contentsOfDirectory(atPath: source.path)
+        for name in names where !name.hasPrefix(".") {
+            let from = source.appending(path: name)
+            let to = destination.appending(path: name)
+            let values = try? from.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
+            if values?.isDirectory == true {
+                try copyFilmJSONTree(from: from, to: to, overwriteExisting: overwriteExisting)
+            } else if values?.isRegularFile == true, FilmFolder.isLightweightBackupMetadataFile(from) {
+                if !overwriteExisting && fileManager.fileExists(atPath: to.path) {
+                    continue
+                }
+                try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+                if overwriteExisting && fileManager.fileExists(atPath: to.path) {
+                    try fileManager.removeItem(at: to)
+                }
+                try fileManager.copyItem(at: from, to: to)
+            }
+        }
+    }
+
+    private static func lightweightFilmMetadataSize(in folder: URL) -> Int64 {
+        let fileManager = FileManager.default
+        guard let enumerator = fileManager.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true,
+                  FilmFolder.isLightweightBackupMetadataFile(file) else { continue }
+            total += Int64(values.fileSize ?? 0)
         }
         return total
     }

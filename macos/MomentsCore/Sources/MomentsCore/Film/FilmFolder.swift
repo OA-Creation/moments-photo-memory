@@ -273,6 +273,49 @@ public struct FilmFolder: Sendable {
         versionFolder(chapterID, version: version).appendingPathComponent("source.zip")
     }
 
+    /// One kept chapter film version whose `film.mp4` exists on disk.
+    public struct LocalFilmArtifact: Equatable, Sendable {
+        public let chapterID: String
+        public let versionID: String
+        public let filmURL: URL
+
+        public init(chapterID: String, versionID: String, filmURL: URL) {
+            self.chapterID = chapterID
+            self.versionID = versionID
+            self.filmURL = filmURL
+        }
+    }
+
+    /// Enumerates every kept chapter film version that has a non-empty
+    /// `film.mp4` on disk, suitable for background iCloud `CKAsset` persistence.
+    public func localFilmArtifacts() -> [LocalFilmArtifact] {
+        let manager = FileManager.default
+        var found: [LocalFilmArtifact] = []
+        for record in records() {
+            for version in record.versions {
+                let url = filmURL(record.chapterID, version: version.id)
+                guard let attributes = try? manager.attributesOfItem(atPath: url.path),
+                      let size = (attributes[.size] as? NSNumber)?.int64Value,
+                      size > 0 else {
+                    continue
+                }
+                found.append(LocalFilmArtifact(chapterID: record.chapterID, versionID: version.id, filmURL: url))
+            }
+        }
+        return found
+    }
+
+    /// True only for tiny JSON metadata files inside `Moments Films/`
+    /// (`record.json`, `script.json`, `character.json`, `style.json` and
+    /// manifest JSONs) that travel inside 14-day rolling `LibraryBackup`
+    /// archives. Strictly excludes `*.mp4`, `*.mov`, `*.zip`, and images so
+    /// backups remain KB-lightweight while iCloud holds the video binaries.
+    public static func isLightweightBackupMetadataFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        guard !name.hasPrefix(".") else { return false }
+        return url.pathExtension.lowercased() == "json"
+    }
+
     /// Keeps a collected film as the newest version, numbered after the
     /// ones before it and shown from now on, and lets the oldest go past
     /// `keptVersions`. Answers the record as saved.
