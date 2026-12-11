@@ -1,8 +1,373 @@
 import AppKit
+import AVFoundation
 import AVKit
 import MomentsCore
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+
+/// Pure playback and version-switching helpers for Chapter Film A/B comparison.
+enum FilmABPlayback {
+    /// Maximum versions rendered as direct horizontal pills before falling back
+    /// solely to the compact footer menu.
+    static let pillLimit = 6
+
+    static func shouldShowVersionPills(versionCount: Int) -> Bool {
+        (2...pillLimit).contains(versionCount)
+    }
+
+    /// Chronological order (V1, V2, …) for left-to-right A/B pills and `⌘1`–`⌘6` hotkeys.
+    static func orderedVersionsForPills(_ versions: [FilmChapterRecord.Version]) -> [FilmChapterRecord.Version] {
+        Array(versions.reversed())
+    }
+
+    /// Maps a 1-based hotkey (`⌘1`–`⌘6`) to the matching version ID.
+    static func versionID(forShortcutIndex index: Int, in versions: [FilmChapterRecord.Version]) -> String? {
+        guard (1...pillLimit).contains(index), versions.count >= 2 else { return nil }
+        let ordered = orderedVersionsForPills(versions)
+        guard index <= ordered.count else { return nil }
+        return ordered[index - 1].id
+    }
+
+    /// Clamps a playback timestamp cleanly to a target film's duration so
+    /// switching between versions of different lengths never seeks past the end.
+    static func clampedTime(_ current: CMTime, targetDuration: CMTime) -> CMTime {
+        guard current.isNumeric, current.seconds.isFinite, current.seconds > 0 else { return .zero }
+        guard targetDuration.isNumeric, targetDuration.seconds.isFinite, targetDuration.seconds > 0 else {
+            return CMTime(seconds: current.seconds, preferredTimescale: 600)
+        }
+        let ceiling = max(0, targetDuration.seconds - 0.05)
+        let seconds = min(current.seconds, ceiling)
+        return CMTime(seconds: seconds, preferredTimescale: 600)
+    }
+
+    /// Compact pill label showing version index, model (or style), and duration.
+    static func pillLabel(for version: FilmChapterRecord.Version, fallbackNumber: Int) -> String {
+        let number = version.number ?? fallbackNumber
+        var parts: [String] = ["V\(number)"]
+        if let model = version.modelLabel, !model.isEmpty {
+            parts.append(model)
+        } else {
+            parts.append(FilmStyle.name(version.style))
+        }
+        if let seconds = version.seconds, seconds.isFinite, seconds > 0 {
+            parts.append("\(Int(seconds.rounded()))s")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Formats a playback time in `m:ss` for the shared A/B scrubber.
+    static func formattedTime(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let minutes = total / 60
+        let remainder = total % 60
+        return String(format: "%d:%02d", minutes, remainder)
+    }
+
+    /// Chooses two distinct versions (Left A, Right B) when entering split compare.
+    static func defaultComparePair(
+        for versions: [FilmChapterRecord.Version],
+        shownID: String?
+    ) -> (left: String, right: String)? {
+        guard versions.count >= 2 else { return nil }
+        let newest = versions[0].id
+        if let shownID, versions.contains(where: { $0.id == shownID }) {
+            if shownID == newest {
+                return (left: versions[1].id, right: newest)
+            }
+            return (left: shownID, right: newest)
+        }
+        return (left: versions[1].id, right: newest)
+    }
+}
+
+/// Synchronized dual-player controller for Side-by-Side A/B film comparison.
+/// Ensures both `AVPlayer`s scrub and play in lockstep while keeping exactly
+/// one audio track active at all times so the two tracks never clash.
+@MainActor
+@Observable
+final class FilmSplitSyncController {
+    enum AudioSide: String, Equatable, CaseIterable {
+        case left
+        case right
+    }
+
+    var leftVersionID: String?
+    var rightVersionID: String?
+    private(set) var audioSide: AudioSide = .left
+    private(set) var leftPlayer: AVPlayer?
+    private(set) var rightPlayer: AVPlayer?
+    private(set) var isPlaying = false
+    private(set) var currentSeconds: Double = 0
+    private(set) var leftDuration: Double = 0
+    private(set) var rightDuration: Double = 0
+
+    var maxDurationSeconds: Double {
+        max(leftDuration, rightDuration)
+    }
+
+    private var timeObserver: Any?
+    private weak var observedPlayer: AVPlayer?
+    private var loadTask: Task<Void, Never>?
+
+    func configure(
+        versions: [FilmChapterRecord.Version],
+        shownID: String?,
+        urlForVersion: (String) -> URL?,
+        initialSeconds: Double,
+        autoPlay: Bool
+    ) {
+        tearDown()
+        guard let pair = FilmABPlayback.defaultComparePair(for: versions, shownID: shownID) else { return }
+        leftVersionID = pair.left
+        rightVersionID = pair.right
+        audioSide = .left
+        currentSeconds = max(0, initialSeconds.isFinite ? initialSeconds : 0)
+
+        let leftVersion = versions.first { $0.id == pair.left }
+        let rightVersion = versions.first { $0.id == pair.right }
+        leftDuration = max(0, leftVersion?.seconds ?? 0)
+        rightDuration = max(0, rightVersion?.seconds ?? 0)
+
+        if let leftURL = urlForVersion(pair.left) {
+            leftPlayer = AVPlayer(url: leftURL)
+        }
+        if let rightURL = urlForVersion(pair.right) {
+            rightPlayer = AVPlayer(url: rightURL)
+        }
+        applyAudioRouting()
+        installTimeObserver()
+
+        let startSeconds = currentSeconds
+        loadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshDurations()
+            guard !Task.isCancelled else { return }
+            self.seek(toSeconds: startSeconds)
+            if autoPlay {
+                self.play()
+            }
+        }
+    }
+
+    /// Configures pre-built players directly for deterministic headless unit tests.
+    func configureForTesting(
+        leftVersionID: String,
+        rightVersionID: String,
+        leftPlayer: AVPlayer,
+        rightPlayer: AVPlayer,
+        leftDuration: Double,
+        rightDuration: Double
+    ) {
+        tearDown()
+        self.leftVersionID = leftVersionID
+        self.rightVersionID = rightVersionID
+        self.leftPlayer = leftPlayer
+        self.rightPlayer = rightPlayer
+        self.leftDuration = max(0, leftDuration)
+        self.rightDuration = max(0, rightDuration)
+        self.audioSide = .left
+        self.currentSeconds = 0
+        applyAudioRouting()
+    }
+
+    func selectLeft(version: FilmChapterRecord.Version, url: URL) {
+        guard leftVersionID != version.id else { return }
+        let wasPlaying = isPlaying
+        let resumeAt = currentSeconds
+        removeTimeObserver()
+        leftPlayer?.pause()
+        leftVersionID = version.id
+        leftDuration = max(0, version.seconds ?? 0)
+        let next = AVPlayer(url: url)
+        leftPlayer = next
+        applyAudioRouting()
+        installTimeObserver()
+
+        loadTask?.cancel()
+        loadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshDurations()
+            guard !Task.isCancelled, self.leftPlayer === next else { return }
+            let target = FilmABPlayback.clampedTime(
+                CMTime(seconds: resumeAt, preferredTimescale: 600),
+                targetDuration: CMTime(seconds: self.leftDuration, preferredTimescale: 600)
+            )
+            await next.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, self.leftPlayer === next else { return }
+            if wasPlaying && !Self.isUITesting {
+                next.play()
+            }
+        }
+    }
+
+    func selectRight(version: FilmChapterRecord.Version, url: URL) {
+        guard rightVersionID != version.id else { return }
+        let wasPlaying = isPlaying
+        let resumeAt = currentSeconds
+        removeTimeObserver()
+        rightPlayer?.pause()
+        rightVersionID = version.id
+        rightDuration = max(0, version.seconds ?? 0)
+        let next = AVPlayer(url: url)
+        rightPlayer = next
+        applyAudioRouting()
+        installTimeObserver()
+
+        loadTask?.cancel()
+        loadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.refreshDurations()
+            guard !Task.isCancelled, self.rightPlayer === next else { return }
+            let target = FilmABPlayback.clampedTime(
+                CMTime(seconds: resumeAt, preferredTimescale: 600),
+                targetDuration: CMTime(seconds: self.rightDuration, preferredTimescale: 600)
+            )
+            await next.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard !Task.isCancelled, self.rightPlayer === next else { return }
+            if wasPlaying && !Self.isUITesting {
+                next.play()
+            }
+        }
+    }
+
+    func setAudioSide(_ side: AudioSide) {
+        audioSide = side
+        applyAudioRouting()
+    }
+
+    func applyAudioRouting() {
+        leftPlayer?.isMuted = (audioSide != .left)
+        rightPlayer?.isMuted = (audioSide != .right)
+    }
+
+    func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func play() {
+        if maxDurationSeconds > 0, currentSeconds >= maxDurationSeconds - 0.1 {
+            seek(toSeconds: 0)
+        }
+        isPlaying = true
+        applyAudioRouting()
+        guard !Self.isUITesting else { return }
+        leftPlayer?.play()
+        rightPlayer?.play()
+    }
+
+    func pause() {
+        isPlaying = false
+        leftPlayer?.pause()
+        rightPlayer?.pause()
+    }
+
+    func seek(toSeconds rawSeconds: Double) {
+        let clamped: Double
+        if maxDurationSeconds > 0 {
+            clamped = min(max(0, rawSeconds), maxDurationSeconds)
+        } else {
+            clamped = max(0, rawSeconds)
+        }
+        currentSeconds = clamped
+        let requested = CMTime(seconds: clamped, preferredTimescale: 600)
+        let leftTarget = FilmABPlayback.clampedTime(
+            requested,
+            targetDuration: CMTime(seconds: leftDuration, preferredTimescale: 600)
+        )
+        let rightTarget = FilmABPlayback.clampedTime(
+            requested,
+            targetDuration: CMTime(seconds: rightDuration, preferredTimescale: 600)
+        )
+        leftPlayer?.seek(to: leftTarget, toleranceBefore: .zero, toleranceAfter: .zero)
+        rightPlayer?.seek(to: rightTarget, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func tearDown() {
+        loadTask?.cancel()
+        loadTask = nil
+        removeTimeObserver()
+        leftPlayer?.pause()
+        rightPlayer?.pause()
+        leftPlayer = nil
+        rightPlayer = nil
+        isPlaying = false
+    }
+
+    private func refreshDurations() async {
+        if let leftAsset = leftPlayer?.currentItem?.asset,
+           let duration = try? await leftAsset.load(.duration),
+           duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 {
+            leftDuration = duration.seconds
+        }
+        if let rightAsset = rightPlayer?.currentItem?.asset,
+           let duration = try? await rightAsset.load(.duration),
+           duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 {
+            rightDuration = duration.seconds
+        }
+        installTimeObserver()
+    }
+
+    private func installTimeObserver() {
+        removeTimeObserver()
+        let leader = (rightDuration > leftDuration) ? (rightPlayer ?? leftPlayer) : (leftPlayer ?? rightPlayer)
+        guard let leader else { return }
+        observedPlayer = leader
+        timeObserver = leader.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, self.isPlaying, time.isNumeric, time.seconds.isFinite else { return }
+                self.currentSeconds = time.seconds
+                if self.maxDurationSeconds > 0, time.seconds >= self.maxDurationSeconds - 0.05 {
+                    self.pause()
+                }
+            }
+        }
+    }
+
+    private func removeTimeObserver() {
+        if let token = timeObserver, let observedPlayer {
+            observedPlayer.removeTimeObserver(token)
+        }
+        timeObserver = nil
+        observedPlayer = nil
+    }
+
+    private static var isUITesting: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
+        #else
+        return false
+        #endif
+    }
+}
+
+/// Borderless `AVPlayerView` without per-player controls so side-by-side split
+/// players stay strictly controlled by the shared synchronized transport bar.
+private struct FilmBorderlessVideoView: NSViewRepresentable {
+    let player: AVPlayer?
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .none
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player {
+            view.player = player
+        }
+    }
+}
 
 /// The chapter's film, played in a sheet: landscape 16:9 only (maple,
 /// 12-05), with "Save as Video…", which opens the share menu (AirDrop,
@@ -16,24 +381,31 @@ struct FilmPlayerSheet: View {
     var open: (FilmPanel) -> Void
     var onClose: () -> Void
     @State private var player: AVPlayer?
+    @State private var switchTask: Task<Void, Never>?
+    @State private var isComparing = false
+    @State private var split = FilmSplitSyncController()
     @State private var anchor = SharingPickerAnchor.Holder()
     private let director = FilmDirector.shared
 
     var body: some View {
         let film = director.latestFilm(chapterID)
+        let record = director.records[chapterID]
+        let versions = record?.versions ?? []
+        let canCompare = versions.count >= 2
+
         PaperSheet(title, subtitle: film.map { subtitle(for: $0.version) }) {
-            ZStack {
-                Paper.well
-                if let player {
-                    VideoPlayer(player: player)
+            VStack(alignment: .leading, spacing: 12) {
+                if canCompare {
+                    headerControlBar(versions: versions, shownID: film?.version.id)
+                }
+                if isComparing, canCompare {
+                    splitComparisonBody(versions: versions)
+                } else {
+                    singlePlayerBody(versions: versions)
                 }
             }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("film.player")
         } footer: {
-            if let record = director.records[chapterID], record.versions.count > 1 {
+            if let record, record.versions.count > 1, !isComparing {
                 versionMenu(record)
             }
             Spacer(minLength: 12)
@@ -54,26 +426,313 @@ struct FilmPlayerSheet: View {
             .background(SharingPickerAnchor(holder: anchor))
             .accessibilityIdentifier("film.player.save")
         }
-        .frame(width: 860)
+        .frame(width: isComparing ? 1040 : 860)
         .onChange(of: director.latestFilm(chapterID)?.version.id) {
-            player?.pause()
-            let next = director.latestFilm(chapterID).map { AVPlayer(url: $0.film) }
-            player = next
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") { return }
-            #endif
-            next?.play()
+            guard !isComparing else { return }
+            switchSinglePlayerPreservingState()
         }
         .onAppear {
             guard let film else { return }
-            let player = AVPlayer(url: film.film)
-            self.player = player
+            let next = AVPlayer(url: film.film)
+            self.player = next
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") { return }
             #endif
-            player.play()
+            next.play()
         }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            switchTask?.cancel()
+            switchTask = nil
+            player?.pause()
+            split.tearDown()
+        }
+    }
+
+    @ViewBuilder
+    private func headerControlBar(versions: [FilmChapterRecord.Version], shownID: String?) -> some View {
+        HStack(spacing: 10) {
+            if isComparing {
+                Text(String(localized: "Side-by-Side Comparison"))
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(Paper.muted)
+                Spacer(minLength: 8)
+                audioSourceToggle
+            } else if FilmABPlayback.shouldShowVersionPills(versionCount: versions.count) {
+                let ordered = FilmABPlayback.orderedVersionsForPills(versions)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(ordered.enumerated()), id: \.element.id) { index, version in
+                            let selected = version.id == shownID
+                            let label = FilmABPlayback.pillLabel(for: version, fallbackNumber: index + 1)
+                            Button {
+                                director.show(version.id, of: chapterID)
+                            } label: {
+                                Text(label)
+                                    .font(.caption.monospacedDigit().weight(selected ? .semibold : .regular))
+                                    .foregroundStyle(selected ? Paper.accent : Paper.ink)
+                                    .lineLimit(1)
+                                    .paperChip(selected: selected)
+                            }
+                            .buttonStyle(.plain)
+                            .help(pillTooltip(for: version, shortcutIndex: index + 1))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("film.player.pill.\(version.id)")
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("film.player.ab.strip")
+            } else {
+                Spacer(minLength: 8)
+            }
+
+            Button {
+                toggleCompareMode(versions: versions, shownID: shownID)
+            } label: {
+                Label(
+                    isComparing ? String(localized: "Single View") : String(localized: "Compare A/B"),
+                    systemImage: isComparing ? "rectangle" : "rectangle.split.2x1"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isComparing ? Paper.accent : Paper.ink)
+                .paperChip(selected: isComparing)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityIdentifier("film.player.compare")
+        }
+    }
+
+    private func singlePlayerBody(versions: [FilmChapterRecord.Version]) -> some View {
+        ZStack {
+            Paper.well
+            if let player {
+                VideoPlayer(player: player)
+            }
+            // Instant ⌘1–⌘6 version hotkeys when 2+ versions exist.
+            if versions.count >= 2 {
+                HStack(spacing: 0) {
+                    ForEach(1...min(FilmABPlayback.pillLimit, versions.count), id: \.self) { index in
+                        Button {
+                            if let targetID = FilmABPlayback.versionID(forShortcutIndex: index, in: versions) {
+                                director.show(targetID, of: chapterID)
+                            }
+                        } label: {
+                            Text(verbatim: "Version \(index)")
+                        }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("film.player")
+    }
+
+    private func splitComparisonBody(versions: [FilmChapterRecord.Version]) -> some View {
+        let ordered = FilmABPlayback.orderedVersionsForPills(versions)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                splitPane(
+                    badge: "A",
+                    side: .left,
+                    versions: ordered,
+                    selectedID: split.leftVersionID,
+                    player: split.leftPlayer,
+                    pickerAccessibilityID: "film.player.compare.left"
+                ) { version in
+                    split.selectLeft(version: version, url: director.folder.filmURL(chapterID, version: version.id))
+                }
+                splitPane(
+                    badge: "B",
+                    side: .right,
+                    versions: ordered,
+                    selectedID: split.rightVersionID,
+                    player: split.rightPlayer,
+                    pickerAccessibilityID: "film.player.compare.right"
+                ) { version in
+                    split.selectRight(version: version, url: director.folder.filmURL(chapterID, version: version.id))
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    split.togglePlayPause()
+                } label: {
+                    Image(systemName: split.isPlaying ? "pause.fill" : "play.fill")
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.bordered)
+                .help(split.isPlaying ? String(localized: "Pause") : String(localized: "Play"))
+                .accessibilityLabel(split.isPlaying ? String(localized: "Pause") : String(localized: "Play"))
+                .accessibilityIdentifier("film.player.compare.play")
+
+                Slider(
+                    value: Binding(
+                        get: { split.currentSeconds },
+                        set: { split.seek(toSeconds: $0) }
+                    ),
+                    in: 0...max(split.maxDurationSeconds, 0.1)
+                )
+                .accessibilityIdentifier("film.player.compare.scrubber")
+
+                Text(verbatim: "\(FilmABPlayback.formattedTime(split.currentSeconds)) / \(FilmABPlayback.formattedTime(split.maxDurationSeconds))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize()
+            }
+            .paperWell(cornerRadius: PaperRadius.group, padding: 10)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("film.player")
+    }
+
+    private func splitPane(
+        badge: String,
+        side: FilmSplitSyncController.AudioSide,
+        versions: [FilmChapterRecord.Version],
+        selectedID: String?,
+        player: AVPlayer?,
+        pickerAccessibilityID: String,
+        onSelect: @escaping (FilmChapterRecord.Version) -> Void
+    ) -> some View {
+        let isAudioSource = split.audioSide == side
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(verbatim: badge)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isAudioSource ? Paper.accent : Paper.muted)
+                    .paperChip(selected: isAudioSource)
+                Picker(badge, selection: Binding(
+                    get: { selectedID ?? "" },
+                    set: { nextID in
+                        if let version = versions.first(where: { $0.id == nextID }) {
+                            onSelect(version)
+                        }
+                    }
+                )) {
+                    ForEach(Array(versions.enumerated()), id: \.element.id) { index, version in
+                        Text(FilmABPlayback.pillLabel(for: version, fallbackNumber: index + 1))
+                            .tag(version.id)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .accessibilityIdentifier(pickerAccessibilityID)
+                Spacer(minLength: 4)
+                Image(systemName: isAudioSource ? "speaker.wave.2.fill" : "speaker.slash")
+                    .font(.caption)
+                    .foregroundStyle(isAudioSource ? Paper.accent : Paper.muted)
+                    .accessibilityHidden(true)
+            }
+            ZStack {
+                Paper.well
+                FilmBorderlessVideoView(player: player)
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+        }
+    }
+
+    private var audioSourceToggle: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "speaker.wave.2.fill")
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .accessibilityHidden(true)
+            Button {
+                split.setAudioSide(.left)
+            } label: {
+                Text(verbatim: "A")
+                    .font(.caption.weight(split.audioSide == .left ? .semibold : .regular))
+                    .foregroundStyle(split.audioSide == .left ? Paper.accent : Paper.ink)
+                    .paperChip(selected: split.audioSide == .left)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Audio from A"))
+            .accessibilityIdentifier("film.player.compare.audio.left")
+
+            Button {
+                split.setAudioSide(.right)
+            } label: {
+                Text(verbatim: "B")
+                    .font(.caption.weight(split.audioSide == .right ? .semibold : .regular))
+                    .foregroundStyle(split.audioSide == .right ? Paper.accent : Paper.ink)
+                    .paperChip(selected: split.audioSide == .right)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(String(localized: "Audio from B"))
+            .accessibilityIdentifier("film.player.compare.audio.right")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("film.player.compare.audio")
+    }
+
+    private func toggleCompareMode(versions: [FilmChapterRecord.Version], shownID: String?) {
+        if isComparing {
+            let resumeSeconds = split.currentSeconds
+            let wasPlaying = split.isPlaying
+            split.tearDown()
+            isComparing = false
+            resumeSinglePlayer(at: CMTime(seconds: resumeSeconds, preferredTimescale: 600), play: wasPlaying)
+        } else {
+            let currentTime = player?.currentTime() ?? .zero
+            let wasPlaying = isSinglePlayerPlaying
+            switchTask?.cancel()
+            switchTask = nil
+            player?.pause()
+            isComparing = true
+            split.configure(
+                versions: versions,
+                shownID: shownID,
+                urlForVersion: { director.folder.filmURL(chapterID, version: $0) },
+                initialSeconds: currentTime.isNumeric && currentTime.seconds.isFinite ? currentTime.seconds : 0,
+                autoPlay: wasPlaying
+            )
+        }
+    }
+
+    private var isSinglePlayerPlaying: Bool {
+        guard let player else { return false }
+        return player.timeControlStatus == .playing || player.rate > 0
+    }
+
+    private func switchSinglePlayerPreservingState() {
+        let savedTime = player?.currentTime() ?? .zero
+        let wasPlaying = isSinglePlayerPlaying
+        resumeSinglePlayer(at: savedTime, play: wasPlaying)
+    }
+
+    private func resumeSinglePlayer(at savedTime: CMTime, play shouldPlay: Bool) {
+        switchTask?.cancel()
+        player?.pause()
+        guard let nextFilm = director.latestFilm(chapterID) else {
+            player = nil
+            return
+        }
+        let next = AVPlayer(url: nextFilm.film)
+        player = next
+        let fallbackDuration = nextFilm.version.seconds.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .invalid
+        switchTask = Task { @MainActor in
+            let assetDuration = (try? await next.currentItem?.asset.load(.duration)) ?? fallbackDuration
+            guard !Task.isCancelled, self.player === next else { return }
+            let target = FilmABPlayback.clampedTime(savedTime, targetDuration: assetDuration)
+            if target > .zero {
+                await next.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            guard !Task.isCancelled, self.player === next else { return }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") { return }
+            #endif
+            if shouldPlay {
+                next.play()
+            }
+        }
     }
 
     /// "Version 3 ▾": the kept versions, newest first, to play an earlier one again.
@@ -104,6 +763,20 @@ struct FilmPlayerSheet: View {
     private func versionMenuLine(_ version: FilmChapterRecord.Version) -> String {
         var parts: [String] = [versionName(version), FilmStyle.name(version.style)]
         if let model = version.modelLabel, !model.isEmpty { parts.append(model) }
+        if let seconds = version.seconds, seconds.isFinite, seconds > 0 {
+            parts.append("\(Int(seconds.rounded()))s")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func pillTooltip(for version: FilmChapterRecord.Version, shortcutIndex: Int) -> String {
+        var parts: [String] = [versionName(version), FilmStyle.name(version.style)]
+        if let model = version.modelLabel, !model.isEmpty { parts.append(model) }
+        if let seconds = version.seconds, seconds.isFinite, seconds > 0 {
+            parts.append("\(Int(seconds.rounded()))s")
+        }
+        parts.append(version.madeAt.formatted(.dateTime.month().day().hour().minute()))
+        parts.append("⌘\(shortcutIndex)")
         return parts.joined(separator: " · ")
     }
 

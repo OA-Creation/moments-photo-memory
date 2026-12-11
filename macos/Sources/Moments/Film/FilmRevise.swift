@@ -85,6 +85,23 @@ struct FilmStyleGrid: View {
     }
 }
 
+/// Pre-highlighted initial style and model selection for `FilmRestyleSheet`
+/// and `FilmReviseSheet`, derived from the version currently shown.
+struct FilmRestyleSelection: Equatable, Sendable {
+    var styleID: String
+    var modelID: String
+
+    static func initial(
+        currentVersion: FilmChapterRecord.Version?,
+        record: FilmChapterRecord?,
+        effectiveModelID: String?
+    ) -> FilmRestyleSelection {
+        let style = currentVersion?.style ?? record?.style ?? FilmStyle.defaultID
+        let model = currentVersion?.model ?? record?.model ?? effectiveModelID ?? ""
+        return FilmRestyleSelection(styleID: style, modelID: model)
+    }
+}
+
 // MARK: - Change it
 
 /// "Change it": one sentence about what to change and, if they like, the
@@ -101,6 +118,7 @@ struct FilmReviseSheet: View {
     @State private var wish = ""
     @State private var picked: Set<String> = []
     @State private var stills: [String: CGImage] = [:]
+    @State private var modelID = ""
     private let director = FilmDirector.shared
 
     var body: some View {
@@ -135,6 +153,7 @@ struct FilmReviseSheet: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("film.revise.shots")
                 }
+                FilmModelRow(modelID: $modelID, accessibilityID: "film.revise.model")
             }
         } footer: {
             VStack(alignment: .leading, spacing: 2) {
@@ -150,7 +169,8 @@ struct FilmReviseSheet: View {
                 let container = modelContext.container
                 let sentence = wish
                 let shots = picked
-                Task { await director.revise(trip, wish: sentence, shots: shots, container: container) }
+                let chosenModel: String? = modelID.isEmpty ? nil : modelID
+                Task { await director.revise(trip, wish: sentence, shots: shots, model: chosenModel, container: container) }
                 onStarted()
             }
             .keyboardShortcut(.defaultAction)
@@ -158,6 +178,14 @@ struct FilmReviseSheet: View {
             .accessibilityIdentifier("film.revise.go")
         }
         .frame(width: 820)
+        .onAppear {
+            let initial = FilmRestyleSelection.initial(
+                currentVersion: film?.version,
+                record: director.records[trip.id],
+                effectiveModelID: director.studio.effectiveModelID
+            )
+            if modelID.isEmpty { modelID = initial.modelID }
+        }
         .task(id: film?.version.id) {
             guard let film, let script = director.folder.script(trip.id, version: film.version.id) else { return }
             stills = await FilmShotStills.load(film.film, script: script)
@@ -165,8 +193,18 @@ struct FilmReviseSheet: View {
     }
 
     private func subtitle(_ version: FilmChapterRecord.Version?) -> String {
-        guard let number = version?.number else { return title }
-        return String(format: String(localized: "%@ · Version %lld"), title, number)
+        guard let version else { return title }
+        var parts: [String] = []
+        if let number = version.number {
+            parts.append(String(format: String(localized: "%@ · Version %lld"), title, number))
+        } else {
+            parts.append(title)
+        }
+        parts.append(FilmStyle.name(version.style))
+        if let model = version.modelLabel, !model.isEmpty {
+            parts.append(model)
+        }
+        return parts.joined(separator: " · ")
     }
 
     private var estimate: String {
@@ -277,7 +315,13 @@ struct FilmRestyleSheet: View {
         }
         .frame(width: 820)
         .onAppear {
-            if modelID.isEmpty { modelID = director.studio.effectiveModelID ?? "" }
+            let initial = FilmRestyleSelection.initial(
+                currentVersion: currentVersion,
+                record: director.records[trip.id],
+                effectiveModelID: director.studio.effectiveModelID
+            )
+            if styleID.isEmpty { styleID = initial.styleID }
+            if modelID.isEmpty { modelID = initial.modelID }
         }
     }
 }

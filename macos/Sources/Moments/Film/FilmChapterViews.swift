@@ -235,6 +235,24 @@ struct FilmToolbarButton: View {
     }
 }
 
+/// Formatting helpers for `FilmProgressBanner` stage details so packaging
+/// progress and paused explanations stay consistent and unit-testable.
+enum FilmBannerCopy {
+    static func preparingDetail(progress: FilmPackager.PackProgress?, styleName: String) -> String {
+        if let progress, progress.total > 0 {
+            return String(format: String(localized: "Preparing photos (%lld/%lld)…"), progress.completed, progress.total)
+        }
+        return String(format: String(localized: "Style: %@ · You'll both be told when it's done; you can close the window"), styleName)
+    }
+
+    static func characterPreparingDetail(progress: FilmPackager.PackProgress?) -> String {
+        if let progress, progress.total > 0 {
+            return String(format: String(localized: "Preparing photos (%lld/%lld)…"), progress.completed, progress.total)
+        }
+        return String(localized: "About 15 to 25 minutes. You'll both be told when they're ready.")
+    }
+}
+
 /// The line across the top of the chapter page while a film is on its way:
 /// preparing → writing the script → reading it → drawing → putting it
 /// together. Also the characters' run, and a run that failed.
@@ -246,6 +264,7 @@ struct FilmProgressBanner: View {
     private let director = FilmDirector.shared
 
     var body: some View {
+        let currentStage = director.stage(for: chapterID)
         VStack(alignment: .leading, spacing: 8) {
             if director.characters.waitingForYes {
                 banner(symbol: "person.2", title: String(localized: "AI drew your characters"),
@@ -255,9 +274,40 @@ struct FilmProgressBanner: View {
                         .accessibilityIdentifier("film.banner.characters")
                 }
             } else if director.characterStage != nil {
+                let packingCharacters = director.packing.contains(FilmDirector.charactersID)
+                let pause: FilmRelayStatus.Pause? = (!packingCharacters && director.studio.link?.isOwner == true)
+                    ? director.studio.status?.pause
+                    : nil
+                let charDetail: String = if let pause {
+                    FilmStudio.pauseLine(pause)
+                } else {
+                    FilmBannerCopy.characterPreparingDetail(progress: director.packProgress[FilmDirector.charactersID])
+                }
                 banner(symbol: "person.2", title: String(localized: "AI is drawing your characters"),
-                       detail: String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."),
-                       step: nil) { EmptyView() }
+                       detail: charDetail,
+                       step: nil) {
+                    if packingCharacters {
+                        Button(String(localized: "Cancel")) {
+                            director.cancelPacking(for: FilmDirector.charactersID)
+                        }
+                        .accessibilityIdentifier("film.banner.characters.cancel")
+                    } else {
+                        if let pause, pause.reason != "admin" {
+                            Button(String(localized: "Resume")) {
+                                Task {
+                                    await director.studio.resume()
+                                    await director.check()
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("film.banner.characters.resume")
+                        }
+                        Button(String(localized: "Stop Waiting")) {
+                            Task { await director.stopWaitingForCharacters() }
+                        }
+                        .accessibilityIdentifier("film.banner.characters.stop-waiting")
+                    }
+                }
             }
             if let characterAsk = director.asks[FilmDirector.charactersID] {
                 let askTitle: String = String(
@@ -292,26 +342,63 @@ struct FilmProgressBanner: View {
                         .accessibilityIdentifier("film.banner.confirm")
                 }
             }
-            if let stage = director.stage(for: chapterID) {
+            if let stage = currentStage {
                 row(stage)
             }
-            if let problem = director.problems[chapterID] ?? director.problems[FilmDirector.charactersID] {
-                PaperStatus(.problem, problem)
-                    .font(.callout)
-                    .accessibilityIdentifier("film.problem")
+            if let problemEntry = activeProblem {
+                let isFailedStage: Bool = if case .failed = currentStage { true } else { false }
+                HStack(spacing: 10) {
+                    PaperStatus(.problem, problemEntry.message)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("film.problem")
+                    Spacer(minLength: 8)
+                    Button(String(localized: "Not Now")) {
+                        director.clearProblem(for: problemEntry.key)
+                    }
+                    .accessibilityIdentifier("film.problem.dismiss")
+                    if !isFailedStage && problemEntry.key == chapterID {
+                        Button(String(localized: "Try Again")) {
+                            director.clearProblem(for: chapterID)
+                            onRetry()
+                        }
+                        .accessibilityIdentifier("film.problem.retry")
+                    }
+                }
             }
         }
+    }
+
+    private var activeProblem: (key: String, message: String)? {
+        if let message = director.problems[chapterID] {
+            return (chapterID, message)
+        }
+        if let message = director.problems[FilmDirector.charactersID] {
+            return (FilmDirector.charactersID, message)
+        }
+        return nil
     }
 
     @ViewBuilder
     private func row(_ stage: FilmStage) -> some View {
         let record: FilmChapterRecord? = director.records[chapterID]
         let style: String = FilmStyle.name(record?.style ?? FilmStyle.defaultID)
+        let isPacking: Bool = director.packing.contains(chapterID)
+        let pause: FilmRelayStatus.Pause? = director.pauseForBanner(chapterID: chapterID)
         switch stage {
         case .preparing:
+            let detail: String = if isPacking {
+                FilmBannerCopy.preparingDetail(progress: director.packProgress[chapterID], styleName: style)
+            } else if let pause {
+                FilmStudio.pauseLine(pause)
+            } else {
+                String(format: String(localized: "Style: %@ · You'll both be told when it's done; you can close the window"), style)
+            }
             banner(symbol: "play.rectangle", title: String(format: String(localized: "Making “%@” into a film"), title),
-                   detail: String(format: String(localized: "Style: %@ · You'll both be told when it's done; you can close the window"), style),
-                   step: .preparing) { EmptyView() }
+                   detail: detail,
+                   step: .preparing) {
+                activeRunActions(isPacking: isPacking, pause: pause)
+            }
         case .writing:
             let modelName: String? = record?.modelLabel ?? director.studio.effectiveModelLabel
             let writingTitle: String = if let modelName, !modelName.isEmpty {
@@ -319,9 +406,16 @@ struct FilmProgressBanner: View {
             } else {
                 String(format: String(localized: "Writing the script for “%@”"), title)
             }
+            let detail: String = if let pause {
+                FilmStudio.pauseLine(pause)
+            } else {
+                String(format: String(localized: "Style: %@ · You'll both be told when it's written; you can close the window"), style)
+            }
             banner(symbol: "play.rectangle", title: writingTitle,
-                   detail: String(format: String(localized: "Style: %@ · You'll both be told when it's written; you can close the window"), style),
-                   step: .writing) { EmptyView() }
+                   detail: detail,
+                   step: .writing) {
+                activeRunActions(isPacking: isPacking, pause: pause)
+            }
         case .review:
             let script: FilmScript? = director.folder.script(chapterID)
             let seconds: Int = Int((script?.shots.reduce(0) { $0 + $1.seconds } ?? 0).rounded())
@@ -333,13 +427,29 @@ struct FilmProgressBanner: View {
                     .accessibilityIdentifier("film.banner.script")
             }
         case .drawing(let line):
+            let detail: String = if isPacking {
+                FilmBannerCopy.preparingDetail(progress: director.packProgress[chapterID], styleName: style)
+            } else if let pause {
+                FilmStudio.pauseLine(pause)
+            } else {
+                (line.map { $0 + " · " } ?? "") + String(localized: "You'll both be told when it's done")
+            }
             banner(symbol: "play.rectangle", title: String(format: String(localized: "Making “%@” into a film"), title),
-                   detail: (line.map { $0 + " · " } ?? "") + String(localized: "You'll both be told when it's done"),
-                   step: .drawing) { EmptyView() }
+                   detail: detail,
+                   step: .drawing) {
+                activeRunActions(isPacking: isPacking, pause: pause)
+            }
         case .encoding:
+            let detail: String = if let pause {
+                FilmStudio.pauseLine(pause)
+            } else {
+                String(localized: "Putting it together · You'll both be told when it's done")
+            }
             banner(symbol: "play.rectangle", title: String(format: String(localized: "Making “%@” into a film"), title),
-                   detail: String(localized: "Putting it together · You'll both be told when it's done"),
-                   step: .encoding) { EmptyView() }
+                   detail: detail,
+                   step: .encoding) {
+                activeRunActions(isPacking: isPacking, pause: pause)
+            }
         case .failed(let kind):
             let drawing: Bool = kind == .draw || kind == .revise
             banner(symbol: "exclamationmark.triangle", title: String(localized: "This time it didn't work"),
@@ -359,9 +469,18 @@ struct FilmProgressBanner: View {
             } else {
                 String(format: String(localized: "Drawing a sample for “%@”"), title)
             }
+            let detail: String = if isPacking {
+                FilmBannerCopy.preparingDetail(progress: director.packProgress[chapterID], styleName: style)
+            } else if let pause {
+                FilmStudio.pauseLine(pause)
+            } else {
+                String(localized: "A style in your own words · About 5 to 10 minutes; you'll both be told")
+            }
             banner(symbol: "paintpalette", title: samplingTitle,
-                   detail: String(localized: "A style in your own words · About 5 to 10 minutes; you'll both be told"),
-                   step: nil) { EmptyView() }
+                   detail: detail,
+                   step: nil) {
+                activeRunActions(isPacking: isPacking, pause: pause)
+            }
         case .sampleReady:
             banner(symbol: "paintpalette", title: String(format: String(localized: "The sample for “%@” is ready"), title),
                    detail: String(localized: "See whether it looks the way you wanted before the whole film is made"),
@@ -372,6 +491,31 @@ struct FilmProgressBanner: View {
             }
         case .finished, .waitingForYes:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func activeRunActions(isPacking: Bool, pause: FilmRelayStatus.Pause?) -> some View {
+        if isPacking {
+            Button(String(localized: "Cancel")) {
+                director.cancelPacking(for: chapterID)
+            }
+            .accessibilityIdentifier("film.banner.cancel-packing")
+        } else {
+            if let pause, pause.reason != "admin" {
+                Button(String(localized: "Resume")) {
+                    Task {
+                        await director.studio.resume()
+                        await director.check()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("film.banner.resume")
+            }
+            Button(String(localized: "Stop Waiting")) {
+                Task { await director.stopWaiting(for: chapterID) }
+            }
+            .accessibilityIdentifier("film.banner.stop-waiting")
         }
     }
 

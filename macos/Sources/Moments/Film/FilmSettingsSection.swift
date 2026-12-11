@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 /// relay pauses itself only the owner sees why, with Resume.
 struct FilmSettingsSection: View {
     private let studio = FilmStudio.shared
+    private let director = FilmDirector.shared
     @State private var importing = false
     @State private var inviteProblem: String?
     @State private var inviteFile: URL?
@@ -19,7 +20,21 @@ struct FilmSettingsSection: View {
     @State private var confirmDisconnect = false
     @State private var choosingInvite = false
     @State private var inviteAutoConfirm = false
+    @State private var showingCharactersRedraw = false
     @State private var anchor = SharingPickerAnchor.Holder()
+
+    /// Unified auto-confirm toggle title used in both the partner device row
+    /// and the invite setup popover.
+    @MainActor
+    static func autoConfirmTitle(partnerName: String? = nil) -> String {
+        String(format: String(localized: "Films %@ asks for start right away"), partnerName ?? FilmDirector.partnerName)
+    }
+
+    /// Unified auto-confirm toggle description used in both the partner device
+    /// row and the invite setup popover.
+    static var autoConfirmDetail: String {
+        String(localized: "No need to confirm. You get a notification when one starts.")
+    }
 
     var body: some View {
         Section {
@@ -104,6 +119,9 @@ struct FilmSettingsSection: View {
                 .accessibilityIdentifier("settings.film.model")
             }
         }
+        if director.characters.approved || director.characters.waitingForYes || director.characterStage != nil {
+            charactersRow
+        }
         if link.isOwner {
             partnerRows
         }
@@ -116,6 +134,50 @@ struct FilmSettingsSection: View {
                     .accessibilityIdentifier("settings.film.disconnect")
             }
         }
+    }
+
+    private var charactersRow: some View {
+        let _ = director.revision
+        let posterURL = director.characters.waitingForYes
+            ? director.newCharacterPoster
+            : director.approvedCharacterPoster
+        return LabeledContent(String(localized: "Characters")) {
+            HStack(spacing: 8) {
+                if let image = ImageDecoding.image(at: posterURL) {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 48, height: 27)
+                        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
+                }
+                if director.characterStage != nil {
+                    let packingChars = director.packing.contains(FilmDirector.charactersID)
+                    Text(
+                        packingChars
+                            ? FilmBannerCopy.characterPreparingDetail(progress: director.packProgress[FilmDirector.charactersID])
+                            : String(localized: "Drawing…")
+                    )
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    Button(packingChars ? String(localized: "Cancel") : String(localized: "Stop Waiting")) {
+                        Task { await director.stopWaitingForCharacters() }
+                    }
+                    .accessibilityIdentifier("settings.film.characters.stop")
+                } else if director.characters.waitingForYes {
+                    Button(String(localized: "Look…")) {
+                        showingCharactersRedraw = true
+                    }
+                    .accessibilityIdentifier("settings.film.characters.look")
+                } else {
+                    Button(String(localized: "Redraw…")) {
+                        showingCharactersRedraw = true
+                    }
+                    .accessibilityIdentifier("settings.film.characters.redraw")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.film.characters")
     }
 
     @ViewBuilder
@@ -166,8 +228,8 @@ struct FilmSettingsSection: View {
             }
             Toggle(isOn: Binding(get: { device.autoConfirm }, set: { on in Task { await studio.setAutoConfirm(device, on) } })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: String(localized: "Films %@ asks for start right away"), FilmDirector.partnerName))
-                    Text(String(localized: "No need to confirm. You get a notification when one starts."))
+                    Text(Self.autoConfirmTitle())
+                    Text(Self.autoConfirmDetail)
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                 }
@@ -211,8 +273,8 @@ struct FilmSettingsSection: View {
                 .fixedSize(horizontal: false, vertical: true)
             Toggle(isOn: $inviteAutoConfirm) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: String(localized: "Films %@ asks for start without asking me"), FilmDirector.partnerName))
-                    Text(String(localized: "You can turn this off in Settings later."))
+                    Text(Self.autoConfirmTitle())
+                    Text(Self.autoConfirmDetail)
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                 }
@@ -273,6 +335,9 @@ struct FilmSettingsSection: View {
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
                 guard case .success(let url) = result else { return }
                 Task { await importInvite(url) }
+            }
+            .sheet(isPresented: $showingCharactersRedraw) {
+                FilmCharactersRedrawSheet { showingCharactersRedraw = false }
             }
             .confirmationDialog(
                 removing.map { String(localized: "Remove “\($0.name)”?") } ?? "",
