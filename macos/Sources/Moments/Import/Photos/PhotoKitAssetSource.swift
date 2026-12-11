@@ -96,6 +96,103 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         }
     }
 
+    /// Fast preview count running off the main thread: enumerates PhotoKit fetch results
+    /// directly without per-asset `PHAssetResource.assetResources(for:)` or cloud-ID lookups.
+    public func previewCount(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> (count: Int, screenshotCount: Int) {
+        let worker = Task.detached(priority: .userInitiated) { () throws -> (count: Int, screenshotCount: Int) in
+            var count = 0
+            var screenshotCount = 0
+            var seen = Set<String>()
+            switch selection {
+            case .all:
+                try Self.countAssets(
+                    PHAsset.fetchAssets(with: nil as PHFetchOptions?),
+                    includesScreenshots: includesScreenshots,
+                    deduplicate: false,
+                    seen: &seen,
+                    count: &count,
+                    screenshotCount: &screenshotCount
+                )
+            case .identifiers(let identifiers):
+                for chunk in Self.chunks(identifiers) {
+                    try Task.checkCancellation()
+                    try Self.countAssets(
+                        PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil),
+                        includesScreenshots: includesScreenshots,
+                        deduplicate: true,
+                        seen: &seen,
+                        count: &count,
+                        screenshotCount: &screenshotCount
+                    )
+                }
+            case .dateRange(let start, let end):
+                let options = PHFetchOptions()
+                options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate <= %@", start as NSDate, end as NSDate)
+                try Self.countAssets(
+                    PHAsset.fetchAssets(with: options),
+                    includesScreenshots: includesScreenshots,
+                    deduplicate: false,
+                    seen: &seen,
+                    count: &count,
+                    screenshotCount: &screenshotCount
+                )
+            case .albums(let identifiers):
+                let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: identifiers, options: nil)
+                var albums: [PHAssetCollection] = []
+                collections.enumerateObjects { collection, _, _ in albums.append(collection) }
+                for album in albums {
+                    try Task.checkCancellation()
+                    try Self.countAssets(
+                        PHAsset.fetchAssets(in: album, options: nil),
+                        includesScreenshots: includesScreenshots,
+                        deduplicate: true,
+                        seen: &seen,
+                        count: &count,
+                        screenshotCount: &screenshotCount
+                    )
+                }
+            }
+            return (count: count, screenshotCount: screenshotCount)
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func countAssets(
+        _ result: PHFetchResult<PHAsset>,
+        includesScreenshots: Bool,
+        deduplicate: Bool,
+        seen: inout Set<String>,
+        count: inout Int,
+        screenshotCount: inout Int
+    ) throws {
+        var included = 0
+        var screenshots = 0
+        result.enumerateObjects { asset, index, stop in
+            if (index & 1023) == 0, Task.isCancelled {
+                stop.pointee = true
+                return
+            }
+            let localID = asset.localIdentifier
+            if deduplicate, !seen.insert(localID).inserted { return }
+            guard !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                localIdentifier: localID,
+                cloudIdentifier: nil
+            ) else { return }
+            if !includesScreenshots && asset.mediaSubtypes.contains(.photoScreenshot) {
+                screenshots += 1
+            } else {
+                included += 1
+            }
+        }
+        try Task.checkCancellation()
+        count += included
+        screenshotCount += screenshots
+    }
+
     public func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String] {
         guard !identifiers.isEmpty else { return [] }
         let wanted = Set(identifiers)

@@ -1414,8 +1414,13 @@ public struct PhotosImportStatusView: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(controller.state == .importing)
                     } else {
-                        Button("Count selection") { controller.preview(selection: selection) }
-                            .disabled(controller.state == .importing)
+                        HStack(spacing: 8) {
+                            if controller.state == .previewing {
+                                WaitingLine()
+                            }
+                            Button("Count selection") { controller.preview(selection: selection) }
+                                .disabled(controller.state == .importing || controller.state == .previewing)
+                        }
                     }
                 }
             }

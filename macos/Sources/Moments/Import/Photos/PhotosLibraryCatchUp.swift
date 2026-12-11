@@ -306,14 +306,21 @@ enum PhotosLibraryStore {
     ) -> [(id: String, cloudIdentifier: String)] {
         let context = ModelContext(container)
         let shared = SyncModelCoding.sharedSourceRaw
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate {
-            $0.sourceRaw == shared && $0.photosLocalIdentifier == nil && $0.photosCloudIdentifier != nil && $0.deletedAt == nil
-        })
-        descriptor.propertiesToFetch = [\.id, \.photosCloudIdentifier, \.ownerAccountID]
-        let items = (try? context.fetch(descriptor)) ?? []
-        return items.compactMap { item in
-            guard (item.ownerAccountID ?? MomentsAccount.localID) == accountID,
-                  let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+        let predicate: Predicate<MediaItem> = #Predicate<MediaItem> { item in
+            item.sourceRaw == shared && item.deletedAt == nil
+        }
+        var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
+        descriptor.propertiesToFetch = [
+            \MediaItem.id,
+            \MediaItem.photosLocalIdentifier,
+            \MediaItem.photosCloudIdentifier,
+            \MediaItem.ownerAccountID
+        ]
+        let items: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        return items.compactMap { (item: MediaItem) -> (id: String, cloudIdentifier: String)? in
+            guard item.photosLocalIdentifier == nil,
+                  (item.ownerAccountID ?? MomentsAccount.localID) == accountID,
+                  let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines),
                   !cloudID.isEmpty else { return nil }
             return (id: item.id, cloudIdentifier: cloudID)
         }
@@ -330,8 +337,11 @@ enum PhotosLibraryStore {
     ) throws -> Set<String> {
         guard !localByMediaID.isEmpty else { return [] }
         let context = ModelContext(container)
-        var existingDescriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosLocalIdentifier != nil })
-        existingDescriptor.propertiesToFetch = [\.photosLocalIdentifier]
+        let existingPredicate: Predicate<MediaItem> = #Predicate<MediaItem> { item in
+            item.photosLocalIdentifier != nil
+        }
+        var existingDescriptor = FetchDescriptor<MediaItem>(predicate: existingPredicate)
+        existingDescriptor.propertiesToFetch = [\MediaItem.photosLocalIdentifier]
         var taken = Set(((try? context.fetch(existingDescriptor)) ?? []).compactMap(\.photosLocalIdentifier))
         let targetIDs = Array(localByMediaID.keys)
         var rebound = Set<String>()
