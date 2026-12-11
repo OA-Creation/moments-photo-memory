@@ -295,6 +295,59 @@ enum PhotosLibraryStore {
         })
         return (try? context.fetchCount(descriptor)) ?? 0
     }
+
+    /// Own-zone synced photos (`sourceRaw == "shared"`) that arrived without a
+    /// local Apple Photos identifier on this Mac (for example after a fresh
+    /// reinstall or device swap) yet carry a `photosCloudIdentifier` that can
+    /// be rebound once Apple Photos access is available.
+    static func syncedOwnCloudEntries(
+        in container: ModelContainer,
+        accountID: String = MomentsAccount.localID
+    ) -> [(id: String, cloudIdentifier: String)] {
+        let context = ModelContext(container)
+        let shared = SyncModelCoding.sharedSourceRaw
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate {
+            $0.sourceRaw == shared && $0.photosLocalIdentifier == nil && $0.photosCloudIdentifier != nil && $0.deletedAt == nil
+        })
+        descriptor.propertiesToFetch = [\.id, \.photosCloudIdentifier, \.ownerAccountID]
+        let items = (try? context.fetch(descriptor)) ?? []
+        return items.compactMap { item in
+            guard (item.ownerAccountID ?? MomentsAccount.localID) == accountID,
+                  let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !cloudID.isEmpty else { return nil }
+            return (id: item.id, cloudIdentifier: cloudID)
+        }
+    }
+
+    /// Writes resolved `photosLocalIdentifier` values onto own-zone synced
+    /// photos on this Mac without overwriting already-taken local identifiers.
+    /// Returns the `MediaItem.id`s that were updated.
+    @discardableResult
+    static func rebindSyncedPhotos(
+        _ localByMediaID: [String: String],
+        in container: ModelContainer,
+        now: Date = .now
+    ) throws -> Set<String> {
+        guard !localByMediaID.isEmpty else { return [] }
+        let context = ModelContext(container)
+        var existingDescriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosLocalIdentifier != nil })
+        existingDescriptor.propertiesToFetch = [\.photosLocalIdentifier]
+        var taken = Set(((try? context.fetch(existingDescriptor)) ?? []).compactMap(\.photosLocalIdentifier))
+        let targetIDs = Array(localByMediaID.keys)
+        var rebound = Set<String>()
+        for item in try ChunkedFetch.itemsOrThrow(withIDs: targetIDs, context: context) {
+            guard item.photosLocalIdentifier == nil,
+                  let localID = localByMediaID[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !localID.isEmpty,
+                  taken.insert(localID).inserted else { continue }
+            item.photosLocalIdentifier = localID
+            item.photosAssetMissing = false
+            item.updatedAt = now
+            rebound.insert(item.id)
+        }
+        if !rebound.isEmpty { try context.save() }
+        return rebound
+    }
 }
 
 /// The Apple Photos assets whose photos were removed from Moments for good

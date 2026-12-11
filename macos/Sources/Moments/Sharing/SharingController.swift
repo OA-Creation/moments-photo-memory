@@ -1997,6 +1997,9 @@ final class SharingController {
                 }
             }
             ownPreviewTransport = transport
+            #if os(macOS)
+            ThumbnailCache.shared.retryMissingSyncedPreviews()
+            #endif
         } else {
             ownPreviewTransport = nil
             ownSync = CloudSyncEngine.Status()
@@ -2365,6 +2368,9 @@ final class SharingController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if NetworkStatus.shared.isOnline {
+                    #if os(macOS)
+                    ThumbnailCache.shared.retryMissingSyncedPreviews()
+                    #endif
                     if self.sync.trouble == .offline || self.ownSync.trouble == .offline || !self.activeEngines.isEmpty {
                         self.scheduleSync(after: 2, readZone: true)
                     }
@@ -2469,6 +2475,12 @@ final class SharingController {
                 let privateFetchedAfter = await capturedPrivate?.fetchedBatchCount ?? 0
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
+                #if os(macOS)
+                ThumbnailCache.shared.retryMissingSyncedPreviews()
+                if privateFetchedAfter > privateFetchedBefore {
+                    NotificationCenter.default.post(name: .momentsOwnZoneDidFetch, object: nil)
+                }
+                #endif
                 if !self.phonePushOnly,
                    let output = ownPreviewOutput,
                    output.didReconcileOwn,
@@ -2493,6 +2505,12 @@ final class SharingController {
         }
         return true
     }
+}
+
+extension Notification.Name {
+    /// Posted on macOS after `moments-own` fetches a new batch of records so
+    /// Apple Photos cloud-ID rebinding can run when Photos access is granted.
+    static let momentsOwnZoneDidFetch = Notification.Name("moments.ownZoneDidFetch")
 }
 
 enum SharingError: LocalizedError {

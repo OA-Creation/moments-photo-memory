@@ -105,36 +105,108 @@ struct ThumbnailSource: Sendable, Equatable {
     /// `moments-shared`): it is a real photo, never a synthetic demo item,
     /// even while its preview file has not arrived on disk yet.
     let isSyncedPhoto: Bool
+    /// Apple Photos cloud identifier for cross-device / post-reinstall
+    /// resolution on this device when `photosLocalIdentifier` is missing.
+    let photosCloudIdentifier: String?
+    /// True when this photo belongs to the signed-in person (as opposed to
+    /// the partner's shared photo), so `OwnPreviewTransport` and local
+    /// Apple Photos cloud-ID binding apply.
+    let isOwnPhoto: Bool
 
     init(
         id: String,
         photosLocalIdentifier: String? = nil,
         bookmark: Data? = nil,
         sharedPreview: URL? = nil,
-        isSyncedPhoto: Bool = false
+        isSyncedPhoto: Bool = false,
+        photosCloudIdentifier: String? = nil,
+        isOwnPhoto: Bool = true
     ) {
         self.id = id
         self.photosLocalIdentifier = photosLocalIdentifier
         self.bookmark = bookmark
         self.sharedPreview = sharedPreview
         self.isSyncedPhoto = isSyncedPhoto
+        self.photosCloudIdentifier = photosCloudIdentifier
+        self.isOwnPhoto = isOwnPhoto
     }
 
     init(item: MediaItem) {
+        let isOwn = SyncModelCoding.isOwnPhoto(item)
         let resolvedPhotosLocalIdentifier: String? = item.photosLocalIdentifier
-            ?? (SyncModelCoding.isOwnPhoto(item) ? nil : PartnerAssetBindingStore.shared.localIdentifier(for: item.id))
+            ?? (isOwn ? nil : PartnerAssetBindingStore.shared.localIdentifier(for: item.id))
         self.init(
             id: item.id,
             photosLocalIdentifier: resolvedPhotosLocalIdentifier,
             bookmark: item.originalBookmarkData,
             sharedPreview: SharedPreviewFiles.previewURL(for: item),
-            isSyncedPhoto: SyncModelCoding.isFromZone(item)
+            isSyncedPhoto: SyncModelCoding.isFromZone(item),
+            photosCloudIdentifier: isOwn ? item.photosCloudIdentifier : nil,
+            isOwnPhoto: isOwn
         )
     }
 
     /// Items with a real photo behind them never show the generated picture
     /// for good; a failed read is retried next time.
-    var hasOriginal: Bool { photosLocalIdentifier != nil || bookmark != nil || sharedPreview != nil || isSyncedPhoto }
+    var hasOriginal: Bool {
+        photosLocalIdentifier != nil
+            || bookmark != nil
+            || sharedPreview != nil
+            || isSyncedPhoto
+            || (photosCloudIdentifier?.isEmpty == false)
+    }
+}
+
+/// Bounds concurrent on-demand CloudKit preview fetches while cancelling
+/// waiting offscreen cells immediately so 50k-photo scrolling stays locked at 120Hz.
+private actor OwnPreviewFetchGate {
+    private let limit: Int
+    private var inFlight = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    init(limit: Int = 6) {
+        self.limit = max(1, limit)
+    }
+
+    func acquire() async -> Bool {
+        if Task.isCancelled { return false }
+        if inFlight < limit {
+            inFlight += 1
+            return true
+        }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if inFlight < limit {
+                    inFlight += 1
+                    continuation.resume(returning: true)
+                    return
+                }
+                waiters.append((id: waiterID, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    func release() {
+        while !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume(returning: true)
+            return
+        }
+        inFlight = max(0, inFlight - 1)
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let removed = waiters.remove(at: index)
+        removed.continuation.resume(returning: false)
+    }
 }
 
 /// Thumbnails for every screen. Reading, scaling and decoding happen off the
@@ -144,7 +216,18 @@ struct ThumbnailSource: Sendable, Equatable {
 /// not be read are never written there.
 @MainActor
 final class ThumbnailCache {
+    #if os(macOS)
+    static let shared = ThumbnailCache(
+        directory: ThumbnailCache.defaultDirectory,
+        photos: PhotoKitAssetSource(),
+        fetchOwnPreview: { @Sendable mediaID in
+            let transport = await MainActor.run { SharingController.current?.ownPreviewTransport }
+            return await transport?.fetchPreview(mediaID: mediaID)
+        }
+    )
+    #else
     static let shared = ThumbnailCache(directory: ThumbnailCache.defaultDirectory, photos: PhotoKitAssetSource())
+    #endif
     /// Maximum disk budget for cached thumbnails before background LRU eviction
     /// trims the oldest-accessed files.
     nonisolated static let defaultDiskByteLimit: Int64 = 1_024 * 1_024 * 1_024
@@ -152,6 +235,20 @@ final class ThumbnailCache {
 
     private let directory: URL?
     private let photos: (any PhotosAssetSource)?
+    /// On-demand fetcher for encrypted own-zone previews (`moments-own-previews`).
+    /// Wired to `SharingController.current?.ownPreviewTransport` on Mac; injectable in tests.
+    var fetchOwnPreview: (@Sendable (String) async -> URL?)?
+    /// Optional cloud-identifier resolver override for tests; nil uses `photos.localIdentifiers(forCloudIdentifiers:)`.
+    var resolveCloudIdentifier: (@Sendable (String) async -> String?)?
+    /// Positive `photosCloudIdentifier -> photosLocalIdentifier` mappings resolved
+    /// on this device. Negative misses are never cached so newly synced iCloud
+    /// Photos assets resolve cleanly on retry.
+    private var resolvedLocalIDByCloudID: [String: String] = [:]
+    /// Photos whose thumbnail or synced preview was unavailable when requested
+    /// (e.g. before `ownPreviewTransport` connected at launch or while offline),
+    /// retried automatically once sync connects, finishes a pass, or network returns.
+    private var missingSyncedPreviewIDs: Set<String> = []
+    private let ownPreviewGate: OwnPreviewFetchGate
     private nonisolated let cache: NSCache<NSString, ThumbnailImage> = {
         let cache = NSCache<NSString, ThumbnailImage>()
         cache.countLimit = 600
@@ -172,9 +269,18 @@ final class ThumbnailCache {
     private nonisolated static let bestVariantPruneThreshold = 1_200
     private nonisolated let bestVariantByID = OSAllocatedUnfairLock(initialState: [String: CachedVariant]())
 
-    init(directory: URL?, photos: (any PhotosAssetSource)?) {
+    init(
+        directory: URL?,
+        photos: (any PhotosAssetSource)?,
+        fetchOwnPreview: (@Sendable (String) async -> URL?)? = nil,
+        resolveCloudIdentifier: (@Sendable (String) async -> String?)? = nil,
+        maxConcurrentOwnPreviewFetches: Int = 6
+    ) {
         self.directory = directory
         self.photos = photos
+        self.fetchOwnPreview = fetchOwnPreview
+        self.resolveCloudIdentifier = resolveCloudIdentifier
+        self.ownPreviewGate = OwnPreviewFetchGate(limit: maxConcurrentOwnPreviewFetches)
         self.editions = ThumbnailEditions()
         if let directory { Self.prepare(directory) }
     }
@@ -347,9 +453,55 @@ final class ThumbnailCache {
         photos?.authorizationStatus.canRead == true
     }
 
+    /// Resolves a synced photo's `photosCloudIdentifier` to this device's
+    /// `photosLocalIdentifier` when Apple Photos access has already been granted.
+    /// Only positive hits are cached so newly synced iCloud Photos assets resolve
+    /// cleanly on retry.
+    func resolveLocalIdentifier(forCloudIdentifier cloudID: String) async -> String? {
+        let trimmed = cloudID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, canReadPhotos else { return nil }
+        if let cached = resolvedLocalIDByCloudID[trimmed] {
+            return cached
+        }
+        let resolved: String?
+        if let customResolver = resolveCloudIdentifier {
+            resolved = await customResolver(trimmed)
+        } else if let photos {
+            let mappings = await photos.localIdentifiers(forCloudIdentifiers: [trimmed])
+            resolved = mappings[trimmed]
+        } else {
+            resolved = nil
+        }
+        if let resolved, !resolved.isEmpty {
+            resolvedLocalIDByCloudID[trimmed] = resolved
+            return resolved
+        }
+        return nil
+    }
+
+    /// Evicts a cached `cloudID -> localID` mapping when PhotoKit fails to read it.
+    func invalidateResolvedLocalIdentifier(forCloudIdentifier cloudID: String) {
+        let trimmed = cloudID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        resolvedLocalIDByCloudID.removeValue(forKey: trimmed)
+    }
+
+    /// Wakes visible tiles and face avatars that previously missed their synced
+    /// preview (for example before `ownPreviewTransport` connected at launch or
+    /// while offline) so they retry fetching from disk or iCloud.
+    func retryMissingSyncedPreviews() {
+        guard !missingSyncedPreviewIDs.isEmpty else { return }
+        let ids = missingSyncedPreviewIDs
+        missingSyncedPreviewIDs.removeAll()
+        for id in ids {
+            SharedPreviewFiles.presence.forget(mediaID: id)
+        }
+        editions.bump(ids)
+    }
+
     /// Minimum long edge (in pixels) for a local PhotoKit thumbnail to count as
     /// sharp enough without requesting an iCloud Photos network derivative when
-    /// `allowNetworkAccess` is enabled on iPhone.
+    /// `allowNetworkAccess` is enabled.
     nonisolated static let minimumSharpPhotoKitLongEdge = 300
 
     func image(for item: MediaItem, width: Int, height: Int) async -> ThumbnailImage? {
@@ -370,17 +522,53 @@ final class ThumbnailCache {
         PageProbe.tally("thumbnail request")
         #endif
         if let cached = cache.object(forKey: cacheKey) {
+            missingSyncedPreviewIDs.remove(source.id)
             recordBestVariant(id: source.id, key: cacheKey, longEdge: max(width, height), edition: edition)
             return cached
         }
         #if DEBUG
         PageProbe.tally("thumbnail request not in memory")
         #endif
+
+        var resolved = source
+        if resolved.sharedPreview == nil,
+           resolved.isSyncedPhoto,
+           let diskPreview = SharedPreviewFiles.presence.validatedURL(mediaID: resolved.id, in: .standard) {
+            resolved = ThumbnailSource(
+                id: resolved.id,
+                photosLocalIdentifier: resolved.photosLocalIdentifier,
+                bookmark: resolved.bookmark,
+                sharedPreview: diskPreview,
+                isSyncedPhoto: resolved.isSyncedPhoto,
+                photosCloudIdentifier: resolved.photosCloudIdentifier,
+                isOwnPhoto: resolved.isOwnPhoto
+            )
+        }
+        var resolvedCloudKey: String?
+        if resolved.photosLocalIdentifier == nil,
+           resolved.isOwnPhoto,
+           canReadPhotos,
+           let cloudID = resolved.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cloudID.isEmpty,
+           let mappedLocalID = await resolveLocalIdentifier(forCloudIdentifier: cloudID) {
+            guard !Task.isCancelled else { return nil }
+            resolvedCloudKey = cloudID
+            resolved = ThumbnailSource(
+                id: resolved.id,
+                photosLocalIdentifier: mappedLocalID,
+                bookmark: resolved.bookmark,
+                sharedPreview: resolved.sharedPreview,
+                isSyncedPhoto: resolved.isSyncedPhoto,
+                photosCloudIdentifier: resolved.photosCloudIdentifier,
+                isOwnPhoto: resolved.isOwnPhoto
+            )
+        }
+
         // Asking PhotoKit before access was granted could raise the system prompt.
-        let photoKit = source.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
-        let diskURL = directory?.appending(path: "\(Self.fileName(for: source.id))-\(width)x\(height).jpg")
+        let photoKit = resolved.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
+        let diskURL = directory?.appending(path: "\(Self.fileName(for: resolved.id))-\(width)x\(height).jpg")
         let deliverPreview: (@Sendable (CGImage) -> Void)? = onOpportunisticPreview.map { handler in
-            let sourceID = source.id
+            let sourceID = resolved.id
             let targetLongEdge = max(width, height)
             return { @Sendable [weak self] cgImage in
                 Task { @MainActor in
@@ -403,9 +591,10 @@ final class ThumbnailCache {
                 }
             }
         }
+        let resolvedForLoad = resolved
         let work = Task.detached(priority: .userInitiated) { () async -> (image: CGImage, isFinal: Bool)? in
             await Self.load(
-                source: source,
+                source: resolvedForLoad,
                 photos: photoKit,
                 diskURL: diskURL,
                 width: width,
@@ -414,22 +603,91 @@ final class ThumbnailCache {
                 onOpportunisticPreview: deliverPreview
             )
         }
-        let result = await withTaskCancellationHandler {
+        var result = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
             work.cancel()
         }
-        guard let result else { return nil }
+
+        // On-demand encrypted preview fallback for own-zone synced photos (e.g.
+        // fresh reinstall before Apple Photos permission or a second Mac without
+        // local originals). Bounded by `ownPreviewGate` with cancellation support.
+        var fetchedOwnPreviewNow = false
+        if result == nil,
+           !Task.isCancelled,
+           resolved.isOwnPhoto,
+           resolved.hasOriginal,
+           let fetcher = fetchOwnPreview {
+            if let resolvedCloudKey {
+                resolvedLocalIDByCloudID.removeValue(forKey: resolvedCloudKey)
+            }
+            let gate = ownPreviewGate
+            let acquired = await gate.acquire()
+            if acquired {
+                let fetchedURL: URL?
+                if Task.isCancelled {
+                    fetchedURL = nil
+                } else {
+                    fetchedURL = await fetcher(resolved.id)
+                }
+                await gate.release()
+                if let fetchedURL, !Task.isCancelled {
+                    fetchedOwnPreviewNow = true
+                    SharedPreviewFiles.presence.forget(mediaID: resolved.id)
+                    let previewSource = ThumbnailSource(
+                        id: resolved.id,
+                        photosLocalIdentifier: nil,
+                        bookmark: nil,
+                        sharedPreview: fetchedURL,
+                        isSyncedPhoto: true,
+                        photosCloudIdentifier: resolved.photosCloudIdentifier,
+                        isOwnPhoto: true
+                    )
+                    let previewWork = Task.detached(priority: .userInitiated) { () async -> (image: CGImage, isFinal: Bool)? in
+                        await Self.load(
+                            source: previewSource,
+                            photos: nil,
+                            diskURL: diskURL,
+                            width: width,
+                            height: height,
+                            allowNetworkAccess: false
+                        )
+                    }
+                    result = await withTaskCancellationHandler {
+                        await previewWork.value
+                    } onCancel: {
+                        previewWork.cancel()
+                    }
+                }
+            }
+        }
+
+        guard let result else {
+            if !Task.isCancelled, resolved.hasOriginal || resolved.isSyncedPhoto {
+                missingSyncedPreviewIDs.insert(resolved.id)
+            }
+            return nil
+        }
+
+        let wasMissing = missingSyncedPreviewIDs.remove(resolved.id) != nil
+        if fetchedOwnPreviewNow, editions.count(of: resolved.id) == edition {
+            // Notify sibling views mounted at other dimensions (such as chapter
+            // covers or face avatars) that a readable preview just arrived.
+            editions.bump([resolved.id])
+        } else if wasMissing, editions.count(of: resolved.id) == edition {
+            editions.bump([resolved.id])
+        }
+
         #if os(macOS)
         let image = NSImage(cgImage: result.image, size: NSSize(width: result.image.width, height: result.image.height))
         #else
         let image = UIImage(cgImage: result.image)
         #endif
         if result.isFinal {
-            cache.setObject(image, forKey: cacheKey, cost: result.image.bytesPerRow * result.image.height)
-            if editions.count(of: source.id) == edition {
-                recordBestVariant(id: source.id, key: cacheKey, longEdge: max(width, height), edition: edition)
-            }
+            let finalEdition = editions.count(of: resolved.id)
+            let finalKey = Self.cacheKey(id: resolved.id, edition: finalEdition, width: width, height: height)
+            cache.setObject(image, forKey: finalKey, cost: result.image.bytesPerRow * result.image.height)
+            recordBestVariant(id: resolved.id, key: finalKey, longEdge: max(width, height), edition: finalEdition)
         }
         return image
     }
@@ -938,7 +1196,17 @@ struct ThumbnailView: View {
                     return
                 }
                 image = nil
-                let loaded = await ThumbnailCache.shared.image(for: source, width: width, height: height)
+                let loaded = await ThumbnailCache.shared.image(
+                    for: source,
+                    width: width,
+                    height: height,
+                    allowNetworkAccess: true,
+                    onOpportunisticPreview: { preview in
+                        if image == nil {
+                            image = preview
+                        }
+                    }
+                )
                 // A newer task may already have set this view's image.
                 guard !Task.isCancelled else { return }
                 if let loaded {

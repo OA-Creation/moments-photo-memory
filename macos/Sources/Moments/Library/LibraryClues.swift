@@ -338,7 +338,7 @@ struct PersonFace: View {
 
     var body: some View {
         if let face {
-            FaceCropView(data: face.cropData, cacheKey: face.id, size: size)
+            FaceCropView(face: face, size: size, usePersonAvatar: true)
         } else {
             Circle()
                 .fill(Paper.well)
@@ -1319,7 +1319,7 @@ struct KeyFacePicker: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.size), spacing: 8), count: Self.columns), spacing: 8) {
                     ForEach(shown, id: \.id) { (face: FaceObservation) in
                         Button { onPick(face) } label: {
-                            FaceCropView(data: face.cropData, cacheKey: face.id, size: Self.size)
+                            FaceCropView(face: face, size: Self.size)
                                 .overlay {
                                     if face.id == current {
                                         Circle().stroke(Paper.accent, lineWidth: 3)
