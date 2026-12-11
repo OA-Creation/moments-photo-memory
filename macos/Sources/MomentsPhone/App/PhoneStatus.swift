@@ -88,11 +88,28 @@ final class PhoneStatus {
         return sharing.sync.isSyncing || sharing.ownSync.isSyncing
     }
 
-    /// Non-offline sync error surfaced by either zone, if any.
-    var combinedSyncError: String? {
-        guard let sharing else { return nil }
-        let trouble = sharing.sync.trouble ?? sharing.ownSync.trouble
-        guard let trouble else { return nil }
+    /// True when this account is the owner side of an active share.
+    var isShareOwner: Bool {
+        if case .shared(let isOwner) = sharing?.phase { return isOwner }
+        return false
+    }
+
+    /// Picks the more severe `SyncTrouble` across shared and own zones so a
+    /// mild `.offline` on one zone never masks a severe `.notSavedHere` or
+    /// `.signedOut` on the other.
+    static func combinedTrouble(shared: SyncTrouble?, own: SyncTrouble?) -> SyncTrouble? {
+        switch (shared, own) {
+        case let (a?, b?): return max(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Formats the user-facing non-offline sync error from both zones'
+    /// troubles, picking the higher severity.
+    static func syncErrorMessage(shared: SyncTrouble?, own: SyncTrouble?) -> String? {
+        guard let trouble = combinedTrouble(shared: shared, own: own) else { return nil }
         switch trouble {
         case .offline:
             return nil
@@ -103,6 +120,58 @@ final class PhoneStatus {
         case .notSavedHere, .other:
             return String(localized: "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found.")
         }
+    }
+
+    /// Picks the diagnostic error code matching the higher-severity problem
+    /// across shared and own zones.
+    static func combinedErrorCode(shared: CloudSyncEngine.Status, own: CloudSyncEngine.Status) -> String? {
+        switch (shared.trouble, own.trouble) {
+        case let (sharedTrouble?, ownTrouble?):
+            if ownTrouble > sharedTrouble {
+                return own.lastErrorCode ?? shared.lastErrorCode
+            }
+            return shared.lastErrorCode ?? own.lastErrorCode
+        case (.some, nil):
+            return shared.lastErrorCode ?? own.lastErrorCode
+        case (nil, .some):
+            return own.lastErrorCode ?? shared.lastErrorCode
+        case (nil, nil):
+            if own.storageFull && !shared.storageFull {
+                return own.lastErrorCode ?? shared.lastErrorCode
+            }
+            return shared.lastErrorCode ?? own.lastErrorCode
+        }
+    }
+
+    /// Non-offline sync error surfaced by either zone, if any.
+    var combinedSyncError: String? {
+        guard let sharing else { return nil }
+        return Self.syncErrorMessage(shared: sharing.sync.trouble, own: sharing.ownSync.trouble)
+    }
+
+    /// Sanitized error code for the highest-severity sync error across zones.
+    var combinedLastSyncError: String? {
+        guard let sharing else { return nil }
+        return Self.combinedErrorCode(shared: sharing.sync, own: sharing.ownSync)
+    }
+
+    /// Sanitized sharing-level error code, if any.
+    var lastSharingErrorCode: String? {
+        sharing?.lastErrorCode
+    }
+
+    /// Own-zone diagnostic snapshot for iPhone diagnostics reports.
+    var ownSyncDiagnostics: SyncDiagnostics.OwnZone? {
+        guard let sharing else { return nil }
+        return SyncDiagnostics.OwnZone(
+            isActive: sharing.isOwnZoneActive,
+            changesWaiting: sharing.ownSync.pendingCount,
+            isSyncing: sharing.ownSync.isSyncing,
+            storageFull: sharing.ownSync.storageFull,
+            lastSync: sharing.ownSync.lastSync,
+            lastSyncError: sharing.ownSync.lastErrorCode,
+            lastSyncErrorMessage: sharing.ownSync.lastErrorMessage
+        )
     }
 
     @ObservationIgnored private let fixed: SyncStatusFacts?

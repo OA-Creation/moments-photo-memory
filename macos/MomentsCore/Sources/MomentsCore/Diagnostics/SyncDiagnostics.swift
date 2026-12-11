@@ -18,6 +18,38 @@ public struct SyncDiagnostics: Equatable, Sendable {
         case sharedPartner = "shared (partner side)"
     }
 
+    /// Own-zone (`moments-own`) sync snapshot for diagnostics: counts, state,
+    /// and sanitized error codes/messages only.
+    public struct OwnZone: Equatable, Sendable {
+        public var isActive: Bool
+        public var changesWaiting: Int
+        public var isSyncing: Bool
+        public var storageFull: Bool
+        public var lastSync: Date?
+        public var lastSyncError: String?
+        public var lastSyncErrorMessage: String?
+
+        public init(
+            isActive: Bool,
+            changesWaiting: Int = 0,
+            isSyncing: Bool = false,
+            storageFull: Bool = false,
+            lastSync: Date? = nil,
+            lastSyncError: String? = nil,
+            lastSyncErrorMessage: String? = nil
+        ) {
+            self.isActive = isActive
+            self.changesWaiting = changesWaiting
+            self.isSyncing = isSyncing
+            self.storageFull = storageFull
+            self.lastSync = lastSync
+            self.lastSyncError = lastSyncError.flatMap(SyncDiagnostics.safeChain)
+            self.lastSyncErrorMessage = lastSyncErrorMessage.flatMap { (text: String) -> String? in
+                DiagnosticSanitizer.message(text, limit: DiagnosticSanitizer.messagesLimit)
+            }
+        }
+    }
+
     public var state: State
     public var sharedChapters: Int?
     public var partnerJoined: Bool
@@ -30,6 +62,7 @@ public struct SyncDiagnostics: Equatable, Sendable {
     /// of that error. maple chose to send these words (2026-12-08).
     public var lastSyncErrorMessage: String?
     public var lastSharingError: String?
+    public var ownSync: OwnZone?
 
     public init(
         state: State,
@@ -40,7 +73,8 @@ public struct SyncDiagnostics: Equatable, Sendable {
         lastSync: Date? = nil,
         lastSyncError: String? = nil,
         lastSyncErrorMessage: String? = nil,
-        lastSharingError: String? = nil
+        lastSharingError: String? = nil,
+        ownSync: OwnZone? = nil
     ) {
         self.state = state
         self.sharedChapters = sharedChapters
@@ -55,6 +89,7 @@ public struct SyncDiagnostics: Equatable, Sendable {
             DiagnosticSanitizer.message(text, limit: DiagnosticSanitizer.messagesLimit)
         }
         self.lastSharingError = lastSharingError.flatMap(Self.safeChain)
+        self.ownSync = ownSync
     }
 
     /// The lines under "sync:" in the report.
@@ -68,6 +103,15 @@ public struct SyncDiagnostics: Equatable, Sendable {
         lines.append("  last sync error: \(lastSyncError ?? "none")")
         if let lastSyncErrorMessage { lines.append("  last sync error message: \(lastSyncErrorMessage)") }
         lines.append("  last sharing error: \(lastSharingError ?? "none")")
+        if let ownSync {
+            lines.append("  own zone active: \(ownSync.isActive ? "yes" : "no")")
+            lines.append("  own changes waiting: \(max(0, ownSync.changesWaiting))")
+            lines.append("  own syncing now: \(ownSync.isSyncing ? "yes" : "no")")
+            if ownSync.storageFull { lines.append("  own storage full: yes") }
+            lines.append("  own last sync: \(ownSync.lastSync.map { iso.string(from: $0) } ?? "never")")
+            lines.append("  own last sync error: \(ownSync.lastSyncError ?? "none")")
+            if let message = ownSync.lastSyncErrorMessage { lines.append("  own last sync error message: \(message)") }
+        }
         return lines
     }
 

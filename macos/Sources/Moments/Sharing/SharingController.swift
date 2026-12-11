@@ -419,8 +419,13 @@ final class SharingController {
     }
     #else
     /// The iPhone app came to the front (or finished a cold-launch refresh
-    /// pass): read active zones directly.
+    /// pass): read active zones directly, and activate own-zone sync if a
+    /// delayed iCloud Keychain key has since arrived.
     func appBecameActive() async {
+        if ownZoneKey == nil, let accountID = accounts?.currentAccountID, let store = settingsStore,
+           (try? OwnZoneKeychain.loadExistingKey(accountID: accountID)) != nil {
+            try? await rebuildEngines(folder: store.folder)
+        }
         for active in activeEngines {
             await active.readZoneDirectly()
         }
@@ -529,6 +534,11 @@ final class SharingController {
         case .keepRunning:
             accountProblem = nil
             clearAccountCheckError()
+            if ownZoneKey == nil, let accountID = liveAccount, let store = settingsStore,
+               (try? OwnZoneKeychain.loadExistingKey(accountID: accountID)) != nil {
+                try? await rebuildEngines(folder: store.folder)
+                if !allowWhilePaused, accountCheckQueue.isPaused { return true }
+            }
             if readZoneIfKept {
                 for active in activeEngines {
                     await active.readZoneDirectly()
@@ -878,7 +888,16 @@ final class SharingController {
             lastSync: sync.lastSync,
             lastSyncError: sync.lastErrorCode,
             lastSyncErrorMessage: sync.lastErrorMessage,
-            lastSharingError: lastErrorCode
+            lastSharingError: lastErrorCode,
+            ownSync: SyncDiagnostics.OwnZone(
+                isActive: isOwnZoneActive,
+                changesWaiting: ownSync.pendingCount,
+                isSyncing: ownSync.isSyncing,
+                storageFull: ownSync.storageFull,
+                lastSync: ownSync.lastSync,
+                lastSyncError: ownSync.lastErrorCode,
+                lastSyncErrorMessage: ownSync.lastErrorMessage
+            )
         )
     }
 
@@ -1580,7 +1599,19 @@ final class SharingController {
         guard let cloud, let modelContainer, let accounts else { return }
         if ownZoneKey == nil {
             do {
-                ownZoneKey = try OwnZoneKeychain.loadOrCreateKey(accountID: accounts.currentAccountID)
+                let resolution = try await OwnZoneKeychain.resolveKey(
+                    accountID: accounts.currentAccountID,
+                    remoteZoneHasKeyedRecords: { [cloud, ownZoneID] in
+                        await Self.hasExistingOwnZoneKeyedRecords(in: cloud.privateCloudDatabase, zoneID: ownZoneID)
+                    }
+                )
+                switch resolution {
+                case .key(let key):
+                    ownZoneKey = key
+                case .awaitingKeychainSync:
+                    MomentsLog.notice(.sharing, "own-zone-keychain-awaiting-sync")
+                    ownZoneKey = nil
+                }
             } catch {
                 MomentsLog.error(.sharing, "own-zone-keychain-failed", error: error)
                 ownZoneKey = nil
@@ -1595,12 +1626,19 @@ final class SharingController {
             avatars.storeAsset(at: url, type: type, recordID: recordID)
         }
         if let key = ownZoneKey {
-            ownPreviewTransport = OwnPreviewTransport(
+            let transport = OwnPreviewTransport(
                 database: cloud.privateCloudDatabase,
                 zoneID: ownPreviewsZoneID,
                 nameKey: key,
                 previews: previews
             )
+            await transport.setQuotaExceededHandler { [weak self] error in
+                Task { @MainActor [weak self] in
+                    guard let priv = self?.privateEngine else { return }
+                    await priv.noteExternalStorageFull(error, space: .own)
+                }
+            }
+            ownPreviewTransport = transport
         } else {
             ownPreviewTransport = nil
             ownSync = CloudSyncEngine.Status()
@@ -1720,6 +1758,15 @@ final class SharingController {
         let retry: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 0, readZone: true) }
         }
+        let ownZoneRecreated: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if let transport = self.ownPreviewTransport {
+                    await transport.resetKnownServerState()
+                }
+                self.scheduleSync(after: 0)
+            }
+        }
 
         // Chain the first scheduled pass behind `start()` on every engine so
         // `syncNow` never races ahead of creating the inner `CKSyncEngine`.
@@ -1756,6 +1803,7 @@ final class SharingController {
                 await eng.setConfirmShareHandler(confirmShare)
                 await eng.setStorageRetryHandler(settled)
                 await eng.setTroubleRetryHandler(retry)
+                await eng.setOwnZoneRecreatedHandler(ownZoneRecreated)
                 await eng.start()
                 let initialSharedTrips = await eng.sharedZoneTripIDs()
                 if !initialSharedTrips.isEmpty {
@@ -1785,14 +1833,45 @@ final class SharingController {
         }
     }
 
+    /// Checks whether `moments-own` already exists on iCloud with keyed
+    /// (`ok-*`) records from another device. Returns `false` when the zone is
+    /// absent or empty, `true` when keyed records already exist, and `nil` if
+    /// CloudKit could not be reached.
+    private nonisolated static func hasExistingOwnZoneKeyedRecords(
+        in database: CKDatabase,
+        zoneID: CKRecordZone.ID
+    ) async -> Bool? {
+        do {
+            var token: CKServerChangeToken?
+            while true {
+                let page = try await ZoneDirectRead.page(in: database, zoneID: zoneID, since: token, desiredKeys: [])
+                if page.presentIDs.contains(where: { OwnZoneRecordName.isKeyed($0.recordName) }) {
+                    return true
+                }
+                token = page.token
+                if !page.moreComing { return false }
+            }
+        } catch {
+            if ZoneDirectRead.failure(of: error) == .zoneGone {
+                return false
+            }
+            MomentsLog.notice(.sharing, "own-zone-key-probe-deferred")
+            return nil
+        }
+    }
+
     /// The Sync now button: also tries at once when a full iCloud is
     /// holding sending back, and reads active zones directly.
     func syncNow() {
         let engines = activeEngines
         guard !engines.isEmpty else { return }
+        let transport = ownPreviewTransport
         Task {
             for active in engines {
                 await active.tryNow()
+            }
+            if let transport {
+                await transport.tryNow()
             }
             scheduleSync(after: 0, readZone: true)
         }

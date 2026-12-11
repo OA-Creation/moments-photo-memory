@@ -213,10 +213,12 @@ public enum PhoneSettingsRule {
     public static func syncDiagnostics(
         facts: SyncStatusFacts,
         sharedChapterCount: Int,
+        isOwner: Bool = false,
         lastSync: Date? = nil,
         isSyncing: Bool = false,
         lastSyncError: String? = nil,
-        lastSharingError: String? = nil
+        lastSharingError: String? = nil,
+        ownSync: SyncDiagnostics.OwnZone? = nil
     ) -> SyncDiagnostics {
         let state: SyncDiagnostics.State
         let partnerJoined: Bool
@@ -250,7 +252,7 @@ public enum PhoneSettingsRule {
                 partnerJoined = false
                 reportedChapters = max(0, sharedChapterCount)
             case .joined:
-                state = .sharedPartner
+                state = isOwner ? .sharedOwner : .sharedPartner
                 partnerJoined = true
                 reportedChapters = max(0, sharedChapterCount)
             }
@@ -265,7 +267,8 @@ public enum PhoneSettingsRule {
             isSyncing: activelySyncing,
             lastSync: lastSync,
             lastSyncError: lastSyncError,
-            lastSharingError: lastSharingError
+            lastSharingError: lastSharingError,
+            ownSync: ownSync
         )
     }
 
