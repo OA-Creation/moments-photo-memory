@@ -3854,6 +3854,8 @@ private struct TripDetailView: View {
     @State private var freshPromptDismissed = false
     /// Bumped when clicking the fresh-chapter prompt to focus the trip memory field.
     @State private var tripMemoryFocusToken = 0
+    /// Most recently clicked pill in the long-chapter quick-jump anchor strip (A-05).
+    @State private var activeJumpPillID: String?
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
@@ -4289,18 +4291,36 @@ private struct TripDetailView: View {
                         .padding(.bottom, 32)
                 }
 
+                // While a filter or search is on, only the photos that pass it.
+                let passing: Set<String>? = selection.filteredItemIDs
+                let numbers: [String: Int] = dayNumbers
+                if let jumpStrip = TripJumpStripAdapter.build(
+                    trip: trip,
+                    dayNumbers: numbers,
+                    passing: passing,
+                    locale: locale
+                ) {
+                    ChapterJumpStripView(
+                        strip: jumpStrip,
+                        selectedPillID: activeJumpPillID
+                    ) { pill in
+                        activeJumpPillID = pill.id
+                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                            scrollProxy.scrollTo(pill.targetDayID, anchor: .top)
+                        }
+                    }
+                    .padding(.bottom, 24)
+                }
+
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
                     let sharedDays = sharedDaysSummary
                     // Everything each day row looks up, worked out once for
                     // the page, not once per row.
                     let counts = monthCounts
-                    // While a filter or search is on, only the photos that pass it.
-                    let passing: Set<String>? = selection.filteredItemIDs
                     let starts: Set<String> = passing.map { (ids: Set<String>) -> Set<String> in
                         monthStarts(of: trip.days.filter { (day: TimelineDay) -> Bool in day.places.contains { $0.items.contains { ids.contains($0.id) } } })
                     } ?? monthStarts
-                    let numbers: [String: Int] = dayNumbers
                     let firstDated: String? = firstDatedDayID
                     let dayMemories: [String: [CollectionMemory]] = memoriesByDay
                     if let passing, trip.itemIDSet.isDisjoint(with: passing) {
@@ -4320,23 +4340,26 @@ private struct TripDetailView: View {
                             }
                         case let .day(whole):
                             if let day: TimelineDay = Self.shown(whole, passing: passing) {
-                            if starts.contains(day.id), let date = day.date {
-                                monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, media: MediaCounts)? in counts[String(key.prefix(7))] })
-                            }
-                            TripDaySection(
-                                day: day,
-                                number: numbers[day.id],
-                                memories: day.memoryKey.flatMap { (key: String) -> [CollectionMemory]? in dayMemories[key] } ?? [],
-                                itemByID: itemByID,
-                                onOpen: open,
-                                dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated),
-                                currentCoverID: cover?.id,
-                                onSetCover: trip.isUnsorted ? nil : { itemID in actions.setCover(trip.id, itemID) },
-                                commentsByMemoryID: commentsByMemoryID,
-                                partnerFace: partnerFace,
-                                epigraphRef: epigraphRef,
-                                onToggleEpigraph: trip.isUnsorted ? nil : toggleEpigraph
-                            )
+                                VStack(alignment: .leading, spacing: 16) {
+                                    if starts.contains(day.id), let date = day.date {
+                                        monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, media: MediaCounts)? in counts[String(key.prefix(7))] })
+                                    }
+                                    TripDaySection(
+                                        day: day,
+                                        number: numbers[day.id],
+                                        memories: day.memoryKey.flatMap { (key: String) -> [CollectionMemory]? in dayMemories[key] } ?? [],
+                                        itemByID: itemByID,
+                                        onOpen: open,
+                                        dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated),
+                                        currentCoverID: cover?.id,
+                                        onSetCover: trip.isUnsorted ? nil : { itemID in actions.setCover(trip.id, itemID) },
+                                        commentsByMemoryID: commentsByMemoryID,
+                                        partnerFace: partnerFace,
+                                        epigraphRef: epigraphRef,
+                                        onToggleEpigraph: trip.isUnsorted ? nil : toggleEpigraph
+                                    )
+                                }
+                                .id(day.id)
                             }
                         }
                     }
@@ -4499,6 +4522,7 @@ private struct TripDetailView: View {
         .task(id: trip.id) {
             epigraphRef = ChapterEpigraphStore.epigraphRef(for: trip.id)
             freshPromptDismissed = ChapterFreshPrompt.isDismissed(for: trip.id)
+            activeJumpPillID = nil
             if makesFilms { FilmDirector.shared.follow() }
         }
         .task(id: chapterCommentsKey) {
@@ -4554,7 +4578,6 @@ private struct TripDetailView: View {
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(Paper.muted)
-        .padding(.bottom, -24)
     }
 
     /// A day can only lose this person's own photos, so a day holding only
@@ -4591,6 +4614,115 @@ struct TripDayActions {
     let remove: () -> Void
     /// `nil` on the first day, which cannot start a new trip.
     let split: (() -> Void)?
+}
+
+/// Adapts a `TimelineTrip` and its localized day numbers into the pure
+/// `ChapterJumpStrip` model (`A-05` Option 1).
+enum TripJumpStripAdapter {
+    static func build(
+        trip: TimelineTrip,
+        dayNumbers: [String: Int],
+        passing: Set<String>? = nil,
+        locale: Locale = .current
+    ) -> ChapterJumpStrip? {
+        let visibleDays: [TimelineDay] = if let passing {
+            trip.days.compactMap { $0.passing(passing) }
+        } else {
+            trip.days
+        }
+        let inputs: [ChapterJumpStrip.DayInput] = visibleDays.map { day in
+            let number = dayNumbers[day.id]
+            let dayLabel: String
+            if let number {
+                dayLabel = String(localized: "Day \(number)")
+            } else if let date = day.date {
+                dayLabel = date.formatted(.dateTime.month(.abbreviated).day().locale(locale))
+            } else {
+                dayLabel = String(localized: "Date to add")
+            }
+            let placeLabels = day.places.compactMap { place in
+                ChapterJumpStrip.resolvePlaceLabel(cityName: place.cityName, placeName: place.name)
+            }
+            return ChapterJumpStrip.DayInput(
+                dayID: day.id,
+                dayLabel: dayLabel,
+                dayNumber: number,
+                placeLabels: placeLabels
+            )
+        }
+        return ChapterJumpStrip.build(days: inputs)
+    }
+}
+
+/// Restrained warm-paper horizontal quick-jump anchor strip shown beneath the
+/// chapter hero/route summary on long chapters (`>= 10` days OR `>= 3` cities).
+private struct ChapterJumpStripView: View {
+    let strip: ChapterJumpStrip
+    let selectedPillID: String?
+    let onSelect: (ChapterJumpStrip.Pill) -> Void
+    @State private var hoveredPillID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 8) {
+                ForEach(strip.pills) { pill in
+                    let isSelected = selectedPillID == pill.id
+                    let isHovered = hoveredPillID == pill.id
+                    Button {
+                        onSelect(pill)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            if pill.kind == .city {
+                                Image(systemName: "mappin")
+                                    .font(.caption)
+                                    .foregroundStyle(isSelected ? Paper.accent : Paper.muted)
+                            }
+                            Text(verbatim: pill.title)
+                                .font(pill.kind == .day ? .callout.monospacedDigit() : .callout)
+                                .fontWeight(isSelected ? .medium : .regular)
+                                .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
+                            if let subtitle = pill.subtitle, !subtitle.isEmpty {
+                                Text(verbatim: "·")
+                                    .font(.caption)
+                                    .foregroundStyle(isSelected ? Paper.accent.opacity(0.6) : Paper.muted.opacity(0.7))
+                                Text(verbatim: subtitle)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(isSelected ? Paper.accent.opacity(0.85) : Paper.muted)
+                            }
+                        }
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            isSelected
+                                ? Paper.accent.opacity(0.10)
+                                : (isHovered ? Paper.wellHover : Paper.raised),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Paper.accent.opacity(isSelected ? 0.28 : 0), lineWidth: 1)
+                        )
+                        .shadow(color: Paper.shadow.opacity(isSelected ? 0 : 0.04), radius: 1, y: 1)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        hoveredPillID = hovering ? pill.id : (hoveredPillID == pill.id ? nil : hoveredPillID)
+                    }
+                    .accessibilityLabel(pill.displayLabel)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier(pill.accessibilityIdentifier)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hoveredPillID)
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: selectedPillID)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ChapterJumpStrip.stripAccessibilityIdentifier)
+    }
 }
 
 /// The days just before and after the trip whose photos are in no trip,
