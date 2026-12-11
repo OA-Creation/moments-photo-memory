@@ -3,35 +3,51 @@ import SwiftUI
 
 /// One chapter (or daily-life) section in the Moments tab: a Paper serif
 /// section header (tapping a chapter header pushes `ChapterReadPage`) above a
-/// compact 3-column square photo grid with asynchronous thumbnail loading,
-/// memory writer dots, and favorite/video indicators.
+/// responsive square photo grid supporting Apple-Photos-native 4-tier density
+/// (`1 ↔ 3 ↔ 5 ↔ 9` columns), asynchronous thumbnail loading, warm loading
+/// pulse, memory writer dots, and favorite/video indicators.
 struct MomentsGridSectionView: View {
     let section: MomentsGridSection
+    var tier: MomentsGridZoomTier = .defaultTier
+    var onPhotoTap: ((MomentsPhotoEntry, ThumbnailImage?) -> Void)? = nil
+    var onPhotoVisibilityChange: ((String, Bool) -> Void)? = nil
 
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
 
-    private let columns: [GridItem] = Array(
-        repeating: GridItem(.flexible(), spacing: 4),
-        count: 3
-    )
+    private var gridSpacing: CGFloat {
+        CGFloat(tier.gridSpacing)
+    }
+
+    private var horizontalInset: CGFloat {
+        CGFloat(tier.horizontalInset)
+    }
+
+    private var columns: [GridItem] {
+        Array(
+            repeating: GridItem(.flexible(), spacing: gridSpacing),
+            count: tier.columnCount
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader
                 .padding(.horizontal, PhoneMetrics.textInset)
 
-            LazyVGrid(columns: columns, spacing: 4) {
+            LazyVGrid(columns: columns, spacing: gridSpacing) {
                 ForEach(section.photos) { (photo: MomentsPhotoEntry) in
-                    NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
-                        MomentsPhotoTile(photo: photo)
-                    }
-                    .buttonStyle(MomentsTileButtonStyle())
-                    .accessibilityLabel(photoAccessibilityLabel(photo))
-                    .accessibilityIdentifier("moments.photo")
+                    MomentsPhotoTileCell(
+                        photo: photo,
+                        tier: tier,
+                        accessibilityLabelText: photoAccessibilityLabel(photo),
+                        onTap: onPhotoTap,
+                        onVisibilityChange: onPhotoVisibilityChange
+                    )
+                    .id(photo.id)
                 }
             }
-            .padding(.horizontal, PhoneMetrics.screenInset)
+            .padding(.horizontal, horizontalInset)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("moments.section")
@@ -131,12 +147,15 @@ struct MomentsGridSectionView: View {
     }
 }
 
-/// Square asynchronous thumbnail tile for the Moments 3-column grid: draws a
-/// cached image on frame one when available, decodes off the main thread
-/// otherwise, fades in with `Motion.fadeIn`, and carries lightweight writer and
-/// favorite indicators matching the `ChapterRead` photo style.
-private struct MomentsPhotoTile: View {
+/// Interactive grid cell wrapping `MomentsPhotoTile` so `9 列` taps step down to
+/// `5 列` anchored on `photo.id` while `5 / 3 / 1 列` taps open `WritingPage`
+/// directly and register any loaded bitmap as a Frame-0 hot texture.
+private struct MomentsPhotoTileCell: View {
     let photo: MomentsPhotoEntry
+    let tier: MomentsGridZoomTier
+    let accessibilityLabelText: String
+    let onTap: ((MomentsPhotoEntry, ThumbnailImage?) -> Void)?
+    let onVisibilityChange: ((String, Bool) -> Void)?
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
@@ -144,21 +163,69 @@ private struct MomentsPhotoTile: View {
     @Environment(PhoneActions.self) private var actions: PhoneActions?
     @State private var image: ThumbnailImage?
 
-    private static let targetSide: CGFloat = 160
+    private var targetSide: CGFloat {
+        CGFloat(tier.thumbnailTargetSidePoints)
+    }
+
+    private var tileCornerRadius: CGFloat {
+        switch tier {
+        case .oneColumn: PhoneRadius.photo
+        case .threeColumns: PhoneRadius.thumbnail
+        case .fiveColumns: PaperRadius.mark
+        case .nineColumns: .zero
+        }
+    }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
-        let target = CGSize(width: Self.targetSide, height: Self.targetSide)
-        let cached: ThumbnailImage? = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale)
-            ?? thumbnails.bestCachedImage(for: photo.id)
-        let picture: ThumbnailImage? = image ?? cached
-        let loadKey: String = "\(photo.id)|\(thumbnails.edition(of: photo.id))|\(Int(displayScale))"
+        let shape = RoundedRectangle(cornerRadius: tileCornerRadius, style: .continuous)
+        let target = CGSize(width: targetSide, height: targetSide)
+        let exactCached: ThumbnailImage? = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale)
+        let picture: ThumbnailImage? = exactCached ?? image ?? thumbnails.bestCachedImage(for: photo.id)
+        let loadKey: String = "\(photo.id)|\(thumbnails.edition(of: photo.id))|\(Int(displayScale))|\(Int(targetSide))"
 
+        Group {
+            if let onTap {
+                Button {
+                    onTap(photo, picture)
+                } label: {
+                    tileContent(shape: shape, picture: picture)
+                }
+            } else {
+                NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
+                    tileContent(shape: shape, picture: picture)
+                }
+            }
+        }
+        .buttonStyle(MomentsTileButtonStyle())
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityIdentifier("moments.photo")
+        .onAppear {
+            onVisibilityChange?(photo.id, true)
+        }
+        .onDisappear {
+            onVisibilityChange?(photo.id, false)
+        }
+        .task(id: loadKey) {
+            if let immediate = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale) {
+                image = immediate
+                return
+            }
+            let loaded: ThumbnailImage? = await thumbnails.image(for: photo.id, size: target, scale: displayScale)
+            guard !Task.isCancelled, let loaded else { return }
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                image = loaded
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tileContent(shape: RoundedRectangle, picture: ThumbnailImage?) -> some View {
+        let badgeInset: CGFloat = tier == .fiveColumns ? 4 : 6
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 ZStack {
-                    Paper.well
+                    placeholderSurface(isLoaded: picture != nil)
                     if let picture {
                         Image(uiImage: picture)
                             .resizable()
@@ -168,36 +235,47 @@ private struct MomentsPhotoTile: View {
                 }
             }
             .clipShape(shape)
-            .writerDot(photo.writers)
+            .overlay(alignment: .bottomLeading) {
+                if tier.showsWriterDot, let writers = photo.writers {
+                    PhoneWriterDot(writers: writers)
+                        .scaleEffect(tier == .fiveColumns ? 0.8 : 1)
+                        .padding(tier == .fiveColumns ? 5 : 8)
+                }
+            }
             .overlay(alignment: .topTrailing) {
-                if photo.isFavorite {
+                if tier.showsFavoriteHeart, photo.isFavorite {
                     Image(systemName: "heart.fill")
                         .font(.caption2)
                         .foregroundStyle(.white)
                         .shadow(color: Paper.shadow.opacity(0.45), radius: 2, y: 1)
-                        .padding(6)
+                        .padding(badgeInset)
                         .accessibilityHidden(true)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                PhoneMediaTileBadge(
-                    isVideo: photo.isVideo,
-                    duration: actions?.mediaDuration(for: photo.id),
-                    isLivePhoto: actions?.isLivePhoto(for: photo.id) ?? false
-                )
+                if tier.showsMediaBadge {
+                    PhoneMediaTileBadge(
+                        isVideo: photo.isVideo,
+                        duration: tier.showsMediaDurationText ? actions?.mediaDuration(for: photo.id) : nil,
+                        isLivePhoto: actions?.isLivePhoto(for: photo.id) ?? false
+                    )
+                }
             }
             .contentShape(shape)
-            .task(id: loadKey) {
-                if let immediate = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale) {
-                    image = immediate
-                    return
+    }
+
+    @ViewBuilder
+    private func placeholderSurface(isLoaded: Bool) -> some View {
+        if isLoaded || reduceMotion {
+            Paper.well
+        } else {
+            Paper.well
+                .phaseAnimator([false, true]) { (surface: PlaceholderContentView<Color>, breathing: Bool) in
+                    surface.opacity(breathing ? 0.58 : 1.0)
+                } animation: { _ in
+                    Motion.open
                 }
-                let loaded: ThumbnailImage? = await thumbnails.image(for: photo.id, size: target, scale: displayScale)
-                guard !Task.isCancelled, let loaded else { return }
-                withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
-                    image = loaded
-                }
-            }
+        }
     }
 }
 
