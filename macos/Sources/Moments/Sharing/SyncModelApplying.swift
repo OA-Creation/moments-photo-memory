@@ -176,14 +176,51 @@ struct SyncModelApplier {
         trip.endDate = r.date("endDate")
         trip.overrideName = r.string("overrideName")
         trip.mergeOverrideID = r.string("mergeOverrideID")
-        trip.splitOverrideDayKeys = r.string("splitOverrideDayKeys")
+        let decodedSplit = CrossDeviceCoverSync.decodeSplitField(r.string("splitOverrideDayKeys"))
+        trip.splitOverrideDayKeys = decodedSplit.baseSplitOverrideDayKeys
         trip.suggestionStatusRaw = r.string("suggestionStatusRaw")
         trip.confirmedAt = r.date("confirmedAt")
         trip.updatedAt = r.date("updatedAt") ?? .now
         trip.updatedBy = r.string("updatedBy")
+        if let cover = decodedSplit.cover {
+            try applySyncedTripCover(cover, forTripID: id, updatedAt: trip.updatedAt)
+        }
         let tripID: String? = id
         for item in try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.tripID == tripID })) where item.trip == nil {
             item.trip = trip
+        }
+    }
+
+    private func applySyncedTripCover(
+        _ cover: CrossDeviceCoverSync.WireTripCoverEnvelope,
+        forTripID tripID: String,
+        updatedAt: Date
+    ) throws {
+        if let coverID = cover.coverID, !coverID.isEmpty {
+            var choices = try CrossDeviceCoverSync.coverChoices(in: context)
+            if choices[tripID] != coverID {
+                choices[tripID] = coverID
+                try writeDecision(
+                    key: TripCoverChoice.defaultsKey,
+                    value: TripCoverChoice.encode(choices),
+                    updatedAt: updatedAt
+                )
+            }
+        }
+        if let focusByPhoto = cover.focus, !focusByPhoto.isEmpty {
+            var focusMap = try CrossDeviceCoverSync.coverFocuses(in: context)
+            var normalized: [String: CoverFocus] = [:]
+            for (photoID, value) in focusByPhoto where !photoID.isEmpty {
+                normalized[photoID] = CoverFocus(x: value.x, y: value.y)
+            }
+            if !normalized.isEmpty, focusMap[tripID] != normalized {
+                focusMap[tripID] = normalized
+                try writeDecision(
+                    key: TripCoverFocusChoice.defaultsKey,
+                    value: TripCoverFocusChoice.encode(focusMap),
+                    updatedAt: updatedAt
+                )
+            }
         }
     }
 
@@ -234,6 +271,20 @@ struct SyncModelApplier {
             item.place = nil
         }
         try linkChildren(ofMedia: item)
+        if SyncModelCoding.isOwnPhoto(item) {
+            if item.photosCloudIdentifier?.isEmpty ?? true {
+                let shardKey = CrossDeviceSyncKeys.photosCloudIDShardKey(forMediaID: id)
+                if let shardRow = try find(LocalDecision.self, #Predicate { $0.key == shardKey }),
+                   let raw = LibraryDecisions.decode(shardRow.value) as? String,
+                   let cloudID = CrossDeviceSyncKeys.decodeStringMap(raw)[id],
+                   !cloudID.isEmpty {
+                    item.photosCloudIdentifier = cloudID
+                }
+            }
+            if let cloudID = item.photosCloudIdentifier, !cloudID.isEmpty {
+                _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+            }
+        }
     }
 
     /// Memories, tags, favorites and personal place names that arrived
@@ -461,6 +512,10 @@ struct SyncModelApplier {
     }
 
     private func applyPeopleGroup(_ r: SyncRecord) throws {
+        if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: r.id) {
+            try applySyncedDecisionEnvelope(r, decisionKey: decisionKey)
+            return
+        }
         let id = r.id
         let name = r.string("name") ?? ""
         let memberIDs = OwnZonePeopleCodec.decodeMemberIDs(r.string("memberPersonIDs"))
@@ -496,6 +551,62 @@ struct SyncModelApplier {
         meta[SyncModelCoding.peopleGroupAppliedMarker] = [latestMs]
 
         try writePeopleGroupState(groups: groups, members: members, meta: meta, updatedAt: latestStamp, markSeeded: true)
+    }
+
+    private func applySyncedDecisionEnvelope(_ r: SyncRecord, decisionKey: String) throws {
+        guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey) else { return }
+        let stamp = SyncRecord.normalizedDate(r.date("updatedAt") ?? .now)
+        let payload = r.string("memberPersonIDs") ?? ""
+
+        if decisionKey == CrossDeviceSyncKeys.recentReadActivityIDs {
+            let incoming = SyncedReadStateStore.decode(payload)
+            let existing = try SyncedReadStateStore.readActivityIDs(in: context)
+            let merged = RecentFeed.mergedReadIDs(local: existing, synced: incoming)
+            try writeDecision(
+                key: decisionKey,
+                value: merged.isEmpty ? nil : SyncedReadStateStore.encode(merged),
+                updatedAt: stamp
+            )
+            return
+        }
+
+        if decisionKey.hasPrefix(CrossDeviceSyncKeys.photosCloudIDShardPrefix) {
+            let incomingMap = CrossDeviceSyncKeys.decodeStringMap(payload)
+            try writeDecision(
+                key: decisionKey,
+                value: incomingMap.isEmpty ? nil : CrossDeviceSyncKeys.encodeStringMap(incomingMap),
+                updatedAt: stamp
+            )
+            for (mediaID, cloudID) in incomingMap where !cloudID.isEmpty {
+                guard let item = try find(MediaItem.self, #Predicate { $0.id == mediaID }),
+                      SyncModelCoding.isOwnPhoto(item) else { continue }
+                if item.photosCloudIdentifier != cloudID {
+                    item.photosCloudIdentifier = cloudID
+                }
+                _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+            }
+            return
+        }
+
+        if let cloudID = CrossDeviceSyncKeys.cloudIdentifier(fromRecentDraftKey: decisionKey) {
+            try writeDecision(
+                key: decisionKey,
+                value: payload.isEmpty ? nil : payload,
+                updatedAt: stamp
+            )
+            let targetCloudID: String? = cloudID
+            let matching = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosCloudIdentifier == targetCloudID }))
+            if let item = matching.first(where: { SyncModelCoding.isOwnPhoto($0) && $0.deletedAt == nil }) {
+                _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+            }
+            return
+        }
+
+        try writeDecision(
+            key: decisionKey,
+            value: payload.isEmpty ? nil : payload,
+            updatedAt: stamp
+        )
     }
 
     private func applyKnownPlaceBook(_ r: SyncRecord) throws {
@@ -569,6 +680,14 @@ struct SyncModelApplier {
     }
 
     private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
+        if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: id) {
+            guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey),
+                  let row = try find(LocalDecision.self, #Predicate { $0.key == decisionKey }) else {
+                return []
+            }
+            context.delete(row)
+            return [key]
+        }
         var groups = try readPeopleGroups()
         guard groups.contains(where: { $0.id == id }) else { return [] }
         groups.removeAll { $0.id == id }
@@ -717,5 +836,182 @@ struct SyncModelApplier {
         guard let model = try find(type, predicate) else { return [] }
         context.delete(model)
         return [key]
+    }
+}
+
+// MARK: - Conflict Revision Query & 1-Click Restore (A-16)
+
+/// Cross-platform (Mac & iOS) query and non-destructive 1-click restore helpers
+/// for conflict revisions (`MemoryRevision`) attached by `memoryID` to
+/// `CollectionMemory`, `PhotoNote`, `PlaceNote`, or `Memory`.
+enum ConflictRevisionStore {
+    /// All revisions for `recordID`, newest first.
+    static func revisions(forRecordID recordID: String, in context: ModelContext) -> [MemoryRevision] {
+        let target: String? = recordID
+        let descriptor = FetchDescriptor<MemoryRevision>(predicate: #Predicate { $0.memoryID == target })
+        let rows: [MemoryRevision] = (try? context.fetch(descriptor)) ?? []
+        return rows.sorted { ($0.editedAt, $0.id) > ($1.editedAt, $1.id) }
+    }
+
+    /// Only conflict revisions (`conflict`, `conflict:<Type>`, `deleteConflict*`)
+    /// for `recordID`, newest first.
+    static func conflictRevisions(forRecordID recordID: String, in context: ModelContext) -> [MemoryRevision] {
+        revisions(forRecordID: recordID, in: context).filter { SyncMerger.isConflictReason($0.reason) }
+    }
+
+    static func hasConflictRevisions(forRecordID recordID: String, in context: ModelContext) -> Bool {
+        !conflictRevisions(forRecordID: recordID, in: context).isEmpty
+    }
+
+    static func revisions(for memory: CollectionMemory, in context: ModelContext) -> [MemoryRevision] {
+        revisions(forRecordID: memory.id, in: context)
+    }
+
+    static func revisions(for note: PhotoNote, in context: ModelContext) -> [MemoryRevision] {
+        revisions(forRecordID: note.id, in: context)
+    }
+
+    static func revisions(for note: PlaceNote, in context: ModelContext) -> [MemoryRevision] {
+        revisions(forRecordID: note.id, in: context)
+    }
+
+    /// Restores `revision.text` into `memory`, preserving the replaced live
+    /// text as a new `MemoryRevision` first so nothing is ever lost.
+    @discardableResult
+    static func restore(
+        _ revision: MemoryRevision,
+        into memory: CollectionMemory,
+        in context: ModelContext,
+        now: Date = .now
+    ) -> MemoryRevision? {
+        let backup = preserveCurrentTextIfDifferent(
+            recordID: memory.id,
+            recordType: .collectionMemory,
+            currentText: memory.text,
+            incomingText: revision.text,
+            editedBy: memory.authorAccountID,
+            editedAt: memory.updatedAt,
+            baseRevision: 0,
+            memory: nil,
+            in: context,
+            now: now
+        )
+        memory.text = revision.text
+        memory.updatedAt = now
+        return backup
+    }
+
+    /// Restores `revision.text` into `note`, preserving the replaced live text
+    /// as a new `MemoryRevision` first so nothing is ever lost.
+    @discardableResult
+    static func restore(
+        _ revision: MemoryRevision,
+        into note: PhotoNote,
+        in context: ModelContext,
+        now: Date = .now
+    ) -> MemoryRevision? {
+        let backup = preserveCurrentTextIfDifferent(
+            recordID: note.id,
+            recordType: .photoNote,
+            currentText: note.text,
+            incomingText: revision.text,
+            editedBy: note.authorAccountID,
+            editedAt: note.updatedAt,
+            baseRevision: 0,
+            memory: nil,
+            in: context,
+            now: now
+        )
+        note.text = revision.text
+        note.updatedAt = now
+        return backup
+    }
+
+    /// Restores `revision.text` into `note`, preserving the replaced live text
+    /// as a new `MemoryRevision` first so nothing is ever lost.
+    @discardableResult
+    static func restore(
+        _ revision: MemoryRevision,
+        into note: PlaceNote,
+        in context: ModelContext,
+        now: Date = .now
+    ) -> MemoryRevision? {
+        let backup = preserveCurrentTextIfDifferent(
+            recordID: note.id,
+            recordType: .placeNote,
+            currentText: note.text,
+            incomingText: revision.text,
+            editedBy: note.authorAccountID,
+            editedAt: note.updatedAt,
+            baseRevision: 0,
+            memory: nil,
+            in: context,
+            now: now
+        )
+        note.text = revision.text
+        note.updatedAt = now
+        return backup
+    }
+
+    /// Restores `revision.text` into `memory`, preserving the replaced live
+    /// text as a linked `MemoryRevision` and bumping `memory.revision`.
+    @discardableResult
+    static func restore(
+        _ revision: MemoryRevision,
+        into memory: Memory,
+        in context: ModelContext,
+        now: Date = .now
+    ) -> MemoryRevision? {
+        let backup = preserveCurrentTextIfDifferent(
+            recordID: memory.id,
+            recordType: .memory,
+            currentText: memory.text,
+            incomingText: revision.text,
+            editedBy: memory.updatedBy ?? memory.authorAccountID ?? MomentsAccount.localID,
+            editedAt: memory.updatedAt,
+            baseRevision: memory.revision,
+            memory: memory,
+            in: context,
+            now: now
+        )
+        memory.text = revision.text
+        memory.revision += 1
+        memory.updatedAt = now
+        memory.updatedBy = MomentsAccount.localID
+        return backup
+    }
+
+    private static func preserveCurrentTextIfDifferent(
+        recordID: String,
+        recordType: SyncRecordType,
+        currentText: String,
+        incomingText: String,
+        editedBy: String?,
+        editedAt: Date,
+        baseRevision: Int,
+        memory: Memory?,
+        in context: ModelContext,
+        now: Date
+    ) -> MemoryRevision? {
+        guard currentText != incomingText,
+              !currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let id = SyncMerger.restoreBackupRevisionID(forRecordID: recordID, text: currentText, at: now)
+        if let existing = try? SyncModelCoding.find(MemoryRevision.self, #Predicate { $0.id == id }, in: context) {
+            return existing
+        }
+        let backup = MemoryRevision(
+            id: id,
+            memoryID: recordID,
+            text: currentText,
+            editedBy: editedBy,
+            editedAt: editedAt,
+            baseRevision: baseRevision,
+            reason: SyncMerger.restoreReason(for: recordType),
+            memory: memory
+        )
+        context.insert(backup)
+        return backup
     }
 }

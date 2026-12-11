@@ -26,6 +26,50 @@ public struct SyncMergeResult: Equatable, Sendable {
 public enum SyncMerger {
     public static let conflictReason = "conflict"
     public static let deleteConflictReason = "deleteConflict"
+    public static let restoreReason = "restore"
+
+    /// Canonical `MemoryRevision.reason` for a concurrent edit conflict on `type`.
+    public static func conflictReason(for type: SyncRecordType) -> String {
+        type == .memory ? conflictReason : conflictReason + ":" + type.rawValue
+    }
+
+    /// Canonical `MemoryRevision.reason` for unsynced local edits rescued when the
+    /// server deleted `type`.
+    public static func deleteConflictReason(for type: SyncRecordType) -> String {
+        type == .memory ? deleteConflictReason : deleteConflictReason + ":" + type.rawValue
+    }
+
+    /// Canonical `MemoryRevision.reason` when preserving the previous live text
+    /// before restoring an earlier version onto `type`.
+    public static func restoreReason(for type: SyncRecordType) -> String {
+        type == .memory ? restoreReason : restoreReason + ":" + type.rawValue
+    }
+
+    /// Whether `reason` marks a revision produced by a sync conflict (including
+    /// `CollectionMemory`, `PhotoNote`, `PlaceNote`, `Comment`, and delete-vs-edit
+    /// rescues).
+    public static func isConflictReason(_ reason: String?) -> Bool {
+        guard let reason, !reason.isEmpty else { return false }
+        return reason == conflictReason
+            || reason.hasPrefix(conflictReason + ":")
+            || reason == deleteConflictReason
+            || reason.hasPrefix(deleteConflictReason + ":")
+    }
+
+    /// The record type a conflict or restore revision belongs to, if `reason`
+    /// identifies one. Bare `"conflict"` / `"deleteConflict"` / `"restore"`
+    /// belong to `.memory`.
+    public static func targetType(ofRevisionReason reason: String?) -> SyncRecordType? {
+        guard let reason, !reason.isEmpty else { return nil }
+        for prefix in [conflictReason, deleteConflictReason, restoreReason] {
+            if reason == prefix { return .memory }
+            if reason.hasPrefix(prefix + ":") {
+                let raw = String(reason.dropFirst(prefix.count + 1))
+                return SyncRecordType(rawValue: raw)
+            }
+        }
+        return nil
+    }
 
     public static func merge(base: SyncRecord?, local: SyncRecord, server: SyncRecord) -> SyncMergeResult {
         precondition(local.key == server.key, "merging two different records")
@@ -54,6 +98,11 @@ public enum SyncMerger {
             case .latestWins:
                 if localValue == serverValue {
                     value = localValue
+                } else if local.type == .peopleGroup,
+                          local.id == "moments.decision:moments.recent.readActivityIDs",
+                          name == "memberPersonIDs",
+                          let unioned = unionReadActivityIDs(localValue, serverValue) {
+                    value = unioned
                 } else if base != nil && localValue == baseValue {
                     value = serverValue
                 } else if base != nil && serverValue == baseValue {
@@ -102,7 +151,7 @@ public enum SyncMerger {
     /// A revision holding words that lost a conflict. Its ID comes from the
     /// record and the words, so retrying the same merge never adds a copy.
     public static func keptRevision(of loser: SyncRecord, text: String) -> SyncRecord {
-        let reason = loser.type == .memory ? conflictReason : conflictReason + ":" + loser.type.rawValue
+        let reason = conflictReason(for: loser.type)
         var revision = SyncRecord(
             type: .memoryRevision,
             id: loser.id + ":conflict:" + SyncDigest.hex(text)
@@ -120,7 +169,7 @@ public enum SyncMerger {
     /// server deleted the record (`fetchedDeletion` or `unknownItem`). Stored
     /// locally so offline edits to a deleted record never disappear silently.
     public static func deletedEditRevision(of local: SyncRecord, text: String) -> SyncRecord {
-        let reason = local.type == .memory ? deleteConflictReason : deleteConflictReason + ":" + local.type.rawValue
+        let reason = deleteConflictReason(for: local.type)
         var revision = SyncRecord(
             type: .memoryRevision,
             id: local.id + ":deleteConflict:" + SyncDigest.hex(text)
@@ -134,6 +183,13 @@ public enum SyncMerger {
         return revision
     }
 
+    /// Deterministic ID for a backup revision saved before restoring an earlier
+    /// version onto `recordID`, so restoring is always non-destructive.
+    public static func restoreBackupRevisionID(forRecordID recordID: String, text: String, at date: Date) -> String {
+        let stampMs = Int64((SyncRecord.normalizedDate(date).timeIntervalSince1970 * 1000).rounded())
+        return "\(recordID):restore:\(SyncDigest.hex(text)):\(stampMs)"
+    }
+
     private static func later(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
         guard let aDate = a?.dateValue else { return b ?? a }
         guard let bDate = b?.dateValue else { return a }
@@ -145,5 +201,28 @@ public enum SyncMerger {
         guard let aInt = a?.intValue else { return b ?? a }
         guard let bInt = b?.intValue else { return a }
         return aInt >= bInt ? a : b
+    }
+
+    /// Monotonically unions synced partner read-activity ID arrays during a
+    /// concurrent merge so reading item A on Mac and item B on iPhone keeps
+    /// both marked read across devices.
+    private static func unionReadActivityIDs(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
+        func parse(_ value: SyncValue?) -> Set<String> {
+            guard let raw = value?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return [] }
+            if raw.hasPrefix("["), let data = raw.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([String].self, from: data) {
+                return Set(decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            }
+            return Set(
+                raw.split(separator: ",")
+                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+        }
+        let merged = parse(a).union(parse(b)).sorted()
+        guard !merged.isEmpty,
+              let data = try? JSONEncoder().encode(merged) else { return nil }
+        return .string(String(decoding: data, as: UTF8.self))
     }
 }

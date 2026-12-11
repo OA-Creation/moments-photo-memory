@@ -240,6 +240,119 @@ public struct RecentPartnerArrival: Equatable, Hashable, Sendable {
     }
 }
 
+/// One candidate photo or chapter moment for the quiet "On This Day" card
+/// (`C-01`). Passed as plain values so selection stays pure, deterministic,
+/// and testable on Linux with zero push notifications.
+public struct OnThisDayCandidate: Equatable, Hashable, Sendable {
+    public let photoID: String
+    public let chapterID: String?
+    public let chapterName: String?
+    public let captureDate: Date
+    /// Optional photo-local calendar day (`yyyy-MM-dd`) so cross-timezone
+    /// photos match their captured local month and day rather than UTC.
+    public let localDayKey: String?
+    /// Authored memory text on the photo or chapter, if any.
+    public let memoryText: String?
+    public let isFavorite: Bool
+    /// Screenshots are excluded so utility clutter never surfaces.
+    public let isScreenshot: Bool
+
+    public init(
+        photoID: String,
+        chapterID: String? = nil,
+        chapterName: String? = nil,
+        captureDate: Date,
+        localDayKey: String? = nil,
+        memoryText: String? = nil,
+        isFavorite: Bool = false,
+        isScreenshot: Bool = false
+    ) {
+        self.photoID = photoID
+        self.chapterID = chapterID
+        self.chapterName = chapterName
+        self.captureDate = captureDate
+        self.localDayKey = localDayKey
+        self.memoryText = memoryText
+        self.isFavorite = isFavorite
+        self.isScreenshot = isScreenshot
+    }
+}
+
+/// Selected quiet "On This Day" card for the Recent surface (zero push
+/// notifications). Always backed by an authored non-empty memory or a favorite
+/// from a strictly earlier calendar year (`year < currentYear`).
+public struct OnThisDayCard: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let photoID: String
+    public let chapterID: String?
+    public let chapterName: String?
+    public let year: Int
+    public let yearsAgo: Int
+    /// First non-empty trimmed line of the authored memory, if present.
+    public let memoryPreview: String?
+    public let isFavorite: Bool
+    public let captureDate: Date
+    /// True when matched on the exact month and day; false when chosen via the
+    /// ±1 day fallback window because the exact day had zero eligible hits.
+    public let isExactDayMatch: Bool
+    /// Dismiss key (`yyyy-MM-dd`) so tapping × hides the card cleanly for the
+    /// current year without affecting next year's anniversary.
+    public let dismissKey: String
+    /// Total eligible matching candidates for the selected day window.
+    public let matchCount: Int
+
+    public init(
+        photoID: String,
+        chapterID: String?,
+        chapterName: String?,
+        year: Int,
+        yearsAgo: Int,
+        memoryPreview: String?,
+        isFavorite: Bool,
+        captureDate: Date,
+        isExactDayMatch: Bool,
+        dismissKey: String,
+        matchCount: Int
+    ) {
+        self.id = "onthisday:\(dismissKey):\(photoID)"
+        self.photoID = photoID
+        self.chapterID = chapterID
+        self.chapterName = chapterName
+        self.year = year
+        self.yearsAgo = yearsAgo
+        self.memoryPreview = memoryPreview
+        self.isFavorite = isFavorite
+        self.captureDate = captureDate
+        self.isExactDayMatch = isExactDayMatch
+        self.dismissKey = dismissKey
+        self.matchCount = matchCount
+    }
+}
+
+/// Cross-device unread partner activity summary shared by the Mac unread
+/// drawer (`A-15`) and iPhone Recent tab (`A-11`), driven by the same synced
+/// `readIDs` set.
+public struct RecentUnreadSummary: Equatable, Hashable, Sendable {
+    public let unreadCount: Int
+    public let unreadIDs: [String]
+    public let items: [RecentUpdateRow.Single]
+    public let latestUnreadDate: Date?
+
+    public var hasUnread: Bool { unreadCount > 0 }
+
+    public init(
+        unreadCount: Int,
+        unreadIDs: [String],
+        items: [RecentUpdateRow.Single],
+        latestUnreadDate: Date?
+    ) {
+        self.unreadCount = unreadCount
+        self.unreadIDs = unreadIDs
+        self.items = items
+        self.latestUnreadDate = latestUnreadDate
+    }
+}
+
 /// How a timestamp on a "What's new" row is formatted using the system's
 /// locale formatters.
 public enum RecentTimestampStyle: Equatable, Hashable, Sendable {
@@ -383,6 +496,228 @@ public struct RecentFeed: Equatable, Sendable {
             return .monthDay
         }
         return .yearMonthDay
+    }
+
+    // MARK: - Synced unread summary (A-11 / A-15)
+
+    /// Monotonically merges local and synced read activity IDs so marking an
+    /// update read on Mac or iPhone never un-reads items read on the other device.
+    public static func mergedReadIDs(local: Set<String>, synced: Set<String>) -> Set<String> {
+        local.union(synced)
+    }
+
+    /// Computes the full uncapped unread partner activity summary using the
+    /// exact same filtering, deduplication, ordering, and synced read-state
+    /// rules as ``build(activities:chapters:readIDs:readBefore:maxUpdateRows:individualLead:)``.
+    public static func unreadSummary(
+        activities: [RecentActivityInput],
+        readIDs: Set<String> = [],
+        readBefore: Date? = nil
+    ) -> RecentUnreadSummary {
+        var seen: Set<String> = []
+        let partnerItems: [RecentActivityInput] = activities.filter { (item: RecentActivityInput) -> Bool in
+            guard !item.isOwn, !previewLine(item.text).isEmpty else { return false }
+            return seen.insert("\(item.kind.rawValue)|\(item.id)").inserted
+        }
+        let ordered: [RecentActivityInput] = sortNewestFirst(partnerItems)
+        var unreadItems: [RecentUpdateRow.Single] = []
+        var latestDate: Date?
+        for item in ordered {
+            if readIDs.contains(item.id) { continue }
+            if let readBefore, let writtenAt = item.writtenAt, writtenAt < readBefore {
+                continue
+            }
+            if let writtenAt = item.writtenAt {
+                if let currentLatest = latestDate {
+                    if currentLatest < writtenAt { latestDate = writtenAt }
+                } else {
+                    latestDate = writtenAt
+                }
+            }
+            unreadItems.append(RecentUpdateRow.Single(
+                id: item.id,
+                kind: item.kind,
+                chapterID: item.chapterID,
+                chapterName: item.chapterName,
+                photoID: item.photoID,
+                memoryID: item.memoryID,
+                preview: previewLine(item.text),
+                date: item.writtenAt,
+                isUnread: true
+            ))
+        }
+        return RecentUnreadSummary(
+            unreadCount: unreadItems.count,
+            unreadIDs: unreadItems.map(\.id),
+            items: unreadItems,
+            latestUnreadDate: latestDate
+        )
+    }
+
+    // MARK: - On This Day (C-01)
+
+    /// Canonical `yyyy-MM-dd` dismiss key for `now` in `calendar`.
+    /// Storing this key hides the "On This Day" card for the rest of the year
+    /// (that month/day recurs only once per year) while allowing next year's
+    /// anniversary to appear naturally.
+    public static func onThisDayDismissKey(
+        for now: Date,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        let year = parts.year ?? 0
+        let month = parts.month ?? 0
+        let day = parts.day ?? 0
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    /// Selects a single deterministic, quiet "On This Day" card for `now` with
+    /// zero push notifications.
+    ///
+    /// Rules:
+    /// 1. Returns `nil` immediately if `dismissedKeys` contains today's
+    ///    `yyyy-MM-dd` key (or the current 4-digit year string).
+    /// 2. Strictly excludes screenshots, same-year/future-year candidates
+    ///    (`year < currentYear` required), and unwritten non-favorite photos
+    ///    (must have non-empty authored memory text OR `isFavorite == true`).
+    /// 3. Prefers exact `(month, day)` matches; only falls back to a `±1` day
+    ///    window when `allowAdjacentDayFallback` is true and the exact day has
+    ///    zero eligible hits.
+    /// 4. Deterministically ranks: memory+favorite > memory > favorite, named
+    ///    chapter over unnamed, more recent anniversary year, newer capture
+    ///    date, then lexicographically smallest `photoID`.
+    public static func selectOnThisDay(
+        candidates: [OnThisDayCandidate],
+        now: Date,
+        calendar: Calendar = .autoupdatingCurrent,
+        dismissedKeys: Set<String> = [],
+        allowAdjacentDayFallback: Bool = true
+    ) -> OnThisDayCard? {
+        let nowParts = calendar.dateComponents([.year, .month, .day], from: now)
+        guard let currentYear = nowParts.year,
+              let currentMonth = nowParts.month,
+              let currentDay = nowParts.day else {
+            return nil
+        }
+        let dismissKey = onThisDayDismissKey(for: now, calendar: calendar)
+        if dismissedKeys.contains(dismissKey) || dismissedKeys.contains(String(currentYear)) {
+            return nil
+        }
+
+        let adjacentMonthDays: Set<Int> = {
+            guard allowAdjacentDayFallback else { return [] }
+            var keys: Set<Int> = []
+            for offset in [-1, 1] {
+                if let neighbor = calendar.date(byAdding: .day, value: offset, to: now) {
+                    let parts = calendar.dateComponents([.month, .day], from: neighbor)
+                    if let m = parts.month, let d = parts.day {
+                        keys.insert(m * 100 + d)
+                    }
+                }
+            }
+            return keys
+        }()
+
+        struct ScoredCandidate {
+            let candidate: OnThisDayCandidate
+            let year: Int
+            let preview: String?
+            let score: Int
+            let hasNamedChapter: Bool
+        }
+
+        var exactMatches: [ScoredCandidate] = []
+        var adjacentMatches: [ScoredCandidate] = []
+        var seenPhotoIDs: Set<String> = []
+
+        for candidate in candidates {
+            guard !candidate.isScreenshot else { continue }
+            let previewRaw = candidate.memoryText.map(previewLine) ?? ""
+            let preview: String? = previewRaw.isEmpty ? nil : previewRaw
+            let hasMemory = preview != nil
+            guard hasMemory || candidate.isFavorite else { continue }
+            guard let (year, month, day) = calendarYearMonthDay(for: candidate, calendar: calendar) else { continue }
+            guard year < currentYear else { continue }
+
+            let isExact = (month == currentMonth && day == currentDay)
+            let isAdjacent = !isExact && allowAdjacentDayFallback && adjacentMonthDays.contains(month * 100 + day)
+            guard isExact || isAdjacent else { continue }
+            guard seenPhotoIDs.insert(candidate.photoID).inserted else { continue }
+
+            let score = (hasMemory ? 2 : 0) + (candidate.isFavorite ? 1 : 0)
+            let hasNamedChapter: Bool = {
+                guard let chapterID = candidate.chapterID, !chapterID.isEmpty,
+                      let name = candidate.chapterName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty else { return false }
+                return true
+            }()
+            let entry = ScoredCandidate(
+                candidate: candidate,
+                year: year,
+                preview: preview,
+                score: score,
+                hasNamedChapter: hasNamedChapter
+            )
+            if isExact {
+                exactMatches.append(entry)
+            } else {
+                adjacentMatches.append(entry)
+            }
+        }
+
+        let isExactDayMatch = !exactMatches.isEmpty
+        let pool = isExactDayMatch ? exactMatches : adjacentMatches
+        guard !pool.isEmpty else { return nil }
+
+        let ranked = pool.sorted { (lhs: ScoredCandidate, rhs: ScoredCandidate) -> Bool in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.hasNamedChapter != rhs.hasNamedChapter { return lhs.hasNamedChapter && !rhs.hasNamedChapter }
+            if lhs.year != rhs.year { return lhs.year > rhs.year }
+            if lhs.candidate.captureDate != rhs.candidate.captureDate {
+                return rhs.candidate.captureDate < lhs.candidate.captureDate
+            }
+            return lhs.candidate.photoID < rhs.candidate.photoID
+        }
+        guard let best = ranked.first else { return nil }
+        return OnThisDayCard(
+            photoID: best.candidate.photoID,
+            chapterID: best.candidate.chapterID,
+            chapterName: best.candidate.chapterName,
+            year: best.year,
+            yearsAgo: currentYear - best.year,
+            memoryPreview: best.preview,
+            isFavorite: best.candidate.isFavorite,
+            captureDate: best.candidate.captureDate,
+            isExactDayMatch: isExactDayMatch,
+            dismissKey: dismissKey,
+            matchCount: pool.count
+        )
+    }
+
+    private static func calendarYearMonthDay(
+        for candidate: OnThisDayCandidate,
+        calendar: Calendar
+    ) -> (year: Int, month: Int, day: Int)? {
+        if let localDayKey = candidate.localDayKey,
+           let parsed = parseLocalDayKey(localDayKey) {
+            return parsed
+        }
+        let parts = calendar.dateComponents([.year, .month, .day], from: candidate.captureDate)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
+        return (year, month, day)
+    }
+
+    private static func parseLocalDayKey(_ key: String) -> (year: Int, month: Int, day: Int)? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-")
+        guard parts.count == 3,
+              parts[0].count == 4,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]), (1...12).contains(month),
+              let day = Int(parts[2]), (1...31).contains(day) else {
+            return nil
+        }
+        return (year, month, day)
     }
 
     // MARK: - Private helpers
