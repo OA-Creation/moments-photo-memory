@@ -7852,28 +7852,6 @@
         }
       }
     },
-    "Copied — paste into Claude Code" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kopiert — in Claude Code einfügen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copied — paste into Claude Code"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已复制，发给 Claude 即可自动部署并吐出连接码"
-          }
-        }
-      }
-    },
     "Copy Number" : {
       "localizations" : {
         "de" : {
@@ -7892,28 +7870,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制编号"
-          }
-        }
-      }
-    },
-    "Copy Setup Prompt for Claude" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Einrichtungs-Prompt für Claude kopieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Copy Setup Prompt for Claude"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一键复制 Claude 自建配置提示词"
           }
         }
       }

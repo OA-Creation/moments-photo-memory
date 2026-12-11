@@ -54,10 +54,8 @@ struct FilmToolbarState: Equatable {
 final class FilmSetupSession {
     var inviteText = ""
     var problem: String?
-    var copiedPrompt = false
     var clipboardHasInvite = false
     let studio: FilmStudio
-    private var copiedResetTask: Task<Void, Never>?
 
     init(studio: FilmStudio = .shared) {
         self.studio = studio
@@ -91,35 +89,6 @@ final class FilmSetupSession {
         problem = nil
         clipboardHasInvite = false
         return true
-    }
-
-    @discardableResult
-    func copySetupPrompt(
-        language: FilmSetupPrompt.Language? = nil,
-        writeToPasteboard: ((String) -> Void)? = nil,
-        resetAfter: Duration = .milliseconds(2_500)
-    ) -> String {
-        let prompt = FilmSetupPrompt.claudeSetupPrompt(language: language)
-        if let writeToPasteboard {
-            writeToPasteboard(prompt)
-        } else {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(prompt, forType: .string)
-        }
-        copiedResetTask?.cancel()
-        copiedPrompt = true
-        copiedResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: resetAfter)
-            guard !Task.isCancelled else { return }
-            self?.copiedPrompt = false
-        }
-        return prompt
-    }
-
-    func cancelCopiedFeedback() {
-        copiedResetTask?.cancel()
-        copiedResetTask = nil
     }
 
     @discardableResult
@@ -160,7 +129,6 @@ struct FilmSetupPopoverContent: View {
     var onConnectText: () -> Void
     var onImportFile: () -> Void
     var onOpenSettings: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -221,22 +189,6 @@ struct FilmSetupPopoverContent: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("film.setup.problem")
                 }
-
-                Button {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        _ = session.copySetupPrompt()
-                    }
-                } label: {
-                    Label(
-                        session.copiedPrompt
-                            ? String(localized: "Copied — paste into Claude Code")
-                            : String(localized: "Copy Setup Prompt for Claude"),
-                        systemImage: session.copiedPrompt ? "checkmark" : "doc.on.doc"
-                    )
-                    .foregroundStyle(session.copiedPrompt ? Paper.positive : Paper.ink)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("film.setup.copy-claude-prompt")
             }
 
             Divider()
@@ -263,7 +215,6 @@ struct FilmSetupPopoverContent: View {
         .padding(16)
         .frame(width: 380, alignment: .leading)
         .onAppear { session.refreshClipboard() }
-        .onDisappear { session.cancelCopiedFeedback() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("film.setup.popover")
     }
