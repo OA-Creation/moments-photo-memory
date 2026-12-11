@@ -1,9 +1,11 @@
 import MomentsCore
 import SwiftUI
 
-/// The Chapters tab: every shared chapter, newest first, with a glass filter
-/// sheet (approved mock-ups A3, A6, N2 and N7). Its data comes from the shared
-/// `ChapterShelf` and `PhoneActions`; iCloud state comes from `PhoneStatus`.
+/// The Chapters tab: every shared chapter, newest first, with native
+/// pull-to-reveal search, light chapter management (rename & reset cover), and
+/// a glass filter sheet (approved mock-ups A3, A6, N2 and N7). Its data comes
+/// from the shared `ChapterShelf` and `PhoneActions`; iCloud state comes from
+/// `PhoneStatus`.
 struct ChaptersPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
@@ -14,13 +16,19 @@ struct ChaptersPage: View {
 
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
+    @State private var searchText = ""
+    @State private var renamingTarget: ChapterRenameTarget?
+
+    private var trimmedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         let state: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
         let filterResult: ChapterFilterResult? = filter.isActive
             ? filter.evaluate(entries: makeFilterEntries(includeFavorites: filter.favoritesOnly), calendar: calendar)
             : nil
-        let displayedCards: [ChapterCard] = visibleCards(using: filterResult)
+        let displayedCards: [ChapterCard] = visibleCards(using: filterResult, query: trimmedSearchText)
 
         Group {
             if state == .noSharedChapters {
@@ -29,6 +37,11 @@ struct ChaptersPage: View {
                     .background(Paper.canvas.ignoresSafeArea())
             } else {
                 chaptersBody(state: state, displayedCards: displayedCards, filterResult: filterResult)
+                    .searchable(
+                        text: $searchText,
+                        placement: .navigationBarDrawer(displayMode: .automatic),
+                        prompt: Text("Search")
+                    )
             }
         }
         .navigationTitle("Chapters")
@@ -76,6 +89,12 @@ struct ChaptersPage: View {
             )
             .presentationDetents([availablePeople.isEmpty ? .fraction(0.62) : .fraction(0.75), .large])
         }
+        .sheet(item: $renamingTarget) { (target: ChapterRenameTarget) in
+            ChapterRenameSheet(initialName: target.currentName) { (updatedName: String) in
+                _ = shelf.renameChapter(id: target.id, to: updatedName)
+            }
+            .presentationDetents([.fraction(0.32), .medium])
+        }
     }
 
     @ViewBuilder
@@ -111,6 +130,20 @@ struct ChaptersPage: View {
                                     )
                                 }
                                 .buttonStyle(ChapterCardButtonStyle())
+                                .contextMenu {
+                                    Button {
+                                        renamingTarget = ChapterRenameTarget(id: card.id, currentName: card.name)
+                                    } label: {
+                                        Label("Rename", systemImage: "pencil")
+                                    }
+                                    if shelf.hasManualCover(for: card.id) {
+                                        Button {
+                                            shelf.setChapterCover(nil, forChapter: card.id)
+                                        } label: {
+                                            Label("Use automatic cover", systemImage: "sparkles")
+                                        }
+                                    }
+                                }
                                 .accessibilityIdentifier("chapters.card")
                             }
                         }
@@ -121,6 +154,7 @@ struct ChaptersPage: View {
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Paper.canvas.ignoresSafeArea())
         .foregroundStyle(Paper.ink)
         .tint(Paper.accent)
@@ -169,7 +203,21 @@ struct ChaptersPage: View {
 
     @ViewBuilder
     private var emptyStateView: some View {
-        if filter.isActive {
+        if !trimmedSearchText.isEmpty {
+            PaperEmptyState(
+                symbol: "magnifyingglass",
+                title: String(localized: "No matching chapters")
+            ) {
+                PhoneActionButton("Clear", kind: .plain, size: .small) {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        searchText = ""
+                        if filter.isActive { filter.clear() }
+                    }
+                }
+                .accessibilityIdentifier("chapters.search.clear")
+            }
+            .accessibilityIdentifier("chapters.emptySearch")
+        } else if filter.isActive {
             PaperEmptyState(
                 symbol: "line.3.horizontal.decrease.circle",
                 title: String(localized: "No matching chapters")
@@ -200,10 +248,90 @@ struct ChaptersPage: View {
         return String(localized: "Filter")
     }
 
-    private func visibleCards(using result: ChapterFilterResult?) -> [ChapterCard] {
-        guard let result else { return shelf.cards }
-        let allowed: Set<String> = Set(result.matchingChapterIDs)
-        return shelf.cards.filter { (card: ChapterCard) -> Bool in allowed.contains(card.id) }
+    private func visibleCards(using result: ChapterFilterResult?, query: String) -> [ChapterCard] {
+        let afterFilter: [ChapterCard]
+        if let result {
+            let allowed: Set<String> = Set(result.matchingChapterIDs)
+            afterFilter = shelf.cards.filter { (card: ChapterCard) -> Bool in allowed.contains(card.id) }
+        } else {
+            afterFilter = shelf.cards
+        }
+        guard !query.isEmpty else { return afterFilter }
+        let commentsByMemory: [String: [String]] = actions.commentTextsByMemoryID()
+        let peopleByID: [String: PhonePeople.Entry] = Dictionary(
+            (people?.people ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return afterFilter.filter { (card: ChapterCard) -> Bool in
+            let doc: ChapterSearchDocument = makeSearchDocument(
+                for: card,
+                commentsByMemory: commentsByMemory,
+                peopleByID: peopleByID
+            )
+            return doc.matches(query: query, calendar: calendar)
+        }
+    }
+
+    private func makeSearchDocument(
+        for card: ChapterCard,
+        commentsByMemory: [String: [String]],
+        peopleByID: [String: PhonePeople.Entry]
+    ) -> ChapterSearchDocument {
+        var places: [String] = card.cityNames + shelf.offlinePlaceNames(forChapter: card.id)
+        var peopleNames: [String] = []
+        var relationWords: [String] = []
+        var memories: [String] = []
+        var dayKeys: [String] = []
+        var seenPersonIDs = Set<String>()
+
+        if let chapter: TimelineTrip = shelf.chapter(id: card.id) {
+            var dayKeySet = Set<String>()
+            for day in chapter.days {
+                if let key = day.memoryKey, dayKeySet.insert(key).inserted {
+                    dayKeys.append(key)
+                }
+                for place in day.places {
+                    if let city = place.cityName, !city.isEmpty { places.append(city) }
+                    if let name = place.name, !name.isEmpty { places.append(name) }
+                    for item in place.items {
+                        if let hint = item.placeHint, !hint.isEmpty { places.append(hint) }
+                        for memory in item.memories {
+                            if !memory.text.isEmpty { memories.append(memory.text) }
+                            if !memory.memoryID.isEmpty, let comments = commentsByMemory[memory.memoryID] {
+                                memories.append(contentsOf: comments)
+                            }
+                        }
+                        if let photoPeople = people?.personIDs(forPhoto: item.id) {
+                            for personID in photoPeople where seenPersonIDs.insert(personID).inserted {
+                                if let entry = peopleByID[personID] {
+                                    peopleNames.append(entry.name)
+                                    if let relation = entry.relation {
+                                        peopleNames.append(contentsOf: relation.searchWords)
+                                        relationWords.append(contentsOf: relation.wordBoundarySearchWords)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let collectionMems = actions.collectionMemories(forChapter: chapter.id, dayKeys: dayKeySet)
+            for mem in collectionMems {
+                memories.append(mem.text)
+            }
+        }
+
+        return ChapterSearchDocument(
+            chapterID: card.id,
+            title: card.name,
+            placeNames: places,
+            peopleNames: peopleNames,
+            relationExactWords: relationWords,
+            memoryTexts: memories,
+            dayKeys: dayKeys,
+            startDate: card.startDate,
+            endDate: card.endDate
+        )
     }
 
     /// Builds plain-value filter entries from the shared shelf and actions
@@ -262,5 +390,65 @@ struct ChaptersPage: View {
                 photos: facts
             )
         }
+    }
+}
+
+/// Identifies a chapter being renamed in `ChapterRenameSheet`.
+struct ChapterRenameTarget: Identifiable, Equatable {
+    let id: String
+    let currentName: String
+}
+
+/// Shared warm-paper sheet for renaming a chapter on iPhone (Chapters card
+/// context menu and ChapterRead top-bar overflow menu).
+struct ChapterRenameSheet: View {
+    let initialName: String
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: String
+    @FocusState private var isFieldFocused: Bool
+
+    init(initialName: String, onSave: @escaping (String) -> Void) {
+        self.initialName = initialName
+        self.onSave = onSave
+        _draft = State(initialValue: initialName)
+    }
+
+    var body: some View {
+        PhoneSheet("Rename") {
+            let fieldShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+            TextField("Chapter name", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .submitLabel(.done)
+                .focused($isFieldFocused)
+                .onSubmit {
+                    commitAndClose()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Paper.well, in: fieldShape)
+                .accessibilityIdentifier("chapter.rename.field")
+        } leading: {
+            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                dismiss()
+            }
+            .accessibilityIdentifier("chapter.rename.close")
+        } trailing: {
+            PhoneGlassButton("Save", glass: .prominent) {
+                commitAndClose()
+            }
+            .accessibilityIdentifier("chapter.rename.save")
+        }
+        .onAppear {
+            isFieldFocused = true
+        }
+    }
+
+    private func commitAndClose() {
+        onSave(draft)
+        dismiss()
     }
 }

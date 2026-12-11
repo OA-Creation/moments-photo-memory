@@ -1,11 +1,16 @@
+import AVFoundation
+import AVKit
 import MomentsCore
 import SwiftUI
+import UIKit
 
-/// One chapter to read: full-bleed cover photo at top, whole-chapter and
-/// day-by-day memories, large featured photos with both people's words and
-/// indented replies underneath, 2-up rows for consecutive plain photos, an
-/// in-chapter filter sheet, and a context-aware bottom "Write about <day>…"
-/// bar once scrolled past the cover (mock-ups A4, A4b, N3).
+/// One chapter to read: full-bleed cover photo at top with focus-aware framing,
+/// optional on-demand Chapter Film playback, whole-chapter and day-by-day
+/// `CollectionMemory` reading and editing, large featured photos with both
+/// people's words and inline replies, 2-up rows with burst-stack collapse and
+/// full-width framing for trailing odd photos, light chapter management
+/// (rename + set cover), an in-chapter filter sheet, and a context-aware bottom
+/// "Write about <day>…" bar once scrolled past the cover (mock-ups A4, A4b, N3).
 ///
 /// Reads only from the environment (`ChapterShelf`, `PhoneActions`,
 /// `PhoneThumbnails`, `PhoneStatus`); never touches SwiftData, iCloud or Photos.
@@ -32,6 +37,12 @@ struct ChapterReadPage: View {
     @State private var safeTop: Double = 0
     @State private var dayPositions: [String: Double] = [:]
     @State private var bodyShown = false
+    @State private var expandedStackIDs: Set<String> = []
+    @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
+    @State private var renamingTarget: ChapterRenameTarget?
+    @State private var isLoadingFilm = false
+    @State private var playingFilm: ChapterFilmPlaybackItem?
+    @State private var filmLoadFailed = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -83,8 +94,13 @@ struct ChapterReadPage: View {
     }
 
     private func chapterContent(_ chapter: TimelineTrip) -> some View {
+        let _ = shelf.collectionMemoriesRevision
         let card: ChapterCard? = shelf.cards.first { (entry: ChapterCard) -> Bool in entry.id == chapterID }
         let isShared: Bool = card?.isShared ?? true
+        let resolvedCoverID: String? = shelf.resolvedCoverPhotoID(for: chapter.id) ?? chapter.cover?.id
+        let resolvedCoverFocus: CoverFocus? = resolvedCoverID.flatMap { shelf.coverFocus(for: chapter.id, photoID: $0) }
+        let hasManualCover: Bool = shelf.hasManualCover(for: chapter.id)
+        let hasFilm: Bool = shelf.availableFilm(forChapter: chapter.id) != nil
         let photoInputs: [ChapterReadPhotoInput] = makePhotoInputs(for: chapter)
         let matchingIDs: Set<String>? = filter.isEmpty ? nil : filter.matchingIDs(in: photoInputs)
         let visibleDays: [TimelineDay] = filteredDays(of: chapter, matchingIDs: matchingIDs)
@@ -116,10 +132,14 @@ struct ChapterReadPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
-                        coverPhotoID: chapter.cover?.id,
+                        coverPhotoID: resolvedCoverID,
+                        coverFocus: resolvedCoverFocus,
                         title: chapter.name,
                         subtitle: coverSubtitle(for: chapter),
                         isShared: isShared,
+                        hasFilm: hasFilm,
+                        isLoadingFilm: isLoadingFilm,
+                        onWatchFilm: hasFilm ? { startFilmPlayback(for: chapter.id) } : nil,
                         height: coverHeight,
                         topClearance: CGFloat(safeTop) + PhoneMetrics.control + 20,
                         scrollSpaceName: scrollSpaceName
@@ -134,11 +154,31 @@ struct ChapterReadPage: View {
                         if !tripMemories.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 ForEach(tripMemories) { (memory: ChapterReadCollectionMemory) in
-                                    ChapterReadCollectionMemoryRow(
-                                        memory: memory,
-                                        authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
-                                        suffix: String(localized: "Whole trip")
-                                    )
+                                    if memory.isOwn {
+                                        Button {
+                                            editingCollectionMemory = ChapterCollectionMemoryTarget(
+                                                scope: .trip,
+                                                scopeKey: chapter.id,
+                                                title: chapter.name,
+                                                initialText: memory.text
+                                            )
+                                        } label: {
+                                            ChapterReadCollectionMemoryRow(
+                                                memory: memory,
+                                                authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
+                                                suffix: String(localized: "Whole trip")
+                                            )
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        ChapterReadCollectionMemoryRow(
+                                            memory: memory,
+                                            authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
+                                            suffix: String(localized: "Whole trip")
+                                        )
+                                    }
                                 }
                             }
                             .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
@@ -166,17 +206,62 @@ struct ChapterReadPage: View {
                             LazyVStack(alignment: .leading, spacing: 32) {
                                 ForEach(visibleDays) { (day: TimelineDay) in
                                     let orderedDayPhotos: [TimelineItemSnapshot] = day.places.flatMap(\.items)
-                                    let dayInputs: [ChapterReadPhotoInput] = orderedDayPhotos.compactMap { inputsByID[$0.id] }
-                                    let blocks: [ChapterReadDayBlock] = ChapterReadDayBlock.arrange(dayInputs)
+                                    let orderedIDs: [String] = orderedDayPhotos.map(\.id)
+                                    let unpackedIDs = Set(orderedIDs.filter { id in
+                                        guard let input = inputsByID[id] else { return false }
+                                        return input.hasAnyMemory || input.isFavorite
+                                    })
+                                    let slots: [ChapterDaySlot] = shelf.daySlots(
+                                        orderedPhotoIDs: orderedIDs,
+                                        unpackedPhotoIDs: unpackedIDs,
+                                        expandedStackIDs: expandedStackIDs
+                                    )
+                                    let slotsByPhotoID: [String: ChapterDaySlot] = Dictionary(
+                                        slots.map { ($0.photoID, $0) },
+                                        uniquingKeysWith: { first, _ in first }
+                                    )
+                                    let collapseLeaders: [String: String] = expandedStackLeaders(
+                                        orderedIDs: orderedIDs,
+                                        unpackedIDs: unpackedIDs
+                                    )
+                                    let visibleDayInputs: [ChapterReadPhotoInput] = slots.compactMap { inputsByID[$0.photoID] }
+                                    let blocks: [ChapterReadDayBlock] = ChapterReadDayBlock.arrange(visibleDayInputs)
+                                    let thisDayMemories: [ChapterReadCollectionMemory] = day.memoryKey.flatMap { dayMemoriesByKey[$0] } ?? []
+
                                     ChapterReadDaySection(
                                         day: day,
                                         blocks: blocks,
                                         photosByID: photosByID,
                                         placeNameByPhotoID: placeNameByPhotoID,
-                                        dayMemories: day.memoryKey.flatMap { dayMemoriesByKey[$0] } ?? [],
+                                        dayMemories: thisDayMemories,
                                         myName: myName,
                                         partnerName: partnerName,
-                                        scrollSpaceName: scrollSpaceName
+                                        scrollSpaceName: scrollSpaceName,
+                                        slotsByPhotoID: slotsByPhotoID,
+                                        collapseStackIDByLeaderPhotoID: collapseLeaders,
+                                        currentCoverPhotoID: resolvedCoverID,
+                                        hasManualCover: hasManualCover,
+                                        onToggleStack: { (stackID: String) in
+                                            if expandedStackIDs.contains(stackID) {
+                                                expandedStackIDs.remove(stackID)
+                                            } else {
+                                                expandedStackIDs.insert(stackID)
+                                            }
+                                        },
+                                        onEditDayMemory: { (memory: ChapterReadCollectionMemory) in
+                                            editingCollectionMemory = ChapterCollectionMemoryTarget(
+                                                scope: .day,
+                                                scopeKey: memory.scopeKey,
+                                                title: dayEditorTitle(for: day),
+                                                initialText: memory.text
+                                            )
+                                        },
+                                        onSetAsCover: { (photoID: String) in
+                                            shelf.setChapterCover(photoID, forChapter: chapter.id)
+                                        },
+                                        onUseAutomaticCover: {
+                                            shelf.setChapterCover(nil, forChapter: chapter.id)
+                                        }
                                     ) { (minY: Double) in
                                         dayPositions[day.id] = minY
                                     }
@@ -195,9 +280,14 @@ struct ChapterReadPage: View {
             .coordinateSpace(name: scrollSpaceName)
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom) {
-                if isHeaderCollapsed, let day = activeDay, let targetPhoto = writeTargetPhoto(in: day) {
-                    writeDayAccessory(day: day, targetPhotoID: targetPhoto.id)
-                        .transition(.opacity)
+                if isHeaderCollapsed, let day = activeDay {
+                    writeDayAccessory(
+                        day: day,
+                        chapter: chapter,
+                        dayMemoriesByKey: dayMemoriesByKey,
+                        tripMemories: tripMemories
+                    )
+                    .transition(.opacity)
                 }
             }
 
@@ -206,7 +296,23 @@ struct ChapterReadPage: View {
                 isCollapsed: isHeaderCollapsed,
                 activeFilterCount: filter.activeCount,
                 onBack: { dismiss() },
-                onFilter: { isShowingFilter = true }
+                onFilter: { isShowingFilter = true },
+                onRename: {
+                    renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name)
+                },
+                onWriteTripMemory: {
+                    let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
+                    editingCollectionMemory = ChapterCollectionMemoryTarget(
+                        scope: .trip,
+                        scopeKey: chapter.id,
+                        title: chapter.name,
+                        initialText: existing
+                    )
+                },
+                hasManualCover: hasManualCover,
+                onUseAutomaticCover: {
+                    shelf.setChapterCover(nil, forChapter: chapter.id)
+                }
             )
         }
         .background(Paper.canvas.ignoresSafeArea())
@@ -241,12 +347,80 @@ struct ChapterReadPage: View {
             }
             .presentationDetents([availablePeople.isEmpty ? .medium : .fraction(0.75), .large])
         }
+        .sheet(item: $editingCollectionMemory) { (target: ChapterCollectionMemoryTarget) in
+            ChapterCollectionMemorySheet(
+                title: target.title,
+                initialText: target.initialText
+            ) { (text: String) in
+                _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $renamingTarget) { (target: ChapterRenameTarget) in
+            ChapterRenameSheet(initialName: target.currentName) { (updatedName: String) in
+                _ = shelf.renameChapter(id: target.id, to: updatedName)
+            }
+            .presentationDetents([.fraction(0.32), .medium])
+        }
+        .fullScreenCover(item: $playingFilm) { (item: ChapterFilmPlaybackItem) in
+            ChapterFilmPlayerView(url: item.url)
+                .ignoresSafeArea()
+        }
+        .alert("The chapter could not be read.", isPresented: $filmLoadFailed) {
+            Button("Close", role: .cancel) {}
+        }
     }
 
-    // MARK: Scrolled bottom "Write about <day>…" bar (mock-up A4b)
+    // MARK: On-demand Chapter Film playback (C-03)
 
-    private func writeDayAccessory(day: TimelineDay, targetPhotoID: String) -> some View {
-        NavigationLink(value: PhoneRoute.photo(targetPhotoID, memoryID: nil)) {
+    private func startFilmPlayback(for chapterID: String) {
+        guard !isLoadingFilm else { return }
+        isLoadingFilm = true
+        Task {
+            defer { isLoadingFilm = false }
+            do {
+                guard let url = try await shelf.fetchFilm(forChapter: chapterID) else {
+                    filmLoadFailed = true
+                    return
+                }
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, mode: .moviePlayback)
+                try? session.setActive(true)
+                playingFilm = ChapterFilmPlaybackItem(url: url)
+            } catch {
+                MomentsLog.error(.trips, "phone-film-fetch-failed", error: error)
+                filmLoadFailed = true
+            }
+        }
+    }
+
+    // MARK: Scrolled bottom "Write about <day>…" bar (mock-up A4b + A-14)
+
+    private func writeDayAccessory(
+        day: TimelineDay,
+        chapter: TimelineTrip,
+        dayMemoriesByKey: [String: [ChapterReadCollectionMemory]],
+        tripMemories: [ChapterReadCollectionMemory]
+    ) -> some View {
+        Button {
+            if let dayKey = day.memoryKey {
+                let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)?.text ?? ""
+                editingCollectionMemory = ChapterCollectionMemoryTarget(
+                    scope: .day,
+                    scopeKey: dayKey,
+                    title: dayEditorTitle(for: day),
+                    initialText: existing
+                )
+            } else {
+                let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
+                editingCollectionMemory = ChapterCollectionMemoryTarget(
+                    scope: .trip,
+                    scopeKey: chapter.id,
+                    title: chapter.name,
+                    initialText: existing
+                )
+            }
+        } label: {
             HStack(spacing: 8) {
                 Image(systemName: "pencil")
                     .foregroundStyle(Paper.accent)
@@ -279,6 +453,35 @@ struct ChapterReadPage: View {
         } else {
             Text("Write about this day…")
         }
+    }
+
+    private func dayEditorTitle(for day: TimelineDay) -> String {
+        if let date = day.date {
+            return date.formatted(.dateTime.month().day().weekday(.abbreviated).locale(locale))
+        }
+        return String(localized: "Write about this day…")
+    }
+
+    private func expandedStackLeaders(
+        orderedIDs: [String],
+        unpackedIDs: Set<String>
+    ) -> [String: String] {
+        guard !expandedStackIDs.isEmpty else { return [:] }
+        let collapsed = shelf.daySlots(
+            orderedPhotoIDs: orderedIDs,
+            unpackedPhotoIDs: unpackedIDs,
+            expandedStackIDs: []
+        )
+        var leaders: [String: String] = [:]
+        for slot in collapsed {
+            if let stackID = slot.stackID,
+               slot.isCollapsedStack,
+               expandedStackIDs.contains(stackID),
+               let firstMember = slot.memberIDs.first {
+                leaders[firstMember] = stackID
+            }
+        }
+        return leaders
     }
 
     // MARK: Pure view-model projections
@@ -359,18 +562,6 @@ struct ChapterReadPage: View {
         return visibleDays.first { (day: TimelineDay) -> Bool in day.id == active.dayID } ?? visibleDays.first
     }
 
-    /// Picks the first photo without an own memory in `day`, falling back to
-    /// the day's first photo so tapping "Write about <day>…" always lands on a
-    /// writable moment from that day.
-    private func writeTargetPhoto(in day: TimelineDay) -> TimelineItemSnapshot? {
-        let items: [TimelineItemSnapshot] = day.places.flatMap(\.items)
-        return items.first { (item: TimelineItemSnapshot) -> Bool in
-            !item.memories.contains { (memory: TimelineMemorySnippet) -> Bool in
-                memory.isOwn && !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-        } ?? items.first
-    }
-
     private func dayFilterOptions(for chapter: TimelineTrip) -> [ChapterReadFilterSheet.DayOption] {
         var seen: Set<String> = []
         var options: [ChapterReadFilterSheet.DayOption] = []
@@ -393,5 +584,137 @@ struct ChapterReadPage: View {
             }
         }
         return places
+    }
+}
+
+/// Identifies a day-level or chapter-level `CollectionMemory` being edited.
+private struct ChapterCollectionMemoryTarget: Identifiable, Equatable {
+    let scope: NoteMemoryScope
+    let scopeKey: String
+    let title: String
+    let initialText: String
+
+    var id: String { "\(scope.rawValue):\(scopeKey)" }
+}
+
+/// Warm-paper `PhoneSheet` editor for writing or editing a real
+/// `CollectionMemory` (whole day or whole trip) from `ChapterReadPage`.
+private struct ChapterCollectionMemorySheet: View {
+    let title: String
+    let initialText: String
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var text: String
+    @State private var lastPersistedText: String
+    @State private var hasEdited = false
+    @State private var didExplicitlyFinish = false
+    @FocusState private var isEditorFocused: Bool
+
+    init(title: String, initialText: String, onSave: @escaping (String) -> Void) {
+        self.title = title
+        self.initialText = initialText
+        self.onSave = onSave
+        _text = State(initialValue: initialText)
+        _lastPersistedText = State(initialValue: initialText)
+    }
+
+    private var hasUnsavedEdits: Bool {
+        hasEdited && text.trimmingCharacters(in: .whitespacesAndNewlines) != lastPersistedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+        PhoneSheet(title) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .scrollContentBackground(.hidden)
+                    .focused($isEditorFocused)
+                    .frame(minHeight: 160)
+                    .accessibilityIdentifier("chapter.collectionMemory.editor")
+
+                if text.isEmpty {
+                    Text("Write a memory…")
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.muted)
+                        .padding(.top, 8)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(12)
+            .background(Paper.well, in: shape)
+        } leading: {
+            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                flushIfNonEmpty()
+                dismiss()
+            }
+            .accessibilityIdentifier("chapter.collectionMemory.close")
+        } trailing: {
+            PhoneGlassButton("Done", glass: .prominent) {
+                didExplicitlyFinish = true
+                lastPersistedText = text
+                onSave(text)
+                dismiss()
+            }
+            .accessibilityIdentifier("chapter.collectionMemory.done")
+        }
+        .interactiveDismissDisabled(hasUnsavedEdits)
+        .onAppear {
+            isEditorFocused = true
+        }
+        .onChange(of: text) { (_: String, updated: String) in
+            if updated != lastPersistedText {
+                hasEdited = true
+            }
+        }
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase != .active {
+                flushIfNonEmpty()
+            }
+        }
+        .onDisappear {
+            if !didExplicitlyFinish {
+                flushIfNonEmpty()
+            }
+        }
+    }
+
+    private func flushIfNonEmpty() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasEdited, !trimmed.isEmpty, text != lastPersistedText else { return }
+        lastPersistedText = text
+        onSave(text)
+    }
+}
+
+/// Identifies a local `.mp4` Chapter Film ready for native fullscreen playback.
+private struct ChapterFilmPlaybackItem: Identifiable, Equatable {
+    let url: URL
+    var id: String { url.path }
+}
+
+/// Native fullscreen `AVPlayerViewController` wrapper for Chapter Film playback.
+private struct ChapterFilmPlayerView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        let player = AVPlayer(url: url)
+        controller.player = player
+        controller.entersFullScreenWhenPlaybackBegins = false
+        controller.exitsFullScreenWhenPlaybackEnds = false
+        player.play()
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player?.pause()
+        uiViewController.player = nil
     }
 }

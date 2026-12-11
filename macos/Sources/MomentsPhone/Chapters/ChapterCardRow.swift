@@ -216,21 +216,36 @@ private struct ChapterDashedRule: View {
     }
 }
 
-/// Small inline writer avatar on the card's memory count line. Stage 1 has no
-/// People face crops in the environment yet, so `PhoneAvatar` carries a subtle
-/// person glyph tinted in `Paper.accent` (me) or `Paper.partner` (partner).
+/// Small inline writer avatar on the card's memory count line: shows the
+/// person's synced face thumbnail when available via `PhonePeople`, falling
+/// back to a subtle person glyph tinted in `Paper.accent` (me) or
+/// `Paper.partner` (partner).
 private struct ChapterWriterAvatar: View {
     let isOwn: Bool
+    @Environment(PhonePeople.self) private var people: PhonePeople?
 
     var body: some View {
-        PhoneAvatar(face: nil, size: .inline)
+        let face: Image? = resolvedFace
+        PhoneAvatar(face: face, size: .inline)
             .overlay {
-                Image(systemName: "person.fill")
-                    .font(.caption2)
-                    .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
-                    .accessibilityHidden(true)
+                if face == nil {
+                    Image(systemName: "person.fill")
+                        .font(.caption2)
+                        .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
+                        .accessibilityHidden(true)
+                }
             }
             .accessibilityHidden(true)
+    }
+
+    private var resolvedFace: Image? {
+        guard let people else { return nil }
+        if isOwn {
+            return people.people
+                .first(where: { $0.relation?.role == .me })
+                .flatMap { people.avatarSwiftUIImage(for: $0.id) }
+        }
+        return people.partnerAvatarImage()
     }
 }
 
@@ -261,7 +276,7 @@ struct ChapterPrintStack: View {
                         width: Self.frontPrintSize.width * placement.widthScale,
                         height: Self.frontPrintSize.height * placement.heightScale
                     )
-                    ChapterPrintThumbnail(photoID: photoID, size: size)
+                    ChapterPrintThumbnail(photoID: photoID, chapterID: isFrontCover ? chapterID : nil, size: size)
                         .chapterZoomSource(id: isFrontCover ? chapterID : nil, in: zoomNamespace)
                         .padding(Self.paperBorder)
                         .background(Paper.printPaper)
@@ -295,12 +310,14 @@ struct ChapterPrintStack: View {
 
 /// Decodes one cover thumbnail through the shared `PhoneThumbnails` loader:
 /// shows the in-memory cached image on the first frame, otherwise fades in on
-/// arrival (motion spec section 6.4).
+/// arrival (motion spec section 6.4), framed with `PhoneFocusedFill`.
 private struct ChapterPrintThumbnail: View {
     let photoID: String
+    var chapterID: String? = nil
     let size: CGSize
 
     @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loaded: ThumbnailImage?
@@ -309,13 +326,13 @@ private struct ChapterPrintThumbnail: View {
         let cached: ThumbnailImage? = thumbnails.cachedImage(for: photoID, size: size, scale: displayScale)
         let picture: ThumbnailImage? = loaded ?? cached
         let loadKey: String = "\(photoID)|\(thumbnails.edition(of: photoID))|\(Int(displayScale))"
+        let focus: CoverFocus? = chapterID.flatMap { shelf?.coverFocus(for: $0, photoID: photoID) }
+            ?? shelf?.photoFocus(for: photoID)
 
         ZStack {
             Paper.well
             if let picture {
-                Image(uiImage: picture)
-                    .resizable()
-                    .scaledToFill()
+                PhoneFocusedFill(image: picture, focus: focus)
                     .transition(.opacity)
             }
         }

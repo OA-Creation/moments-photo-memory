@@ -1,6 +1,9 @@
+import CoreGraphics
+import CryptoKit
 import Foundation
 import MomentsCore
 import Observation
+import SwiftData
 
 /// One chapter as its card shows it, worked out from the built chapter
 /// (`TimelineTrip`), so every page that lists chapters says the same.
@@ -25,7 +28,7 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
     /// Shown with the "Shared" mark.
     let isShared: Bool
 
-    init(chapter: TimelineTrip, isShared: Bool) {
+    init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil) {
         id = chapter.id
         name = chapter.name
         startDate = chapter.startDate
@@ -40,8 +43,422 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
         }
         ownMemoryCount = written.filter(\.isOwn).count
         partnerMemoryCount = written.count - ownMemoryCount
-        coverPhotoIDs = chapter.covers.map(\.id)
+        if let coverPhotoIDsOverride, !coverPhotoIDsOverride.isEmpty {
+            coverPhotoIDs = Array(coverPhotoIDsOverride.prefix(3))
+        } else {
+            coverPhotoIDs = chapter.covers.map(\.id)
+        }
         self.isShared = isShared
+    }
+}
+
+/// One visible photo slot in a chapter day after burst-stack grouping.
+/// Standalone photos carry `count == 1`; collapsed bursts carry their
+/// representative `photoID`, `stackID`, and all collapsed `memberIDs`.
+struct ChapterDaySlot: Identifiable, Equatable, Sendable {
+    let photoID: String
+    let stackID: String?
+    let memberIDs: [String]
+
+    var id: String { stackID ?? photoID }
+    var count: Int { memberIDs.count }
+    var isCollapsedStack: Bool { stackID != nil && memberIDs.count > 1 }
+}
+
+/// Groups a day's ordered photo IDs into standalone tiles and collapsed burst
+/// stacks while keeping any photo with an authored memory or favorite unpacked,
+/// and respecting stacks the reader expanded inline.
+enum ChapterBurstGrouping {
+    static func group(
+        orderedIDs: [String],
+        stackIndex: PhotoStackIndex,
+        unpackedPhotoIDs: Set<String>,
+        expandedStackIDs: Set<String> = []
+    ) -> [ChapterDaySlot] {
+        guard !orderedIDs.isEmpty else { return [] }
+        guard !stackIndex.isEmpty else {
+            return orderedIDs.map { ChapterDaySlot(photoID: $0, stackID: nil, memberIDs: [$0]) }
+        }
+
+        // Collect packable (non-unpacked) members per stack in day order.
+        var packableByStack: [String: [String]] = [:]
+        for id in orderedIDs {
+            guard !unpackedPhotoIDs.contains(id),
+                  let stackID = stackIndex.stackIDByMember[id],
+                  !expandedStackIDs.contains(stackID) else { continue }
+            packableByStack[stackID, default: []].append(id)
+        }
+
+        var emittedStacks = Set<String>()
+        var slots: [ChapterDaySlot] = []
+        slots.reserveCapacity(orderedIDs.count)
+
+        for id in orderedIDs {
+            if unpackedPhotoIDs.contains(id) {
+                slots.append(ChapterDaySlot(photoID: id, stackID: nil, memberIDs: [id]))
+                continue
+            }
+            guard let stackID = stackIndex.stackIDByMember[id],
+                  !expandedStackIDs.contains(stackID),
+                  let packable = packableByStack[stackID],
+                  packable.count > 1 else {
+                slots.append(ChapterDaySlot(photoID: id, stackID: nil, memberIDs: [id]))
+                continue
+            }
+            guard emittedStacks.insert(stackID).inserted else { continue }
+            let coverID: String? = stackIndex.stacks[stackID]?.coverID
+            let representative: String = coverID.flatMap { packable.contains($0) ? $0 : nil } ?? packable[0]
+            slots.append(ChapterDaySlot(photoID: representative, stackID: stackID, memberIDs: packable))
+        }
+        return slots
+    }
+
+    /// Sensible natural aspect ratio for a trailing single photo in a 2-column
+    /// chapter day grid: avoids awkward half-empty holes while capping extreme
+    /// panoramas and tall portraits.
+    static func clampedSingleAspectRatio(width: Double?, height: Double?) -> Double {
+        guard let width, let height, width > 0, height > 0, width.isFinite, height.isFinite else {
+            return 4.0 / 3.0
+        }
+        let ratio = width / height
+        return min(1.65, max(0.85, ratio))
+    }
+}
+
+/// Plain-value searchable document for one chapter on the iPhone Chapters tab.
+struct ChapterSearchDocument: Sendable {
+    let chapterID: String
+    let title: String
+    let placeNames: [String]
+    let peopleNames: [String]
+    let relationExactWords: [String]
+    let memoryTexts: [String]
+    let dayKeys: [String]
+    let startDate: Date?
+    let endDate: Date?
+
+    func matches(query: String, calendar: Calendar = .autoupdatingCurrent, now: Date = .now) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+
+        let parsed = NaturalSearchQueryParser.parse(
+            trimmed,
+            referenceDay: NaturalSearchQueryParser.CalendarDay.today(calendar: calendar, now: now)
+        )
+
+        // Check structured date filters (e.g. "2026", "Nov 2026", "last winter", "11月").
+        let packedDays: [Int32] = {
+            var days = dayKeys.map { SearchDateFilter.pack(dayKey: $0) }.filter { $0 > 0 }
+            if days.isEmpty {
+                for date in [startDate, endDate].compactMap({ $0 }) {
+                    let comps = calendar.dateComponents([.year, .month, .day], from: date)
+                    if let y = comps.year, let m = comps.month, let d = comps.day {
+                        days.append(Int32(y * 10_000 + m * 100 + d))
+                    }
+                }
+            }
+            return days
+        }()
+
+        var foldedStrings: [String] = []
+        var exactTokens = Set<String>()
+
+        func appendStructured(_ raw: String) {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            foldedStrings.append(SearchFolding.fold(clean))
+            if let expansion = SearchPinyin.expand(clean) {
+                foldedStrings.append(expansion.full)
+                if let initials = expansion.initials {
+                    exactTokens.insert(initials)
+                }
+            }
+        }
+
+        appendStructured(title)
+        for place in placeNames { appendStructured(place) }
+        for person in peopleNames { appendStructured(person) }
+        for word in relationExactWords {
+            let folded = SearchFolding.fold(word)
+            if !folded.isEmpty { exactTokens.insert(folded) }
+        }
+        for memory in memoryTexts {
+            let clean = memory.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { foldedStrings.append(SearchFolding.fold(clean)) }
+        }
+        for key in dayKeys {
+            foldedStrings.append(key)
+        }
+        if let start = startDate {
+            foldedStrings.append(String(calendar.component(.year, from: start)))
+        }
+        if let end = endDate {
+            foldedStrings.append(String(calendar.component(.year, from: end)))
+        }
+
+        func tokenMatches(_ token: String) -> Bool {
+            if exactTokens.contains(token) { return true }
+            return foldedStrings.contains { $0.contains(token) }
+        }
+
+        for dateFilter in parsed.dateFilters {
+            let matchesDate = packedDays.contains { dateFilter.matches(packedDay: $0) }
+            if !matchesDate {
+                if let fallback = dateFilter.fallbackText, tokenMatches(SearchFolding.fold(fallback)) {
+                    continue
+                }
+                return false
+            }
+        }
+
+        for term in parsed.terms {
+            let matchedTerm = term.alternatives.contains { alternative in
+                !alternative.isEmpty && alternative.allSatisfy(tokenMatches)
+            }
+            if !matchedTerm { return false }
+        }
+
+        // If the query had only stopwords/facets (no terms/dateFilters), fall back to folded word match.
+        if parsed.terms.isEmpty && parsed.dateFilters.isEmpty {
+            let words = SearchFolding.words(of: trimmed)
+            return words.allSatisfy(tokenMatches)
+        }
+        return true
+    }
+}
+
+/// Synced metadata for a Chapter Film available for on-demand playback on iPhone.
+/// Stored in `LocalDecision` under `"moments.film.available.<chapterID>"`.
+struct ChapterFilmMetadata: Codable, Equatable, Sendable {
+    var url: String?
+    var versionID: String?
+    var style: String?
+    var modelLabel: String?
+    var seconds: Double?
+    var sha256: String?
+    /// Base64-encoded 256-bit symmetric key when the remote `.mp4` payload is AES-GCM encrypted.
+    var encryptionKeyBase64: String?
+
+    init(
+        url: String? = nil,
+        versionID: String? = nil,
+        style: String? = nil,
+        modelLabel: String? = nil,
+        seconds: Double? = nil,
+        sha256: String? = nil,
+        encryptionKeyBase64: String? = nil
+    ) {
+        self.url = url
+        self.versionID = versionID
+        self.style = style
+        self.modelLabel = modelLabel
+        self.seconds = seconds
+        self.sha256 = sha256
+        self.encryptionKeyBase64 = encryptionKeyBase64
+    }
+
+    static func decisionKey(forChapter chapterID: String) -> String {
+        "moments.film.available.\(chapterID)"
+    }
+
+    static func decode(from stored: String?) -> ChapterFilmMetadata? {
+        guard let raw = stored?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("{"), let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(ChapterFilmMetadata.self, from: data) {
+            return decoded
+        }
+        if raw.hasPrefix("https://") || raw.hasPrefix("file://") {
+            return ChapterFilmMetadata(url: raw)
+        }
+        return nil
+    }
+}
+
+/// Availability of a Chapter Film for one chapter.
+enum ChapterFilmAvailability: Equatable, Sendable {
+    case local(URL)
+    case remote(ChapterFilmMetadata)
+}
+
+/// Bounded on-demand disk cache (`Caches/ChapterFilms/`, excluded from backup)
+/// for iPhone Chapter Film playback. Never auto-downloads films in the
+/// background; fetches only when the user explicitly taps Play.
+struct ChapterFilmCache: Sendable {
+    let directory: URL
+    let maxBytes: Int64
+    let maxFiles: Int
+
+    enum CacheError: Error, Equatable {
+        case invalidURL
+        case insecureURL
+        case badResponse
+        case invalidEncryptionKey
+        case decryptionFailed
+        case checksumMismatch
+    }
+
+    static let defaultMaxBytes: Int64 = 250 * 1024 * 1024
+    static let defaultMaxFiles: Int = 5
+
+    static func `default`() -> ChapterFilmCache {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return ChapterFilmCache(
+            directory: caches.appending(path: "ChapterFilms", directoryHint: .isDirectory),
+            maxBytes: defaultMaxBytes,
+            maxFiles: defaultMaxFiles
+        )
+    }
+
+    init(directory: URL, maxBytes: Int64 = defaultMaxBytes, maxFiles: Int = defaultMaxFiles) {
+        self.directory = directory
+        self.maxBytes = maxBytes
+        self.maxFiles = maxFiles
+    }
+
+    func cachedFileURL(forChapter chapterID: String) -> URL? {
+        let url = fileURL(forChapter: chapterID)
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber,
+              size.int64Value > 0 else { return nil }
+        return url
+    }
+
+    func fileURL(forChapter chapterID: String) -> URL {
+        let safe = chapterID.map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "_" }
+        return directory.appending(path: "\(String(safe)).mp4", directoryHint: .notDirectory)
+    }
+
+    /// Ensures the cache directory exists and is excluded from iCloud/iTunes backups.
+    func prepareDirectory() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var target = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try target.setResourceValues(values)
+    }
+
+    /// Fetches (and decrypts, if `encryptionKeyBase64` is supplied) the film
+    /// on demand into the bounded cache, returning the local `.mp4` URL.
+    func fetch(
+        chapterID: String,
+        availability: ChapterFilmAvailability,
+        transport: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { url in
+            try await URLSession.shared.data(from: url)
+        }
+    ) async throws -> URL {
+        switch availability {
+        case .local(let url):
+            touch(url)
+            return url
+        case .remote(let meta):
+            if let existing = cachedFileURL(forChapter: chapterID) {
+                touch(existing)
+                return existing
+            }
+            guard let rawURL = meta.url, let url = URL(string: rawURL) else {
+                throw CacheError.invalidURL
+            }
+            if url.isFileURL {
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    throw CacheError.badResponse
+                }
+                return url
+            }
+            guard url.scheme?.lowercased() == "https" else {
+                throw CacheError.insecureURL
+            }
+            let (rawData, response) = try await transport(url)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw CacheError.badResponse
+            }
+            let plaintext: Data
+            if let keyBase64 = meta.encryptionKeyBase64, !keyBase64.isEmpty {
+                guard let keyData = Data(base64Encoded: keyBase64), keyData.count == 32 else {
+                    throw CacheError.invalidEncryptionKey
+                }
+                do {
+                    let sealed = try AES.GCM.SealedBox(combined: rawData)
+                    plaintext = try AES.GCM.open(sealed, using: SymmetricKey(data: keyData))
+                } catch {
+                    throw CacheError.decryptionFailed
+                }
+            } else {
+                plaintext = rawData
+            }
+            if let expectedHash = meta.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !expectedHash.isEmpty {
+                let actual = SHA256.hash(data: plaintext).map { String(format: "%02x", $0) }.joined()
+                guard actual == expectedHash else {
+                    throw CacheError.checksumMismatch
+                }
+            }
+            try store(plaintext, forChapter: chapterID)
+            return fileURL(forChapter: chapterID)
+        }
+    }
+
+    func store(_ data: Data, forChapter chapterID: String) throws {
+        try prepareDirectory()
+        let destination = fileURL(forChapter: chapterID)
+        let staging = directory.appending(path: ".\(UUID().uuidString).tmp", directoryHint: .notDirectory)
+        try data.write(to: staging, options: .atomic)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        try fm.moveItem(at: staging, to: destination)
+        var fileTarget = destination
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? fileTarget.setResourceValues(values)
+        pruneIfNeeded(keeping: destination)
+    }
+
+    func pruneIfNeeded(keeping protectedURL: URL? = nil) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        struct Entry {
+            let url: URL
+            let size: Int64
+            let modified: Date
+        }
+
+        var entries: [Entry] = urls.compactMap { url in
+            guard url.pathExtension.lowercased() == "mp4",
+                  let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
+            return Entry(
+                url: url,
+                size: Int64(values.fileSize ?? 0),
+                modified: values.contentModificationDate ?? .distantPast
+            )
+        }
+        // Oldest first so LRU entries are evicted first.
+        entries.sort { $0.modified < $1.modified }
+        var totalBytes = entries.reduce(Int64(0)) { $0 + $1.size }
+        var remainingCount = entries.count
+
+        for entry in entries {
+            guard totalBytes > maxBytes || remainingCount > maxFiles else { break }
+            if let protectedURL, entry.url.standardizedFileURL == protectedURL.standardizedFileURL {
+                continue
+            }
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                totalBytes -= entry.size
+                remainingCount -= 1
+            }
+        }
+    }
+
+    private func touch(_ url: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
     }
 }
 
@@ -65,6 +482,10 @@ final class ChapterShelf {
     /// `chapter(id:)` or `photo(id:)` stay reactive even while `chapters` and
     /// `photos` remain `@ObservationIgnored`.
     private(set) var revision = 0
+    /// Incremented when cover choices, cover focus, or film metadata change.
+    private(set) var decisionRevision = 0
+    /// Incremented when a day or chapter `CollectionMemory` is saved locally.
+    private(set) var collectionMemoriesRevision = 0
 
     /// Whether the library may hold chapters: true until the first build
     /// says otherwise, so a page never flashes its empty state at launch.
@@ -77,18 +498,64 @@ final class ChapterShelf {
     }
 
     @ObservationIgnored private let store: LibraryStore
+    @ObservationIgnored private let decisions: any DecisionStore
+    @ObservationIgnored private let filmCache: ChapterFilmCache
+    @ObservationIgnored private let filmFolder: FilmFolder?
     @ObservationIgnored private var chapters: [String: TimelineTrip] = [:]
     /// Each photo on the shelf, with the chapter it is in.
     @ObservationIgnored private var photos: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
+    /// Natural `width / height` ratio per photo ID, read off-main from `PhotoRecord`.
+    @ObservationIgnored private var aspectRatios: [String: Double] = [:]
+    /// Face-safe `CoverFocus` derived from `FaceRecord` boxes off-main.
+    @ObservationIgnored private var faceFocusByPhoto: [String: CoverFocus] = [:]
+    /// Lazily computed Vision focus per photo when no stored or face focus exists.
+    @ObservationIgnored private var computedFocusByPhoto: [String: CoverFocus] = [:]
+    /// Burst stack index computed off-main from `PhotoRecord`s during shelf build.
+    @ObservationIgnored private var stackIndex: PhotoStackIndex = .empty
+    /// Offline trilingual place & country names per chapter ID for search.
+    @ObservationIgnored private var offlinePlacesByChapterID: [String: [String]] = [:]
+    @ObservationIgnored private var decisionObserver: NSObjectProtocol?
     @ObservationIgnored private var builtKey: Int?
     /// Counts the builds begun, so one that ends after a newer one began
     /// never overwrites it.
     @ObservationIgnored private var buildsBegun = 0
     @ObservationIgnored private let calendar: Calendar
 
-    init(store: LibraryStore, calendar: Calendar = .autoupdatingCurrent) {
+    init(
+        store: LibraryStore,
+        calendar: Calendar = .autoupdatingCurrent,
+        decisions: any DecisionStore = TripAssignmentLocks.store,
+        filmCache: ChapterFilmCache = .default(),
+        filmFolder: FilmFolder? = nil
+    ) {
         self.store = store
         self.calendar = calendar
+        self.decisions = decisions
+        self.filmCache = filmCache
+        self.filmFolder = filmFolder
+        decisionObserver = NotificationCenter.default.addObserver(
+            forName: .libraryDecisionChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let key = notification.object as? String
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if key == nil
+                    || key == TripCoverChoice.defaultsKey
+                    || key == TripCoverFocusChoice.defaultsKey
+                    || key == ChapterCoverStore.key
+                    || (key?.hasPrefix("moments.film.available.") == true) {
+                    self.reloadDecisionViews()
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let decisionObserver {
+            NotificationCenter.default.removeObserver(decisionObserver)
+        }
     }
 
     /// Moves whenever a build could come out different: a save to the
@@ -99,6 +566,7 @@ final class ChapterShelf {
         hasher.combine(store.serial)
         hasher.combine(store.photoPlaceRevision)
         hasher.combine(store.chapterSourcesRevision)
+        hasher.combine(store.photoFaceRevision)
         hasher.combine(store.photoReplica.isReady)
         hasher.combine(store.photoReplica.generation)
         return hasher.finalize()
@@ -129,6 +597,267 @@ final class ChapterShelf {
         return snapshot.tables.memoryByRow.values.first { (memory: MemoryRecord) -> Bool in memory.id == memoryID }?.photoID
     }
 
+    // MARK: Cover resolution, framing focus, aspect ratios & burst stacks
+
+    /// The front cover photo ID for `chapterID` respecting manual
+    /// `TripCoverChoice` > Vision `ChapterCoverBook` > default `chapter.cover`.
+    func resolvedCoverPhotoID(for chapterID: String) -> String? {
+        _ = revision
+        _ = decisionRevision
+        if let card = cards.first(where: { $0.id == chapterID }), let first = card.coverPhotoIDs.first {
+            return first
+        }
+        return chapters[chapterID]?.cover?.id
+    }
+
+    /// True when the user explicitly chose a manual cover for `chapterID`.
+    func hasManualCover(for chapterID: String) -> Bool {
+        _ = decisionRevision
+        let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        guard let hand = chosen[chapterID], !hand.isEmpty else { return false }
+        if let chapter = chapters[chapterID] {
+            return chapter.containsItem(id: hand)
+        }
+        return true
+    }
+
+    /// Best framing focus for a chapter's cover photo:
+    /// manual `TripCoverFocusChoice` > `ChapterCoverBook.focus` > face box > computed saliency.
+    func coverFocus(for chapterID: String, photoID: String) -> CoverFocus? {
+        _ = revision
+        _ = decisionRevision
+        if let manual = TripCoverFocusChoice.focus(for: chapterID, itemID: photoID, defaults: decisions) {
+            return manual
+        }
+        return photoFocus(for: photoID)
+    }
+
+    /// Best framing focus for any photo tile (portrait face protection):
+    /// `ChapterCoverBook.focus` > `FaceRecord` union box > lazily computed Vision focus.
+    func photoFocus(for photoID: String) -> CoverFocus? {
+        _ = revision
+        _ = decisionRevision
+        let book = ChapterCoverStore.book(defaults: decisions)
+        if let stored = book.focus[photoID] {
+            return stored
+        }
+        if let face = faceFocusByPhoto[photoID] {
+            return face
+        }
+        return computedFocusByPhoto[photoID]
+    }
+
+    /// Computes face/saliency focus off the main thread once for `photoID` when
+    /// no focus is stored yet, caching the result in memory for this session.
+    func ensureFocus(for photoID: String, image: CGImage) async -> CoverFocus? {
+        if let existing = photoFocus(for: photoID) {
+            return existing
+        }
+        let computed: CoverFocus? = await Task.detached(priority: .utility) {
+            ChapterCoverLooks.focus(of: image)
+        }.value
+        let resolved = computed ?? CoverFocus(x: 0.5, y: 0.5)
+        computedFocusByPhoto[photoID] = resolved
+        decisionRevision &+= 1
+        return resolved
+    }
+
+    /// Natural aspect ratio (`width / height`) for `photoID`, if known.
+    func aspectRatio(for photoID: String) -> Double? {
+        _ = revision
+        return aspectRatios[photoID]
+    }
+
+    /// Collapsed burst-stack slots for one chapter day.
+    func daySlots(
+        orderedPhotoIDs: [String],
+        unpackedPhotoIDs: Set<String>,
+        expandedStackIDs: Set<String> = []
+    ) -> [ChapterDaySlot] {
+        _ = revision
+        return ChapterBurstGrouping.group(
+            orderedIDs: orderedPhotoIDs,
+            stackIndex: stackIndex,
+            unpackedPhotoIDs: unpackedPhotoIDs,
+            expandedStackIDs: expandedStackIDs
+        )
+    }
+
+    /// Offline trilingual country and nearby town names for `chapterID`.
+    func offlinePlaceNames(forChapter chapterID: String) -> [String] {
+        _ = revision
+        return offlinePlacesByChapterID[chapterID] ?? []
+    }
+
+    // MARK: Light Chapter Management (Rename + Set Cover) & CollectionMemory
+
+    /// Renames `chapterID` using the same `Trip.overrideName` semantics as Mac
+    /// (`TripRenaming`), saves via `saveOrReport()`, and notifies iPhone sync.
+    @discardableResult
+    func renameChapter(id chapterID: String, to newName: String, now: Date = .now) -> Bool {
+        guard let context = liveModelContext(preferringChapterID: chapterID) else { return false }
+        let targetID = chapterID
+        var descriptor = FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == targetID })
+        descriptor.fetchLimit = 1
+        guard let trip = try? context.fetch(descriptor).first else { return false }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextOverride: String? = (trimmed.isEmpty || trimmed == trip.name) ? nil : trimmed
+        if trip.overrideName == nextOverride {
+            return true
+        }
+        trip.overrideName = nextOverride
+        trip.updatedAt = now
+        trip.updatedBy = MomentsAccount.localID
+        guard context.saveOrReport() else { return false }
+        SharingController.current?.notePhoneSave(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+
+        // Immediately reflect the new title in memory so the UI does not wait
+        // for the asynchronous replica pass.
+        if let existing = chapters[chapterID] {
+            let renamed = TimelineTrip(
+                id: existing.id,
+                name: trip.effectiveName,
+                days: existing.days,
+                startDate: existing.startDate,
+                plannedEndDate: existing.plannedEndDate
+            )
+            chapters[chapterID] = renamed
+            cards = cards.map { card in
+                card.id == chapterID
+                    ? ChapterCard(chapter: renamed, isShared: card.isShared, coverPhotoIDsOverride: card.coverPhotoIDs)
+                    : card
+            }
+            revision &+= 1
+        }
+        return true
+    }
+
+    /// Sets a manual chapter cover photo (`TripCoverChoice`), or clears it
+    /// (`photoID == nil`) along with any manual framing override
+    /// (`TripCoverFocusChoice`) to restore automatic cover selection.
+    func setChapterCover(_ photoID: String?, forChapter chapterID: String) {
+        var choices = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        if let photoID, !photoID.isEmpty {
+            choices[chapterID] = photoID
+        } else {
+            choices.removeValue(forKey: chapterID)
+            TripCoverFocusChoice.clearChapter(chapterID, defaults: decisions)
+        }
+        decisions.set(TripCoverChoice.encode(choices), forKey: TripCoverChoice.defaultsKey)
+        reloadDecisionViews()
+    }
+
+    /// Creates, updates, or deletes the local user's `CollectionMemory` for a
+    /// whole day (`.day`, `yyyy-MM-dd`) or whole chapter (`.trip`, `chapterID`).
+    @discardableResult
+    func saveCollectionMemory(
+        scope: NoteMemoryScope,
+        scopeKey: String,
+        text: String,
+        now: Date = .now
+    ) -> Bool {
+        let key = scopeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, let context = liveModelContext(preferringChapterID: scope == .trip ? key : nil) else {
+            return false
+        }
+        let scopeRaw = scope.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == scopeRaw && $0.scopeKey == key },
+            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
+        )
+        let rows = (try? context.fetch(descriptor)) ?? []
+        let existingOwn = rows.first { AuthorNames.isLocal($0.authorAccountID) }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
+
+        if trimmed.isEmpty {
+            if let existingOwn {
+                deletedKeys.insert(SyncRecordKey(.collectionMemory, existingOwn.id))
+                context.delete(existingOwn)
+            } else {
+                return true
+            }
+        } else if let existingOwn {
+            guard existingOwn.text != trimmed else { return true }
+            existingOwn.text = trimmed
+            existingOwn.updatedAt = now
+            savedKeys.insert(SyncRecordKey(.collectionMemory, existingOwn.id))
+        } else {
+            let created = CollectionMemory(
+                scope: scope,
+                scopeKey: key,
+                text: trimmed,
+                authorAccountID: MomentsAccount.localID,
+                createdAt: now
+            )
+            context.insert(created)
+            savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))
+        }
+
+        guard context.saveOrReport() else { return false }
+        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
+            SharingController.current?.notePhoneSave(saved: savedKeys, deleted: deletedKeys)
+        }
+        collectionMemoriesRevision &+= 1
+        return true
+    }
+
+    // MARK: On-Demand Chapter Film Availability & Fetch
+
+    /// Returns whether a Chapter Film is available to watch on demand for
+    /// `chapterID`, checking local bounded cache, optional local `FilmFolder`,
+    /// and synced `LocalDecision` metadata (`moments.film.available.<id>`).
+    func availableFilm(forChapter chapterID: String) -> ChapterFilmAvailability? {
+        _ = decisionRevision
+        if let cached = filmCache.cachedFileURL(forChapter: chapterID) {
+            return .local(cached)
+        }
+        if let filmFolder,
+           let record = filmFolder.record(chapterID),
+           let shown = record.shownVersion {
+            let localURL = filmFolder.filmURL(chapterID, version: shown.id)
+            if FileManager.default.fileExists(atPath: localURL.path) {
+                return .local(localURL)
+            }
+        }
+        let stored = decisions.string(forKey: ChapterFilmMetadata.decisionKey(forChapter: chapterID))
+        if let meta = ChapterFilmMetadata.decode(from: stored) {
+            if let raw = meta.url, let parsed = URL(string: raw), parsed.isFileURL,
+               FileManager.default.fileExists(atPath: parsed.path) {
+                return .local(parsed)
+            }
+            return .remote(meta)
+        }
+        return nil
+    }
+
+    /// Streams/fetches the Chapter Film `.mp4` on demand into the bounded
+    /// backup-excluded local cache (`Caches/ChapterFilms/`). Never runs
+    /// automatically in the background.
+    func fetchFilm(
+        forChapter chapterID: String,
+        transport: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { url in
+            try await URLSession.shared.data(from: url)
+        }
+    ) async throws -> URL? {
+        guard let availability = availableFilm(forChapter: chapterID) else { return nil }
+        return try await filmCache.fetch(chapterID: chapterID, availability: availability, transport: transport)
+    }
+
+    /// Re-applies cover choices and framing decisions to already-built cards.
+    func reloadDecisionViews() {
+        let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        let book = ChapterCoverStore.book(defaults: decisions)
+        cards = cards.map { card in
+            guard let chapter = chapters[card.id] else { return card }
+            let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book)
+            return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers)
+        }
+        decisionRevision &+= 1
+    }
+
     /// Builds the shelf again when the library moved since the last build.
     /// Returns true when the shelf now matches the library.
     @discardableResult
@@ -139,6 +868,11 @@ final class ChapterShelf {
         let build: Int = buildsBegun
         guard let photos: ChaptersPhotoSource.Photos = await ChaptersPhotoSource.photos(from: store),
               let trips: [String: TripRecord] = store.photoReplica.trips() else { return false }
+        let replicaSnapshot: ReplicaSnapshot? = store.photoReplica.photosSnapshot()
+        let stackDecisions: [StackDecision] = readStackDecisions()
+        let analysisEntries: [String: PhotoStackAnalysis] = PhotoStackAnalysisStore.shared.isLoaded
+            ? PhotoStackAnalysisStore.shared.entries
+            : [:]
         let sourceTrips: [TimelineSourceTrip] = trips.values
             .sorted { (lhs: TripRecord, rhs: TripRecord) -> Bool in lhs.id < rhs.id }
             .map { (trip: TripRecord) -> TimelineSourceTrip in
@@ -153,15 +887,31 @@ final class ChapterShelf {
         let index: NearestPlaceIndex = NearestPlaceIndex(places: store.places)
         let calendar: Calendar = calendar
         let snapshots: [TimelineItemSnapshot] = photos.snapshots
-        let document: TimelineDocument = await Task.detached(priority: .userInitiated) { () -> TimelineDocument in
+        let built = await Task.detached(priority: .userInitiated) { () -> ShelfBuildOutput in
             let hinted: [TimelineItemSnapshot] = snapshots.map { (snapshot: TimelineItemSnapshot) -> TimelineItemSnapshot in
                 snapshot.withPlaceHint(snapshot.chapterPlaceHint(in: index))
             }
-            return TimelineBuilder(calendar: calendar).build(items: hinted, trips: sourceTrips)
+            let document = TimelineBuilder(calendar: calendar).build(items: hinted, trips: sourceTrips)
+            let shelved = ChapterShelf.shelved(document)
+            let aspects = ChapterShelf.extractAspectRatios(from: replicaSnapshot)
+            let faceFocuses = ChapterShelf.extractFaceFocuses(from: replicaSnapshot)
+            let stacks = ChapterShelf.buildStackIndex(
+                from: replicaSnapshot,
+                analysis: analysisEntries,
+                decisions: stackDecisions
+            )
+            let offlinePlaces = ChapterShelf.extractOfflinePlaces(for: shelved)
+            return ShelfBuildOutput(
+                shelved: shelved,
+                aspectRatios: aspects,
+                faceFocuses: faceFocuses,
+                stackIndex: stacks,
+                offlinePlacesByChapterID: offlinePlaces
+            )
         }.value
         // A newer build began meanwhile: it has the newer library.
         guard build == buildsBegun else { return false }
-        let shelved: [TimelineTrip] = Self.shelved(document)
+        let shelved: [TimelineTrip] = built.shelved
         chapters = Dictionary(shelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
         var byPhoto: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
         for chapter in shelved {
@@ -170,8 +920,19 @@ final class ChapterShelf {
             }
         }
         self.photos = byPhoto
+        aspectRatios = built.aspectRatios
+        faceFocusByPhoto = built.faceFocuses
+        stackIndex = built.stackIndex
+        offlinePlacesByChapterID = built.offlinePlacesByChapterID
+        let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        let book = ChapterCoverStore.book(defaults: decisions)
         cards = shelved.map { (chapter: TimelineTrip) -> ChapterCard in
-            ChapterCard(chapter: chapter, isShared: sharedChapterIDs?.contains(chapter.id) ?? true)
+            let coverIDs = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book)
+            return ChapterCard(
+                chapter: chapter,
+                isShared: sharedChapterIDs?.contains(chapter.id) ?? true,
+                coverPhotoIDsOverride: coverIDs
+            )
         }
         isBuilt = true
         revision &+= 1
@@ -179,6 +940,155 @@ final class ChapterShelf {
         // builds again.
         builtKey = key
         return key == buildKey
+    }
+
+    private struct ShelfBuildOutput: Sendable {
+        let shelved: [TimelineTrip]
+        let aspectRatios: [String: Double]
+        let faceFocuses: [String: CoverFocus]
+        let stackIndex: PhotoStackIndex
+        let offlinePlacesByChapterID: [String: [String]]
+    }
+
+    /// Resolves up to 3 cover photo IDs for `chapter`:
+    /// front cover (`TripCoverChoice` > `ChapterCoverBook.picks` > `chapter.covers.first`),
+    /// followed by backing prints from Vision `shortlist` > `chapter.covers`.
+    nonisolated static func resolvedCoverPhotoIDs(
+        for chapter: TimelineTrip,
+        chosen: [String: String],
+        book: ChapterCoverBook
+    ) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        func appendIfValid(_ id: String?) {
+            guard let id, !id.isEmpty, chapter.containsItem(id: id), seen.insert(id).inserted else { return }
+            result.append(id)
+        }
+        appendIfValid(chosen[chapter.id])
+        if let pick = book.picks[chapter.id] {
+            appendIfValid(pick.itemID)
+            for candidate in pick.shortlist where result.count < 3 {
+                appendIfValid(candidate)
+            }
+        }
+        for cover in chapter.covers where result.count < 3 {
+            appendIfValid(cover.id)
+        }
+        return result
+    }
+
+    nonisolated private static func extractAspectRatios(from snapshot: ReplicaSnapshot?) -> [String: Double] {
+        guard let snapshot else { return [:] }
+        var ratios: [String: Double] = [:]
+        for (_, record) in snapshot.tables.recordByRow where !record.isDeleted {
+            guard record.width > 0, record.height > 0 else { continue }
+            ratios[record.id] = Double(record.width) / Double(record.height)
+        }
+        return ratios
+    }
+
+    nonisolated private static func extractFaceFocuses(from snapshot: ReplicaSnapshot?) -> [String: CoverFocus] {
+        guard let snapshot else { return [:] }
+        var rectsByMedia: [String: [CoverCrop.Rect]] = [:]
+        for (_, face) in snapshot.tables.faceByRow {
+            guard face.rectWidth >= 0.04, face.rectHeight > 0 else { continue }
+            // FaceObservation stores Vision bottom-left origin; convert to top-left origin.
+            let topLeftY = max(0.0, 1.0 - (face.rectY + face.rectHeight))
+            rectsByMedia[face.mediaID, default: []].append(
+                CoverCrop.Rect(x: face.rectX, y: topLeftY, width: face.rectWidth, height: face.rectHeight)
+            )
+        }
+        var focuses: [String: CoverFocus] = [:]
+        focuses.reserveCapacity(rectsByMedia.count)
+        for (mediaID, rects) in rectsByMedia {
+            let largest = rects
+                .sorted { ($0.width * $0.height) > ($1.width * $1.height) }
+                .prefix(3)
+            guard let first = largest.first else { continue }
+            var minX = first.x
+            var minY = first.y
+            var maxX = first.maxX
+            var maxY = first.maxY
+            for box in largest.dropFirst() {
+                minX = min(minX, box.x)
+                minY = min(minY, box.y)
+                maxX = max(maxX, box.maxX)
+                maxY = max(maxY, box.maxY)
+            }
+            let union = CoverCrop.Rect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+            focuses[mediaID] = CoverCrop.faceFocus(unionTopLeftBox: union)
+        }
+        return focuses
+    }
+
+    nonisolated private static func buildStackIndex(
+        from snapshot: ReplicaSnapshot?,
+        analysis: [String: PhotoStackAnalysis],
+        decisions: [StackDecision]
+    ) -> PhotoStackIndex {
+        guard let snapshot else { return .empty }
+        var stackPhotos: [StackPhoto] = []
+        for (_, record) in snapshot.tables.recordByRow where !record.isDeleted && record.kind != .video && !record.isScreenshot {
+            let entry = analysis[record.id]
+            stackPhotos.append(StackPhoto(
+                id: record.id,
+                captureDate: record.effectiveCaptureDate,
+                perceptualHash: StackPhoto.hash(fromHex: record.perceptualHash),
+                featurePrint: entry?.featurePrint,
+                quality: entry?.quality
+            ))
+        }
+        guard stackPhotos.count > 1 else { return .empty }
+        return PhotoStackDetector().detect(stackPhotos, decisions: decisions)
+    }
+
+    nonisolated private static func extractOfflinePlaces(for chapters: [TimelineTrip]) -> [String: [String]] {
+        guard let offline = OfflinePlaces.shipped else { return [:] }
+        var cellCache: [String: [String]] = [:]
+        var result: [String: [String]] = [:]
+        for chapter in chapters {
+            var seen = Set<String>()
+            var names: [String] = []
+            for item in chapter.orderedItems {
+                guard let lat = item.latitude, let lon = item.longitude, lat.isFinite, lon.isFinite else { continue }
+                let cellKey = "\(Int((lat * 20).rounded())):\(Int((lon * 20).rounded()))"
+                let found: [String]
+                if let cached = cellCache[cellKey] {
+                    found = cached
+                } else {
+                    let looked = offline.searchNames(at: GeoPoint(latitude: lat, longitude: lon))
+                    cellCache[cellKey] = looked
+                    found = looked
+                }
+                for name in found where seen.insert(name).inserted {
+                    names.append(name)
+                }
+            }
+            if !names.isEmpty {
+                result[chapter.id] = names
+            }
+        }
+        return result
+    }
+
+    private func readStackDecisions() -> [StackDecision] {
+        guard let context = liveModelContext(preferringChapterID: nil) else { return [] }
+        let stackKind = UserGroup.Kind.stack.rawValue
+        let groups = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == stackKind }))) ?? []
+        return groups.compactMap(PhotoStackModel.decision(of:))
+    }
+
+    private func liveModelContext(preferringChapterID chapterID: String?) -> ModelContext? {
+        if let chapterID, let chapter = chapters[chapterID] {
+            for item in chapter.orderedItems {
+                if let context = store.liveItem(id: item.id)?.modelContext {
+                    return context
+                }
+            }
+        }
+        return store.items.first?.modelContext
+            ?? store.places.first?.modelContext
+            ?? store.faces.first?.modelContext
     }
 
     /// The chapters a shelf lists: every trip with photos (not the photos
@@ -195,7 +1105,11 @@ final class ChapterShelf {
 
     private func remark(_ card: ChapterCard) -> ChapterCard {
         guard let chapter = chapters[card.id] else { return card }
-        return ChapterCard(chapter: chapter, isShared: sharedChapterIDs?.contains(card.id) ?? true)
+        return ChapterCard(
+            chapter: chapter,
+            isShared: sharedChapterIDs?.contains(card.id) ?? true,
+            coverPhotoIDsOverride: card.coverPhotoIDs
+        )
     }
 }
 

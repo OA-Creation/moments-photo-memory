@@ -3,10 +3,12 @@ import SwiftUI
 
 /// One day inside the chapter reading page (mock-ups A4 and A4b):
 /// - Date heading (`11月29日 周日`) + muted place & photo count (`岚山 · 18 张`)
-/// - Optional whole-day memories (`— 我`) when provided by the shared layer
-/// - Featured full-width photos with place/time, both people's memories and
-///   indented replies underneath, and 2-up rows for consecutive photos without
-///   inline memories.
+/// - Optional whole-day memories (`— 我`), tappable when own to edit directly
+/// - Featured full-width photos with place/time, both people's memories,
+///   inline reply composer and indented replies underneath; 2-up rows for
+///   consecutive plain photos with full-width framing for a trailing odd single
+///   photo; burst stack badges with inline expand/collapse; and long-press
+///   "Set as cover" management.
 struct ChapterReadDaySection: View {
     let day: TimelineDay
     let blocks: [ChapterReadDayBlock]
@@ -16,11 +18,30 @@ struct ChapterReadDaySection: View {
     let myName: String
     let partnerName: String
     let scrollSpaceName: String
+    var slotsByPhotoID: [String: ChapterDaySlot] = [:]
+    var collapseStackIDByLeaderPhotoID: [String: String] = [:]
+    var currentCoverPhotoID: String? = nil
+    var hasManualCover: Bool = false
+    var onToggleStack: ((String) -> Void)? = nil
+    var onEditDayMemory: ((ChapterReadCollectionMemory) -> Void)? = nil
+    var onSetAsCover: ((String) -> Void)? = nil
+    var onUseAutomaticCover: (() -> Void)? = nil
     let onPositionChange: (Double) -> Void
 
+    @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneStatus.self) private var status
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var activeReplyTarget: InlineReplyTarget?
+    @State private var replyDraft = ""
+    @FocusState private var isReplyFocused: Bool
+
+    private struct InlineReplyTarget: Equatable {
+        let memoryID: String
+        let parentCommentID: String?
+    }
 
     var body: some View {
         let space: String = scrollSpaceName
@@ -31,11 +52,26 @@ struct ChapterReadDaySection: View {
             if !dayMemories.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(dayMemories) { (memory: ChapterReadCollectionMemory) in
-                        ChapterReadCollectionMemoryRow(
-                            memory: memory,
-                            authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
-                            suffix: nil
-                        )
+                        if memory.isOwn, let onEditDayMemory {
+                            Button {
+                                onEditDayMemory(memory)
+                            } label: {
+                                ChapterReadCollectionMemoryRow(
+                                    memory: memory,
+                                    authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
+                                    suffix: nil
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            ChapterReadCollectionMemoryRow(
+                                memory: memory,
+                                authorName: AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName),
+                                suffix: nil
+                            )
+                        }
                     }
                 }
                 .padding(.horizontal, PhoneMetrics.textInset - PhoneMetrics.screenInset)
@@ -121,14 +157,16 @@ struct ChapterReadDaySection: View {
         let written: [TimelineMemorySnippet] = writtenMemories(of: photo)
         let writers: PhoneWriters? = phoneWriters(of: written)
         let placeName: String? = placeNameByPhotoID[photo.id] ?? photo.placeHint
+        let aspect: CGFloat = singleTileAspectRatio(for: photo.id, defaultRatio: 4.0 / 3.0)
 
         return VStack(alignment: .leading, spacing: 10) {
-            NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
-                ChapterReadPhotoTile(photoID: photo.id, aspectRatio: 4.0 / 3.0, targetWidth: 400, writers: writers)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(photoAccessibilityLabel(photo, placeName: placeName))
-            .accessibilityIdentifier("chapter.photo")
+            interactivePhotoTile(
+                photo: photo,
+                aspectRatio: aspect,
+                targetWidth: 400,
+                writers: writers,
+                placeName: placeName
+            )
 
             if placeName != nil || photo.date != nil || !written.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -161,6 +199,7 @@ struct ChapterReadDaySection: View {
         let author: String = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
         let threads: [PhoneCommentThread] = memory.memoryID.isEmpty ? [] : actions.commentThreads(for: memory.memoryID)
         let isUnsent: Bool = !memory.memoryID.isEmpty && status.unsentMemoryIDs.contains(memory.memoryID)
+        let rootTarget = InlineReplyTarget(memoryID: memory.memoryID, parentCommentID: nil)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -187,6 +226,22 @@ struct ChapterReadDaySection: View {
                     }
                 }
                 .padding(.top, 4)
+            } else if !memory.memoryID.isEmpty {
+                if activeReplyTarget == rootTarget {
+                    inlineReplyComposer(for: rootTarget)
+                        .padding(.top, 4)
+                } else {
+                    Button {
+                        openInlineReply(to: rootTarget)
+                    } label: {
+                        Text("Write back…")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Paper.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("chapter.memory.inlineReply")
+                }
             }
         }
         .padding(.top, 2)
@@ -194,6 +249,7 @@ struct ChapterReadDaySection: View {
 
     private func commentThreadView(_ thread: PhoneCommentThread, photoID: String, memoryID: String) -> some View {
         let items: [PhoneComment] = [thread.root] + thread.replies
+        let threadTarget = InlineReplyTarget(memoryID: memoryID, parentCommentID: thread.root.id)
         return HStack(alignment: .top, spacing: 10) {
             Capsule()
                 .fill(Paper.rule)
@@ -220,43 +276,255 @@ struct ChapterReadDaySection: View {
                     .accessibilityIdentifier("chapter.comment")
                 }
 
-                NavigationLink(value: PhoneRoute.photo(photoID, memoryID: memoryID)) {
-                    Text("Reply")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Paper.accent)
+                if activeReplyTarget == threadTarget {
+                    inlineReplyComposer(for: threadTarget)
+                } else {
+                    HStack(spacing: 12) {
+                        Button {
+                            openInlineReply(to: threadTarget)
+                        } label: {
+                            Text("Write back…")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Paper.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chapter.comment.inlineReply")
+
+                        NavigationLink(value: PhoneRoute.photo(photoID, memoryID: memoryID)) {
+                            Text("Open photo")
+                                .font(.footnote)
+                                .foregroundStyle(Paper.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chapter.comment.reply")
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chapter.comment.reply")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.leading, 4)
     }
 
+    private func openInlineReply(to target: InlineReplyTarget) {
+        replyDraft = actions.commentDraft(for: target.memoryID, parentCommentID: target.parentCommentID)
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            activeReplyTarget = target
+        }
+        isReplyFocused = true
+    }
+
+    private func inlineReplyComposer(for target: InlineReplyTarget) -> some View {
+        let trimmed: String = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fieldShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+        return HStack(alignment: .bottom, spacing: 8) {
+            TextField("Write back…", text: $replyDraft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(PaperType.comment)
+                .foregroundStyle(Paper.ink)
+                .lineLimit(1...4)
+                .focused($isReplyFocused)
+                .onChange(of: replyDraft) { (_: String, updated: String) in
+                    actions.setCommentDraft(updated, for: target.memoryID, parentCommentID: target.parentCommentID)
+                }
+                .accessibilityIdentifier("chapter.inlineReply.field")
+
+            Button {
+                isReplyFocused = false
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    activeReplyTarget = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Paper.muted)
+                    .frame(minWidth: 28, minHeight: 28)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("chapter.inlineReply.cancel")
+
+            Button {
+                guard !trimmed.isEmpty else { return }
+                if actions.addComment(trimmed, to: target.memoryID, replyingTo: target.parentCommentID) != nil {
+                    replyDraft = ""
+                    isReplyFocused = false
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        activeReplyTarget = nil
+                    }
+                }
+            } label: {
+                Text("Send")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(trimmed.isEmpty ? Paper.muted : Paper.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(trimmed.isEmpty)
+            .accessibilityIdentifier("chapter.inlineReply.send")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Paper.well, in: fieldShape)
+        .accessibilityIdentifier("chapter.inlineReply.composer")
+    }
+
+    @ViewBuilder
     private func photoPairRow(firstID: String, secondID: String?) -> some View {
-        HStack(spacing: 8) {
-            if let first = photosByID[firstID] {
+        if let secondID, let first = photosByID[firstID], let second = photosByID[secondID] {
+            HStack(spacing: 8) {
                 pairPhotoButton(first)
-            }
-            if let secondID, let second = photosByID[secondID] {
                 pairPhotoButton(second)
-            } else {
-                Color.clear
-                    .aspectRatio(1, contentMode: .fit)
-                    .accessibilityHidden(true)
             }
+        } else if let first = photosByID[firstID] {
+            // Trailing odd single photo spans the full 2-column width using a
+            // sensibly clamped natural aspect ratio so no awkward right-hand hole remains.
+            let writers: PhoneWriters? = phoneWriters(of: writtenMemories(of: first))
+            let placeName: String? = placeNameByPhotoID[first.id] ?? first.placeHint
+            let aspect: CGFloat = singleTileAspectRatio(for: first.id, defaultRatio: 4.0 / 3.0)
+            interactivePhotoTile(
+                photo: first,
+                aspectRatio: aspect,
+                targetWidth: 400,
+                writers: writers,
+                placeName: placeName
+            )
         }
     }
 
     private func pairPhotoButton(_ photo: TimelineItemSnapshot) -> some View {
         let writers: PhoneWriters? = phoneWriters(of: writtenMemories(of: photo))
         let placeName: String? = placeNameByPhotoID[photo.id] ?? photo.placeHint
-        return NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
-            ChapterReadPhotoTile(photoID: photo.id, aspectRatio: 1, targetWidth: 200, writers: writers)
+        return interactivePhotoTile(
+            photo: photo,
+            aspectRatio: 1,
+            targetWidth: 200,
+            writers: writers,
+            placeName: placeName
+        )
+    }
+
+    private func interactivePhotoTile(
+        photo: TimelineItemSnapshot,
+        aspectRatio: CGFloat,
+        targetWidth: CGFloat,
+        writers: PhoneWriters?,
+        placeName: String?
+    ) -> some View {
+        let slot: ChapterDaySlot? = slotsByPhotoID[photo.id]
+        let collapseID: String? = collapseStackIDByLeaderPhotoID[photo.id]
+        return ZStack(alignment: .topTrailing) {
+            NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
+                ChapterReadPhotoTile(
+                    photoID: photo.id,
+                    aspectRatio: aspectRatio,
+                    targetWidth: targetWidth,
+                    writers: writers
+                )
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                photoContextMenu(photo: photo, slot: slot, collapseStackID: collapseID)
+            }
+            .accessibilityLabel(photoAccessibilityLabel(photo, placeName: placeName))
+            .accessibilityIdentifier("chapter.photo")
+
+            if let slot, slot.isCollapsedStack, let stackID = slot.stackID, let onToggleStack {
+                Button {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        onToggleStack(stackID)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.on.square")
+                            .accessibilityHidden(true)
+                        Text(verbatim: "\(slot.count)")
+                            .monospacedDigit()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+                .padding(8)
+                .accessibilityLabel(String(localized: "Stack of \(slot.count) photos"))
+                .accessibilityIdentifier("chapter.stack.badge")
+            } else if let collapseID, let onToggleStack {
+                Button {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        onToggleStack(collapseID)
+                    }
+                } label: {
+                    Image(systemName: "rectangle.compress.vertical")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+                .padding(8)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("chapter.stack.collapse")
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(photoAccessibilityLabel(photo, placeName: placeName))
-        .accessibilityIdentifier("chapter.photo")
+    }
+
+    @ViewBuilder
+    private func photoContextMenu(
+        photo: TimelineItemSnapshot,
+        slot: ChapterDaySlot?,
+        collapseStackID: String?
+    ) -> some View {
+        if photo.id == currentCoverPhotoID {
+            Button {} label: {
+                Label("Current cover", systemImage: "checkmark")
+            }
+            .disabled(true)
+            if hasManualCover, let onUseAutomaticCover {
+                Button {
+                    onUseAutomaticCover()
+                } label: {
+                    Label("Use automatic cover", systemImage: "sparkles")
+                }
+            }
+        } else if let onSetAsCover {
+            Button {
+                onSetAsCover(photo.id)
+            } label: {
+                Label("Set as cover", systemImage: "photo")
+            }
+        }
+
+        if let slot, slot.isCollapsedStack, let stackID = slot.stackID, let onToggleStack {
+            Button {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    onToggleStack(stackID)
+                }
+            } label: {
+                Label(String(localized: "Stack of \(slot.count) photos"), systemImage: "square.on.square")
+            }
+        } else if let collapseStackID, let onToggleStack {
+            Button {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    onToggleStack(collapseStackID)
+                }
+            } label: {
+                Label("Close", systemImage: "rectangle.compress.vertical")
+            }
+        }
+    }
+
+    private func singleTileAspectRatio(for photoID: String, defaultRatio: CGFloat) -> CGFloat {
+        guard let ratio = shelf?.aspectRatio(for: photoID), ratio > 0, ratio.isFinite else {
+            return defaultRatio
+        }
+        return CGFloat(ChapterBurstGrouping.clampedSingleAspectRatio(width: ratio, height: 1.0))
     }
 
     private func writtenMemories(of photo: TimelineItemSnapshot) -> [TimelineMemorySnippet] {
@@ -314,8 +582,9 @@ struct ChapterReadCollectionMemoryRow: View {
 }
 
 /// Async photo tile backed by `PhoneThumbnails`: draws a cached image on frame
-/// one when available, decodes off the main thread otherwise, and clips to
-/// `PhoneRadius.photo` with continuous corners.
+/// one when available, decodes off the main thread otherwise, frames around
+/// face/saliency focus (`PhoneFocusedFill`) so portraits never decapitate heads,
+/// and clips to `PhoneRadius.photo` with continuous corners.
 struct ChapterReadPhotoTile: View {
     let photoID: String
     let aspectRatio: CGFloat
@@ -323,21 +592,22 @@ struct ChapterReadPhotoTile: View {
     let writers: PhoneWriters?
 
     @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: ThumbnailImage?
+    @State private var fallbackFocus: CoverFocus?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
+        let resolvedFocus: CoverFocus? = shelf?.photoFocus(for: photoID) ?? fallbackFocus
         Color.clear
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay {
                 ZStack {
                     Paper.well
                     if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
+                        PhoneFocusedFill(image: image, focus: resolvedFocus)
                             .transition(.opacity)
                     }
                 }
@@ -346,9 +616,11 @@ struct ChapterReadPhotoTile: View {
             .writerDot(writers)
             .contentShape(shape)
             .task(id: "\(photoID)-\(thumbnails.edition(of: photoID))") {
+                fallbackFocus = nil
                 let target = CGSize(width: targetWidth, height: targetWidth / max(aspectRatio, 0.25))
                 if let cached: ThumbnailImage = thumbnails.cachedImage(for: photoID, size: target, scale: displayScale) {
                     image = cached
+                    await computeFocusIfNeeded(cached)
                     return
                 }
                 let loaded: ThumbnailImage? = await thumbnails.image(for: photoID, size: target, scale: displayScale)
@@ -356,6 +628,16 @@ struct ChapterReadPhotoTile: View {
                 withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                     image = loaded
                 }
+                await computeFocusIfNeeded(loaded)
             }
+    }
+
+    private func computeFocusIfNeeded(_ picture: ThumbnailImage) async {
+        guard shelf?.photoFocus(for: photoID) == nil,
+              let cgImage = picture.cgImage,
+              let shelf else { return }
+        let computed = await shelf.ensureFocus(for: photoID, image: cgImage)
+        guard !Task.isCancelled else { return }
+        fallbackFocus = computed
     }
 }
