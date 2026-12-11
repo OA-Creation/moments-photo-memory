@@ -14,6 +14,7 @@ struct SettingsPage: View {
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var showsAIModel = false
     @State private var shownDiagnostics: ShownDiagnosticsReport?
 
@@ -55,7 +56,7 @@ struct SettingsPage: View {
             PhoneSettingsRule.Inputs(
                 facts: status.facts,
                 sharedChapterCount: sharedChapterCount,
-                partnerName: UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey),
+                partnerName: partnerName.isEmpty ? nil : partnerName,
                 lastSync: effectiveLastSync,
                 storageFull: effectiveStorageFull,
                 syncError: effectiveSyncError,
@@ -459,7 +460,7 @@ struct SettingsPage: View {
             isOwner: status.isShareOwner,
             lastSync: effectiveLastSync,
             isSyncing: effectiveIsSyncing,
-            lastSyncError: status.combinedLastSyncError,
+            lastSyncError: status.combinedLastSyncError ?? syncError,
             lastSharingError: status.lastSharingErrorCode,
             ownSync: status.ownSyncDiagnostics
         )

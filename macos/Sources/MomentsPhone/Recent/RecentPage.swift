@@ -23,8 +23,8 @@ struct RecentPage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
 
-    @State private var readIDs: Set<String> = []
     @State private var knownPartnerMemoryIDs: Set<String>?
     @State private var partnerArrival: RecentPartnerArrival?
     @State private var photosController = RecentPhotosController()
@@ -39,9 +39,9 @@ struct RecentPage: View {
         let feed: RecentFeed = RecentFeed.build(
             activities: inputs.activities,
             chapters: inputs.chapters,
-            readIDs: readIDs
+            readIDs: dayMemoryStore.readIDs
         )
-        let partnerName: String = AuthorNames.label(isOwn: false)
+        let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
         let currentPartnerIDs: Set<String> = RecentFeed.partnerMemoryIDs(in: inputs.activities)
         let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
             from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
@@ -159,41 +159,57 @@ struct RecentPage: View {
         } else if !shelf.isBuilt {
             WaitingIndicator()
         } else if shelf.cards.isEmpty {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if shelfState == .joining {
-                        JoiningBanner()
-                            .padding(.horizontal, PhoneMetrics.screenInset)
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 0)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if shelfState == .joining {
+                            JoiningBanner()
+                        }
+                        pageHeader
+                        PaperEmptyState(
+                            symbol: "clock",
+                            title: String(localized: "No chapters yet")
+                        )
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .accessibilityIdentifier("recent.empty")
                     }
-                    pageHeader
-                    PaperEmptyState(
-                        symbol: "clock",
-                        title: String(localized: "No chapters yet")
-                    )
-                    .padding(.horizontal, PhoneMetrics.screenInset)
-                    .accessibilityIdentifier("recent.empty")
+                    .padding(.top, 12)
+                    .padding(.bottom, 32)
                 }
-                .padding(.top, 12)
-                .padding(.bottom, 32)
+                .scrollDismissesKeyboard(.interactively)
+                .clipped()
             }
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if shelfState == .joining {
-                        JoiningBanner()
-                            .padding(.horizontal, PhoneMetrics.screenInset)
+            ScrollViewReader { (proxy: ScrollViewProxy) in
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 0)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+                            if shelfState == .joining {
+                                JoiningBanner()
+                            }
+                            pageHeader
+                            peopleStrip(model: peopleModel)
+                            if !feed.updates.isEmpty {
+                                whatsNewSection(updates: feed.updates, partnerName: partnerName)
+                            }
+                            if !feed.unwritten.isEmpty {
+                                unwrittenSection(chapters: feed.unwritten)
+                            }
+                        }
+                        .padding(.top, 12)
+                        .padding(.bottom, 32)
+                        .id("recent.top")
                     }
-                    pageHeader
-                    peopleStrip(model: peopleModel)
-                    if !feed.updates.isEmpty {
-                        whatsNewSection(updates: feed.updates, partnerName: partnerName)
-                    }
-                    if !feed.unwritten.isEmpty {
-                        unwrittenSection(chapters: feed.unwritten)
+                    .scrollDismissesKeyboard(.interactively)
+                    .clipped()
+                }
+                .onChange(of: selectedPersonID) {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        proxy.scrollTo("recent.top", anchor: .top)
                     }
                 }
-                .padding(.top, 12)
-                .padding(.bottom, 32)
             }
         }
     }
@@ -205,38 +221,50 @@ struct RecentPage: View {
         peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup]
     ) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                if shelfState == .joining {
-                    JoiningBanner()
-                        .padding(.horizontal, PhoneMetrics.screenInset)
-                }
+        ScrollViewReader { (proxy: ScrollViewProxy) in
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 0)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if shelfState == .joining {
+                            JoiningBanner()
+                        }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    pageHeader
-                    peopleStrip(model: peopleModel)
-                }
+                        VStack(alignment: .leading, spacing: 12) {
+                            pageHeader
+                            peopleStrip(model: peopleModel)
+                        }
 
-                if photosController.authorization.showsLimitedNotice {
-                    RecentPhotosLimitedBanner(
-                        photoCount: photosController.assets.count,
-                        onAllowAll: { photosController.openAppSettings() },
-                        onChooseMore: { photosController.presentLimitedLibraryPicker() }
-                    )
-                    .padding(.horizontal, PhoneMetrics.screenInset)
-                }
+                        if photosController.authorization.showsLimitedNotice {
+                            RecentPhotosLimitedBanner(
+                                photoCount: photosController.assets.count,
+                                onAllowAll: { photosController.openAppSettings() },
+                                onChooseMore: { photosController.presentLimitedLibraryPicker() }
+                            )
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                        }
 
-                if !feed.updates.isEmpty {
-                    whatsNewSection(updates: feed.updates, partnerName: partnerName)
-                }
-                if !feed.unwritten.isEmpty {
-                    unwrittenSection(chapters: feed.unwritten)
-                }
+                        if !feed.updates.isEmpty {
+                            whatsNewSection(updates: feed.updates, partnerName: partnerName)
+                        }
+                        if !feed.unwritten.isEmpty {
+                            unwrittenSection(chapters: feed.unwritten)
+                        }
 
-                localPhotosSection(feed: feed, dayGroups: dayGroups)
+                        localPhotosSection(feed: feed, dayGroups: dayGroups)
+                    }
+                    .padding(.top, 12)
+                    .padding(.bottom, 32)
+                    .id("recent.top")
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .clipped()
             }
-            .padding(.top, 12)
-            .padding(.bottom, 32)
+            .onChange(of: selectedPersonID) {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    proxy.scrollTo("recent.top", anchor: .top)
+                }
+            }
         }
     }
 
@@ -373,9 +401,7 @@ struct RecentPage: View {
     }
 
     private func openUpdate(_ row: RecentUpdateRow) {
-        for id in row.itemIDs {
-            readIDs.insert(id)
-        }
+        dayMemoryStore.markRead(row.itemIDs)
         switch row {
         case .single(let item):
             router.recentPath.append(.photo(item.photoID, memoryID: item.memoryID))
@@ -385,7 +411,7 @@ struct RecentPage: View {
     }
 
     private func openArrival(_ arrival: RecentPartnerArrival) {
-        readIDs.insert(arrival.memoryID)
+        dayMemoryStore.markRead([arrival.memoryID])
         withAnimation(Motion.fadeOut) {
             partnerArrival = nil
         }
@@ -474,6 +500,8 @@ struct RecentPage: View {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
         var chapterByDayKey: [String: (id: String, name: String)] = [:]
+        let memoryDates: [String: Date] = actions.memoryUpdatedDates()
+        let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
 
         for card in shelf.cards {
             guard let chapter = shelf.chapter(id: card.id) else { continue }
@@ -492,6 +520,7 @@ struct RecentPage: View {
                 for memory in photo.memories {
                     let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                     if !memory.isOwn {
+                        let writtenAt: Date? = memory.memoryID.isEmpty ? nil : memoryDates[memory.memoryID]
                         activities.append(RecentActivityInput(
                             id: resolvedMemoryID,
                             kind: .memory,
@@ -501,12 +530,12 @@ struct RecentPage: View {
                             photoID: photo.id,
                             memoryID: resolvedMemoryID,
                             text: memory.text,
-                            writtenAt: nil,
+                            writtenAt: writtenAt,
                             sortDate: photo.date ?? chapter.startDate
                         ))
                     }
                     guard !memory.memoryID.isEmpty else { continue }
-                    let comments: [PhoneComment] = actions.comments(for: memory.memoryID)
+                    let comments: [PhoneComment] = commentsByMemory[memory.memoryID] ?? []
                     let ownCommentIDs: Set<String> = Set(comments.filter(\.isOwn).map(\.id))
                     for comment in comments where !comment.isOwn {
                         if let parentID = comment.parentCommentID {

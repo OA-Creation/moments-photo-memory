@@ -17,18 +17,23 @@ struct MomentsPage: View {
     @State private var searchText = ""
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
+    @State private var inputsCache = MomentsInputsCache()
+    @FocusState private var isSearchFocused: Bool
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
         let hasSearch: Bool = !MomentsGridProjection.searchTokens(from: searchText).isEmpty
-        let inputs: [MomentsSectionInput] = shelfState == .noSharedChapters
-            ? []
-            : MomentsGridProjection.inputs(
-                from: shelf,
-                actions: actions,
-                personIDsByPhoto: people?.personIDsByPhoto ?? [:],
-                includeComments: hasSearch
-            )
+        let cacheKey: Int = inputsCacheKey(shelfState: shelfState)
+        let inputs: [MomentsSectionInput] = inputsCache.inputs(key: cacheKey) {
+            shelfState == .noSharedChapters
+                ? []
+                : MomentsGridProjection.inputs(
+                    from: shelf,
+                    actions: actions,
+                    personIDsByPhoto: people?.personIDsByPhoto ?? [:],
+                    includeComments: true
+                )
+        }
         let totalLibraryPhotos: Int = inputs.reduce(0) { (sum: Int, input: MomentsSectionInput) -> Int in
             sum + input.photos.count
         }
@@ -42,6 +47,7 @@ struct MomentsPage: View {
             sum + section.totalCount
         }
         let hasActiveQuery: Bool = filter.isActive || hasSearch
+        let hasPeople: Bool = !(people?.people.isEmpty ?? true)
 
         Group {
             if shelfState == .noSharedChapters {
@@ -62,11 +68,6 @@ struct MomentsPage: View {
         .tint(Paper.accent)
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(
-            text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .automatic),
-            prompt: Text("Search")
-        )
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Color.clear
@@ -107,8 +108,19 @@ struct MomentsPage: View {
                     isShowingFilter = false
                 }
             )
-            .presentationDetents([.fraction(0.62), .large])
+            .presentationDetents([hasPeople ? .fraction(0.75) : .fraction(0.62), .large])
         }
+    }
+
+    private func inputsCacheKey(shelfState: ChaptersShelfState) -> Int {
+        var hasher = Hasher()
+        hasher.combine(shelf.revision)
+        hasher.combine(shelf.cards.count)
+        hasher.combine(actions.commentsRevision)
+        hasher.combine(actions.favoritesRevision)
+        hasher.combine(people?.revision ?? 0)
+        hasher.combine(shelfState == .noSharedChapters)
+        return hasher.finalize()
     }
 
     @ViewBuilder
@@ -123,9 +135,13 @@ struct MomentsPage: View {
             VStack(alignment: .leading, spacing: 20) {
                 pageHeader(count: displayedCount)
 
+                if totalLibraryPhotos > 0 || !searchText.isEmpty {
+                    searchBar
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                }
+
                 if state == .joining {
                     JoiningBanner()
-                        .padding(.horizontal, PhoneMetrics.screenInset)
                 }
 
                 if !shelf.isBuilt && totalLibraryPhotos == 0 {
@@ -157,7 +173,45 @@ struct MomentsPage: View {
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Paper.canvas.ignoresSafeArea())
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(Paper.muted)
+                .accessibilityHidden(true)
+
+            TextField("Search", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .submitLabel(.search)
+                .focused($isSearchFocused)
+                .accessibilityAddTraits(.isSearchField)
+                .accessibilityIdentifier("moments.search")
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.body)
+                        .foregroundStyle(Paper.muted)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
+                .accessibilityIdentifier("moments.search.clear")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, searchText.isEmpty ? 14 : 4)
+        .frame(minHeight: PhoneMetrics.control)
+        .background(Paper.well, in: Capsule())
     }
 
     private func pageHeader(count: Int) -> some View {
@@ -211,5 +265,25 @@ struct MomentsPage: View {
             return String(localized: "Filter (\(filter.activeCount))")
         }
         return String(localized: "Filter")
+    }
+}
+
+/// Caches projected `MomentsSectionInput` across search keystrokes so typing
+/// filters in-memory entries with zero SwiftData fetches per character.
+@MainActor
+final class MomentsInputsCache {
+    private var lastKey: Int?
+    private var cached: [MomentsSectionInput] = []
+    private(set) var buildCount = 0
+
+    func inputs(key: Int, build: () -> [MomentsSectionInput]) -> [MomentsSectionInput] {
+        if lastKey == key {
+            return cached
+        }
+        let built: [MomentsSectionInput] = build()
+        lastKey = key
+        cached = built
+        buildCount += 1
+        return built
     }
 }

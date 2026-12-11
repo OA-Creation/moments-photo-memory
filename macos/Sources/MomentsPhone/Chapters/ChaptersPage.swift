@@ -59,9 +59,10 @@ struct ChaptersPage: View {
             }
         }
         .sheet(isPresented: $isShowingFilter) {
+            let availablePeople: [PhonePeople.Entry] = people?.people ?? []
             ChaptersFilterSheet(
                 entries: makeFilterEntries(includeFavorites: true),
-                people: people?.people ?? [],
+                people: availablePeople,
                 initialFilter: filter,
                 onApply: { (next: ChapterFilter) in
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
@@ -73,7 +74,7 @@ struct ChaptersPage: View {
                     isShowingFilter = false
                 }
             )
-            .presentationDetents([.fraction(0.62), .large])
+            .presentationDetents([availablePeople.isEmpty ? .fraction(0.62) : .fraction(0.75), .large])
         }
     }
 

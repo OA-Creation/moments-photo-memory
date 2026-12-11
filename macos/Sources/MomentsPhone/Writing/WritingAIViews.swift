@@ -342,7 +342,7 @@ struct WritingAIReminderLine: View {
         case .notSetUp:
             return String(localized: "not set up yet")
         case .unavailable:
-            return String(localized: "not available on this Mac")
+            return String(localized: "the model couldn't answer")
         case .badKey:
             return String(localized: "wrong API key")
         case .noBalance:
@@ -368,7 +368,7 @@ struct WritingAIReminderLine: View {
         case .cannotConnect:
             return String(localized: "can't reach the address")
         case .offline:
-            return String(localized: "this Mac is offline")
+            return String(localized: "No connection")
         case .timedOut:
             return String(localized: "no answer in time")
         case .rateLimited:
