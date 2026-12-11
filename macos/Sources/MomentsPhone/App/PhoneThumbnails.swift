@@ -55,13 +55,21 @@ final class PhoneThumbnails {
     /// `fetchOwnPreview` (`OwnPreviewTransport.fetchPreview(mediaID:)`).
     func image(for photoID: String, width: Int, height: Int) async -> ThumbnailImage? {
         guard width > 0, height > 0, let item: MediaItem = liveItem(id: photoID) else { return nil }
+        if let decoded = cache.cachedImage(for: photoID, width: width, height: height) {
+            if missingSyncedPreviewIDs.remove(photoID) != nil {
+                cache.editions.bump([photoID])
+            }
+            return decoded
+        }
         var resolved = ThumbnailSource(item: item)
-        if resolved.sharedPreview == nil,
-           resolved.photosLocalIdentifier == nil,
-           resolved.bookmark == nil,
-           SyncModelCoding.isFromZone(item) {
+        let isSyncedWithoutLocalOriginal: Bool = resolved.photosLocalIdentifier == nil
+            && resolved.bookmark == nil
+            && SyncModelCoding.isFromZone(item)
+        var fetchedOwnPreviewNow = false
+        if resolved.sharedPreview == nil, isSyncedWithoutLocalOriginal {
             if SyncModelCoding.isOwnPhoto(item),
                let fetchedURL = await fetchOwnPreview?(photoID) {
+                fetchedOwnPreviewNow = true
                 resolved = ThumbnailSource(
                     id: resolved.id,
                     photosLocalIdentifier: resolved.photosLocalIdentifier,
@@ -77,8 +85,53 @@ final class PhoneThumbnails {
                 return nil
             }
         }
-        missingSyncedPreviewIDs.remove(photoID)
-        return await cache.image(for: resolved, width: width, height: height)
+        // Bump edition BEFORE decoding into `ThumbnailCache` when resolving a
+        // previously missing or newly fetched readable preview so the newly
+        // decoded bitmap is cached under the new edition AND mounted views at
+        // other dimensions refresh immediately.
+        let previewIsReadable: Bool = resolved.sharedPreview.map(SharedPreviewFiles.isReadableImageFile(at:)) ?? false
+        var bumpedBeforeDecode = false
+        if isSyncedWithoutLocalOriginal, previewIsReadable {
+            let wasMissing: Bool = missingSyncedPreviewIDs.remove(photoID) != nil
+            if wasMissing || fetchedOwnPreviewNow {
+                cache.editions.bump([photoID])
+                bumpedBeforeDecode = true
+            }
+        }
+        var decoded: ThumbnailImage? = await cache.image(for: resolved, width: width, height: height)
+        if decoded == nil,
+           isSyncedWithoutLocalOriginal,
+           !fetchedOwnPreviewNow,
+           let previousPreview = resolved.sharedPreview,
+           !FileManager.default.fileExists(atPath: previousPreview.path),
+           SyncModelCoding.isOwnPhoto(item),
+           let refetchedURL = await fetchOwnPreview?(photoID) {
+            fetchedOwnPreviewNow = true
+            resolved = ThumbnailSource(
+                id: resolved.id,
+                photosLocalIdentifier: resolved.photosLocalIdentifier,
+                bookmark: resolved.bookmark,
+                sharedPreview: refetchedURL,
+                isSyncedPhoto: true
+            )
+            if SharedPreviewFiles.isReadableImageFile(at: refetchedURL) {
+                missingSyncedPreviewIDs.remove(photoID)
+                cache.editions.bump([photoID])
+                bumpedBeforeDecode = true
+            }
+            decoded = await cache.image(for: resolved, width: width, height: height)
+        }
+        if let decoded {
+            let wasMissing: Bool = missingSyncedPreviewIDs.remove(photoID) != nil
+            if !bumpedBeforeDecode && (wasMissing || fetchedOwnPreviewNow) {
+                cache.editions.bump([photoID])
+            }
+            return decoded
+        }
+        if isSyncedWithoutLocalOriginal {
+            missingSyncedPreviewIDs.insert(photoID)
+        }
+        return nil
     }
 
     /// Wakes visible tiles that previously missed their synced preview (for
@@ -116,7 +169,9 @@ final class PhoneThumbnails {
     }
 
     private func liveItem(id: String) -> MediaItem? {
-        if let item: MediaItem = store.liveItem(id: id) { return item }
+        if let item: MediaItem = store.liveItem(id: id) {
+            return item.deletedAt == nil ? item : nil
+        }
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id && $0.deletedAt == nil })
         descriptor.fetchLimit = 1
         return try? context.fetch(descriptor).first

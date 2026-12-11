@@ -64,7 +64,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let zoneID: CKRecordZone.ID
         let stateFolder: URL
         let phonePushOnly: Bool
+        let isPartner: Bool
         let ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)?
+        let othersTripsProvider: (@Sendable () -> Set<String>)?
         let recordNameKey: Data?
 
         init(
@@ -72,14 +74,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             zoneID: CKRecordZone.ID,
             stateFolder: URL,
             phonePushOnly: Bool = false,
+            isPartner: Bool = false,
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
+            othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
             recordNameKey: Data? = nil
         ) {
             self.space = space
             self.zoneID = zoneID
             self.stateFolder = stateFolder
             self.phonePushOnly = phonePushOnly
+            self.isPartner = isPartner
             self.ownZoneBelongs = ownZoneBelongs
+            self.othersTripsProvider = othersTripsProvider
             self.recordNameKey = recordNameKey
         }
     }
@@ -96,6 +102,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var ownPreviewSources: [SharedPreviewProducer.Source] = []
     }
 
+    private final class PartnerTripsBox {
+        var othersTrips: Set<String> = []
+    }
+
     private final class ZoneSlot {
         let space: SyncSpace
         let zoneID: CKRecordZone.ID
@@ -103,6 +113,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let state: SyncStateStore
         let coordinator: SyncCoordinator
         let phonePushOnly: Bool
+        let isPartner: Bool
+        let othersTripsProvider: (@Sendable () -> Set<String>)?
+        let partnerTripsBox: PartnerTripsBox
         let phoneWriter: PhoneSyncWriter?
         let recordNameKey: Data?
         var didPhoneLaunchCatchUp = false
@@ -164,6 +177,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             coordinator.formats = formats
 
+            let partnerTripsBox = PartnerTripsBox()
             let phoneWriter: PhoneSyncWriter?
             if registration.phonePushOnly {
                 switch registration.space {
@@ -174,9 +188,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     if let custom = registration.ownZoneBelongs {
                         belongs = custom
                     } else {
-                        let ownScope = OwnZoneScope(accounts: accounts)
                         belongs = { [weak store] record in
-                            ownScope.verdict(for: record, lookup: { store?.record(for: $0) }) == .belongs
+                            let ownScope = OwnZoneScope(accounts: accounts, othersTrips: partnerTripsBox.othersTrips)
+                            return ownScope.verdict(for: record, lookup: { store?.record(for: $0) }) == .belongs
                         }
                     }
                     phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .own(belongs: belongs))
@@ -193,6 +207,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.state = state
             self.coordinator = coordinator
             self.phonePushOnly = registration.phonePushOnly
+            self.isPartner = registration.isPartner
+            self.othersTripsProvider = registration.othersTripsProvider
+            self.partnerTripsBox = partnerTripsBox
             self.phoneWriter = phoneWriter
             self.recordNameKey = registration.recordNameKey
             self.formats = formats
@@ -866,12 +883,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             if !allSaved.isEmpty || !allDeleted.isEmpty {
                 for slot in phoneSlots {
+                    refreshPartnerOthersTrips(for: slot)
                     slot.phoneWriter?.saved(allSaved, deleted: allDeleted)
                 }
             }
             if needsCatchUp {
                 let records = try store.allRecordsWithoutPreviews()
                 for slot in phoneSlots {
+                    refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
                     slot.phoneWriter?.catchUp(localRecords: records)
                     slot.didPhoneLaunchCatchUp = true
                 }
@@ -891,6 +910,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard !forgotten, let phoneWriter = slot.phoneWriter else { return }
         do {
             let records = try store.allRecordsWithoutPreviews()
+            refreshPartnerOthersTrips(for: slot, preloadedRecords: records)
             phoneWriter.catchUp(localRecords: records)
             slot.didPhoneLaunchCatchUp = true
             try saveLibrary()
@@ -900,6 +920,24 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             noteLocalFailure(error, slot: slot)
         }
         mirrorPendingIntoEngine()
+    }
+
+    private func refreshPartnerOthersTrips(for slot: ZoneSlot, preloadedRecords: [SyncRecord]? = nil) {
+        guard slot.space == .own, slot.phonePushOnly else { return }
+        var trips = slot.othersTripsProvider?() ?? []
+        if slot.isPartner {
+            if let preloadedRecords {
+                trips.formUnion(OwnZoneScope.receivedTrips(records: preloadedRecords, accounts: accounts))
+            } else {
+                let items = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
+                for item in items where accounts.role(of: item.ownerAccountID) == .partner {
+                    if let tripID = item.tripID ?? item.trip?.id {
+                        trips.insert(tripID)
+                    }
+                }
+            }
+        }
+        slot.partnerTripsBox.othersTrips = trips
     }
 
     /// The library plus every preview in the shared zone whose file is here.
@@ -1072,6 +1110,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         cancelTroubleRetry()
     }
 
+    /// Stops syncing when the iCloud account signs out or switches. Clears
+    /// only `CKSyncEngine`'s invalidated system state serialization
+    /// (`engine-<scope>.state`) while preserving this account's isolated
+    /// `pending.json` (including offline delete tombstones) and `bases/` so
+    /// signing back into the same account resumes without losing offline work.
+    func stopForAccountChange() throws {
+        letGoOfEngine()
+        clearStorageHold()
+        cancelTroubleRetry()
+        for slot in slots {
+            slot.troubles.signedOut()
+            try slot.state.clearEngineState(for: scope)
+        }
+        publishAll()
+    }
+
     /// Stops syncing and forgets every registered zone's sync state on this
     /// database. Local photos and memories stay.
     func stopAndForget() throws {
@@ -1171,9 +1225,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 publishIfTroubleChanged()
                 onAccountChange?(false)
             case .signOut, .switchAccounts:
-                try? stopAndForget()
-                for slot in slots { slot.troubles.signedOut() }
-                publishAll()
+                try? stopForAccountChange()
                 onAccountChange?(true)
             @unknown default:
                 break
@@ -2060,9 +2112,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func labPretendAccountSignedOut() {
         guard !forgotten else { return }
-        try? stopAndForget()
-        for slot in slots { slot.troubles.signedOut() }
-        publishAll()
+        try? stopForAccountChange()
         onAccountChange?(true)
     }
 

@@ -87,6 +87,11 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.status.combinedLastSync) { (_: Date?, _: Date?) in
                     session.thumbnails.retryMissingSyncedPreviews()
                 }
+                .onChange(of: session.status.facts.isOnline) { (_: Bool, isOnline: Bool) in
+                    if isOnline {
+                        session.thumbnails.retryMissingSyncedPreviews()
+                    }
+                }
         }
         .sheet(isPresented: $router.isShowingSettings) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())

@@ -3,6 +3,7 @@
 import AppKit
 #endif
 import CloudKit
+import CryptoKit
 import Foundation
 import MomentsCore
 import Observation
@@ -169,6 +170,24 @@ final class SharingController {
     /// (`PhoneActions`) since the last phone sync pass.
     private var pendingPhoneSaved = Set<SyncRecordKey>()
     private var pendingPhoneDeleted = Set<SyncRecordKey>()
+    /// First account bound to this controller's open library on iPhone. Set
+    /// once per launch and NEVER cleared by `dropAccount()`, so a two-step
+    /// Apple ID switch (`A -> signOut -> B`) cannot bypass isolation.
+    @ObservationIgnored private var boundAccountID: String?
+    /// Optional owner mark (`accountMark(of:)`) passed from `PhoneLibrary.owner`
+    /// so even the first `loadAccount` cannot bind a foreign account.
+    @ObservationIgnored private var expectedAccountMark: String?
+    /// Permanently latches true on iPhone when a foreign Apple Account is
+    /// observed on an open library, freezing sync until the next launch moves
+    /// the old library aside safely.
+    private(set) var lockedForAccountSwitch = false
+    /// Wired by `PhoneSession` to record the new account's mark and transition
+    /// `status.connection = .otherAccount` immediately on foreign account switch.
+    @ObservationIgnored var onForeignAccountDetected: (@MainActor (String) -> Void)?
+    /// Serializes sibling-engine teardown on `.accountChange(.signOut)` ahead
+    /// of `requestAccountCheck(.fetchUserID)` so teardown never races with a
+    /// freshly rebuilt engine on the same sync directory.
+    @ObservationIgnored private var accountChangeTeardownTask: Task<Void, Never>?
 
     init(phonePushOnly: Bool = SharingController.defaultPhonePushOnly) {
         self.phonePushOnly = phonePushOnly
@@ -263,7 +282,10 @@ final class SharingController {
         return sharing
     }
 
-    func configure(container: ModelContainer) {
+    func configure(container: ModelContainer, expectedAccountMark: String? = nil) {
+        if let expectedAccountMark, self.expectedAccountMark == nil {
+            self.expectedAccountMark = expectedAccountMark
+        }
         guard modelContainer == nil else { return }
         modelContainer = container
         Self.current = self
@@ -422,15 +444,75 @@ final class SharingController {
     /// pass): read active zones directly, and activate own-zone sync if a
     /// delayed iCloud Keychain key has since arrived.
     func appBecameActive() async {
-        if ownZoneKey == nil, let accountID = accounts?.currentAccountID, let store = settingsStore,
+        guard !lockedForAccountSwitch else { return }
+        if ownZoneKey == nil,
+           let accountID = accounts?.currentAccountID,
+           (boundAccountID == nil || boundAccountID == accountID),
+           !isForeignAccount(accountID),
+           let store = settingsStore,
            (try? OwnZoneKeychain.loadExistingKey(accountID: accountID)) != nil {
             try? await rebuildEngines(folder: store.folder)
         }
+        guard !lockedForAccountSwitch else { return }
         for active in activeEngines {
             await active.readZoneDirectly()
         }
     }
     #endif
+
+    /// Opaque SHA-256 prefix matching `PhoneAccount.mark(of:)`.
+    nonisolated static func accountMark(of recordName: String) -> String {
+        SHA256.hash(data: Data(recordName.utf8))
+            .prefix(16)
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private var enforcesSingleAccount: Bool {
+        #if !os(macOS)
+        return true
+        #else
+        return phonePushOnly
+        #endif
+    }
+
+    private func isForeignAccount(_ accountID: String) -> Bool {
+        guard enforcesSingleAccount else { return false }
+        if let boundAccountID, boundAccountID != accountID {
+            return true
+        }
+        if let expectedAccountMark, Self.accountMark(of: accountID) != expectedAccountMark {
+            return true
+        }
+        if let live = accounts?.currentAccountID, live != accountID {
+            return true
+        }
+        return false
+    }
+
+    /// Permanently freezes this controller for the remainder of the launch
+    /// once a foreign iCloud account is detected on an open iPhone library.
+    /// Drains any in-flight sync, drops all in-memory account state without
+    /// clearing `boundAccountID`, clears pending phone queues, and notifies
+    /// `onForeignAccountDetected`.
+    func lockForForeignAccountSwitch(foreignAccountID: String? = nil) async {
+        lockedForAccountSwitch = true
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
+        pendingReconcile?.cancel()
+        pendingReconcile = nil
+        let inFlightSync = runningSync
+        inFlightSync?.cancel()
+        await inFlightSync?.value
+        runningSync = nil
+        await dropAccount()
+        pendingPhoneSaved.removeAll()
+        pendingPhoneDeleted.removeAll()
+        unsyncedChanges = SyncLocalChanges()
+        if let foreignAccountID {
+            onForeignAccountDetected?(foreignAccountID)
+        }
+    }
 
     private func requestAccountCheck(_ depth: SharingAccountCheckQueue.Depth, readZoneIfKept: Bool = false) {
         guard cloud != nil else { return }
@@ -459,6 +541,10 @@ final class SharingController {
     }
 
     private func checkAccountAndWait(depth: SharingAccountCheckQueue.Depth) async {
+        while let teardown = accountChangeTeardownTask {
+            await teardown.value
+            if accountChangeTeardownTask == nil { break }
+        }
         requestAccountCheck(depth)
         while let task = runningAccountCheck {
             await task.value
@@ -520,6 +606,31 @@ final class SharingController {
             answer = Self.accountAnswer(error: error)
         }
 
+        return await applyAccountCheckAnswer(
+            answer,
+            caughtError: caughtError,
+            depth: depth,
+            readZoneIfKept: readZoneIfKept,
+            allowWhilePaused: allowWhilePaused,
+            root: root
+        )
+    }
+
+    private func applyAccountCheckAnswer(
+        _ answer: SharingAccountAnswer,
+        caughtError: (any Error)?,
+        depth: SharingAccountCheckQueue.Depth,
+        readZoneIfKept: Bool,
+        allowWhilePaused: Bool,
+        root: URL
+    ) async -> Bool {
+        if lockedForAccountSwitch {
+            if case .signedIn(let accountID) = answer, isForeignAccount(accountID) {
+                onForeignAccountDetected?(accountID)
+            }
+            return false
+        }
+
         let liveAccount = accounts?.currentAccountID
         let liveHasRole = settings.role != nil
         let liveEngineRunning = activeShareEngine != nil
@@ -532,6 +643,10 @@ final class SharingController {
 
         switch decision {
         case .keepRunning:
+            if case .signedIn(let accountID) = answer, isForeignAccount(accountID) {
+                await lockForForeignAccountSwitch(foreignAccountID: accountID)
+                return false
+            }
             accountProblem = nil
             clearAccountCheckError()
             if ownZoneKey == nil, let accountID = liveAccount, let store = settingsStore,
@@ -546,6 +661,10 @@ final class SharingController {
             }
 
         case .keepNotShared:
+            if case .signedIn(let accountID) = answer, isForeignAccount(accountID) {
+                await lockForForeignAccountSwitch(foreignAccountID: accountID)
+                return false
+            }
             accountProblem = nil
             clearAccountCheckError()
             if privateEngine == nil, let store = settingsStore {
@@ -560,24 +679,18 @@ final class SharingController {
             }
 
         case .reconnect(let accountID):
+            if isForeignAccount(accountID) {
+                await lockForForeignAccountSwitch(foreignAccountID: accountID)
+                return false
+            }
             await loadAccount(accountID: accountID, root: root, allowWhilePaused: allowWhilePaused)
             if !allowWhilePaused, accountCheckQueue.isPaused { return true }
 
         case .switchAccount(let accountID):
-            #if !os(macOS)
-            // On iPhone, PhoneSession owns account switches and moves the
-            // library aside first; never switch accounts inside SharingController,
-            // but stop active engines immediately so nothing syncs into the
-            // previous account's library.
-            if liveAccount != nil, liveAccount != accountID {
-                ownPreviewSyncTask?.cancel()
-                ownPreviewSyncTask = nil
-                ownZoneKey = nil
-                ownPreviewTransport = nil
-                await stopEnginesPreservingDiskState()
+            if isForeignAccount(accountID) {
+                await lockForForeignAccountSwitch(foreignAccountID: accountID)
                 return false
             }
-            #endif
             if liveAccount != nil || !activeEngines.isEmpty {
                 await dropAccount()
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
@@ -603,6 +716,14 @@ final class SharingController {
     }
 
     private func loadAccount(accountID: String, root: URL, allowWhilePaused: Bool) async {
+        guard !lockedForAccountSwitch else { return }
+        if isForeignAccount(accountID) {
+            await lockForForeignAccountSwitch(foreignAccountID: accountID)
+            return
+        }
+        if enforcesSingleAccount, boundAccountID == nil {
+            boundAccountID = accountID
+        }
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
         do {
             let store = try SyncStateStore(folder: folder)
@@ -1482,7 +1603,7 @@ final class SharingController {
     /// Explicit local saves and hand deletions from the iPhone's action layer
     /// (`PhoneActions`), handed to `PhoneSyncWriter.saved(_:deleted:)`.
     func notePhoneSave(saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) {
-        guard phonePushOnly, !saved.isEmpty || !deleted.isEmpty else { return }
+        guard phonePushOnly, !lockedForAccountSwitch, !saved.isEmpty || !deleted.isEmpty else { return }
         pendingPhoneSaved.subtract(deleted)
         pendingPhoneDeleted.formUnion(deleted)
         pendingPhoneDeleted.subtract(saved)
@@ -1812,7 +1933,7 @@ final class SharingController {
     /// stopping any prior engine first so each `CKDatabase` never hosts more
     /// than one `CKSyncEngine`.
     private func rebuildEngines(folder: URL) async throws {
-        guard let cloud, let modelContainer, let accounts else { return }
+        guard !lockedForAccountSwitch, let cloud, let modelContainer, let accounts else { return }
         if ownZoneKey == nil {
             do {
                 let resolution = try await OwnZoneKeychain.resolveKey(
@@ -1861,9 +1982,27 @@ final class SharingController {
         }
 
         await stopEnginesPreservingDiskState()
+        guard !lockedForAccountSwitch else {
+            ownZoneKey = nil
+            ownPreviewTransport = nil
+            return
+        }
 
         let plan = Self.engineTopologyPlan(role: settings.role, hasOwnZoneKey: ownZoneKey != nil)
         let deviceID = Self.loadDeviceID(root: folder.deletingLastPathComponent())
+        let isPartnerRole = settings.role == .participant
+        let membership = self.zoneMembership
+        let partnerSharedTripsProvider: (@Sendable () -> Set<String>)?
+        if phonePushOnly && isPartnerRole {
+            partnerSharedTripsProvider = { @Sendable in
+                membership.withLock { map in
+                    let keys: Set<SyncRecordKey> = map[.shared] ?? []
+                    return Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
+                }
+            }
+        } else {
+            partnerSharedTripsProvider = nil
+        }
 
         var privateZones: [CloudSyncEngine.ZoneRegistration] = []
         for space in plan.privateSpaces {
@@ -1885,6 +2024,8 @@ final class SharingController {
                             zoneID: ownZoneID,
                             stateFolder: SyncStateStore.engineFolder(accountFolder: folder, space: .own),
                             phonePushOnly: phonePushOnly,
+                            isPartner: isPartnerRole,
+                            othersTripsProvider: partnerSharedTripsProvider,
                             recordNameKey: key
                         )
                     )
@@ -1940,7 +2081,6 @@ final class SharingController {
         let enginesToStart = [newShared, newPrivate].compactMap { $0 }
         guard !enginesToStart.isEmpty else { return }
 
-        let membership = self.zoneMembership
         let externalHoldCheck: @Sendable (SyncSpace, SyncRecordKey) -> Bool = { space, key in
             membership.withLock { map in
                 map.contains { otherSpace, keys in otherSpace != space && keys.contains(key) }
@@ -2018,6 +2158,8 @@ final class SharingController {
                 await eng.setStorageRetryHandler(settled)
                 await eng.setTroubleRetryHandler(retry)
                 await eng.setOwnZoneRecreatedHandler(ownZoneRecreated)
+                guard !self.lockedForAccountSwitch,
+                      self.privateEngine === eng || self.sharedEngine === eng else { return }
                 await eng.start()
                 let initialSharedTrips = await eng.sharedZoneTripIDs()
                 if !initialSharedTrips.isEmpty {
@@ -2077,6 +2219,7 @@ final class SharingController {
     /// The Sync now button: also tries at once when a full iCloud is
     /// holding sending back, and reads active zones directly.
     func syncNow() {
+        guard !lockedForAccountSwitch else { return }
         let engines = activeEngines
         guard !engines.isEmpty else { return }
         let transport = ownPreviewTransport
@@ -2121,24 +2264,37 @@ final class SharingController {
 
     private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
         guard privateEngine === source || sharedEngine === source else { return }
-        if forgotten {
-            let otherPrivate = privateEngine === source ? nil : privateEngine
-            let otherShared = sharedEngine === source ? nil : sharedEngine
-            privateEngine = nil
-            sharedEngine = nil
-            engineContextIDs.removeAll()
-            ownPreviewTransport = nil
-            ownZoneKey = nil
-            ownPreviewSyncTask?.cancel()
-            ownPreviewSyncTask = nil
-            zoneMembership.withLock { $0.removeAll() }
-            pendingReconcile?.cancel()
-            Task {
-                await otherShared?.forget()
-                await otherPrivate?.forget()
-            }
+        guard forgotten else {
+            requestAccountCheck(.fetchUserID)
+            return
         }
-        requestAccountCheck(.fetchUserID)
+        let otherPrivate = privateEngine === source ? nil : privateEngine
+        let otherShared = sharedEngine === source ? nil : sharedEngine
+        privateEngine = nil
+        sharedEngine = nil
+        engineContextIDs.removeAll()
+        ownPreviewTransport = nil
+        ownZoneKey = nil
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
+        zoneMembership.withLock { $0.removeAll() }
+        pendingReconcile?.cancel()
+        // Serialize sibling-engine sign-out teardown ahead of the account
+        // check so it can never race with a newly rebuilt engine on the same
+        // account directory, while preserving each account's pending queue.
+        accountCheckQueue.pause()
+        let previousTeardown = accountChangeTeardownTask
+        let teardown = Task { @MainActor [weak self] in
+            await previousTeardown?.value
+            try? await otherShared?.stopForAccountChange()
+            try? await otherPrivate?.stopForAccountChange()
+            guard let self else { return }
+            await self.settleReconcile()
+            self.resumeAccountChecks()
+            self.requestAccountCheck(.fetchUserID)
+            self.accountChangeTeardownTask = nil
+        }
+        accountChangeTeardownTask = teardown
     }
 
     /// Back online while the page says there is no connection or while sync
@@ -2190,6 +2346,7 @@ final class SharingController {
     /// (Sync now). Returns false when there is no active engine to sync with.
     @discardableResult
     func scheduleSync(after seconds: Double = 0, readZone: Bool = false) -> Bool {
+        guard !lockedForAccountSwitch else { return false }
         let capturedPrivate = privateEngine
         let capturedShared = sharedEngine
         guard capturedPrivate != nil || capturedShared != nil else { return false }
@@ -2200,6 +2357,7 @@ final class SharingController {
         pendingReconcile = Task {
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
             guard !Task.isCancelled,
+                  !self.lockedForAccountSwitch,
                   self.privateEngine === capturedPrivate,
                   self.sharedEngine === capturedShared else { return }
             let changes = self.unsyncedChanges
@@ -2436,6 +2594,10 @@ extension SharingController {
             } else {
                 requestAccountCheck(.fetchUserID)
             }
+            while let teardown = accountChangeTeardownTask {
+                await teardown.value
+                if accountChangeTeardownTask == nil { break }
+            }
             while let task = runningAccountCheck {
                 await task.value
             }
@@ -2572,5 +2734,55 @@ extension SharingController {
 
     var testSettingsSnapshot: SyncStateStore.Settings { settings }
     var testHasOwnPreviewSyncTask: Bool { ownPreviewSyncTask != nil }
+    var testBoundAccountID: String? { boundAccountID }
+    var testCurrentAccountID: String? { accounts?.currentAccountID }
+    var testHasSettingsStore: Bool { settingsStore != nil }
+    var testHasOwnZoneKey: Bool { ownZoneKey != nil }
+    var testPendingPhoneSavedCount: Int { pendingPhoneSaved.count }
+    var testPendingPhoneDeletedCount: Int { pendingPhoneDeleted.count }
+    var testHasActiveEngines: Bool { !activeEngines.isEmpty }
+
+    func testConfigureAccountSwitchState(
+        container: ModelContainer,
+        accountID: String,
+        settingsStore: SyncStateStore,
+        settings: SyncStateStore.Settings = SyncStateStore.Settings(),
+        ownZoneKey: Data? = nil,
+        privateEngine: CloudSyncEngine? = nil,
+        sharedEngine: CloudSyncEngine? = nil,
+        expectedAccountMark: String? = nil,
+        runningSync: Task<Void, Never>? = nil
+    ) {
+        self.modelContainer = container
+        self.boundAccountID = accountID
+        self.expectedAccountMark = expectedAccountMark
+        self.accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
+        self.settingsStore = settingsStore
+        self.settings = settings
+        self.ownZoneKey = ownZoneKey
+        self.privateEngine = privateEngine
+        self.sharedEngine = sharedEngine
+        self.runningSync = runningSync
+        self.phase = settings.role == .participant ? .shared(isOwner: false) : (settings.role == .owner ? .shared(isOwner: true) : .notShared)
+    }
+
+    func testApplyAccountAnswer(_ answer: SharingAccountAnswer, root: URL) async {
+        _ = await applyAccountCheckAnswer(
+            answer,
+            caughtError: nil,
+            depth: .fetchUserID,
+            readZoneIfKept: false,
+            allowWhilePaused: true,
+            root: root
+        )
+    }
+
+    func testTriggerEngineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) async {
+        engineAccountChanged(from: source, forgotten: forgotten)
+        while let teardown = accountChangeTeardownTask {
+            await teardown.value
+            if accountChangeTeardownTask == nil { break }
+        }
+    }
 }
 #endif
