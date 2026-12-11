@@ -150,6 +150,7 @@ private struct MomentsPhotoTile: View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
         let target = CGSize(width: Self.targetSide, height: Self.targetSide)
         let cached: ThumbnailImage? = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale)
+            ?? thumbnails.bestCachedImage(for: photo.id)
         let picture: ThumbnailImage? = image ?? cached
         let loadKey: String = "\(photo.id)|\(thumbnails.edition(of: photo.id))|\(Int(displayScale))"
 
@@ -186,6 +187,13 @@ private struct MomentsPhotoTile: View {
                 )
             }
             .contentShape(shape)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if let picture {
+                        thumbnails.registerHotTexture(for: photo.id, image: picture)
+                    }
+                }
+            )
             .task(id: loadKey) {
                 if let immediate = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale) {
                     image = immediate

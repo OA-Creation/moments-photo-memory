@@ -1,10 +1,20 @@
 import MomentsCore
 import SwiftUI
+import UIKit
 
 /// One photo full-screen with its memories, where this person writes theirs
-/// (mock-ups B1–B3, C10, N4 and motion E1–E4). A notification about a memory
-/// opens here with `memoryID` set; opening an unwritten photo lands straight
-/// in typing mode.
+/// (mock-ups B1–B3, C10, N4, motion E1–E4, and Item 106 Option 1):
+/// - Single persistent fixed-viewport `ZStack` media stage (`.ignoresSafeArea()`
+///   + `.ignoresSafeArea(.keyboard)`) so the uncropped `.scaledToFit()` photo
+///   never shrinks, reloads, or jumps vertically across open, horizontal swipe,
+///   fullscreen toggle, or keyboard rise/fall.
+/// - Native 120Hz horizontal paging across the chapter's photos backed by
+///   `PhoneThumbnails.bestCachedImage(for:)` on Frame 0 and post-settle
+///   neighbor pre-warming (`i-1`, `i+1`).
+/// - Claude-style 1→6 line floating warm-paper glass capsule in composing mode
+///   (resting compactly at the bottom so >90% of the photo shines unobstructed,
+///   gliding above the keyboard over the unshrunk photo on tap, with swipe-down
+///   keyboard dismiss and an optional full-sheet essay editor).
 struct WritingPage: View {
     let photoID: String
     let memoryID: String?
@@ -12,6 +22,7 @@ struct WritingPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
+    @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhoneRouter.self) private var router
     @Environment(\.writingSupplementary) private var writingSupplementary
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +39,7 @@ struct WritingPage: View {
     @Namespace private var aiBadgeNamespace
 
     @State private var currentPhotoID: String?
+    @State private var pagedPhotoID: String?
     @State private var mode: WritingPageMode = .reading
     @State private var configuredPhotoID: String?
     @State private var draftHasUnsavedEdits = false
@@ -36,21 +48,22 @@ struct WritingPage: View {
     @State private var sentPlaneTrigger = 0
     @State private var photoBrightness: Double?
     @State private var isShowingPlaceDescription = false
+    @State private var isShowingExpandedEditor = false
     @State private var skipNextPlaceAnimation = false
     @State private var presentingVersions: WritingMemoryVersionHistory?
     @State private var activeCommentTarget: CommentsComposerTarget?
     @State private var focusedNotificationKey: String?
+    @State private var supplementaryByPhotoID: [String: WritingSupplementaryData] = [:]
 
     @State private var backShown = false
     @State private var trailingShown = false
     @State private var panelShown = false
 
     @State private var dragTranslationY: CGFloat = 0
-    @State private var pagingDragOffsetX: CGFloat = 0
-    @State private var activeDragAxis: PhoneMediaViewerGesturePolicy.DragAxis?
+    @State private var isDraggingVertically = false
     @State private var crossedCloseThreshold = false
     @State private var favoritePulse = false
-    @State private var panelScrollContentHeight: CGFloat = 0
+    @State private var fixedScreenHeight: CGFloat = Self.initialWindowHeight()
 
     // Fullscreen viewing, pinch-to-zoom, and native media playback (A-12).
     @State private var isChromeHidden = false
@@ -67,6 +80,12 @@ struct WritingPage: View {
 
     @FocusState private var isEditorFocused: Bool
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
+
+    init(photoID: String, memoryID: String?) {
+        self.photoID = photoID
+        self.memoryID = memoryID
+        _pagedPhotoID = State(initialValue: photoID)
+    }
 
     private var activePhotoID: String {
         shelf.primaryPhotoID(for: currentPhotoID ?? photoID)
@@ -88,8 +107,12 @@ struct WritingPage: View {
         PhoneMediaViewerGesturePolicy.clampedScale(zoomScale * liveMagnification)
     }
 
+    private var isZoomed: Bool {
+        PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale)
+    }
+
     private var isImmersiveFullscreen: Bool {
-        mode == .reading && (isChromeHidden || PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale))
+        mode == .reading && (isChromeHidden || isZoomed)
     }
 
     private var chapterPhotoIDs: [String] {
@@ -101,6 +124,16 @@ struct WritingPage: View {
         return ids.isEmpty ? [activePhotoID] : ids
     }
 
+    private var supplementaryTaskKey: String {
+        let currentID: String = activePhotoID
+        let targetID: String = ownWritingTargetID
+        let finished: Int = actions.memoryFinishedCount[targetID] ?? 0
+        let fixNoteID: String = actions.placeFix(for: targetID)?.noteID
+            ?? actions.placeFix(for: currentID)?.noteID
+            ?? ""
+        return "\(currentID)|\(shelf.revision)|\(actions.aiRevision)|\(finished)|\(fixNoteID)"
+    }
+
     var body: some View {
         let _ = shelf.cards
         let currentID: String = activePhotoID
@@ -110,117 +143,135 @@ struct WritingPage: View {
         let isFavorite: Bool = shelf.foldedPhotoIDs(for: currentID).contains { actions.isFavorite(photoID: $0) }
         let dragScale: CGFloat = reduceMotion ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
         let dragOpacity: Double = PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
+        let dragFadeOpacity: Double = dragTranslationY > 0
+            ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance)
+            : 1
         let fullscreen: Bool = isImmersiveFullscreen
+        let stageBackgroundTone: Color = fullscreen ? Paper.shadow : Paper.canvas
 
-        GeometryReader { (rootProxy: GeometryProxy) in
-            ZStack {
-                (fullscreen ? Paper.shadow : Paper.canvas)
-                    .opacity(dragOpacity)
-                    .ignoresSafeArea()
-                    .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: fullscreen)
+        ZStack {
+            // Layer 0: Persistent full-screen backdrop tone.
+            stageBackgroundTone
+                .opacity(dragOpacity)
+                .ignoresSafeArea()
+                .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: fullscreen)
 
-                if fullscreen, photo != nil {
-                    // Immersive fullscreen viewer (Item 90 Option 1): full-screen
-                    // uncropped `.scaledToFit()` photo/video with pinch-to-zoom,
-                    // zoomed panning, horizontal paging, and pull-down dismiss.
-                    GeometryReader { (proxy: GeometryProxy) in
-                        interactiveMediaStage(
-                            photoID: currentID,
-                            viewportSize: proxy.size,
-                            backgroundTone: Paper.shadow,
+            // Layer 1: Persistent fixed-viewport media stage.
+            // Both `.ignoresSafeArea()` and `.ignoresSafeArea(.keyboard)` live
+            // ONLY here so `stageProxy.size` is always the exact physical screen
+            // bounds and NEVER shrinks or jumps across chrome/overlay/keyboard
+            // transitions.
+            GeometryReader { (stageProxy: GeometryProxy) in
+                let fullViewport = WritingComposerMetrics.mediaViewportDimensions(
+                    screenWidth: Double(stageProxy.size.width),
+                    screenHeight: Double(stageProxy.size.height)
+                )
+                let fullViewportSize = CGSize(width: fullViewport.width, height: fullViewport.height)
+                let quantizedLongEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(
+                    for: fullViewportSize,
+                    scale: displayScale
+                )
+
+                Group {
+                    if photo != nil {
+                        fixedViewportMediaStage(
+                            activeID: currentID,
+                            viewportSize: fullViewportSize,
+                            backgroundTone: stageBackgroundTone,
                             dragScale: dragScale
                         )
-                        .overlay(alignment: .bottom) {
-                            if case .playableVideo = playbackMode {
-                                PhoneVideoControlsBar(
-                                    isPlaying: videoController.isPlaying,
-                                    isMuted: videoController.isMuted,
-                                    durationText: PhoneMediaDurationFormat.text(for: playbackInfo?.duration),
-                                    onTogglePlayPause: { videoController.togglePlayPause() },
-                                    onToggleMute: { videoController.toggleMute() }
-                                )
-                                .padding(.bottom, 32)
-                                .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
-                            }
-                        }
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                    } else if !shelf.isBuilt {
+                        WaitingIndicator()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        unavailablePhotoState
+                            .padding(.top, PhoneMetrics.control + 48)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .ignoresSafeArea()
-                } else {
-                    // Default Option-1 layout: top bar + uncropped `.scaledToFit()`
-                    // upper media viewport + warm-paper memory & comments panel below.
-                    VStack(spacing: 10) {
-                        topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
-                            .padding(.horizontal, PhoneMetrics.screenInset)
-                            .padding(.top, 8)
-
-                        if let photo {
-                            if mode == .typing {
-                                let headerHeight: CGFloat = WritingMediaLayoutMetrics.typingHeaderHeight(
-                                    containerHeight: rootProxy.size.height,
-                                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
-                                )
-                                GeometryReader { (mediaProxy: GeometryProxy) in
-                                    interactiveMediaStage(
-                                        photoID: currentID,
-                                        viewportSize: mediaProxy.size,
-                                        backgroundTone: Paper.canvas,
-                                        dragScale: dragScale
-                                    )
-                                }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: headerHeight)
-                                .padding(.horizontal, PhoneMetrics.screenInset)
-                            } else {
-                                GeometryReader { (mediaProxy: GeometryProxy) in
-                                    interactiveMediaStage(
-                                        photoID: currentID,
-                                        viewportSize: mediaProxy.size,
-                                        backgroundTone: Paper.canvas,
-                                        dragScale: dragScale
-                                    )
-                                    .overlay(alignment: .bottom) {
-                                        if case .playableVideo = playbackMode {
-                                            PhoneVideoControlsBar(
-                                                isPlaying: videoController.isPlaying,
-                                                isMuted: videoController.isMuted,
-                                                durationText: PhoneMediaDurationFormat.text(for: playbackInfo?.duration),
-                                                onTogglePlayPause: { videoController.togglePlayPause() },
-                                                onToggleMute: { videoController.toggleMute() }
-                                            )
-                                            .padding(.bottom, 10)
-                                            .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
-                                            .transition(.opacity)
-                                        }
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
-
-                            bottomPanel(
-                                photo: photo,
-                                memories: memories,
-                                containerHeight: rootProxy.size.height
-                            )
-                            .padding(.horizontal, PhoneMetrics.screenInset)
-                            .padding(.bottom, 10)
-                            .offset(y: panelShown || reduceMotion ? 0 : 48)
-                            .opacity(panelShown ? 1 : 0)
-                            .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
-                        } else if !shelf.isBuilt {
-                            Spacer(minLength: 0)
-                            WaitingIndicator()
-                            Spacer(minLength: 0)
-                        } else {
-                            unavailablePhotoState
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
+                }
+                .frame(width: fullViewportSize.width, height: fullViewportSize.height)
+                .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                    proxy.size.height
+                } action: { (height: CGFloat) in
+                    if height > 0, abs(height - fixedScreenHeight) > 0.5 {
+                        fixedScreenHeight = height
                     }
-                    .frame(width: rootProxy.size.width, height: rootProxy.size.height)
+                }
+                .task(id: "\(currentID)|\(shelf.revision)") {
+                    await resolveMediaPlayback(for: currentID, screenSize: fullViewportSize)
+                }
+                .task(id: "\(currentID)|\(chapterPhotoIDs.count)|\(quantizedLongEdge)") {
+                    await prewarmAdjacentPhotos(around: currentID, longEdgePixels: quantizedLongEdge)
                 }
             }
-            .task(id: "\(currentID)|\(shelf.revision)") {
-                await resolveMediaPlayback(for: currentID, screenSize: rootProxy.size)
+            .ignoresSafeArea()
+            .ignoresSafeArea(.keyboard)
+
+            // Layer 2: Paper plane sent animation centered over the unshrunk photo.
+            if photo != nil {
+                PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
+                    .allowsHitTesting(false)
+                    .ignoresSafeArea(.keyboard)
+            }
+
+            // Layer 3: Fullscreen video controls (when chrome is hidden on a video).
+            if fullscreen, photo != nil, case .playableVideo = playbackMode {
+                VStack {
+                    Spacer(minLength: 0)
+                    videoControlsBar(dragFadeOpacity: dragFadeOpacity)
+                        .padding(.bottom, 32)
+                }
+                .ignoresSafeArea(.keyboard)
+            }
+
+            // Layer 4: Top floating glass bar (respects top safe area, ignores keyboard).
+            VStack {
+                topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                    .padding(.top, 8)
+                Spacer(minLength: 0)
+            }
+            .ignoresSafeArea(.keyboard)
+            .opacity(fullscreen ? 0 : 1)
+            .allowsHitTesting(!fullscreen)
+            .animation(
+                Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                value: fullscreen
+            )
+
+            // Layer 5: Floating bottom overlay (Claude 1→6 line capsule or compact
+            // reading card). Respects bottom safe area AND keyboard safe area ONLY
+            // here so it glides smoothly over the lower portion of the unshrunk photo!
+            if let photo {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+
+                    if mode == .reading, case .playableVideo = playbackMode {
+                        videoControlsBar(dragFadeOpacity: dragFadeOpacity)
+                            .padding(.bottom, 10)
+                            .transition(.opacity)
+                    }
+
+                    floatingBottomOverlay(
+                        photo: photo,
+                        memories: memories,
+                        screenHeight: fixedScreenHeight
+                    )
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                    .padding(.bottom, 10)
+                    .offset(y: panelShown || reduceMotion ? 0 : 48)
+                    .opacity(panelShown ? 1 : 0)
+                    .opacity(dragFadeOpacity)
+                }
+                .background(alignment: .bottom) {
+                    bottomLegibilityScrim(opacity: panelShown ? dragFadeOpacity : 0)
+                }
+                .opacity(fullscreen ? 0 : 1)
+                .allowsHitTesting(!fullscreen)
+                .animation(
+                    Motion.animation(fullscreen ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion),
+                    value: fullscreen
+                )
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -230,15 +281,28 @@ struct WritingPage: View {
         .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
-            configureIfNeeded(photo: shelf.photo(id: activePhotoID))
+            let canonical: String = activePhotoID
+            if pagedPhotoID != canonical {
+                pagedPhotoID = canonical
+            }
+            configureIfNeeded(photo: shelf.photo(id: canonical))
         }
         .onChange(of: photoID) { (_: String, updated: String) in
-            if currentPhotoID != nil, currentPhotoID != updated {
-                switchToPhoto(updated)
+            let canonical: String = shelf.primaryPhotoID(for: updated)
+            if currentPhotoID != nil, activePhotoID != canonical {
+                switchToPhoto(canonical)
             }
         }
         .onChange(of: shelf.photo(id: activePhotoID)?.id) {
-            configureIfNeeded(photo: shelf.photo(id: activePhotoID))
+            let canonical: String = activePhotoID
+            if pagedPhotoID != canonical {
+                pagedPhotoID = canonical
+            }
+            configureIfNeeded(photo: shelf.photo(id: canonical))
+        }
+        .onChange(of: pagedPhotoID) { (_: String?, settledID: String?) in
+            guard let settledID, settledID != activePhotoID else { return }
+            switchToPhoto(settledID)
         }
         .onDisappear {
             videoController.stop()
@@ -259,44 +323,109 @@ struct WritingPage: View {
                 }
             }
         }
+        .task(id: supplementaryTaskKey) {
+            await loadSupplementaryAfterTransition(for: activePhotoID)
+        }
         .task {
             await playEntrance()
         }
         .sheet(item: $presentingVersions) { (history: WritingMemoryVersionHistory) in
             EarlierVersionsSheet(history: history)
         }
+        .sheet(isPresented: $isShowingExpandedEditor) {
+            WritingExpandedComposerSheet(
+                text: draftBinding,
+                onDone: {
+                    isShowingExpandedEditor = false
+                    finishWriting()
+                }
+            )
+            .presentationDetents([.large])
+        }
     }
 
-    private func interactiveMediaStage(
-        photoID: String,
+    // MARK: Fixed-Viewport 120Hz Media Stage & Pager
+
+    @ViewBuilder
+    private func fixedViewportMediaStage(
+        activeID: String,
         viewportSize: CGSize,
         backgroundTone: Color,
         dragScale: CGFloat
     ) -> some View {
-        let totalZoomOffset = PhoneMediaViewerGesturePolicy.clampedPanOffset(
-            proposed: CGSize(
-                width: zoomOffset.width + livePanOffset.width,
-                height: zoomOffset.height + livePanOffset.height
-            ),
-            containerSize: viewportSize,
-            scale: effectiveZoomScale
-        )
-        return ZStack {
-            mediaBackdrop(photoID: photoID, screenSize: viewportSize, backgroundTone: backgroundTone)
-                .scaleEffect(effectiveZoomScale * dragScale)
-                .offset(
-                    x: totalZoomOffset.width + pagingDragOffsetX,
-                    y: totalZoomOffset.height + dragTranslationY
-                )
-                .contentShape(Rectangle())
-                .highPriorityGesture(doubleTapZoomGesture)
-                .simultaneousGesture(pinchZoomGesture)
-                .gesture(backdropDragGesture(containerSize: viewportSize))
-                .onTapGesture {
-                    handleBackdropSingleTap()
+        let ids: [String] = chapterPhotoIDs
+        if ids.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 0) {
+                    ForEach(ids, id: \.self) { (pageID: String) in
+                        mediaStageCell(
+                            pageID: pageID,
+                            isActive: pageID == activeID,
+                            viewportSize: viewportSize,
+                            backgroundTone: backgroundTone,
+                            dragScale: dragScale
+                        )
+                        .frame(width: viewportSize.width, height: viewportSize.height)
+                        .id(pageID)
+                    }
                 }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $pagedPhotoID)
+            .scrollDisabled(isZoomed || isDraggingVertically || isEditorFocused)
+            .frame(width: viewportSize.width, height: viewportSize.height)
+        } else {
+            mediaStageCell(
+                pageID: activeID,
+                isActive: true,
+                viewportSize: viewportSize,
+                backgroundTone: backgroundTone,
+                dragScale: dragScale
+            )
+            .frame(width: viewportSize.width, height: viewportSize.height)
+        }
+    }
 
-            if videoController.isLoading {
+    private func mediaStageCell(
+        pageID: String,
+        isActive: Bool,
+        viewportSize: CGSize,
+        backgroundTone: Color,
+        dragScale: CGFloat
+    ) -> some View {
+        let totalZoomOffset: CGSize = isActive
+            ? PhoneMediaViewerGesturePolicy.clampedPanOffset(
+                proposed: CGSize(
+                    width: zoomOffset.width + livePanOffset.width,
+                    height: zoomOffset.height + livePanOffset.height
+                ),
+                containerSize: viewportSize,
+                scale: effectiveZoomScale
+            )
+            : .zero
+        let cellScale: CGFloat = isActive ? (effectiveZoomScale * dragScale) : 1
+        let cellOffsetY: CGFloat = isActive ? (totalZoomOffset.height + dragTranslationY) : 0
+        let cellOffsetX: CGFloat = isActive ? totalZoomOffset.width : 0
+
+        return ZStack {
+            mediaBackdrop(
+                pageID: pageID,
+                isActive: isActive,
+                screenSize: viewportSize,
+                backgroundTone: backgroundTone
+            )
+            .scaleEffect(cellScale)
+            .offset(x: cellOffsetX, y: cellOffsetY)
+            .contentShape(Rectangle())
+            .highPriorityGesture(doubleTapZoomGesture)
+            .simultaneousGesture(pinchZoomGesture)
+            .simultaneousGesture(verticalDismissOrZoomPanGesture(containerSize: viewportSize))
+            .onTapGesture {
+                handleBackdropSingleTap()
+            }
+
+            if isActive, videoController.isLoading {
                 WaitingIndicator(
                     explanation: videoController.isDownloadingFromICloud
                         ? String(localized: "Getting the original from iCloud")
@@ -304,54 +433,76 @@ struct WritingPage: View {
                 )
                 .allowsHitTesting(false)
             }
-
-            PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
         }
         .frame(width: viewportSize.width, height: viewportSize.height)
     }
 
     @ViewBuilder
-    private func mediaBackdrop(photoID: String, screenSize: CGSize, backgroundTone: Color) -> some View {
+    private func mediaBackdrop(
+        pageID: String,
+        isActive: Bool,
+        screenSize: CGSize,
+        backgroundTone: Color
+    ) -> some View {
         ZStack {
             WritingPhotoBackdrop(
-                photoID: photoID,
+                photoID: pageID,
                 screenSize: screenSize,
                 backgroundTone: backgroundTone,
+                isActivePage: isActive,
                 onBrightnessChange: { (brightness: Double?) in
-                    photoBrightness = brightness
+                    if isActive {
+                        photoBrightness = brightness
+                    }
                 }
             )
 
-            switch playbackMode {
-            case .playableVideo:
-                if let player = videoController.player {
-                    PhoneVideoPlayerLayerView(player: player)
+            if isActive {
+                switch playbackMode {
+                case .playableVideo:
+                    if let player = videoController.player {
+                        PhoneVideoPlayerLayerView(player: player)
+                            .frame(width: screenSize.width, height: screenSize.height)
+                            .clipped()
+                    }
+                case .playableLivePhoto:
+                    if let livePhoto = livePhotoLoader.livePhoto {
+                        PhoneLivePhotoPlayerView(
+                            livePhoto: livePhoto,
+                            isMuted: PhoneMediaAudioSessionController.defaultIsMuted,
+                            playTrigger: livePhotoPlayTrigger,
+                            onPlaybackChange: { (playing: Bool) in
+                                isLivePhotoPlaying = playing
+                            }
+                        )
                         .frame(width: screenSize.width, height: screenSize.height)
                         .clipped()
+                    }
+                case .stillPhoto, .previewOnlyVideo:
+                    EmptyView()
                 }
-            case .playableLivePhoto:
-                if let livePhoto = livePhotoLoader.livePhoto {
-                    PhoneLivePhotoPlayerView(
-                        livePhoto: livePhoto,
-                        isMuted: PhoneMediaAudioSessionController.defaultIsMuted,
-                        playTrigger: livePhotoPlayTrigger,
-                        onPlaybackChange: { (playing: Bool) in
-                            isLivePhotoPlaying = playing
-                        }
-                    )
-                    .frame(width: screenSize.width, height: screenSize.height)
-                    .clipped()
-                }
-            case .stillPhoto, .previewOnlyVideo:
-                EmptyView()
             }
         }
+    }
+
+    private func videoControlsBar(dragFadeOpacity: Double) -> some View {
+        PhoneVideoControlsBar(
+            isPlaying: videoController.isPlaying,
+            isMuted: videoController.isMuted,
+            durationText: PhoneMediaDurationFormat.text(for: playbackInfo?.duration),
+            onTogglePlayPause: { videoController.togglePlayPause() },
+            onToggleMute: { videoController.toggleMute() }
+        )
+        .opacity(dragFadeOpacity)
     }
 
     private func resolveMediaPlayback(for id: String, screenSize: CGSize) async {
         videoController.stop()
         livePhotoLoader.stop()
         isLivePhotoPlaying = false
+
+        await TransitionFreezeGate.shared.waitUntilSettled()
+        guard !Task.isCancelled, activePhotoID == id else { return }
 
         let info: PhoneMediaPlaybackInfo? = actions.mediaPlaybackInfo(for: id)
         playbackInfo = info
@@ -375,14 +526,39 @@ struct WritingPage: View {
                 videoController.loadAndPlay(localIdentifier: assetLocalID)
             }
         case .playableLivePhoto(let assetLocalID):
-            let pixels = PhoneThumbnails.pixelSize(for: screenSize, scale: displayScale)
+            let longEdge: Int = PhoneThumbnails.quantizedScreenLongEdge(for: screenSize, scale: displayScale)
             livePhotoLoader.load(
                 localIdentifier: assetLocalID,
-                targetSize: CGSize(width: max(1, pixels.width), height: max(1, pixels.height))
+                targetSize: CGSize(width: max(1, longEdge), height: max(1, longEdge))
             )
         case .stillPhoto, .previewOnlyVideo:
             break
         }
+    }
+
+    private func prewarmAdjacentPhotos(around activeID: String, longEdgePixels: Int) async {
+        guard longEdgePixels > 0 else { return }
+        let neighbors: [String] = WritingComposerMetrics.neighborPrefetchIDs(
+            around: activeID,
+            in: chapterPhotoIDs,
+            radius: 1
+        )
+        guard !neighbors.isEmpty else { return }
+        await TransitionFreezeGate.shared.waitUntilSettled()
+        guard !Task.isCancelled, activePhotoID == activeID else { return }
+        await thumbnails.prefetch(photoIDs: neighbors, longEdgePixels: longEdgePixels)
+    }
+
+    private func loadSupplementaryAfterTransition(for id: String) async {
+        await TransitionFreezeGate.shared.waitUntilSettled()
+        guard !Task.isCancelled else { return }
+        let merged: WritingSupplementaryData = Self.mergedSupplementary(
+            primaryID: id,
+            counterpartIDs: shelf.counterpartIDs(for: id),
+            lookup: writingSupplementary
+        )
+        guard !Task.isCancelled else { return }
+        supplementaryByPhotoID[id] = merged
     }
 
     // MARK: Top glass controls
@@ -507,20 +683,38 @@ struct WritingPage: View {
         }
     }
 
-    // MARK: Bottom glass panel
+    // MARK: Floating Bottom Overlay (Claude 1→6 Line Capsule & Reading Card)
 
-    private func bottomPanel(
+    private func bottomLegibilityScrim(opacity: Double) -> some View {
+        let scrimColor: Color = colorScheme == .dark
+            ? Paper.shadow.opacity(0.32)
+            : Paper.canvas.opacity(0.45)
+        return LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0),
+                .init(color: scrimColor, location: 1),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: 200)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+        .opacity(opacity)
+    }
+
+    @ViewBuilder
+    private func floatingBottomOverlay(
         photo: TimelineItemSnapshot,
         memories: [WritingMemoryItem],
-        containerHeight: CGFloat
+        screenHeight: CGFloat
     ) -> some View {
         let currentID: String = activePhotoID
         let writingTargetID: String = ownWritingTargetID
-        let supplementary: WritingSupplementaryData = Self.mergedSupplementary(
-            primaryID: currentID,
-            counterpartIDs: shelf.counterpartIDs(for: currentID),
-            lookup: writingSupplementary
-        )
+        // Pure O(1) RAM read — NEVER runs synchronous SwiftData queries in body!
+        let supplementary: WritingSupplementaryData = supplementaryByPhotoID[currentID]
+            ?? actions.cachedWritingSupplementary(for: currentID)
+            ?? .empty
         let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: writingTargetID) ?? actions.placeFix(for: currentID)
         let placeState: WritingPlaceBannerState = WritingAIStateLayout.placeState(
             photoID: currentID,
@@ -540,13 +734,6 @@ struct WritingPage: View {
             failure: actions.organizeReminder(for: writingTargetID) ?? actions.organizeReminder(for: currentID)
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
-        let maxPanelHeight: CGFloat = WritingPanelMetrics.maxPanelHeight(containerHeight: containerHeight)
-        let maxScrollHeight: CGFloat = WritingPanelMetrics.maxScrollContentHeight(
-            containerHeight: containerHeight,
-            isTyping: mode == .typing,
-            isShowingPlaceDescription: isShowingPlaceDescription && mode == .reading,
-            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
-        )
         let arrival: CommentsNotificationArrival? = mode == .reading
             ? CommentsArrivalResolver.notificationArrival(
                 photo: photo,
@@ -556,69 +743,34 @@ struct WritingPage: View {
             )
             : nil
 
-        return ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 10) {
-                WritingPlaceMetadataRow(
+        Group {
+            switch mode {
+            case .typing:
+                claudeFloatingComposerCapsule(
+                    placeState: placeState,
+                    dateText: dateText
+                )
+            case .reading:
+                floatingReadingCard(
                     placeState: placeState,
                     dateText: dateText,
-                    isShowingDescription: isShowingPlaceDescription && mode == .reading,
-                    skipPlaceAnimation: skipNextPlaceAnimation,
-                    badgeNamespace: aiBadgeNamespace,
-                    onToggleDescription: togglePlaceDescription,
-                    onUndoPlaceFix: undoAI
+                    memories: memories,
+                    arrival: arrival,
+                    aiBadge: aiBadge,
+                    aiReminder: aiReminder,
+                    versionsByMemoryID: supplementary.versionsByMemoryID,
+                    screenHeight: screenHeight
                 )
-
-                if mode == .reading, isShowingPlaceDescription, let description = placeState.description {
-                    WritingPlaceDescriptionCard(
-                        description: description,
-                        onUndo: undoAI
-                    )
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                }
-
-                switch mode {
-                case .typing:
-                    typingEditor
-                case .reading:
-                    readingStack(
-                        memories: memories,
-                        arrival: arrival,
-                        aiBadge: aiBadge,
-                        aiReminder: aiReminder,
-                        versionsByMemoryID: supplementary.versionsByMemoryID
-                    )
-                }
-            }
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
-                proxy.size.height
-            } action: { (height: CGFloat) in
-                panelScrollContentHeight = height
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(
-            height: WritingPanelMetrics.resolvedScrollHeight(
-                measuredContentHeight: panelScrollContentHeight,
-                maxContentHeight: maxScrollHeight
-            ),
-            alignment: .top
-        )
-        .frame(maxHeight: maxScrollHeight, alignment: .top)
-        .phoneGlassPanel(solid: mode == .reading)
-        .frame(maxHeight: maxPanelHeight, alignment: .bottom)
         .task(id: CommentsArrivalResolver.taskKey(photoID: currentID, arrival: arrival)) {
             await focusNotificationArrivalIfNeeded(arrival)
         }
         .animation(skipNextPlaceAnimation ? nil : (reduceMotion ? Motion.fadeIn : Motion.move), value: aiBadge)
         .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(mode == .typing ? "writing.panel.typing" : "writing.panel.reading")
     }
 
-    // MARK: Typing mode (B1, N4)
+    // MARK: State A — Claude-Style 1→6 Line Floating Capsule (B1, N4, Item 106 Option 1)
 
     private var showsDraftSaved: Bool {
         hasSavedDraftInSitting && !draftHasUnsavedEdits
@@ -636,44 +788,159 @@ struct WritingPage: View {
         )
     }
 
-    private var typingEditor: some View {
-        let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+    private func claudeFloatingComposerCapsule(
+        placeState: WritingPlaceBannerState,
+        dateText: String
+    ) -> some View {
+        let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
+        let tintOpacity: Double = colorScheme == .dark ? 0.78 : 0.84
+
         return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                WritingPlaceMetadataRow(
+                    placeState: placeState,
+                    dateText: dateText,
+                    isShowingDescription: false,
+                    skipPlaceAnimation: skipNextPlaceAnimation,
+                    badgeNamespace: aiBadgeNamespace,
+                    onToggleDescription: togglePlaceDescription,
+                    onUndoPlaceFix: undoAI
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if showsDraftSaved {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark")
+                            .accessibilityHidden(true)
+                        Text("Draft saved")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("writing.draftSaved")
+                    .transition(.opacity)
+                }
+
+                Button {
+                    isEditorFocused = false
+                    isShowingExpandedEditor = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Paper.muted)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Expand editor")
+                .accessibilityIdentifier("writing.composer.expand")
+            }
+
             TextField("Write a memory…", text: draftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(PaperType.memory)
                 .foregroundStyle(Paper.ink)
                 .tint(Paper.accent)
-                .lineLimit(3...6)
+                .lineLimit(WritingComposerMetrics.lineLimitRange)
                 .focused($isEditorFocused)
                 .accessibilityIdentifier("writing.editor")
-                .task {
-                    await Task.yield()
-                    guard !Task.isCancelled, mode == .typing else { return }
-                    isEditorFocused = true
-                }
-
-            if showsDraftSaved {
-                HStack(spacing: 4) {
-                    Spacer(minLength: 0)
-                    Image(systemName: "checkmark")
-                        .accessibilityHidden(true)
-                    Text("Draft saved")
-                }
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("writing.draftSaved")
-                .transition(.opacity)
-            }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(Paper.raised.opacity(colorScheme == .dark ? 0.65 : 0.85), in: shape)
-        .overlay(shape.strokeBorder(Paper.ink.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint(Paper.raised.opacity(tintOpacity)), in: capsuleShape)
+        .overlay(
+            capsuleShape.strokeBorder(
+                Paper.ink.opacity(colorScheme == .dark ? 0.10 : 0.06),
+                lineWidth: 0.5
+            )
+        )
+        .simultaneousGesture(capsuleKeyboardDismissGesture)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("writing.panel.typing")
     }
 
-    // MARK: Reading mode (B2, B3, C10)
+    private var capsuleKeyboardDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onEnded { (value: DragGesture.Value) in
+                guard isEditorFocused else { return }
+                let absX: CGFloat = abs(value.translation.width)
+                let absY: CGFloat = abs(value.translation.height)
+                guard absY > absX,
+                      WritingComposerMetrics.shouldDismissKeyboard(
+                        translationY: Double(value.translation.height),
+                        velocityY: Double(value.velocity.height)
+                      ) else {
+                    return
+                }
+                isEditorFocused = false
+            }
+    }
+
+    // MARK: State B — Floating Reading Card (B2, B3, C10)
+
+    private func floatingReadingCard(
+        placeState: WritingPlaceBannerState,
+        dateText: String,
+        memories: [WritingMemoryItem],
+        arrival: CommentsNotificationArrival?,
+        aiBadge: WritingAIStatusBadge,
+        aiReminder: WritingAIReminderPresentation?,
+        versionsByMemoryID: [String: WritingMemoryVersionHistory],
+        screenHeight: CGFloat
+    ) -> some View {
+        let maxHeight: CGFloat = CGFloat(
+            WritingComposerMetrics.readingOverlayMaxHeight(
+                screenHeight: Double(screenHeight),
+                isShowingPlaceDescription: isShowingPlaceDescription,
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+            )
+        )
+        let content = VStack(alignment: .leading, spacing: 10) {
+            WritingPlaceMetadataRow(
+                placeState: placeState,
+                dateText: dateText,
+                isShowingDescription: isShowingPlaceDescription,
+                skipPlaceAnimation: skipNextPlaceAnimation,
+                badgeNamespace: aiBadgeNamespace,
+                onToggleDescription: togglePlaceDescription,
+                onUndoPlaceFix: undoAI
+            )
+
+            if isShowingPlaceDescription, let description = placeState.description {
+                WritingPlaceDescriptionCard(
+                    description: description,
+                    onUndo: undoAI
+                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
+
+            readingStack(
+                memories: memories,
+                arrival: arrival,
+                aiBadge: aiBadge,
+                aiReminder: aiReminder,
+                versionsByMemoryID: versionsByMemoryID
+            )
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        return ViewThatFits(in: .vertical) {
+            content
+                .fixedSize(horizontal: false, vertical: true)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                content
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .phoneGlassPanel(solid: true)
+        .frame(maxHeight: maxHeight > 0 ? maxHeight : nil, alignment: .bottom)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("writing.panel.reading")
+    }
 
     private func readingStack(
         memories: [WritingMemoryItem],
@@ -711,6 +978,7 @@ struct WritingPage: View {
                     Text("Write a memory…")
                         .font(PaperType.memory)
                         .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -865,12 +1133,9 @@ struct WritingPage: View {
         focusedNotificationKey = key
         activeCommentTarget = arrival.composerTarget
         guard arrival.highlight != .none else { return }
-        focusedCommentTarget = arrival.composerTarget
-        try? await Task.sleep(for: .milliseconds(200))
+        await TransitionFreezeGate.shared.waitUntilSettled()
         guard !Task.isCancelled, mode == .reading else { return }
-        if activeCommentTarget == arrival.composerTarget, focusedCommentTarget == nil {
-            focusedCommentTarget = arrival.composerTarget
-        }
+        focusedCommentTarget = arrival.composerTarget
     }
 
     // MARK: Actions & lifecycle
@@ -931,7 +1196,9 @@ struct WritingPage: View {
             actions.beginWriting(for: writingTargetID)
             hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
             draftHasUnsavedEdits = false
-            isEditorFocused = true
+            // Never slam the keyboard up mid-push: keep the 1-line capsule resting
+            // cleanly over the unshrunk photo until the user taps `writing.editor`.
+            isEditorFocused = WritingComposerMetrics.autoFocusOnInitialOpen
         }
     }
 
@@ -943,15 +1210,21 @@ struct WritingPage: View {
         videoController.stop()
         livePhotoLoader.stop()
         actions.leaveWriting(for: previousWritingTargetID)
+        isEditorFocused = false
         isShowingPlaceDescription = false
+        isShowingExpandedEditor = false
         focusedCommentTarget = nil
         activeCommentTarget = nil
         zoomScale = 1.0
         liveMagnification = 1.0
         zoomOffset = .zero
         livePanOffset = .zero
-        pagingDragOffsetX = 0
+        dragTranslationY = 0
+        isDraggingVertically = false
         currentPhotoID = nextCanonicalID
+        if pagedPhotoID != nextCanonicalID {
+            pagedPhotoID = nextCanonicalID
+        }
         configuredPhotoID = nil
         configureIfNeeded(photo: shelf.photo(id: nextCanonicalID))
     }
@@ -986,6 +1259,7 @@ struct WritingPage: View {
         skipNextPlaceAnimation = true
         isShowingPlaceDescription = false
         actions.undoAI(noteID: noteID)
+        supplementaryByPhotoID.removeValue(forKey: activePhotoID)
         Task { @MainActor in
             await Task.yield()
             skipNextPlaceAnimation = false
@@ -1032,11 +1306,14 @@ struct WritingPage: View {
         }
     }
 
-    // MARK: Fullscreen toggle, pinch-zoom, paging & pull-down dismiss (A-12, motion.md 6.1)
+    // MARK: Fullscreen toggle, pinch-zoom & vertical pull-down dismiss (A-12, motion.md 6.1)
 
     private func handleBackdropSingleTap() {
-        if mode == .typing {
+        if isEditorFocused {
             isEditorFocused = false
+            return
+        }
+        if mode == .typing {
             return
         }
         let willHide: Bool = !isChromeHidden
@@ -1095,37 +1372,30 @@ struct WritingPage: View {
             }
     }
 
-    private func backdropDragGesture(containerSize: CGSize) -> some Gesture {
+    private func verticalDismissOrZoomPanGesture(containerSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { (value: DragGesture.Value) in
-                if PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale) {
+                if isZoomed {
                     livePanOffset = value.translation
                     return
                 }
-                if activeDragAxis == nil {
+                if !isDraggingVertically {
                     let leadingDistance: CGFloat = layoutDirection == .rightToLeft
                         ? max(0, containerSize.width - value.startLocation.x)
                         : value.startLocation.x
-                    let canPage: Bool = mode == .reading && chapterPhotoIDs.count > 1
-                    activeDragAxis = PhoneMediaViewerGesturePolicy.lockDragAxis(
+                    let axis = PhoneInteractivePopPolicy.lockPhotoDismissDrag(
                         leadingEdgeDistance: leadingDistance,
-                        translation: value.translation,
-                        canPageHorizontally: canPage
+                        translation: value.translation
                     )
+                    guard axis == .verticalDismiss else { return }
+                    isDraggingVertically = true
                 }
-                switch activeDragAxis {
-                case .verticalDismiss:
-                    let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
-                    dragTranslationY = down
-                    crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
-                case .horizontalPage:
-                    pagingDragOffsetX = value.translation.width * 0.45
-                case .ignored, nil:
-                    break
-                }
+                let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                dragTranslationY = down
+                crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
             }
             .onEnded { (value: DragGesture.Value) in
-                if PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale) {
+                if isZoomed {
                     let proposed = CGSize(
                         width: zoomOffset.width + value.translation.width,
                         height: zoomOffset.height + value.translation.height
@@ -1141,51 +1411,20 @@ struct WritingPage: View {
                     }
                     return
                 }
-
-                let axis: PhoneMediaViewerGesturePolicy.DragAxis? = activeDragAxis
-                activeDragAxis = nil
+                guard isDraggingVertically else { return }
+                isDraggingVertically = false
                 crossedCloseThreshold = false
 
-                switch axis {
-                case .verticalDismiss:
-                    let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
-                    let velocityY = Double(value.velocity.height)
-                    if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
-                        videoController.stop()
-                        livePhotoLoader.stop()
-                        actions.leaveWriting(for: ownWritingTargetID)
-                        dismiss()
-                    } else {
-                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
-                            dragTranslationY = 0
-                        }
-                    }
-                case .horizontalPage:
-                    let step: Int = PhoneMediaViewerGesturePolicy.pageStep(
-                        translationX: value.translation.width,
-                        velocityX: value.velocity.width,
-                        containerWidth: containerSize.width,
-                        isRightToLeft: layoutDirection == .rightToLeft
-                    )
-                    let ids: [String] = chapterPhotoIDs
-                    if step != 0,
-                       let index = ids.firstIndex(of: activePhotoID),
-                       ids.indices.contains(index + step) {
-                        let nextID: String = ids[index + step]
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                            switchToPhoto(nextID)
-                        }
-                    } else {
-                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
-                            pagingDragOffsetX = 0
-                        }
-                    }
-                case .ignored, nil:
-                    if dragTranslationY != 0 || pagingDragOffsetX != 0 {
-                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
-                            dragTranslationY = 0
-                            pagingDragOffsetX = 0
-                        }
+                let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                let velocityY = Double(value.velocity.height)
+                if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
+                    videoController.stop()
+                    livePhotoLoader.stop()
+                    actions.leaveWriting(for: ownWritingTargetID)
+                    dismiss()
+                } else {
+                    withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                        dragTranslationY = 0
                     }
                 }
             }
@@ -1218,11 +1457,77 @@ struct WritingPage: View {
             trailingShown = true
         }
     }
+
+    @MainActor
+    private static func initialWindowHeight() -> CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let height = activeScene?.keyWindow?.bounds.height, height > 0 {
+            return height
+        }
+        if let height = activeScene?.screen.bounds.height, height > 0 {
+            return height
+        }
+        return 852
+    }
 }
 
-/// Pure panel height calculations for `WritingPage` so short memories hug their
-/// content tightly while expanded place descriptions and Accessibility Dynamic
-/// Type sizes stay safely below the top glass controls.
+/// Optional full-screen warm-paper sheet launched from the Claude-style floating
+/// capsule's expand button (`writing.composer.expand`) for long multi-paragraph
+/// reflections, bound directly to the same live draft.
+private struct WritingExpandedComposerSheet: View {
+    @Binding var text: String
+    let onDone: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
+        PhoneSheet("Write a memory…") {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $text)
+                    .font(PaperType.memory)
+                    .foregroundStyle(Paper.ink)
+                    .scrollContentBackground(.hidden)
+                    .focused($isFocused)
+                    .frame(minHeight: 280)
+                    .accessibilityIdentifier("writing.expanded.editor")
+
+                if text.isEmpty {
+                    Text("Write a memory…")
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.muted)
+                        .padding(.top, 8)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .padding(12)
+            .background(Paper.well, in: shape)
+        } leading: {
+            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                dismiss()
+            }
+            .accessibilityIdentifier("writing.expanded.close")
+        } trailing: {
+            PhoneGlassButton("Done", glass: .prominent) {
+                onDone()
+            }
+            .accessibilityIdentifier("writing.expanded.done")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("writing.expanded.sheet")
+        .onAppear {
+            isFocused = true
+        }
+    }
+}
+
+/// Legacy panel height calculations retained solely for backwards compatibility
+/// with existing unit tests (`PhoneUIAndA11yRTLW6cTests`).
+/// `WritingPage` (Item 106 M2) now sizes its bottom overlay via single-pass
+/// `ViewThatFits` + `WritingComposerMetrics` without self-measuring state loops.
 enum WritingPanelMetrics {
     static func maxPanelHeight(containerHeight: CGFloat) -> CGFloat {
         max(220, containerHeight - PhoneMetrics.control - 36)

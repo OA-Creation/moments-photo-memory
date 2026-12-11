@@ -213,8 +213,82 @@ final class PhoneActions {
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
-    @ObservationIgnored private var cachedMediaBadgesKey: (Int, Int)?
+    @ObservationIgnored private var cachedMediaBadgesKey: (Int, Int, Int)?
     @ObservationIgnored private var cachedMediaBadges: [String: PhoneMediaBadge] = [:]
+    @ObservationIgnored private var contextSaveGeneration = 0
+    @ObservationIgnored private nonisolated(unsafe) var contextSaveObserver: NSObjectProtocol?
+
+    // Revision-keyed in-memory read caches preventing synchronous SwiftData
+    // fetch storms during 120Hz scrolling, dragging, and tab switches (Item 106 M2).
+    private struct CommentsCacheKey: Equatable {
+        let commentsRevision: Int
+        let writtenTextRevision: Int
+        let saveGeneration: Int
+    }
+    private struct CollectionMemoriesCacheKey: Equatable {
+        let writtenTextRevision: Int
+        let chapterSourcesRevision: Int
+        let recentSyncRevision: Int
+        let saveGeneration: Int
+    }
+    private struct MemoryDatesCacheKey: Equatable {
+        let writtenTextRevision: Int
+        let chapterSourcesRevision: Int
+        let saveGeneration: Int
+    }
+    private struct FavoritesCacheKey: Equatable {
+        let favoritesRevision: Int
+        let storeFavoriteRevision: Int
+        let saveGeneration: Int
+        let accountID: String
+    }
+    private struct RecentMediaIndexCacheKey: Equatable {
+        let serial: Int
+        let chapterSourcesRevision: Int
+        let saveGeneration: Int
+    }
+    private struct ReadActivityCacheKey: Equatable {
+        let writtenTextRevision: Int
+        let recentSyncRevision: Int
+        let saveGeneration: Int
+    }
+    private struct WritingSupplementaryCacheKey: Equatable {
+        let photoPlaceRevision: Int
+        let writtenTextRevision: Int
+        let aiRevision: Int
+        let saveGeneration: Int
+    }
+    private struct CachedWritingSupplementaryEntry {
+        let placeFixNoteID: String?
+        let data: WritingSupplementaryData
+    }
+
+    @ObservationIgnored private var cachedCommentsKey: CommentsCacheKey?
+    @ObservationIgnored private var cachedCommentsByMemoryID: [String: [PhoneComment]] = [:]
+    @ObservationIgnored private var cachedCommentThreadsByMemoryID: [String: [PhoneCommentThread]] = [:]
+    @ObservationIgnored private var cachedCollectionMemoriesKey: CollectionMemoriesCacheKey?
+    @ObservationIgnored private var cachedAllCollectionMemories: [ChapterReadCollectionMemory] = []
+    @ObservationIgnored private var cachedMemoryDatesKey: MemoryDatesCacheKey?
+    @ObservationIgnored private var cachedMemoryDates: [String: Date] = [:]
+    @ObservationIgnored private var cachedFavoritesKey: FavoritesCacheKey?
+    @ObservationIgnored private var cachedFavoritePhotoIDs: Set<String> = []
+    @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexCacheKey?
+    @ObservationIgnored private var cachedRecentMediaIndexValue: PhoneRecentMediaIndex?
+    @ObservationIgnored private var cachedRecentDayMemoriesKey: CollectionMemoriesCacheKey?
+    @ObservationIgnored private var cachedRecentDayMemories: [String: String] = [:]
+    @ObservationIgnored private var cachedReadActivityKey: ReadActivityCacheKey?
+    @ObservationIgnored private var cachedReadActivityIDs: Set<String> = []
+    @ObservationIgnored private var cachedRecentDraftsKey: ReadActivityCacheKey?
+    @ObservationIgnored private var cachedRecentDraftsByCloudID: [String: String] = [:]
+    @ObservationIgnored private var cachedSupplementaryKey: WritingSupplementaryCacheKey?
+    @ObservationIgnored private var cachedSupplementaryByPhotoID: [String: CachedWritingSupplementaryEntry] = [:]
+
+    // Diagnostics counters for unit tests verifying revision-cache hits and invalidations.
+    @ObservationIgnored private(set) var commentsFetchCount = 0
+    @ObservationIgnored private(set) var collectionMemoriesFetchCount = 0
+    @ObservationIgnored private(set) var memoryDatesFetchCount = 0
+    @ObservationIgnored private(set) var favoritesFetchCount = 0
+    @ObservationIgnored private(set) var writingSupplementaryFetchCount = 0
     /// Injectable PhotoKit cloud->local identifier resolver for tests.
     @ObservationIgnored var resolveCloudToLocalPhotoID: (@Sendable ([String]) async -> [String: String])?
     /// Injectable PhotoKit local-presence checker for tests.
@@ -248,6 +322,32 @@ final class PhoneActions {
         self.onLocalSave = onLocalSave
         if let persisted = commentDraftsDefaults?.dictionary(forKey: Self.commentDraftsDefaultsKey) as? [String: String] {
             self.commentDrafts = persisted.filter { !$0.value.isEmpty }
+        }
+        let targetContainerID = ObjectIdentifier(context.container)
+        contextSaveObserver = NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            if let savedContext = notification.object as? ModelContext,
+               ObjectIdentifier(savedContext.container) != targetContainerID {
+                return
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.contextSaveGeneration &+= 1
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.contextSaveGeneration &+= 1
+                }
+            }
+        }
+    }
+
+    deinit {
+        if let contextSaveObserver {
+            NotificationCenter.default.removeObserver(contextSaveObserver)
         }
     }
 
@@ -355,15 +455,46 @@ final class PhoneActions {
         )
     }
 
+    private var currentSupplementaryCacheKey: WritingSupplementaryCacheKey {
+        WritingSupplementaryCacheKey(
+            photoPlaceRevision: store.photoPlaceRevision,
+            writtenTextRevision: store.writtenTextRevision,
+            aiRevision: aiRevision,
+            saveGeneration: contextSaveGeneration
+        )
+    }
+
+    /// O(1) RAM-only read of previously cached supplementary data for `photoID`.
+    /// Never runs a SwiftData fetch, making it safe inside 120Hz `View.body`.
+    func cachedWritingSupplementary(for photoID: String) -> WritingSupplementaryData? {
+        let key = currentSupplementaryCacheKey
+        guard cachedSupplementaryKey == key,
+              let entry = cachedSupplementaryByPhotoID[photoID] else {
+            return nil
+        }
+        let currentFixNoteID: String? = placeFix(for: photoID)?.noteID
+        guard entry.placeFixNoteID == currentFixNoteID else { return nil }
+        return entry.data
+    }
+
     /// Read-only supplementary data for `WritingPage` (exact pre-override
     /// place origin, `PlaceNote` description, and per-memory earlier versions).
+    /// Backed by a revision-keyed in-memory cache so repeated lookups hit RAM.
     func writingSupplementary(for photoID: String) -> WritingSupplementaryData {
-        _ = store.photoPlaceRevision
-        _ = store.writtenTextRevision
-        _ = aiRevision
+        let key = currentSupplementaryCacheKey
+        if cachedSupplementaryKey != key {
+            cachedSupplementaryKey = key
+            cachedSupplementaryByPhotoID.removeAll(keepingCapacity: true)
+        }
+        let currentFix: PhotoNoteService.PlaceFix? = placeFix(for: photoID)
+        if let entry = cachedSupplementaryByPhotoID[photoID],
+           entry.placeFixNoteID == currentFix?.noteID {
+            return entry.data
+        }
+        writingSupplementaryFetchCount &+= 1
         let item: MediaItem? = liveItem(id: photoID)
         let origin: String? = placeCorrectionOrigin(for: photoID)
-        let activePlace: String? = placeFix(for: photoID)?.writtenName ?? item?.namedPlace
+        let activePlace: String? = currentFix?.writtenName ?? item?.namedPlace
         let description: WritingPlaceDescription? = placeDescription(forPlace: activePlace)
         var versions: [String: WritingMemoryVersionHistory] = [:]
         for memory in item?.memories ?? [] {
@@ -371,11 +502,16 @@ final class PhoneActions {
                 versions[memory.id] = history
             }
         }
-        return WritingSupplementaryData(
+        let data = WritingSupplementaryData(
             correctedFrom: origin,
             placeDescription: description,
             versionsByMemoryID: versions
         )
+        cachedSupplementaryByPhotoID[photoID] = CachedWritingSupplementaryEntry(
+            placeFixNoteID: currentFix?.noteID,
+            data: data
+        )
+        return data
     }
 
     /// Starts (or resumes) a writing sitting for `photoID`. Calling this
@@ -676,28 +812,36 @@ final class PhoneActions {
         persistCommentDrafts()
     }
 
-    /// Every non-empty comment text grouped by memory ID in one SwiftData fetch,
-    /// avoiding O(N) per-memory queries during Moments projection and search.
+    /// Every non-empty comment text grouped by memory ID in one revision-cached
+    /// snapshot, avoiding O(N) per-memory queries during Moments projection.
     func commentTextsByMemoryID() -> [String: [String]] {
-        _ = commentsRevision
-        _ = store.writtenTextRevision
-        var descriptor = FetchDescriptor<Comment>()
-        descriptor.propertiesToFetch = [\.memoryID, \.text]
-        let rows: [Comment] = (try? context.fetch(descriptor)) ?? []
+        let groupedComments: [String: [PhoneComment]] = commentsByMemoryID()
         var grouped: [String: [String]] = [:]
-        for row in rows {
-            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            grouped[row.memoryID, default: []].append(trimmed)
+        grouped.reserveCapacity(groupedComments.count)
+        for (memoryID, comments) in groupedComments {
+            let texts: [String] = comments.compactMap { (comment: PhoneComment) -> String? in
+                let trimmed: String = comment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if !texts.isEmpty {
+                grouped[memoryID] = texts
+            }
         }
         return grouped
     }
 
-    /// Every comment grouped by memory ID (oldest first) in one SwiftData fetch,
-    /// for views like Recent that scan activity across many memories.
+    /// Every comment grouped by memory ID (oldest first) in one revision-cached
+    /// SwiftData fetch, for views like Recent and ChapterRead.
     func commentsByMemoryID() -> [String: [PhoneComment]] {
-        _ = commentsRevision
-        _ = store.writtenTextRevision
+        let key = CommentsCacheKey(
+            commentsRevision: commentsRevision,
+            writtenTextRevision: store.writtenTextRevision,
+            saveGeneration: contextSaveGeneration
+        )
+        if cachedCommentsKey == key {
+            return cachedCommentsByMemoryID
+        }
+        commentsFetchCount &+= 1
         let descriptor = FetchDescriptor<Comment>(
             sortBy: [SortDescriptor(\Comment.createdAt), SortDescriptor(\Comment.id)]
         )
@@ -706,14 +850,24 @@ final class PhoneActions {
         for row in rows {
             grouped[row.memoryID, default: []].append(PhoneComment(row))
         }
+        cachedCommentsKey = key
+        cachedCommentsByMemoryID = grouped
+        cachedCommentThreadsByMemoryID.removeAll(keepingCapacity: true)
         return grouped
     }
 
-    /// Maps each stored memory ID to its `updatedAt` timestamp in one batch fetch
-    /// so Recent sorts partner memories by when they were written.
+    /// Maps each stored memory ID to its `updatedAt` timestamp in one revision-
+    /// cached batch fetch so Recent sorts partner memories without scroll churn.
     func memoryUpdatedDates() -> [String: Date] {
-        _ = store.writtenTextRevision
-        _ = store.chapterSourcesRevision
+        let key = MemoryDatesCacheKey(
+            writtenTextRevision: store.writtenTextRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            saveGeneration: contextSaveGeneration
+        )
+        if cachedMemoryDatesKey == key {
+            return cachedMemoryDates
+        }
+        memoryDatesFetchCount &+= 1
         var descriptor = FetchDescriptor<Memory>()
         descriptor.propertiesToFetch = [\.id, \.updatedAt]
         let rows: [Memory] = (try? context.fetch(descriptor)) ?? []
@@ -722,72 +876,90 @@ final class PhoneActions {
         for row in rows {
             dates[row.id] = row.updatedAt
         }
+        cachedMemoryDatesKey = key
+        cachedMemoryDates = dates
         return dates
     }
 
     /// Whole-chapter and day-level memories (`CollectionMemory`) for `chapterID`
     /// and its day keys, ordered oldest-first for `ChapterReadPage`.
+    /// Backed by a revision-keyed in-memory snapshot so 120Hz scrolling runs
+    /// zero SwiftData queries.
     func collectionMemories(
         forChapter chapterID: String,
         dayKeys: Set<String> = []
     ) -> [ChapterReadCollectionMemory] {
-        _ = store.writtenTextRevision
-        _ = store.chapterSourcesRevision
-        let descriptor = FetchDescriptor<CollectionMemory>(
-            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
+        let key = CollectionMemoriesCacheKey(
+            writtenTextRevision: store.writtenTextRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
         )
-        let rows: [CollectionMemory] = (try? context.fetch(descriptor)) ?? []
-        return rows.compactMap { (row: CollectionMemory) -> ChapterReadCollectionMemory? in
-            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            switch row.scope {
+        if cachedCollectionMemoriesKey != key {
+            collectionMemoriesFetchCount &+= 1
+            let descriptor = FetchDescriptor<CollectionMemory>(
+                sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
+            )
+            let rows: [CollectionMemory] = (try? context.fetch(descriptor)) ?? []
+            cachedAllCollectionMemories = rows.compactMap { (row: CollectionMemory) -> ChapterReadCollectionMemory? in
+                let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                switch row.scope {
+                case .trip:
+                    return ChapterReadCollectionMemory(
+                        id: row.id,
+                        scope: .trip,
+                        scopeKey: row.scopeKey,
+                        text: trimmed,
+                        isOwn: AuthorNames.isLocal(row.authorAccountID)
+                    )
+                case .day:
+                    return ChapterReadCollectionMemory(
+                        id: row.id,
+                        scope: .day,
+                        scopeKey: row.scopeKey,
+                        text: trimmed,
+                        isOwn: AuthorNames.isLocal(row.authorAccountID)
+                    )
+                default:
+                    return nil
+                }
+            }
+            cachedCollectionMemoriesKey = key
+        }
+        return cachedAllCollectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in
+            switch memory.scope {
             case .trip:
-                guard row.scopeKey == chapterID else { return nil }
-                return ChapterReadCollectionMemory(
-                    id: row.id,
-                    scope: .trip,
-                    scopeKey: row.scopeKey,
-                    text: trimmed,
-                    isOwn: AuthorNames.isLocal(row.authorAccountID)
-                )
+                return memory.scopeKey == chapterID
             case .day:
-                guard dayKeys.isEmpty || dayKeys.contains(row.scopeKey) else { return nil }
-                return ChapterReadCollectionMemory(
-                    id: row.id,
-                    scope: .day,
-                    scopeKey: row.scopeKey,
-                    text: trimmed,
-                    isOwn: AuthorNames.isLocal(row.authorAccountID)
-                )
+                return dayKeys.isEmpty || dayKeys.contains(memory.scopeKey)
             default:
-                return nil
+                return false
             }
         }
     }
 
-    /// Every comment under `memoryID`, oldest first.
+    /// Every comment under `memoryID`, oldest first (O(1) lookup from the
+    /// revision-cached snapshot).
     func comments(for memoryID: String) -> [PhoneComment] {
-        _ = commentsRevision
-        _ = store.writtenTextRevision
-        let descriptor = FetchDescriptor<Comment>(
-            predicate: #Predicate<Comment> { $0.memoryID == memoryID },
-            sortBy: [SortDescriptor(\Comment.createdAt), SortDescriptor(\Comment.id)]
-        )
-        let rows: [Comment] = (try? context.fetch(descriptor)) ?? []
-        return rows.map(PhoneComment.init)
+        commentsByMemoryID()[memoryID] ?? []
     }
 
-    /// Comments under `memoryID`, grouped into one-level threads.
+    /// Comments under `memoryID`, grouped into one-level threads and cached per
+    /// revision so scrolling `ChapterReadPage` never re-queries or re-sorts.
     func commentThreads(for memoryID: String) -> [PhoneCommentThread] {
-        PhoneCommentThread.threads(comments(for: memoryID))
+        let grouped: [String: [PhoneComment]] = commentsByMemoryID()
+        if let cached = cachedCommentThreadsByMemoryID[memoryID] {
+            return cached
+        }
+        let threads: [PhoneCommentThread] = PhoneCommentThread.threads(grouped[memoryID] ?? [])
+        cachedCommentThreadsByMemoryID[memoryID] = threads
+        return threads
     }
 
-    /// How many comments are written under `memoryID`.
+    /// How many comments are written under `memoryID` (O(1) cached lookup).
     func commentCount(for memoryID: String) -> Int {
-        _ = commentsRevision
-        _ = store.writtenTextRevision
-        let descriptor = FetchDescriptor<Comment>(predicate: #Predicate<Comment> { $0.memoryID == memoryID })
-        return (try? context.fetchCount(descriptor)) ?? 0
+        commentsByMemoryID()[memoryID]?.count ?? 0
     }
 
     /// Adds a local comment under `memoryID` (optionally replying to
@@ -839,18 +1011,25 @@ final class PhoneActions {
 
     // MARK: Favorites
 
-    /// Whether this person marked `photoID` as a favorite.
+    /// Whether this person marked `photoID` as a favorite (O(1) cached lookup).
     func isFavorite(photoID: String) -> Bool {
-        _ = favoritesRevision
-        _ = store.favoriteRevision
-        return liveItem(id: photoID)?.isFavorite ?? false
+        favoritePhotoIDs().contains(photoID)
     }
 
-    /// All photo IDs currently marked as favorite by this person in one batch fetch.
+    /// All photo IDs currently marked as favorite by this person in one
+    /// revision-cached batch fetch.
     func favoritePhotoIDs() -> Set<String> {
-        _ = favoritesRevision
-        _ = store.favoriteRevision
         let accountID: String = MomentsAccount.localID
+        let key = FavoritesCacheKey(
+            favoritesRevision: favoritesRevision,
+            storeFavoriteRevision: store.favoriteRevision,
+            saveGeneration: contextSaveGeneration,
+            accountID: accountID
+        )
+        if cachedFavoritesKey == key {
+            return cachedFavoritePhotoIDs
+        }
+        favoritesFetchCount &+= 1
         let descriptor = FetchDescriptor<Favorite>(
             predicate: #Predicate<Favorite> { $0.accountID == accountID && $0.isFavorite }
         )
@@ -862,6 +1041,8 @@ final class PhoneActions {
                 ids.insert(mediaID)
             }
         }
+        cachedFavoritesKey = key
+        cachedFavoritePhotoIDs = ids
         return ids
     }
 
@@ -894,7 +1075,7 @@ final class PhoneActions {
     /// Returns cached kind & duration badges for every live `MediaItem` in one
     /// lightweight SwiftData fetch, rebuilt only when `store` revisions move.
     func mediaBadgesByPhotoID() -> [String: PhoneMediaBadge] {
-        let key: (Int, Int) = (store.serial, store.chapterSourcesRevision)
+        let key: (Int, Int, Int) = (store.serial, store.chapterSourcesRevision, contextSaveGeneration)
         if let cachedKey = cachedMediaBadgesKey, cachedKey == key {
             return cachedMediaBadges
         }
@@ -988,11 +1169,17 @@ final class PhoneActions {
 
     // MARK: Recent pre-import synced drafts, day memories & read state (A-11)
 
-    /// Builds a single-fetch lookup linking Apple Photos local and cloud
+    /// Builds a revision-cached lookup linking Apple Photos local and cloud
     /// identifiers to live synced `MediaItem` IDs and media badges.
     func recentMediaIndex() -> PhoneRecentMediaIndex {
-        _ = store.chapterSourcesRevision
-        _ = store.serial
+        let key = RecentMediaIndexCacheKey(
+            serial: store.serial,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            saveGeneration: contextSaveGeneration
+        )
+        if cachedRecentMediaIndexKey == key, let cached = cachedRecentMediaIndexValue {
+            return cached
+        }
         var descriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
         )
@@ -1011,19 +1198,28 @@ final class PhoneActions {
                 byCloud[cloud] = row.id
             }
         }
-        return PhoneRecentMediaIndex(
+        let built = PhoneRecentMediaIndex(
             mediaIDByLocalID: byLocal,
             mediaIDByCloudID: byCloud,
             badgesByMediaID: badges
         )
+        cachedRecentMediaIndexKey = key
+        cachedRecentMediaIndexValue = built
+        return built
     }
 
     /// Reads own day-level memories persisted as real synced `CollectionMemory`
-    /// records (`scope == .day`), keyed by `yyyy-MM-dd` day key.
+    /// records (`scope == .day`), keyed by `yyyy-MM-dd` day key (revision-cached).
     func recentDayMemories() -> [String: String] {
-        _ = store.writtenTextRevision
-        _ = store.chapterSourcesRevision
-        _ = recentSyncRevision
+        let key = CollectionMemoriesCacheKey(
+            writtenTextRevision: store.writtenTextRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
+        )
+        if cachedRecentDayMemoriesKey == key {
+            return cachedRecentDayMemories
+        }
         let dayScope: String = NoteMemoryScope.day.rawValue
         let descriptor = FetchDescriptor<CollectionMemory>(
             predicate: #Predicate<CollectionMemory> { $0.scopeRaw == dayScope },
@@ -1036,6 +1232,8 @@ final class PhoneActions {
             guard !trimmed.isEmpty else { continue }
             map[row.scopeKey] = trimmed
         }
+        cachedRecentDayMemoriesKey = key
+        cachedRecentDayMemories = map
         return map
     }
 
@@ -1095,28 +1293,50 @@ final class PhoneActions {
 
     /// Reads a pending pre-import `Recent` photo draft keyed by `cloudID` from
     /// SwiftData `LocalDecision` (`moments.recent.draft.<cloudID>`) or its
-    /// mirrored own-zone `CollectionMemory`.
+    /// mirrored own-zone `CollectionMemory`, served from a revision-cached map.
     func recentLocalPhotoDraft(forCloudIdentifier cloudID: String?) -> String {
-        _ = store.writtenTextRevision
-        _ = recentSyncRevision
         guard let cleaned = cloudID?.trimmingCharacters(in: .whitespacesAndNewlines),
               !cleaned.isEmpty else {
             return ""
         }
-        let key: String = RecentSyncKeys.draftKey(forCloudID: cleaned)
-        if let decisionText = fetchLocalDecisionString(forKey: key), !decisionText.isEmpty {
-            return decisionText
-        }
-        let photoScope: String = NoteMemoryScope.photo.rawValue
-        var descriptor = FetchDescriptor<CollectionMemory>(
-            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope && $0.scopeKey == key }
+        return recentLocalPhotoDraftsByCloudID()[cleaned] ?? ""
+    }
+
+    private func recentLocalPhotoDraftsByCloudID() -> [String: String] {
+        let key = ReadActivityCacheKey(
+            writtenTextRevision: store.writtenTextRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
         )
-        descriptor.fetchLimit = 1
-        if let mirrored = try? context.fetch(descriptor).first,
-           AuthorNames.isLocal(mirrored.authorAccountID) {
-            return mirrored.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cachedRecentDraftsKey == key {
+            return cachedRecentDraftsByCloudID
         }
-        return ""
+        var map: [String: String] = [:]
+        let photoScope: String = NoteMemoryScope.photo.rawValue
+        let mirroredRows: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope }
+        ))) ?? []
+        for row in mirroredRows where AuthorNames.isLocal(row.authorAccountID) {
+            guard let cloudID = RecentSyncKeys.cloudID(fromDraftKey: row.scopeKey) else { continue }
+            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                map[cloudID] = trimmed
+            }
+        }
+        let decisionRows: [LocalDecision] = (try? context.fetch(FetchDescriptor<LocalDecision>())) ?? []
+        for row in decisionRows {
+            guard let cloudID = RecentSyncKeys.cloudID(fromDraftKey: row.key),
+                  let text = LibraryDecisions.decode(row.value) as? String else {
+                continue
+            }
+            let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                map[cloudID] = trimmed
+            }
+        }
+        cachedRecentDraftsKey = key
+        cachedRecentDraftsByCloudID = map
+        return map
     }
 
     /// Persists a memory written on a local `Recent` photo:
@@ -1287,18 +1507,29 @@ final class PhoneActions {
     }
 
     /// Partner activity IDs marked as read in SwiftData `LocalDecision`
-    /// (`moments.recent.readActivityIDs`), shared across devices.
+    /// (`moments.recent.readActivityIDs`), shared across devices (revision-cached).
     func syncedReadActivityIDs() -> Set<String> {
-        _ = store.writtenTextRevision
-        _ = recentSyncRevision
-        let key: String = RecentSyncKeys.readActivityIDsKey
-        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
-        descriptor.fetchLimit = 1
-        guard let row = try? context.fetch(descriptor).first,
-              let decoded = LibraryDecisions.decode(row.value) as? [String] else {
-            return []
+        let key = ReadActivityCacheKey(
+            writtenTextRevision: store.writtenTextRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
+        )
+        if cachedReadActivityKey == key {
+            return cachedReadActivityIDs
         }
-        return Set(decoded.filter { !$0.isEmpty })
+        let decisionKey: String = RecentSyncKeys.readActivityIDsKey
+        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == decisionKey })
+        descriptor.fetchLimit = 1
+        let decodedSet: Set<String>
+        if let row = try? context.fetch(descriptor).first,
+           let decoded = LibraryDecisions.decode(row.value) as? [String] {
+            decodedSet = Set(decoded.filter { !$0.isEmpty })
+        } else {
+            decodedSet = []
+        }
+        cachedReadActivityKey = key
+        cachedReadActivityIDs = decodedSet
+        return decodedSet
     }
 
     /// Merges `ids` into SwiftData `LocalDecision` (`moments.recent.readActivityIDs`)

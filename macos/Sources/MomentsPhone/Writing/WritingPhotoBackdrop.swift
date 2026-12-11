@@ -3,34 +3,43 @@ import MomentsCore
 import SwiftUI
 import UIKit
 
-/// The photo viewport behind `WritingPage`: always renders the photo at its
-/// true uncropped aspect ratio (`.scaledToFit()` — Item 90 Option 1), draws an
-/// already-decoded thumbnail on the first frame so the opening transition never
-/// flashes blank, then fades the sharp image in no earlier than 0.18 seconds
-/// (motion spec 6.1) while sampling luminance off the main actor so
-/// `PhonePaperPlaneSent` picks light or dark lines automatically.
+/// Frame-0 zero-flash photo backdrop for `WritingPage` (Item 106 M2):
+/// - Reads `PhoneThumbnails.bestCachedImage(for: photoID)` synchronously in
+///   `body` so any 3× grid/cover bitmap already in RAM paints on Frame 0 with
+///   zero blank flash and zero `nil` wipe on horizontal swipe.
+/// - Keys high-resolution decodes strictly by the quantized screen long edge
+///   (`TextureSizeBucket.phoneFullScreenLongEdge`), remaining 100% invariant to
+///   chrome, overlay, and keyboard height changes.
+/// - Awaits `TransitionFreezeGate.shared.waitUntilSettled()` before decoding
+///   full-res bitmaps or sampling paper-plane luminance, then cross-dissolves
+///   the sharp image over the RAM thumbnail at identical `.scaledToFit()`
+///   geometry no earlier than 0.18 s (motion spec 6.1).
 struct WritingPhotoBackdrop: View {
     let photoID: String
     let screenSize: CGSize
     var backgroundTone: Color = Paper.canvas
+    var isActivePage: Bool = true
     let onBrightnessChange: (Double?) -> Void
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var loadedPhotoID: String?
-    @State private var placeholder: UIImage?
+    @State private var sharpPhotoID: String?
     @State private var sharpImage: UIImage?
     @State private var sharpVisible = false
 
     var body: some View {
+        let ramImage: UIImage? = thumbnails.bestCachedImage(for: photoID)
+        let activeSharp: UIImage? = (sharpPhotoID == photoID) ? sharpImage : nil
+
         ZStack {
             backgroundTone
-            if let placeholder {
-                photoLayer(placeholder)
+            if let ramImage {
+                photoLayer(ramImage)
             }
-            if let sharpImage {
-                photoLayer(sharpImage)
+            if let activeSharp {
+                photoLayer(activeSharp)
                     .opacity(sharpVisible ? 1 : 0)
             }
         }
@@ -38,14 +47,17 @@ struct WritingPhotoBackdrop: View {
         .clipped()
         .accessibilityHidden(true)
         .task(id: loadKey) {
-            await loadPhoto()
+            await loadHighResPhoto()
         }
     }
 
+    private var targetLongEdge: Int {
+        PhoneThumbnails.quantizedScreenLongEdge(for: screenSize, scale: displayScale)
+    }
+
     private var loadKey: String {
-        let pixels = PhoneThumbnails.pixelSize(for: screenSize, scale: displayScale)
         let edition: Int = thumbnails.edition(of: photoID)
-        return "\(photoID)-\(pixels.width)x\(pixels.height)-\(edition)"
+        return "\(photoID)-\(targetLongEdge)-\(edition)"
     }
 
     private func photoLayer(_ image: UIImage) -> some View {
@@ -55,43 +67,64 @@ struct WritingPhotoBackdrop: View {
             .frame(maxWidth: screenSize.width, maxHeight: screenSize.height)
     }
 
-    private func loadPhoto() async {
-        guard screenSize.width > 0, screenSize.height > 0 else { return }
-        if loadedPhotoID != photoID {
-            loadedPhotoID = photoID
-            placeholder = nil
+    private func loadHighResPhoto() async {
+        let longEdge: Int = targetLongEdge
+        guard longEdge > 0 else { return }
+
+        let startedAt = ContinuousClock.now
+        let hadRAMThumbnail: Bool = thumbnails.bestCachedImage(for: photoID) != nil
+
+        if sharpPhotoID != photoID {
+            sharpPhotoID = photoID
             sharpImage = nil
             sharpVisible = false
         }
-        let openedAt = ContinuousClock.now
-        // Look up any cached size already in memory for the very first frame.
-        if placeholder == nil {
-            placeholder = thumbnails.cachedImage(for: photoID, size: screenSize, scale: displayScale)
-                ?? thumbnails.cachedImage(for: photoID, width: 320, height: 320)
-                ?? thumbnails.cachedImage(for: photoID, width: 200, height: 150)
+
+        // Fast path: if the quantized high-res bitmap is already warm in RAM
+        // (for example, pre-warmed neighbor i-1 / i+1), bind it immediately.
+        if let cachedSharp = thumbnails.cachedImage(for: photoID, longEdgePixels: longEdge) {
+            sharpPhotoID = photoID
+            sharpImage = cachedSharp
+            sharpVisible = true
+            await sampleBrightnessIfActive(cachedSharp)
+            return
         }
-        guard let loaded: UIImage = await thumbnails.image(for: photoID, size: screenSize, scale: displayScale) else {
+
+        // Never compete with an active push/zoom/page transition for main-thread
+        // or decode bandwidth; Frame-0 RAM texture stays visible while settling.
+        await TransitionFreezeGate.shared.waitUntilSettled()
+        guard !Task.isCancelled else { return }
+
+        guard let loaded: UIImage = await thumbnails.image(for: photoID, longEdgePixels: longEdge) else {
             return
         }
         guard !Task.isCancelled else { return }
 
-        if placeholder == nil {
-            placeholder = loaded
-        } else {
-            let elapsed: Double = openedAt.duration(to: .now).secondsValue
+        if hadRAMThumbnail && !reduceMotion {
+            let elapsed: Double = startedAt.duration(to: .now).secondsValue
             let wait: Double = WritingPageLayout.sharpRevealDelay(elapsed: elapsed)
             if wait > 0 {
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled else { return }
             }
+            sharpPhotoID = photoID
             sharpImage = loaded
-            withAnimation(Motion.fadeIn) {
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 sharpVisible = true
             }
+        } else {
+            sharpPhotoID = photoID
+            sharpImage = loaded
+            sharpVisible = true
         }
 
-        let brightness: Double? = await Self.samplePlaneRegionBrightness(of: loaded)
-        guard !Task.isCancelled else { return }
+        await sampleBrightnessIfActive(loaded)
+    }
+
+    private func sampleBrightnessIfActive(_ image: UIImage) async {
+        guard isActivePage else { return }
+        let brightness: Double? = await Self.samplePlaneRegionBrightness(of: image)
+        guard !Task.isCancelled, isActivePage else { return }
         onBrightnessChange(brightness)
     }
 

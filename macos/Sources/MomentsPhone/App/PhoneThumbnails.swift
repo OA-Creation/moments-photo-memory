@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MomentsCore
 import Observation
 import SwiftData
 
@@ -47,6 +48,45 @@ final class PhoneThumbnails {
     func cachedImage(for photoID: String, size: CGSize, scale: CGFloat) -> ThumbnailImage? {
         let pixels: (width: Int, height: Int) = Self.pixelSize(for: size, scale: scale)
         return cachedImage(for: photoID, width: pixels.width, height: pixels.height)
+    }
+
+    /// Memory-cache lookup for a quantized full-screen square long-edge bucket.
+    func cachedImage(for photoID: String, longEdgePixels: Int) -> ThumbnailImage? {
+        guard longEdgePixels > 0 else { return nil }
+        return cachedImage(for: photoID, width: longEdgePixels, height: longEdgePixels)
+    }
+
+    /// Synchronous O(1) RAM lookup returning the highest-resolution already-
+    /// decoded bitmap currently resident in `ThumbnailCache` for `photoID`
+    /// regardless of which grid or cover pixel bucket decoded it.
+    func bestCachedImage(for photoID: String) -> ThumbnailImage? {
+        cache.bestCachedImage(for: photoID)
+    }
+
+    /// Inserts or refreshes a live decoded tile bitmap in RAM when a user taps
+    /// a grid tile or cover so the destination screen hits Frame-0 RAM at 0 ms.
+    func registerHotTexture(
+        for photoID: String,
+        image: ThumbnailImage,
+        pixelWidth: Int = 0,
+        pixelHeight: Int = 0
+    ) {
+        cache.registerHotTexture(
+            id: photoID,
+            image: image,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight
+        )
+    }
+
+    /// Constant quantized pixel long edge for an iPhone full-screen photo,
+    /// invariant to keyboard, toolbar, and floating overlay height changes.
+    nonisolated static func quantizedScreenLongEdge(for screenSize: CGSize, scale: CGFloat) -> Int {
+        TextureSizeBucket.phoneFullScreenLongEdge(
+            screenWidthPoints: Double(screenSize.width),
+            screenHeightPoints: Double(screenSize.height),
+            scale: Double(scale)
+        )
     }
 
     /// Loads or decodes a thumbnail off the main thread for `photoID` at
@@ -159,6 +199,31 @@ final class PhoneThumbnails {
     func image(for photoID: String, size: CGSize, scale: CGFloat) async -> ThumbnailImage? {
         let pixels: (width: Int, height: Int) = Self.pixelSize(for: size, scale: scale)
         return await image(for: photoID, width: pixels.width, height: pixels.height)
+    }
+
+    /// Loads a high-resolution photo keyed by its quantized screen long edge
+    /// so bar/panel/keyboard height changes never re-key or cancel the decode.
+    func image(for photoID: String, longEdgePixels: Int) async -> ThumbnailImage? {
+        guard longEdgePixels > 0 else { return nil }
+        return await image(for: photoID, width: longEdgePixels, height: longEdgePixels)
+    }
+
+    /// Pre-warms `photoIDs` into RAM at `pixelSize`, skipping entries already
+    /// cached at that dimension and stopping promptly on cancellation.
+    func prefetch(photoIDs: [String], pixelSize: (width: Int, height: Int)) async {
+        guard pixelSize.width > 0, pixelSize.height > 0 else { return }
+        for photoID in photoIDs {
+            guard !Task.isCancelled else { return }
+            if cachedImage(for: photoID, width: pixelSize.width, height: pixelSize.height) != nil {
+                continue
+            }
+            _ = await image(for: photoID, width: pixelSize.width, height: pixelSize.height)
+        }
+    }
+
+    /// Pre-warms adjacent full-screen photos into RAM at `longEdgePixels`.
+    func prefetch(photoIDs: [String], longEdgePixels: Int) async {
+        await prefetch(photoIDs: photoIDs, pixelSize: (width: longEdgePixels, height: longEdgePixels))
     }
 
     /// Resolves `photoID` to its shared `ThumbnailSource`, or nil when the

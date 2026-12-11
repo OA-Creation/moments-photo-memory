@@ -601,13 +601,17 @@ struct ChapterReadPhotoTile: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
         let resolvedFocus: CoverFocus? = shelf?.photoFocus(for: photoID) ?? fallbackFocus
+        let target = CGSize(width: targetWidth, height: targetWidth / max(aspectRatio, 0.25))
+        let picture: ThumbnailImage? = image
+            ?? thumbnails.cachedImage(for: photoID, size: target, scale: displayScale)
+            ?? thumbnails.bestCachedImage(for: photoID)
         Color.clear
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay {
                 ZStack {
                     Paper.well
-                    if let image {
-                        PhoneFocusedFill(image: image, focus: resolvedFocus)
+                    if let picture {
+                        PhoneFocusedFill(image: picture, focus: resolvedFocus)
                             .transition(.opacity)
                     }
                 }
@@ -615,11 +619,19 @@ struct ChapterReadPhotoTile: View {
             .clipShape(shape)
             .writerDot(writers)
             .contentShape(shape)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if let picture {
+                        thumbnails.registerHotTexture(for: photoID, image: picture)
+                    }
+                }
+            )
             .task(id: "\(photoID)-\(thumbnails.edition(of: photoID))") {
                 fallbackFocus = nil
-                let target = CGSize(width: targetWidth, height: targetWidth / max(aspectRatio, 0.25))
                 if let cached: ThumbnailImage = thumbnails.cachedImage(for: photoID, size: target, scale: displayScale) {
                     image = cached
+                    await TransitionFreezeGate.shared.waitUntilSettled()
+                    guard !Task.isCancelled else { return }
                     await computeFocusIfNeeded(cached)
                     return
                 }
@@ -628,6 +640,8 @@ struct ChapterReadPhotoTile: View {
                 withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                     image = loaded
                 }
+                await TransitionFreezeGate.shared.waitUntilSettled()
+                guard !Task.isCancelled else { return }
                 await computeFocusIfNeeded(loaded)
             }
     }
