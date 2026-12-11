@@ -251,6 +251,102 @@ public struct OfflinePlaces: Sendable {
         return countryOnly
     }
 
+    /// Trilingual (English, Simplified Chinese, German) country names for an
+    /// ISO 3166-1 alpha-2 code, used for offline geographic search hierarchy.
+    public static func countryNames(for countryCode: String) -> [String] {
+        let code = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count == 2 else { return [] }
+        var names: [String] = []
+        if let builtin = builtInCountryNames[code] {
+            names.append(contentsOf: builtin)
+        }
+        for localeID in ["en", "zh-Hans", "de"] {
+            if let localized = Locale(identifier: localeID).localizedString(forRegionCode: code),
+               !localized.isEmpty,
+               localized.uppercased() != code {
+                names.append(localized)
+            }
+        }
+        var seen: Set<String> = []
+        return names.filter { name in
+            let key = name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            return !key.isEmpty && seen.insert(key).inserted
+        }
+    }
+
+    /// Deduplicated trilingual town + country names at `point` from the
+    /// bundled offline dataset (zero network calls).
+    public func searchNames(at point: GeoPoint) -> [String] {
+        guard let resolved = place(at: point) else { return [] }
+        var names: [String] = []
+        if let town = resolved.town {
+            names.append(town.englishName)
+            names.append(town.chineseName)
+            names.append(town.germanName)
+        }
+        if let code = resolved.countryCode {
+            names.append(contentsOf: Self.countryNames(for: code))
+        }
+        var seen: Set<String> = []
+        return names.filter { name in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            let key = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            return seen.insert(key).inserted
+        }
+    }
+
+    private static let builtInCountryNames: [String: [String]] = [
+        "AE": ["United Arab Emirates", "阿联酋", "Vereinigte Arabische Emirate"],
+        "AT": ["Austria", "奥地利", "Österreich"],
+        "AU": ["Australia", "澳大利亚", "Australien"],
+        "BE": ["Belgium", "比利时", "Belgien"],
+        "BR": ["Brazil", "巴西", "Brasilien"],
+        "CA": ["Canada", "加拿大", "Kanada"],
+        "CH": ["Switzerland", "瑞士", "Schweiz"],
+        "CN": ["China", "中国", "China"],
+        "CZ": ["Czechia", "捷克", "Tschechien"],
+        "DE": ["Germany", "德国", "Deutschland"],
+        "DK": ["Denmark", "丹麦", "Dänemark"],
+        "EG": ["Egypt", "埃及", "Ägypten"],
+        "ES": ["Spain", "西班牙", "Spanien"],
+        "FI": ["Finland", "芬兰", "Finnland"],
+        "FR": ["France", "法国", "Frankreich"],
+        "GB": ["United Kingdom", "英国", "Vereinigtes Königreich"],
+        "GR": ["Greece", "希腊", "Griechenland"],
+        "HK": ["Hong Kong", "香港", "中国香港", "Hongkong"],
+        "HR": ["Croatia", "克罗地亚", "Kroatien"],
+        "HU": ["Hungary", "匈牙利", "Ungarn"],
+        "ID": ["Indonesia", "印度尼西亚", "Indonesien"],
+        "IE": ["Ireland", "爱尔兰", "Irland"],
+        "IN": ["India", "印度", "Indien"],
+        "IS": ["Iceland", "冰岛", "Island"],
+        "IT": ["Italy", "意大利", "Italien"],
+        "JP": ["Japan", "日本", "Japan"],
+        "KR": ["South Korea", "韩国", "Südkorea"],
+        "MA": ["Morocco", "摩洛哥", "Marokko"],
+        "MO": ["Macao", "澳门", "中国澳门", "Macau"],
+        "MX": ["Mexico", "墨西哥", "Mexiko"],
+        "MY": ["Malaysia", "马来西亚", "Malaysia"],
+        "NL": ["Netherlands", "荷兰", "Niederlande"],
+        "NO": ["Norway", "挪威", "Norwegen"],
+        "NZ": ["New Zealand", "新西兰", "Neuseeland"],
+        "PH": ["Philippines", "菲律宾", "Philippinen"],
+        "PL": ["Poland", "波兰", "Polen"],
+        "PT": ["Portugal", "葡萄牙", "Portugal"],
+        "QA": ["Qatar", "卡塔尔", "Katar"],
+        "RU": ["Russia", "俄罗斯", "Russland"],
+        "SE": ["Sweden", "瑞典", "Schweden"],
+        "SG": ["Singapore", "新加坡", "Singapur"],
+        "TH": ["Thailand", "泰国", "Thailand"],
+        "TN": ["Tunisia", "突尼斯", "Tunesien"],
+        "TR": ["Turkey", "土耳其", "Türkei"],
+        "TW": ["Taiwan", "台湾", "中国台湾", "Taiwan"],
+        "US": ["United States", "美国", "USA", "Vereinigte Staaten"],
+        "VN": ["Vietnam", "越南", "Vietnam"],
+        "ZA": ["South Africa", "南非", "Südafrika"],
+    ]
+
     /// The tz identifier of the zone around a point, on land or in a
     /// country's waters; nil out at sea (see `NauticalTimeZone`). Zones
     /// that have kept the same clock since 1970 share one identifier

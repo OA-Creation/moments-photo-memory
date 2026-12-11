@@ -75,6 +75,26 @@ enum FaceCorrection {
         return snapshot
     }
 
+    /// Removes `face` from its current person ("Not <Name>"), recording a
+    /// rejection and releasing it back to the planner as a pending auto face,
+    /// returning a `Snapshot` for Undo.
+    @discardableResult
+    static func remove(_ face: FaceObservation, now: Date = .now) -> Snapshot? {
+        guard face.personID != nil || face.confirmed else { return nil }
+        var snapshot = Snapshot(face)
+        let old = face.personID
+        PeopleStoreActions.remove(face: face)
+        face.updatedAt = now
+        if let old,
+           let context = face.modelContext,
+           !hasOtherFaces(personID: old, than: face.id, context: context),
+           let oldPerson = try? context.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.id == old })).first,
+           oldPerson.hidden {
+            snapshot.hiddenPersonID = old
+        }
+        return snapshot
+    }
+
     static func restore(_ snapshot: Snapshot, context: ModelContext, now: Date = .now) {
         let faceID = snapshot.faceID
         guard let face = try? context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.id == faceID })).first else { return }

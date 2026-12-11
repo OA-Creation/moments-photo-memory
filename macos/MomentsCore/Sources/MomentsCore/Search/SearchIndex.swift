@@ -1,16 +1,16 @@
 import Foundation
 
-/// The search index the Library keeps: every photo's texts, folded into
-/// small corpora of `chunkSize` photos each, so a change to a few photos
-/// folds only the chunks they are in instead of the whole library.
-///
-/// Matching follows `SearchCorpus`: a photo matches when each word of the
-/// query is inside one of its texts.
+/// The search index the Library keeps: every photo's texts and compact
+/// metadata, folded into small corpora of `chunkSize` photos each, so a change
+/// to a few photos folds only the chunks they are in instead of the whole
+/// library.
 public struct SearchIndex: Sendable {
     /// How many photos one chunk holds at most.
     public let chunkSize: Int
     /// Each photo's texts as given.
     private var texts: [String: [String]] = [:]
+    /// Each photo's compact metadata (day key, flags, exact tokens).
+    private var metas: [String: SearchPhotoMeta] = [:]
     /// The chunk each photo is in.
     private var chunkOf: [String: Int] = [:]
     /// The photos of each chunk.
@@ -27,6 +27,20 @@ public struct SearchIndex: Sendable {
         update(textsByID.mapValues { Optional($0) })
     }
 
+    public init(
+        textsByID: [String: [String]],
+        metaByID: [String: SearchPhotoMeta],
+        chunkSize: Int = 256
+    ) {
+        self.init(chunkSize: chunkSize)
+        var changes: [String: (texts: [String], meta: SearchPhotoMeta)?] = [:]
+        changes.reserveCapacity(textsByID.count)
+        for (id, value) in textsByID {
+            changes[id] = (value, metaByID[id] ?? .empty)
+        }
+        updateWithMeta(changes)
+    }
+
     /// How many photos the index holds.
     public var count: Int { texts.count }
 
@@ -37,15 +51,12 @@ public struct SearchIndex: Sendable {
 
     public func texts(of id: String) -> [String]? { texts[id] }
 
-    /// The chunk a photo is in; nil when the index does not hold it. A
-    /// change to any photo folds its whole chunk again, so a caller changing
-    /// many photos can take them chunk by chunk, and can tell how many
-    /// chunks a batch of changes will fold.
+    public func meta(of id: String) -> SearchPhotoMeta? { metas[id] }
+
+    /// The chunk a photo is in; nil when the index does not hold it.
     public func chunk(of id: String) -> Int? { chunkOf[id] }
 
-    /// `chunk(of:)` for every photo the index holds, shared rather than
-    /// copied: for a background task that orders many photos by chunk
-    /// without holding (and so making a change copy) the whole index.
+    /// `chunk(of:)` for every photo the index holds, shared rather than copied.
     public var chunksByID: [String: Int] { chunkOf }
 
     /// Every photo the index holds.
@@ -56,22 +67,46 @@ public struct SearchIndex: Sendable {
     /// again. Returns how many photos changed.
     @discardableResult
     public mutating func update(_ changes: [String: [String]?]) -> Int {
+        var wrapped: [String: (texts: [String], meta: SearchPhotoMeta)?] = [:]
+        wrapped.reserveCapacity(changes.count)
+        for (id, value) in changes {
+            if let value {
+                wrapped[id] = (value, metas[id] ?? .empty)
+            } else {
+                wrapped[id] = .some(nil)
+            }
+        }
+        return updateWithMeta(wrapped)
+    }
+
+    /// Sets each photo's texts and metadata; nil takes the photo out. A photo
+    /// whose texts and metadata are both unchanged costs nothing.
+    @discardableResult
+    public mutating func updateWithMeta(_ changes: [String: (texts: [String], meta: SearchPhotoMeta)?]) -> Int {
         var dirty = Set<Int>()
         var added: [String] = []
         var changed = 0
         for (id, value) in changes {
             if let value {
-                if let old = texts[id] {
-                    guard old != value else { continue }
-                    texts[id] = value
+                if let oldTexts = texts[id] {
+                    let oldMeta = metas[id] ?? .empty
+                    guard oldTexts != value.texts || oldMeta != value.meta else { continue }
+                    texts[id] = value.texts
+                    if value.meta == .empty {
+                        metas.removeValue(forKey: id)
+                    } else {
+                        metas[id] = value.meta
+                    }
                     if let chunk = chunkOf[id] { dirty.insert(chunk) }
                 } else {
-                    texts[id] = value
+                    texts[id] = value.texts
+                    if value.meta != .empty { metas[id] = value.meta }
                     added.append(id)
                 }
                 changed += 1
             } else {
                 guard texts.removeValue(forKey: id) != nil else { continue }
+                metas.removeValue(forKey: id)
                 if let chunk = chunkOf.removeValue(forKey: id) {
                     if let index = members[chunk].firstIndex(of: id) {
                         members[chunk].swapAt(index, members[chunk].count - 1)
@@ -96,22 +131,28 @@ public struct SearchIndex: Sendable {
         }
         for chunk in dirty {
             var chunkTexts: [String: [String]] = [:]
+            var chunkMetas: [String: SearchPhotoMeta] = [:]
             chunkTexts.reserveCapacity(members[chunk].count)
-            for id in members[chunk] { chunkTexts[id] = texts[id] ?? [] }
-            corpora[chunk] = SearchCorpus(textsByID: chunkTexts)
+            for id in members[chunk] {
+                chunkTexts[id] = texts[id] ?? []
+                if let meta = metas[id] { chunkMetas[id] = meta }
+            }
+            corpora[chunk] = SearchCorpus(textsByID: chunkTexts, metaByID: chunkMetas)
         }
         return changed
     }
 
-    /// The photos whose texts hold every word of `query`; nil when the query
-    /// has no words.
+    /// The photos matching `query`; nil when the query has no words.
     public func ids(matching query: String) -> Set<String>? {
-        let words: [String] = SearchFolding.words(of: query)
-        guard !words.isEmpty else { return nil }
-        let ordered: [[UInt8]] = SearchCorpus.ordered(words)
+        ids(matching: query, referenceDay: nil)
+    }
+
+    public func ids(matching query: String, referenceDay: NaturalSearchQueryParser.CalendarDay?) -> Set<String>? {
+        let parsed = NaturalSearchQueryParser.parse(query, referenceDay: referenceDay)
+        guard !parsed.isEmpty else { return nil }
         var result = Set<String>()
         for corpus in corpora where corpus.count > 0 {
-            result.formUnion(corpus.ids(matchingOrderedWords: ordered))
+            result.formUnion(corpus.ids(matchingParsed: parsed))
         }
         return result
     }

@@ -10,12 +10,29 @@ public struct PeopleGroupingFace: Sendable {
     public let photoID: String
     /// Days since any fixed reference; nil means no date.
     public let day: Double?
+    /// Optional stable face identifier (stabilizes seed order across large imports).
+    public let id: String
+    /// Confirmed person ID for this face, if any (must-not-link anchor).
+    public let confirmedPersonID: String?
+    /// Person IDs explicitly rejected for this face ("not this person").
+    public let rejectedPersonIDs: Set<String>
 
-    public init(embedding: [Float], quality: Double, photoID: String, day: Double?) {
+    public init(
+        embedding: [Float],
+        quality: Double,
+        photoID: String,
+        day: Double?,
+        id: String = "",
+        confirmedPersonID: String? = nil,
+        rejectedPersonIDs: Set<String> = []
+    ) {
         self.embedding = embedding
         self.quality = quality
         self.photoID = photoID
         self.day = day
+        self.id = id
+        self.confirmedPersonID = confirmedPersonID
+        self.rejectedPersonIDs = rejectedPersonIDs
     }
 }
 
@@ -161,7 +178,9 @@ public enum PeopleGrouping {
         }
         guard let baseGroups = groupedGoodFaces(
             goodIndices: goodIndices,
+            faces: faces,
             unit: unit,
+            media: media,
             threshold: p.auto,
             chunkSize: p.chunkSize,
             shouldStop: shouldStop
@@ -180,6 +199,11 @@ public enum PeopleGrouping {
         if !poorIndices.isEmpty {
             var looseFaces: [Int] = []
             if !base.isEmpty {
+                var baseCentres: [[Double]] = []
+                baseCentres.reserveCapacity(base.count)
+                for group in base {
+                    baseCentres.append(FaceGroupingMath.centre(of: group, in: unit))
+                }
                 var bestGoodPosition = Array(repeating: -1, count: poorIndices.count)
                 var bestDistance = Array(repeating: Double.infinity, count: poorIndices.count)
                 for (position, faceIndex) in poorIndices.enumerated() {
@@ -202,22 +226,33 @@ public enum PeopleGrouping {
                 var bigBaseCentres: [[Double]] = []
                 bigBaseCentres.reserveCapacity(bigBase.count)
                 for index in bigBase {
-                    bigBaseCentres.append(FaceGroupingMath.centre(of: base[index], in: unit))
+                    bigBaseCentres.append(baseCentres[index])
                 }
                 for (position, faceIndex) in poorIndices.enumerated() {
+                    var attached = false
                     if bestDistance[position] < p.attach {
                         let nearestGoodFace = goodIndices[bestGoodPosition[position]]
                         let gi = nearestGoodFace >= 0 && nearestGoodFace < faceCount
                             ? groupOfFace[nearestGoodFace] : -1
-                        if gi >= 0 {
-                            base[gi].append(faceIndex)
-                        } else {
-                            looseFaces.append(faceIndex)
+                        if gi >= 0,
+                           !sharesPhoto(base[gi], [faceIndex], media: media),
+                           !violatesMustNotLink(base[gi], [faceIndex], faces: faces) {
+                            let groupOK: Bool = base[gi].count >= p.attachBigSize
+                                || FaceGroupingMath.cosineDistance(baseCentres[gi], unit[faceIndex]) < 0.58
+                            if groupOK {
+                                base[gi].append(faceIndex)
+                                attached = true
+                            }
                         }
-                    } else if !bigBase.isEmpty {
+                    }
+                    if !attached && !bigBase.isEmpty {
                         var bestGroup = -1
                         var best = Double.infinity
                         for (centreIndex, centre) in bigBaseCentres.enumerated() {
+                            let groupIdx = bigBase[centreIndex]
+                            guard !sharesPhoto(base[groupIdx], [faceIndex], media: media),
+                                  !violatesMustNotLink(base[groupIdx], [faceIndex], faces: faces)
+                            else { continue }
                             let distance = FaceGroupingMath.cosineDistance(centre, unit[faceIndex])
                             if distance < best {
                                 best = distance
@@ -226,10 +261,10 @@ public enum PeopleGrouping {
                         }
                         if bestGroup >= 0 && best < p.attachBig {
                             base[bigBase[bestGroup]].append(faceIndex)
-                        } else {
-                            looseFaces.append(faceIndex)
+                            attached = true
                         }
-                    } else {
+                    }
+                    if !attached {
                         looseFaces.append(faceIndex)
                     }
                 }
@@ -246,8 +281,10 @@ public enum PeopleGrouping {
         var big: [[Int]] = base.filter { (group: [Int]) -> Bool in group.count >= p.minSize }
         let small: [[Int]] = base.filter { (group: [Int]) -> Bool in group.count < p.minSize }
 
-        // graph evidence over all faces
-        let neighbourResult = FaceGroupingMath.nearestNeighbours(unit, k: k)
+        // graph evidence over all faces (cooperative + bounded Top-K memory)
+        guard let neighbourResult = FaceGroupingMath.nearestNeighbours(unit, k: k, shouldStop: shouldStop) else {
+            return nil
+        }
         let neighbours = neighbourResult.indices
         let edges = FaceGroupingMath.mutualEdges(
             indices: neighbourResult.indices,
@@ -255,7 +292,9 @@ public enum PeopleGrouping {
         )
         if shouldStop() { return nil }
 
-        // 3. merge two big groups only on several signals at once
+        // 3. merge two big groups only on several signals at once, enforcing
+        // same-photo exclusion, must-not-link anchors, and complete-centroid
+        // coherence (no single-link Union-Find chaining).
         if big.count > 1 {
             let stats = groupPairStats(big: big, edges: edges, cap: p.graphCap, faceCount: faceCount)
             let votes = votes(groups: big, neighbours: neighbours, k: k, faceCount: faceCount)
@@ -264,34 +303,33 @@ public enum PeopleGrouping {
             for group in big {
                 centres.append(FaceGroupingMath.centre(of: group, in: unit))
             }
-            var joinEdges: [(Int, Int)] = []
-            if big.count >= 2 {
-                for first in 0..<(big.count - 1) {
-                    for second in (first + 1)..<big.count {
-                        let key = first * big.count + second
-                        let count = stats.counts[key] ?? 0
-                        let snn = stats.maxSnn[key] ?? 0
-                        let centreDistance = FaceGroupingMath.cosineDistance(centres[first], centres[second])
-                        let vote = max(votes[first][second], votes[second][first])
-                        if count >= 1 && snn >= p.snnMin && centreDistance < p.mergeDcent && vote >= p.voteMin {
-                            joinEdges.append((first, second))
-                        }
-                    }
+            var candidatePairs: [(distance: Double, first: Int, second: Int)] = []
+            for first in 0..<(big.count - 1) {
+                for second in (first + 1)..<big.count {
+                    let key = first * big.count + second
+                    let count = stats.counts[key] ?? 0
+                    let snn = stats.maxSnn[key] ?? 0
+                    let centreDistance = FaceGroupingMath.cosineDistance(centres[first], centres[second])
+                    let vote = max(votes[first][second], votes[second][first])
+                    guard count >= 1,
+                          snn >= p.snnMin,
+                          centreDistance < p.mergeDcent,
+                          vote >= p.voteMin,
+                          !sharesPhoto(big[first], big[second], media: media),
+                          !violatesMustNotLink(big[first], big[second], faces: faces)
+                    else { continue }
+                    candidatePairs.append((centreDistance, first, second))
                 }
             }
-            let components = FaceGroupingMath.components(count: big.count, edges: joinEdges)
-            var mergedGroups: [[Int]] = []
-            var mergedIndexByComponent: [Int: Int] = [:]
-            for (groupIndex, group) in big.enumerated() {
-                let component = components[groupIndex]
-                if let mergedIndex = mergedIndexByComponent[component] {
-                    mergedGroups[mergedIndex].append(contentsOf: group)
-                } else {
-                    mergedIndexByComponent[component] = mergedGroups.count
-                    mergedGroups.append(group)
-                }
-            }
-            big = mergedGroups
+            big = constrainedMerge(
+                groups: big,
+                centres: centres,
+                candidates: candidatePairs,
+                maxCentreDistance: p.mergeDcent,
+                unit: unit,
+                media: media,
+                faces: faces
+            )
         }
         if shouldStop() { return nil }
 
@@ -326,11 +364,21 @@ public enum PeopleGrouping {
                     loose.append(smallGroup)
                     continue
                 }
-                var bestBig = 0
+                // Pick the closest compatible big group (respecting must-not-link).
+                // Note: if the closest overall group shares a photo, keep the
+                // original check so a same-photo collision does not blindly
+                // jump to an unrelated person unless a compatible group is also
+                // close; must-not-link rejections skip the rejected person.
+                var bestBig = -1
                 var bestDistance = Double.infinity
                 for (index, distance) in distances.enumerated() where distance < bestDistance {
+                    if violatesMustNotLink(big[index], smallGroup, faces: faces) { continue }
                     bestDistance = distance
                     bestBig = index
+                }
+                guard bestBig >= 0 else {
+                    loose.append(smallGroup)
+                    continue
                 }
                 let outingsSmall = outingSet(of: smallGroup, outing: outing)
                 let share = !outingsSmall.isDisjoint(with: outingsBig[bestBig])
@@ -368,7 +416,8 @@ public enum PeopleGrouping {
         }
         if shouldStop() { return nil }
 
-        // 4b. join leftover fragments of one identity, then give the joined
+        // 4b. join leftover fragments of one identity (with same-photo,
+        // must-not-link and anti-chaining coherence), then give the joined
         // fragment one more chance to attach.
         if loose.count > 1 && !big.isEmpty {
             var looseCentres: [[Double]] = []
@@ -376,7 +425,7 @@ public enum PeopleGrouping {
             for group in loose {
                 looseCentres.append(FaceGroupingMath.centre(of: group, in: unit))
             }
-            var joinEdges: [(Int, Int)] = []
+            var candidatePairs: [(distance: Double, first: Int, second: Int)] = []
             for first in 0..<(loose.count - 1) {
                 for second in (first + 1)..<loose.count {
                     let centreDistance = FaceGroupingMath.cosineDistance(
@@ -384,6 +433,8 @@ public enum PeopleGrouping {
                         looseCentres[second]
                     )
                     if centreDistance >= p.joinC { continue }
+                    if sharesPhoto(loose[first], loose[second], media: media) { continue }
+                    if violatesMustNotLink(loose[first], loose[second], faces: faces) { continue }
                     var closest = Double.infinity
                     for firstFace in loose[first] {
                         for secondFace in loose[second] {
@@ -392,23 +443,19 @@ public enum PeopleGrouping {
                         }
                     }
                     if closest <= p.joinDs {
-                        joinEdges.append((first, second))
+                        candidatePairs.append((centreDistance, first, second))
                     }
                 }
             }
-            let components = FaceGroupingMath.components(count: loose.count, edges: joinEdges)
-            var joined: [[Int]] = []
-            var joinedIndexByComponent: [Int: Int] = [:]
-            for (groupIndex, group) in loose.enumerated() {
-                let component = components[groupIndex]
-                if let joinedIndex = joinedIndexByComponent[component] {
-                    joined[joinedIndex].append(contentsOf: group)
-                } else {
-                    joinedIndexByComponent[component] = joined.count
-                    joined.append(group)
-                }
-            }
-            loose = joined
+            loose = constrainedMerge(
+                groups: loose,
+                centres: looseCentres,
+                candidates: candidatePairs,
+                maxCentreDistance: p.joinC,
+                unit: unit,
+                media: media,
+                faces: faces
+            )
             var centres: [[Double]] = []
             centres.reserveCapacity(big.count)
             for group in big {
@@ -423,11 +470,16 @@ public enum PeopleGrouping {
                 for centre in centres {
                     distances.append(FaceGroupingMath.cosineDistance(centre, groupCentre))
                 }
-                var bestBig = 0
+                var bestBig = -1
                 var bestDistance = Double.infinity
                 for (index, distance) in distances.enumerated() where distance < bestDistance {
+                    if violatesMustNotLink(big[index], group, faces: faces) { continue }
                     bestDistance = distance
                     bestBig = index
+                }
+                guard bestBig >= 0 else {
+                    keep.append(group)
+                    continue
                 }
                 let share = !outingSet(of: group, outing: outing)
                     .isDisjoint(with: outingSet(of: big[bestBig], outing: outing))
@@ -530,7 +582,9 @@ public enum PeopleGrouping {
     /// reference never reaches this path.
     private static func groupedGoodFaces(
         goodIndices: [Int],
+        faces: [PeopleGroupingFace],
         unit: [[Double]],
+        media: [String],
         threshold: Double,
         chunkSize: Int,
         shouldStop: () -> Bool
@@ -540,9 +594,28 @@ public enum PeopleGrouping {
         if goodIndices.count <= limit {
             return clusterChunk(goodIndices, unit: unit, threshold: threshold, shouldStop: shouldStop)
         }
-        let dimension = unit.first?.count ?? 0
+        // Order stably by (confirmed DESC, quality DESC, stable ID ASC) so
+        // incremental imports prepended to the library never shift the first
+        // chunk's seeds or fragment existing unnamed cards.
+        let orderedGood: [Int] = goodIndices.sorted { (lhs: Int, rhs: Int) -> Bool in
+            let leftConfirmed = faces[lhs].confirmedPersonID != nil
+            let rightConfirmed = faces[rhs].confirmedPersonID != nil
+            if leftConfirmed != rightConfirmed { return leftConfirmed }
+            let leftQuality = faces[lhs].quality
+            let rightQuality = faces[rhs].quality
+            if leftQuality != rightQuality { return leftQuality > rightQuality }
+            let leftID = faces[lhs].id
+            let rightID = faces[rhs].id
+            if !leftID.isEmpty || !rightID.isEmpty {
+                if leftID != rightID { return leftID < rightID }
+            }
+            return lhs < rhs
+        }
         var groups: [[Int]] = []
-        var pending = goodIndices
+        // Fixed unit centres of high-confidence seed faces per group prevent
+        // insertion-order drift when assigning subsequent chunks.
+        var seedCentres: [[Double]] = []
+        var pending = orderedGood
         while pending.count > limit {
             if shouldStop() { return nil }
             let chunk = Array(pending.prefix(limit))
@@ -553,43 +626,29 @@ public enum PeopleGrouping {
                 threshold: threshold,
                 shouldStop: shouldStop
             ) else { return nil }
-            groups.append(contentsOf: newGroups)
-            // Running sums per new group keep the centre cheap while assigning.
-            var sums: [[Double]] = []
-            var sizes: [Int] = []
-            sums.reserveCapacity(newGroups.count)
-            sizes.reserveCapacity(newGroups.count)
             for group in newGroups {
-                var sum = Array(repeating: 0.0, count: dimension)
-                for face in group where face >= 0 && face < unit.count {
-                    let row = unit[face]
-                    for index in 0..<min(dimension, row.count) {
-                        sum[index] += row[index]
-                    }
-                }
-                sums.append(sum)
-                sizes.append(group.count)
+                groups.append(group)
+                let strong = group.filter { (index: Int) -> Bool in faces[index].quality >= 0.55 }
+                seedCentres.append(FaceGroupingMath.centre(of: strong.isEmpty ? group : strong, in: unit))
             }
             var leftovers: [Int] = []
-            for face in rest {
+            for (offset, face) in rest.enumerated() {
+                if offset % 256 == 0 && shouldStop() { return nil }
                 let row = unit[face]
                 var bestGroup = -1
                 var bestDistance = Double.infinity
-                for groupIndex in newGroups.indices {
-                    let centre = meanOfUnitVectors(sums[groupIndex], count: sizes[groupIndex])
-                    let distance = FaceGroupingMath.cosineDistance(row, centre)
+                for groupIndex in groups.indices {
+                    let distance = FaceGroupingMath.cosineDistance(row, seedCentres[groupIndex])
                     if distance < bestDistance {
+                        guard !violatesMustNotLink(groups[groupIndex], [face], faces: faces),
+                              !sharesPhoto(groups[groupIndex], [face], media: media)
+                        else { continue }
                         bestDistance = distance
                         bestGroup = groupIndex
                     }
                 }
                 if bestGroup >= 0 && bestDistance < threshold {
-                    let groupIndex = groups.count - newGroups.count + bestGroup
-                    groups[groupIndex].append(face)
-                    sizes[bestGroup] += 1
-                    for index in 0..<min(dimension, row.count) {
-                        sums[bestGroup][index] += row[index]
-                    }
+                    groups[bestGroup].append(face)
                 } else {
                     leftovers.append(face)
                 }
@@ -598,12 +657,146 @@ public enum PeopleGrouping {
             if pending.isEmpty { break }
         }
         if !pending.isEmpty {
-            guard let clusters = clusterChunk(pending, unit: unit, threshold: threshold, shouldStop: shouldStop) else {
-                return nil
+            if !groups.isEmpty {
+                var remaining: [Int] = []
+                for (offset, face) in pending.enumerated() {
+                    if offset % 256 == 0 && shouldStop() { return nil }
+                    let row = unit[face]
+                    var bestGroup = -1
+                    var bestDistance = Double.infinity
+                    for groupIndex in groups.indices {
+                        let distance = FaceGroupingMath.cosineDistance(row, seedCentres[groupIndex])
+                        if distance < bestDistance {
+                            guard !violatesMustNotLink(groups[groupIndex], [face], faces: faces),
+                                  !sharesPhoto(groups[groupIndex], [face], media: media)
+                            else { continue }
+                            bestDistance = distance
+                            bestGroup = groupIndex
+                        }
+                    }
+                    if bestGroup >= 0 && bestDistance < threshold {
+                        groups[bestGroup].append(face)
+                    } else {
+                        remaining.append(face)
+                    }
+                }
+                pending = remaining
             }
-            groups.append(contentsOf: clusters)
+            if !pending.isEmpty {
+                guard let clusters = clusterChunk(pending, unit: unit, threshold: threshold, shouldStop: shouldStop) else {
+                    return nil
+                }
+                groups.append(contentsOf: clusters)
+            }
         }
         return groups
+    }
+
+    /// Constrained greedy complete-centroid merge: merges candidate pairs in
+    /// ascending distance order only when the merged groups share no photo,
+    /// violate no must-not-link anchor, and every pair of constituent original
+    /// subgroup centres (plus the merged centres) stays below `maxCentreDistance`.
+    private static func constrainedMerge(
+        groups: [[Int]],
+        centres: [[Double]],
+        candidates: [(distance: Double, first: Int, second: Int)],
+        maxCentreDistance: Double,
+        unit: [[Double]],
+        media: [String],
+        faces: [PeopleGroupingFace]
+    ) -> [[Int]] {
+        guard !candidates.isEmpty else { return groups }
+        let ordered = candidates.sorted { lhs, rhs in
+            if lhs.distance != rhs.distance { return lhs.distance < rhs.distance }
+            if lhs.first != rhs.first { return lhs.first < rhs.first }
+            return lhs.second < rhs.second
+        }
+        var rootOf = Array(0..<groups.count)
+        var members = groups
+        var subgroups: [[Int]] = groups.indices.map { [$0] }
+        var compCentres = centres
+        var active = Array(repeating: true, count: groups.count)
+
+        func find(_ node: Int) -> Int {
+            var current = node
+            while rootOf[current] != current { current = rootOf[current] }
+            var walk = node
+            while rootOf[walk] != current {
+                let next = rootOf[walk]
+                rootOf[walk] = current
+                walk = next
+            }
+            return current
+        }
+
+        for edge in ordered {
+            let rootA = find(edge.first)
+            let rootB = find(edge.second)
+            guard rootA != rootB else { continue }
+            let keep = min(rootA, rootB)
+            let drop = max(rootA, rootB)
+            if sharesPhoto(members[keep], members[drop], media: media) { continue }
+            if violatesMustNotLink(members[keep], members[drop], faces: faces) { continue }
+            if FaceGroupingMath.cosineDistance(compCentres[keep], compCentres[drop]) >= maxCentreDistance {
+                continue
+            }
+            var coherent = true
+            outer: for subA in subgroups[keep] {
+                for subB in subgroups[drop] {
+                    if FaceGroupingMath.cosineDistance(centres[subA], centres[subB]) >= maxCentreDistance {
+                        coherent = false
+                        break outer
+                    }
+                }
+            }
+            guard coherent else { continue }
+            members[keep].append(contentsOf: members[drop])
+            members[drop] = []
+            subgroups[keep].append(contentsOf: subgroups[drop])
+            subgroups[drop] = []
+            compCentres[keep] = FaceGroupingMath.centre(of: members[keep], in: unit)
+            rootOf[drop] = keep
+            active[drop] = false
+        }
+
+        var result: [[Int]] = []
+        result.reserveCapacity(groups.count)
+        for index in groups.indices where active[index] {
+            result.append(members[index])
+        }
+        return result
+    }
+
+    /// True when merging `first` and `second` would combine two different
+    /// user-confirmed people or pull a face into a group holding a person it
+    /// explicitly rejected ("not this person").
+    private static func violatesMustNotLink(
+        _ first: [Int],
+        _ second: [Int],
+        faces: [PeopleGroupingFace]
+    ) -> Bool {
+        var peopleA: Set<String> = []
+        for idx in first where idx >= 0 && idx < faces.count {
+            if let person = faces[idx].confirmedPersonID { peopleA.insert(person) }
+        }
+        var peopleB: Set<String> = []
+        for idx in second where idx >= 0 && idx < faces.count {
+            if let person = faces[idx].confirmedPersonID { peopleB.insert(person) }
+        }
+        if !peopleA.isEmpty && !peopleB.isEmpty && peopleA != peopleB {
+            return true
+        }
+        if !peopleB.isEmpty {
+            for idx in first where idx >= 0 && idx < faces.count {
+                if !faces[idx].rejectedPersonIDs.isDisjoint(with: peopleB) { return true }
+            }
+        }
+        if !peopleA.isEmpty {
+            for idx in second where idx >= 0 && idx < faces.count {
+                if !faces[idx].rejectedPersonIDs.isDisjoint(with: peopleA) { return true }
+            }
+        }
+        return false
     }
 
     /// Clusters one chunk of face indices; cluster members map back to the
@@ -800,10 +993,13 @@ public enum PeopleGrouping {
     private static func sharesPhoto(_ first: [Int], _ second: [Int], media: [String]) -> Bool {
         var photos: Set<String> = []
         for face in first where face >= 0 && face < media.count {
-            photos.insert(media[face])
+            let photo = media[face]
+            if !photo.isEmpty { photos.insert(photo) }
         }
+        guard !photos.isEmpty else { return false }
         for face in second where face >= 0 && face < media.count {
-            if photos.contains(media[face]) {
+            let photo = media[face]
+            if !photo.isEmpty && photos.contains(photo) {
                 return true
             }
         }

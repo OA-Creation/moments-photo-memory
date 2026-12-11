@@ -129,6 +129,30 @@ enum PeopleRelationStore {
         return words
     }
 
+    /// Whole-word-only search tokens for each visible, named person: English
+    /// and German relation labels/synonyms (`Mom`, `wife`, `family`, `Freund`,
+    /// `Mutter`, …) plus structured CJK name pinyin initials (`林小雨` -> `lxy`).
+    /// Never matched as substrings inside longer words.
+    static func exactSearchWords(people: [Person], relations: PersonRelations) -> [String: [String]] {
+        var words: [String: [String]] = [:]
+        for person in people where !person.hidden {
+            let name: String = person.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !name.isEmpty else { continue }
+            var found: [String] = []
+            if let pinyin = SearchPinyin.expand(name), let initials = pinyin.initials {
+                found.append(initials)
+            }
+            if let relation = relations.relation(of: person.id) {
+                found += relation.wordBoundarySearchWords
+            }
+            if !found.isEmpty {
+                var seen = Set<String>()
+                words[person.id] = found.filter { seen.insert(SearchFolding.fold($0)).inserted }
+            }
+        }
+        return words
+    }
+
     /// Changes whenever a search would read the people differently.
     static func searchKey(people: [Person], relations: PersonRelations) -> Int {
         var hasher = Hasher()

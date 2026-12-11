@@ -118,6 +118,25 @@ enum PeopleGroupStore {
         storedMembers(defaults)
     }
 
+    /// Moves every group membership of `sourceID` onto `targetID`.
+    static func merge(sourceID: String, into targetID: String, defaults: any DecisionStore = LibraryDecisions.shared) {
+        guard sourceID != targetID else { return }
+        var members = storedMembers(defaults)
+        var changed = false
+        for (groupID, var personIDs) in members {
+            guard personIDs.remove(sourceID) != nil else { continue }
+            personIDs.insert(targetID)
+            members[groupID] = personIDs
+            changed = true
+        }
+        if changed { writeMembers(members, defaults) }
+    }
+
+    /// Replaces the stored group membership map wholesale (used when undoing a merge).
+    static func replaceAllMembers(_ members: [String: Set<String>], defaults: any DecisionStore = LibraryDecisions.shared) {
+        writeMembers(members, defaults)
+    }
+
     // MARK: Raw storage
 
     private static func storedGroups(_ defaults: any DecisionStore) -> [PeopleGroup] {

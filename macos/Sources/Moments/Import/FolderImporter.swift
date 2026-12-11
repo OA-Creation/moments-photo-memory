@@ -27,12 +27,77 @@ struct CoreLocationImportGeocoder: ImportGeocoder {
             placemarks = []
         }
         guard let placemark = placemarks.first else { return ImportGeocodeResult() }
+        return Self.makeResult(
+            countryCode: placemark.isoCountryCode,
+            country: placemark.country,
+            administrativeArea: placemark.administrativeArea,
+            subAdministrativeArea: placemark.subAdministrativeArea,
+            locality: placemark.locality,
+            subLocality: placemark.subLocality,
+            areasOfInterest: placemark.areasOfInterest,
+            name: placemark.name,
+            timeZoneIdentifier: placemark.timeZone?.identifier
+        )
+    }
+
+    /// Normalizes reverse-geocoded fields into Moments' `city -> area -> spot`
+    /// hierarchy without inverting provinces/states under cities:
+    /// - `city`: municipality-normalized city (`FootprintsCityName.pick`)
+    /// - `area`: district / neighbourhood (`subLocality`, or `locality` for
+    ///   province-level municipalities like Chongqing where `city` is the
+    ///   administrative area) — never a province or state
+    /// - `spot`: named point of interest (`areasOfInterest.first`) else `name`
+    static func makeResult(
+        countryCode: String?,
+        country: String?,
+        administrativeArea: String?,
+        subAdministrativeArea: String?,
+        locality: String?,
+        subLocality: String?,
+        areasOfInterest: [String]?,
+        name: String?,
+        timeZoneIdentifier: String?
+    ) -> ImportGeocodeResult {
+        func cleaned(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+        let city = FootprintsCityName.pick(
+            countryCode: countryCode,
+            administrativeArea: administrativeArea,
+            locality: locality,
+            subAdministrativeArea: subAdministrativeArea
+        )
+        let admin = cleaned(administrativeArea)
+        let loc = cleaned(locality)
+        let subLoc = cleaned(subLocality)
+        let rawArea: String?
+        if let subLoc {
+            rawArea = subLoc
+        } else if let city, let admin, city.compare(admin, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame,
+                  let loc, loc.compare(city, options: [.caseInsensitive, .widthInsensitive]) != .orderedSame {
+            // Chinese province-level municipalities (e.g. Chongqing / Beijing):
+            // `administrativeArea` is the city and `locality` is the district.
+            rawArea = loc
+        } else {
+            rawArea = nil
+        }
+        let area: String?
+        if let rawArea, let city, rawArea.compare(city, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame {
+            area = nil
+        } else {
+            area = rawArea
+        }
+        let poi = areasOfInterest?.compactMap(cleaned).first
+        let spot = poi ?? cleaned(name)
         return ImportGeocodeResult(
-            city: placemark.locality ?? placemark.subAdministrativeArea,
-            area: placemark.administrativeArea,
-            spot: placemark.name,
-            timeZoneIdentifier: placemark.timeZone?.identifier,
-            country: placemark.country
+            city: city,
+            area: area,
+            spot: spot,
+            timeZoneIdentifier: cleaned(timeZoneIdentifier),
+            country: cleaned(country)
         )
     }
 }

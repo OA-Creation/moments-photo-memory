@@ -19,6 +19,30 @@ public struct FaceCandidate: Sendable, Equatable {
 public enum FaceDetector {
     public static let minimumWidth: CGFloat = 48
     public static let minimumQuality = 0.25
+    /// Faces turned beyond ~75° (`1.31` rad) have heavily hallucinated
+    /// occluded landmarks and are discarded.
+    public static let maximumYawRadians: Double = 1.31
+    /// Faces turned beyond ~60° (`1.05` rad) are demoted below the good-face
+    /// seed threshold (`qGood = 0.45`) so profiles never anchor clusters.
+    public static let demoteYawRadians: Double = 1.05
+    /// Multiplier applied to capture quality when `demoteYawRadians < |yaw| <= maximumYawRadians`.
+    public static let yawDemoteFactor: Double = 0.5
+
+    /// Applies yaw pose gating to Vision's capture quality. Returns `nil` when
+    /// the face is too turned away or its adjusted quality falls below
+    /// `minimumQuality`.
+    public static func poseAdjustedQuality(captureQuality: Double, yaw: Double?) -> Double? {
+        if let yaw, abs(yaw) > maximumYawRadians { return nil }
+        let adjusted: Double
+        if let yaw, abs(yaw) > demoteYawRadians {
+            adjusted = captureQuality * yawDemoteFactor
+        } else {
+            adjusted = captureQuality
+        }
+        guard adjusted >= minimumQuality else { return nil }
+        return adjusted
+    }
+
     public static func detect(in image: CGImage) throws -> [FaceCandidate] {
         let sourceSize = CGSize(width: image.width, height: image.height)
         let workingImage = downscaled(image, maxDimension: 2_000)
@@ -43,8 +67,10 @@ public enum FaceDetector {
             let box = face.boundingBox
             let width = box.width * CGFloat(workingImage.width)
             guard width >= minimumWidth else { return nil }
-            let score = Double(captureQuality ?? 0)
-            guard score >= minimumQuality else { return nil }
+            guard let score = poseAdjustedQuality(
+                captureQuality: Double(captureQuality ?? 0),
+                yaw: face.yaw?.doubleValue
+            ) else { return nil }
             guard !phoneRects.contains(where: { phone in
                 phone.width * phone.height >= box.width * box.height * 3 && phone.contains(box) && phone.height > phone.width
             }) else { return nil }
@@ -55,7 +81,7 @@ public enum FaceDetector {
                 CGPoint(x: $0.x * sourceSize.width, y: sourceSize.height - $0.y * sourceSize.height)
             }
             guard points.count == 5 else { return nil }
-            return FaceCandidate(rect: box, quality: Double(score), points: points)
+            return FaceCandidate(rect: box, quality: score, points: points)
         }
     }
 
@@ -80,35 +106,88 @@ public enum FaceDetector {
     }
 }
 
-private enum LandmarkPoints {
+enum LandmarkPoints {
     static func make(face: VNFaceObservation, landmarks: VNFaceLandmarks2D) -> [CGPoint] {
-        func centroid(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
-            guard let region, region.pointCount > 0 else { return nil }
-            let pts = region.normalizedPoints
+        guard let leftEye = landmarks.leftEye, leftEye.pointCount > 0,
+              let rightEye = landmarks.rightEye, rightEye.pointCount > 0,
+              let nose = landmarks.nose, nose.pointCount > 0,
+              let outerLips = landmarks.outerLips, outerLips.pointCount > 0 else { return [] }
+        return make(
+            boundingBox: face.boundingBox,
+            roll: face.roll?.doubleValue ?? 0,
+            leftEye: leftEye.normalizedPoints,
+            rightEye: rightEye.normalizedPoints,
+            nose: nose.normalizedPoints,
+            noseCrest: landmarks.noseCrest?.normalizedPoints ?? [],
+            outerLips: outerLips.normalizedPoints
+        )
+    }
+
+    /// Rotation-invariant 5-point landmark extraction in normalized y-up image
+    /// coordinates: `[leftEye, rightEye, noseTip, mouthLeft, mouthRight]` in
+    /// the face's upright frame (unrolled by `-roll`), preventing shear and
+    /// eye/mouth swaps on tilted or lying-down portraits.
+    static func make(
+        boundingBox: CGRect,
+        roll: Double,
+        leftEye: [CGPoint],
+        rightEye: [CGPoint],
+        nose: [CGPoint],
+        noseCrest: [CGPoint],
+        outerLips: [CGPoint]
+    ) -> [CGPoint] {
+        func centroid(_ pts: [CGPoint]) -> CGPoint? {
+            guard !pts.isEmpty else { return nil }
             let sum = pts.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x, y: $0.y + $1.y) }
             return CGPoint(x: sum.x / CGFloat(pts.count), y: sum.y / CGFloat(pts.count))
         }
-        func outerCorner(_ region: VNFaceLandmarkRegion2D?, left: Bool) -> CGPoint? {
-            guard let region, region.pointCount > 0 else { return nil }
-            let points = region.normalizedPoints
-            return (left ? points.min(by: { $0.x < $1.x }) : points.max(by: { $0.x < $1.x }))
+        guard let eyeA = centroid(leftEye),
+              let eyeB = centroid(rightEye),
+              !nose.isEmpty,
+              !outerLips.isEmpty else { return [] }
+
+        // Inverse-rotate normalized box points around (0.5, 0.5) into the
+        // upright face frame. Vision's `roll` is CCW in y-up coordinates.
+        let cosR = CGFloat(cos(-roll))
+        let sinR = CGFloat(sin(-roll))
+        func upright(_ p: CGPoint) -> CGPoint {
+            let dx = p.x - 0.5
+            let dy = p.y - 0.5
+            return CGPoint(x: dx * cosR - dy * sinR + 0.5, y: dx * sinR + dy * cosR + 0.5)
         }
-        guard let left = centroid(landmarks.leftEye), let right = centroid(landmarks.rightEye),
-              let noseRegion = landmarks.nose, noseRegion.pointCount > 0,
-              let mouthLeft = outerCorner(landmarks.outerLips, left: true),
-              let mouthRight = outerCorner(landmarks.outerLips, left: false) else { return [] }
-        // Vision landmark coordinates are y-up. The lowest point in the face
-        // therefore has the smallest y and is used as the nose landmark.
-        let nose = noseRegion.normalizedPoints.min(by: { $0.y < $1.y })!
+
+        // Order eyes left-to-right in the face's upright frame so a 90°/180°
+        // tilted face never swaps left and right eyes.
+        let uprightEyes = [eyeA, eyeB].sorted { upright($0).x < upright($1).x }
+        let orderedLeftEye = uprightEyes[0]
+        let orderedRightEye = uprightEyes[1]
+
+        // Mouth corners: extremes along the upright horizontal axis.
+        let mouthLeft = outerLips.min { upright($0).x < upright($1).x }!
+        let mouthRight = outerLips.max { upright($0).x < upright($1).x }!
+
+        // Nose tip: Vision's `noseCrest` ends at the nose tip (lowest upright y)
+        // matching the SFace template; fall back to the upright-lowest point of `nose`.
+        let noseTip: CGPoint
+        if !noseCrest.isEmpty, let crestTip = noseCrest.min(by: { upright($0).y < upright($1).y }) {
+            noseTip = crestTip
+        } else {
+            noseTip = nose.min { upright($0).y < upright($1).y }!
+        }
+
         func imagePoint(_ p: CGPoint) -> CGPoint {
-            // Vision's landmark coordinates are y-up within the face box.
-            CGPoint(x: face.boundingBox.minX + p.x * face.boundingBox.width,
-                    y: face.boundingBox.minY + p.y * face.boundingBox.height)
+            CGPoint(
+                x: boundingBox.minX + p.x * boundingBox.width,
+                y: boundingBox.minY + p.y * boundingBox.height
+            )
         }
-        let values = [imagePoint(left), imagePoint(right), imagePoint(nose), imagePoint(mouthLeft), imagePoint(mouthRight)]
-        let imageOrderedEyes = values.prefix(2).sorted { $0.x < $1.x }
-        let ordered = [imageOrderedEyes[0], imageOrderedEyes[1], values[2], values[3], values[4]]
-        return ordered
+        return [
+            imagePoint(orderedLeftEye),
+            imagePoint(orderedRightEye),
+            imagePoint(noseTip),
+            imagePoint(mouthLeft),
+            imagePoint(mouthRight)
+        ]
     }
 }
 

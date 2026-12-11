@@ -159,12 +159,15 @@ struct FootprintsCountrySummary: Identifiable, Equatable {
         for cluster in clusters {
             // Not looked up yet, or no country found anywhere: no country to
             // put it under.
-            let (id, name, flag, isApples): (String, String, String, Bool) = if let result = geocoding[cluster.id], let code = result.countryCode {
-                (code.uppercased(), result.displayName, result.flagEmoji, true)
+            let (id, name, flag, isApples): (String, String, String, Bool)
+            if let result = geocoding[cluster.id], let code = result.countryCode {
+                let trimmedName = result.countryName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedName = (trimmedName?.isEmpty == false) ? trimmedName! : FootprintsPlaceText.countryName(for: code)
+                (id, name, flag, isApples) = (code.uppercased(), resolvedName, result.flagEmoji, true)
             } else if let code = offline[cluster.id]?.countryCode {
-                (code.uppercased(), FootprintsPlaceText.countryName(for: code), flagEmoji(for: code), false)
+                (id, name, flag, isApples) = (code.uppercased(), FootprintsPlaceText.countryName(for: code), flagEmoji(for: code), false)
             } else {
-                ("unknown", String(localized: "Unknown location"), "🌐", false)
+                (id, name, flag, isApples) = ("unknown", String(localized: "Unknown location"), "🌐", false)
             }
             var accumulator = grouped[id] ?? Accumulator(
                 name: name,
@@ -223,14 +226,15 @@ struct FootprintsCitySummary: Identifiable, Equatable {
 
     var firstCenter: GeoPoint? { centers.first }
 
-    /// One entry per big city: the city-level name from reverse geocoding, so
-    /// Chongqing's districts (万州区, 开州区, …) count as one city, not many.
-    /// Clusters without a city name (old cache, a place no lookup named)
-    /// are left out; the caller falls back to the cluster count while no
-    /// cluster has a name at all.
+    /// One entry per big city: user place renames (`placeOverrides`) take
+    /// priority over reverse-geocoded city names, and Chongqing's districts
+    /// (万州区, 开州区, …) count as one city, not many. Clusters without a
+    /// city name (old cache, a place no lookup named) are left out; the caller
+    /// falls back to the cluster count while no cluster has a name at all.
     static func build(
         clusters: [PlaceCluster],
-        geocoding: [String: FootprintsGeocodeResult]
+        geocoding: [String: FootprintsGeocodeResult],
+        placeOverrides: [String: String] = [:]
     ) -> [FootprintsCitySummary] {
         struct Accumulator {
             var name: String
@@ -242,15 +246,18 @@ struct FootprintsCitySummary: Identifiable, Equatable {
 
         var grouped: [String: Accumulator] = [:]
         for cluster in clusters {
-            guard let result = geocoding[cluster.id],
-                  let cityName = result.cityName else {
+            let result = geocoding[cluster.id]
+            let overrideName = placeOverrides[cluster.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedOverride = overrideName?.isEmpty == false ? overrideName : nil
+            guard let cityName = resolvedOverride ?? result?.cityName else {
                 continue
             }
-            let countryCode: String = result.countryCode?.uppercased() ?? "unknown"
-            let id: String = "\(countryCode)|\(cityName)"
+            let countryCode: String = result?.countryCode?.uppercased() ?? "unknown"
+            let normalizedCity: String = SearchFolding.fold(cityName)
+            let id: String = "\(countryCode)|\(normalizedCity.isEmpty ? cityName : normalizedCity)"
             var accumulator: Accumulator = grouped[id] ?? Accumulator(
                 name: cityName,
-                flag: result.flagEmoji
+                flag: result?.flagEmoji ?? "🌐"
             )
             accumulator.photoCount += cluster.stopIDs.count
             accumulator.clusterIDs.append(cluster.id)
@@ -273,6 +280,84 @@ struct FootprintsCitySummary: Identifiable, Equatable {
         .sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    /// Resolves user-renamed place names (`MediaItem.placeOverrideName` and
+    /// `Place.correctedName`) for city-level clusters using the full city
+    /// cluster radius (`25 km`, not `1.5 km`), so renaming a place updates
+    /// Footprints city summaries immediately.
+    static func userOverrides(
+        for clusters: [PlaceCluster],
+        items: [MediaItem],
+        places: [Place],
+        radiusMeters: Double = 25_000
+    ) -> [String: String] {
+        var itemsByID: [String: MediaItem] = [:]
+        itemsByID.reserveCapacity(items.count)
+        for item in items { itemsByID[item.id] = item }
+
+        let correctedPlaces: [(point: GeoPoint, name: String)] = places.compactMap { place in
+            guard let name = place.correctedName,
+                  let lat = place.latitude,
+                  let lon = place.longitude else { return nil }
+            return (GeoPoint(latitude: lat, longitude: lon), name)
+        }
+
+        var result: [String: String] = [:]
+        for cluster in clusters {
+            var overrideCounts: [String: (display: String, count: Int)] = [:]
+            for stopID in cluster.stopIDs {
+                guard let item = itemsByID[stopID] else { continue }
+                let trimmedOverride = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidate: String?
+                if let trimmedOverride, !trimmedOverride.isEmpty {
+                    candidate = trimmedOverride
+                } else {
+                    candidate = Self.correctedAncestorName(of: item.place)
+                }
+                if let candidate {
+                    let key = SearchFolding.fold(candidate)
+                    let existing = overrideCounts[key]
+                    overrideCounts[key] = (existing?.display ?? candidate, (existing?.count ?? 0) + 1)
+                }
+            }
+            if let winner = overrideCounts.values.max(by: { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count < rhs.count }
+                return lhs.display > rhs.display
+            }) {
+                result[cluster.id] = winner.display
+                continue
+            }
+            // Fall back to nearest user-corrected Place within city cluster radius.
+            if let center = cluster.center, !correctedPlaces.isEmpty {
+                var bestName: String?
+                var bestDistance = radiusMeters
+                for entry in correctedPlaces {
+                    let distance = center.distance(to: entry.point)
+                    if distance <= bestDistance {
+                        bestDistance = distance
+                        bestName = entry.name
+                    }
+                }
+                if let bestName {
+                    result[cluster.id] = bestName
+                }
+            }
+        }
+        return result
+    }
+
+    private static func correctedAncestorName(of place: Place?) -> String? {
+        var current = place
+        var depth = 0
+        while let candidate = current, depth < 4 {
+            if let corrected = candidate.correctedName {
+                return corrected
+            }
+            current = candidate.parent
+            depth += 1
+        }
+        return nil
     }
 
     /// The places Apple's lookup could not name (nothing found at any of
@@ -479,7 +564,8 @@ enum FootprintsCalculator {
         for snapshot: FootprintsSnapshot,
         geocoding: [String: FootprintsGeocodeResult],
         offline: [String: OfflinePlace] = [:],
-        nothingFound: Set<String> = []
+        nothingFound: Set<String> = [],
+        placeOverrides: [String: String] = [:]
     ) -> FootprintsStatistics {
         let countryCodes = Set(
             snapshot.cityClusters.compactMap { (cluster: PlaceCluster) in
@@ -488,7 +574,8 @@ enum FootprintsCalculator {
         )
         let cities = FootprintsCitySummary.build(
             clusters: snapshot.cityClusters,
-            geocoding: geocoding
+            geocoding: geocoding,
+            placeOverrides: placeOverrides
         )
         // Before any city name is known (empty cache, first lookup still
         // running, old cache entries with a country only) the places that

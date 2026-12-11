@@ -515,17 +515,28 @@ actor PeopleScanStore {
         if defaults.integer(forKey: Self.groupingVersionKey) < Self.groupingVersion { return true }
         let completedIDs = try completedScanIDs()
         var itemsDescriptor = FetchDescriptor<MediaItem>()
-        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.ownerAccountID]
+        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.ownerAccountID, \.deletedAt]
         let items = try modelContext.fetch(itemsDescriptor)
-        // Screenshots are never scanned for faces and their faces never reach
-        // the planner, so neither can ask for work: otherwise a screenshot with
-        // an old pending face would start a scan on every visit for nothing.
-        var screenshotIDs: Set<String> = []
-        for item in items where item.isScreenshot { screenshotIDs.insert(item.id) }
-        let needsFaceScan = items.contains { Self.scansFaces(in: $0) && !completedIDs.contains($0.id) }
+        // Screenshots and recently deleted photos are never scanned for faces
+        // and their faces never reach the planner.
+        var excludedIDs: Set<String> = []
+        var liveItemIDs: Set<String> = []
+        for item in items {
+            if item.isScreenshot || item.deletedAt != nil {
+                excludedIDs.insert(item.id)
+            } else {
+                liveItemIDs.insert(item.id)
+            }
+        }
+        let needsFaceScan = items.contains { item in
+            item.deletedAt == nil && Self.scansFaces(in: item) && !completedIDs.contains(item.id)
+        }
         var facesDescriptor = FetchDescriptor<FaceObservation>()
         facesDescriptor.propertiesToFetch = [\.mediaID, \.personID, \.clusterID, \.confirmed, \.assignmentSource]
-        let faces = try modelContext.fetch(facesDescriptor).filter { !screenshotIDs.contains($0.mediaID) }
+        let faces = try modelContext.fetch(facesDescriptor).filter { face in
+            if excludedIDs.contains(face.mediaID) { return false }
+            return items.isEmpty || liveItemIDs.contains(face.mediaID)
+        }
         let needsClustering = faces.contains { $0.personID == nil && $0.clusterID?.hasPrefix("pending-") == true }
         return needsFaceScan || needsClustering || Self.hasSamePhotoSuggestions(faces)
     }
@@ -650,17 +661,27 @@ actor PeopleScanStore {
         descriptor.propertiesToFetch = [\.id, \.mediaID, \.embedding, \.personID, \.clusterID, \.confirmed, \.rejectedPersonIDs, \.assignmentSource, \.createdAt, \.updatedAt, \.quality]
         // One fetch for the capture dates the planner's day rule needs.
         var itemsDescriptor = FetchDescriptor<MediaItem>()
-        itemsDescriptor.propertiesToFetch = [\.id, \.captureDate, \.isScreenshot]
+        itemsDescriptor.propertiesToFetch = [\.id, \.captureDate, \.isScreenshot, \.deletedAt]
+        let allItems = try modelContext.fetch(itemsDescriptor)
         var captureDates: [String: Date] = [:]
-        var screenshotIDs: Set<String> = []
-        for item in try modelContext.fetch(itemsDescriptor) {
-            if let captureDate = item.captureDate { captureDates[item.id] = captureDate }
-            if item.isScreenshot { screenshotIDs.insert(item.id) }
+        var excludedIDs: Set<String> = []
+        var liveItemIDs: Set<String> = []
+        for item in allItems {
+            if item.isScreenshot || item.deletedAt != nil {
+                excludedIDs.insert(item.id)
+            } else {
+                liveItemIDs.insert(item.id)
+                if let captureDate = item.captureDate { captureDates[item.id] = captureDate }
+            }
         }
-        // Faces in screenshots are left out of the planner input entirely, so
-        // their stored assignment is never rewritten. They stay in the store.
+        // Faces in screenshots, recently deleted photos, and orphan faces whose
+        // photo is gone are left out of the planner input so they never bias
+        // centroids or form ghost cards.
         let faces: [PeopleFaceSnapshot] = try modelContext.fetch(descriptor)
-            .filter { !screenshotIDs.contains($0.mediaID) }
+            .filter { face in
+                if excludedIDs.contains(face.mediaID) { return false }
+                return allItems.isEmpty || liveItemIDs.contains(face.mediaID)
+            }
             .map { (face: FaceObservation) -> PeopleFaceSnapshot in
                 let date = captureDates[face.mediaID]
                 return PeopleFaceSnapshot(

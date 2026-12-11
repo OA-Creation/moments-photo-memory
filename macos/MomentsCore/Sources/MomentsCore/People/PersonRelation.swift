@@ -200,6 +200,55 @@ public enum PersonRelation: Hashable, Sendable {
         labels(of: kind).first ?? ""
     }
 
+    /// English and German relation labels and synonyms matched only on whole
+    /// query-word boundaries (never as substrings inside longer words), so
+    /// searching "Mom", "wife", "family", "Freund" or "Mutter" works with zero
+    /// false positives on "in", "her" or "ich".
+    public var wordBoundarySearchWords: [String] {
+        var words: [String] = []
+        switch self {
+        case .kind(let kind):
+            words = Self.latinWords(of: kind)
+            if kind == .bestFriend { words += Self.latinWords(of: .friend) }
+            if Kind.family.contains(kind) { words += ["family", "familie"] }
+        case .custom(let text):
+            switch role {
+            case .me: words += Self.latinWords(of: .me)
+            case .partner: words += Self.latinWords(of: .partner)
+            case .other:
+                if !text.unicodeScalars.contains(where: { $0.properties.isIdeographic }) {
+                    words.append(text)
+                }
+            }
+        }
+        var seen = Set<String>()
+        return words.compactMap { raw -> String? in
+            let folded = SearchFolding.fold(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard !folded.isEmpty, seen.insert(folded).inserted else { return nil }
+            return folded
+        }
+    }
+
+    /// Non-Chinese labels and synonyms for `kind`, expanding German gendered
+    /// slash forms ("Freund/in" -> ["Freund", "Freundin"]) so the bare suffix
+    /// "in" is never indexed.
+    static func latinWords(of kind: Kind) -> [String] {
+        let all: [String] = labels(of: kind) + synonyms(of: kind)
+        var result: [String] = []
+        for word in all {
+            guard !word.unicodeScalars.contains(where: { $0.properties.isIdeographic }) else { continue }
+            if let slash = word.firstIndex(of: "/") {
+                let stem = String(word[..<slash])
+                let suffix = String(word[word.index(after: slash)...])
+                if !stem.isEmpty { result.append(stem) }
+                if !stem.isEmpty && !suffix.isEmpty { result.append(stem + suffix) }
+            } else {
+                result.append(word)
+            }
+        }
+        return result
+    }
+
     static let familyWord = "家人"
 }
 
