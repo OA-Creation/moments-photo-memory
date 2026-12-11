@@ -19,7 +19,7 @@ struct ChapterReadCover: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var image: ThumbnailImage?
+    @State private var sharpImage: ThumbnailImage?
     @State private var titleShown = false
 
     var body: some View {
@@ -84,12 +84,12 @@ struct ChapterReadCover: View {
         }
         .task(id: coverTaskID) {
             guard let coverPhotoID else {
-                image = nil
+                sharpImage = nil
                 return
             }
             let target = CGSize(width: 440, height: height)
             if let cached: ThumbnailImage = thumbnails.cachedImage(for: coverPhotoID, size: target, scale: displayScale) {
-                image = cached
+                sharpImage = cached
                 return
             }
             let started: Date = .now
@@ -101,7 +101,7 @@ struct ChapterReadCover: View {
             }
             guard !Task.isCancelled else { return }
             withAnimation(Motion.fadeIn) {
-                image = loaded
+                sharpImage = loaded
             }
         }
         .accessibilityElement(children: .contain)
@@ -115,10 +115,20 @@ struct ChapterReadCover: View {
 
     private var coverPhoto: some View {
         let reduce: Bool = reduceMotion
+        let target = CGSize(width: 440, height: height)
+        let cachedBase: ThumbnailImage? = coverPhotoID.flatMap { (id: String) in
+            thumbnails.cachedImage(for: id, size: target, scale: displayScale)
+                ?? thumbnails.cachedImage(for: id, size: ChapterPrintStack.frontPrintSize, scale: displayScale)
+        }
         return ZStack {
             Paper.well
-            if let image {
-                Image(uiImage: image)
+            if let cachedBase {
+                Image(uiImage: cachedBase)
+                    .resizable()
+                    .scaledToFill()
+            }
+            if let sharpImage {
+                Image(uiImage: sharpImage)
                     .resizable()
                     .scaledToFill()
                     .transition(.opacity)

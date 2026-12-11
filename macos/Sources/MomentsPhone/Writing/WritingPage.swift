@@ -16,6 +16,7 @@ struct WritingPage: View {
     @Environment(\.writingSupplementary) private var writingSupplementary
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
@@ -42,6 +43,7 @@ struct WritingPage: View {
     @State private var panelShown = false
 
     @State private var dragTranslationY: CGFloat = 0
+    @State private var dismissDragAxis: PhoneInteractivePopPolicy.DismissDragAxis?
     @State private var crossedCloseThreshold = false
     @State private var favoritePulse = false
 
@@ -74,7 +76,7 @@ struct WritingPage: View {
                         )
                         .scaleEffect(dragScale)
                         .offset(y: dragTranslationY)
-                        .gesture(dismissDragGesture)
+                        .gesture(dismissDragGesture(containerWidth: proxy.size.width))
                         .onTapGesture {
                             if mode == .typing {
                                 isEditorFocused = false
@@ -119,6 +121,7 @@ struct WritingPage: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .phoneInteractivePopEnabled()
         .tint(Paper.accent)
         .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
@@ -622,17 +625,37 @@ struct WritingPage: View {
 
     // MARK: Pull-down dismiss & entrance motion (motion.md 6.1)
 
-    private var dismissDragGesture: some Gesture {
+    private func dismissDragGesture(containerWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { (value: DragGesture.Value) in
+                if dismissDragAxis == nil {
+                    let leadingDistance: CGFloat = layoutDirection == .rightToLeft
+                        ? max(0, containerWidth - value.startLocation.x)
+                        : value.startLocation.x
+                    dismissDragAxis = PhoneInteractivePopPolicy.lockPhotoDismissDrag(
+                        leadingEdgeDistance: leadingDistance,
+                        translation: value.translation
+                    )
+                }
+                guard dismissDragAxis == .verticalDismiss else { return }
                 let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
                 dragTranslationY = down
                 crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
             }
             .onEnded { (value: DragGesture.Value) in
+                let activeAxis: PhoneInteractivePopPolicy.DismissDragAxis? = dismissDragAxis
+                dismissDragAxis = nil
+                crossedCloseThreshold = false
+                guard activeAxis == .verticalDismiss else {
+                    if dragTranslationY != 0 {
+                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                            dragTranslationY = 0
+                        }
+                    }
+                    return
+                }
                 let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
                 let velocityY = Double(value.velocity.height)
-                crossedCloseThreshold = false
                 if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
                     actions.leaveWriting(for: photoID)
                     dismiss()

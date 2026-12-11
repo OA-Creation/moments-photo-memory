@@ -48,6 +48,7 @@ private struct PhoneSessionView: View {
     let session: PhoneSession
     @Bindable var router: PhoneRouter
     @Environment(\.scenePhase) private var scenePhase
+    @Namespace private var chapterZoomNamespace
 
     var body: some View {
         Group {
@@ -111,7 +112,7 @@ private struct PhoneSessionView: View {
                     NavigationStack(path: path(of: entry)) {
                         root(of: entry)
                             .navigationDestination(for: PhoneRoute.self) { (route: PhoneRoute) in
-                                destination(route)
+                                destination(route, in: entry)
                             }
                             .toolbar {
                                 ToolbarItem(placement: .topBarTrailing) {
@@ -155,6 +156,7 @@ private struct PhoneSessionView: View {
         case .chapters:
             ChaptersStatusHost {
                 ChaptersPage()
+                    .environment(\.chapterZoomNamespace, chapterZoomNamespace)
             }
         case .moments:
             MomentsPage()
@@ -162,12 +164,20 @@ private struct PhoneSessionView: View {
     }
 
     @ViewBuilder
-    private func destination(_ route: PhoneRoute) -> some View {
+    private func destination(_ route: PhoneRoute, in tab: PhoneTab) -> some View {
         switch route {
         case .chapter(let chapterID):
-            ChapterReadPage(chapterID: chapterID)
+            if tab == .chapters {
+                ChapterReadPage(chapterID: chapterID)
+                    .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
+                    .phoneInteractivePopEnabled()
+            } else {
+                ChapterReadPage(chapterID: chapterID)
+                    .phoneInteractivePopEnabled()
+            }
         case .photo(let photoID, let memoryID):
             WritingPage(photoID: photoID, memoryID: memoryID)
+                .phoneInteractivePopEnabled()
         }
     }
 }

@@ -64,7 +64,7 @@ struct ChapterReadPage: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden(true)
+        .phoneInteractivePopEnabled()
     }
 
     private var standaloneBackButton: some View {
