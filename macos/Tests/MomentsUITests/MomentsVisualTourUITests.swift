@@ -949,6 +949,32 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// When no film relay is linked yet, the Film toolbar button stays visible
+    /// and opens the inline setup popover on click.
+    func test09fFilmSetupPopover() {
+        begin("09f", "做动画：未绑定引导", arguments: [])
+        guard let trips = find("sidebar.trips") else { return finish() }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "做动画：未绑定引导", "篇章页没有卡片")
+            return finish()
+        }
+        card.click()
+        guard let film = find("film.button", timeout: 10) else {
+            missing("01", "做动画：未绑定引导", "未绑定时篇章没有「动画」按钮")
+            return finish()
+        }
+        film.click()
+        if find("film.setup.popover", timeout: 10) != nil {
+            settle(0.4)
+            shot("01", "做动画：未绑定引导")
+        } else {
+            missing("01", "做动画：未绑定引导", "点未绑定的「动画」按钮没有弹出配置气泡")
+        }
+        escapeAll()
+        finish()
+    }
+
     /// Making a chapter into a film, against the in-memory relay: the
     /// characters first, their card, the styles, the script to read, the
     /// progress line and the poster. Nothing reaches a network or Claude.

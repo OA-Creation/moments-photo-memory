@@ -3502,6 +3502,7 @@ private struct TripDetailView: View {
     @Environment(\.locale) private var locale
     @State private var exportingBook = false
     @State private var filmPanel: FilmPanel?
+    @State private var filmSetupPopover = ClampedPopoverState()
     @State private var around: [TripNearbyDay] = []
 
     private var aroundTaskKey: Int {
@@ -3635,10 +3636,16 @@ private struct TripDetailView: View {
         return starts
     }
 
+    /// Eligible chapters always show the Film button in the toolbar; before a
+    /// relay is linked it opens a lightweight setup popover instead of hiding.
+    private var canShowFilmButton: Bool {
+        target != nil && !trip.isUnsorted
+    }
+
     /// A chapter of one's own or a shared one can become a film once this
     /// Mac is linked to a film relay (Settings › Chapter Films).
     private var makesFilms: Bool {
-        target != nil && !trip.isUnsorted && FilmStudio.shared.link != nil
+        canShowFilmButton && FilmStudio.shared.link != nil
     }
 
     /// The dates, which change when clicked: on the cover, or leading the
@@ -3862,9 +3869,9 @@ private struct TripDetailView: View {
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
-            if makesFilms {
+            if canShowFilmButton {
                 ToolbarItem {
-                    FilmToolbarButton(chapterID: trip.id, panel: $filmPanel)
+                    FilmToolbarButton(chapterID: trip.id, panel: $filmPanel, setupPopover: filmSetupPopover)
                 }
             }
             ToolbarItem {
@@ -3953,7 +3960,7 @@ private struct TripDetailView: View {
             )
                 .modelContext(modelContext)
         }
-        .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel))
+        .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel, setupPopover: filmSetupPopover))
         .task(id: trip.id) {
             if makesFilms { FilmDirector.shared.follow() }
         }

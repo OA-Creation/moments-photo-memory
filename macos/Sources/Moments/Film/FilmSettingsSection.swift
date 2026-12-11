@@ -66,25 +66,7 @@ struct FilmSettingsSection: View {
     }
 
     private func importInvite(_ url: URL) async {
-        let reading = url.startAccessingSecurityScopedResource()
-        defer { if reading { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
-            inviteProblem = FilmStudio.message(for: FilmInvite.Problem.notAnInvite)
-            return
-        }
-        switch FilmInvite.parse(data) {
-        case .failure(let problem):
-            inviteProblem = FilmStudio.message(for: problem)
-        case .success(let invite):
-            do {
-                try await studio.join(invite)
-                inviteProblem = nil
-            } catch let error as FilmRelayError {
-                inviteProblem = FilmStudio.message(for: error)
-            } catch {
-                inviteProblem = FilmStudio.message(for: FilmRelayError.badAnswer)
-            }
-        }
+        inviteProblem = await studio.join(inviteFile: url)
     }
 
     // MARK: Connected
@@ -286,6 +268,8 @@ struct FilmSettingsSection: View {
     /// Section's modifiers to each of its rows.
     private func withDialogs<Content: View>(_ content: Content) -> some View {
         content
+            // Where "Open Settings…" from the Chapter Film setup popover leads.
+            .id(SettingsJump.film)
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
                 guard case .success(let url) = result else { return }
                 Task { await importInvite(url) }
@@ -315,4 +299,8 @@ struct FilmSettingsSection: View {
                 Text(String(localized: "This Mac forgets the relay and deletes its key. Films already made stay. To connect again, import a new invite."))
             }
     }
+}
+
+extension SettingsJump {
+    static let film = "settings.section.film"
 }

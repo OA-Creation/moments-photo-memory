@@ -73,6 +73,31 @@ final class FilmRelayTests: XCTestCase {
         XCTAssertEqual(back, invite)
     }
 
+    func testPastedInviteTextTrimsWhitespaceAndMarkdownCodeFences() throws {
+        let raw = #"{"type":"moments-film-invite","relay":"https://film.example.org/","code":"code-42","expires":"2026-12-12T00:00:00Z"}"#
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+
+        let plain = try FilmInvite.parse(text: "  \n\(raw)\n  ", now: now).get()
+        XCTAssertEqual(plain.code, "code-42")
+        XCTAssertEqual(plain.relay.absoluteString, "https://film.example.org")
+
+        let fencedJSON = """
+        ```json
+        \(raw)
+        ```
+        """
+        XCTAssertEqual(try FilmInvite.parse(text: fencedJSON, now: now).get(), plain)
+
+        let fencedPlain = "```\n\(raw)\n```"
+        XCTAssertEqual(try FilmInvite.parse(text: fencedPlain, now: now).get(), plain)
+
+        let inlineTick = "`\(raw)`"
+        XCTAssertEqual(try FilmInvite.parse(text: inlineTick, now: now).get(), plain)
+
+        XCTAssertEqual(FilmInvite.parse(text: "   \n  ", now: now), .failure(.notAnInvite))
+        XCTAssertEqual(FilmInvite.parse(text: "```json\nnot json\n```", now: now), .failure(.notAnInvite))
+    }
+
     // MARK: Requests and answers
 
     private final class Recorder: @unchecked Sendable {

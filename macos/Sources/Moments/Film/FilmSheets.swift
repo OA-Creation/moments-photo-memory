@@ -2,36 +2,99 @@ import AppKit
 import MomentsCore
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The film panels a chapter page opens, all on one modifier so the page
-/// itself only holds which one is open.
+/// The film panels (and inline unlinked setup popover) a chapter page opens,
+/// all on one modifier so the page itself only holds which one is open.
 struct FilmPanels: ViewModifier {
     let trip: TimelineTrip
     let title: String
     let itemByID: [String: MediaItem]
     @Binding var panel: FilmPanel?
+    let setupPopover: ClampedPopoverState
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.locale) private var locale
+    @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
+    @State private var setupSession = FilmSetupSession()
+    @State private var importingInvite = false
+    private let director = FilmDirector.shared
 
     func body(content: Content) -> some View {
-        content.sheet(item: $panel) { which in
-            switch which {
-            case .cast:
-                FilmCastSheet(trip: trip, title: title) { panel = nil }
-            case .characters:
-                FilmCharacterSheet(trip: trip, title: title) { panel = nil }
-            case .start:
-                FilmStartSheet(trip: trip, title: title) { panel = nil }
-            case .script:
-                FilmScriptSheet(trip: trip, title: title, itemByID: itemByID) { panel = nil }
-            case .player:
-                FilmPlayerSheet(chapterID: trip.id, title: title, open: { panel = $0 }) { panel = nil }
-            case .revise:
-                FilmReviseSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
-            case .restyle:
-                FilmRestyleSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
-            case .sample:
-                FilmSampleSheet(trip: trip, title: title, onChangeWords: { panel = .start }) { panel = nil }
+        content
+            .overlay {
+                ClampedPopoverOverlay(state: setupPopover) {
+                    FilmSetupPopoverContent(
+                        session: setupSession,
+                        onConnectText: {
+                            Task {
+                                if await setupSession.connectPastedInvite() {
+                                    finishConnection()
+                                }
+                            }
+                        },
+                        onImportFile: {
+                            setupSession.clearProblem()
+                            importingInvite = true
+                        },
+                        onOpenSettings: {
+                            setupPopover.dismiss()
+                            SettingsJump.request(SettingsJump.film)
+                            openSettings()
+                        }
+                    )
+                    .tint(Paper.accent)
+                    .environment(\.locale, locale)
+                }
             }
-        }
+            .fileImporter(isPresented: $importingInvite, allowedContentTypes: [.json]) { result in
+                guard case .success(let url) = result else { return }
+                Task {
+                    if await setupSession.connectInviteFile(url) {
+                        finishConnection()
+                    }
+                }
+            }
+            .onChange(of: trip.id) { _, _ in
+                setupPopover.dismiss()
+            }
+            .onChange(of: filterPopover?.isPresented) { _, presented in
+                if presented == true { setupPopover.dismiss() }
+            }
+            .onChange(of: director.studio.link != nil) { _, linked in
+                if linked {
+                    setupPopover.dismiss()
+                    director.follow()
+                }
+            }
+            .onChange(of: setupPopover.isPresented) { _, presented in
+                if !presented { setupSession.clearProblem() }
+            }
+            .sheet(item: $panel) { which in
+                switch which {
+                case .cast:
+                    FilmCastSheet(trip: trip, title: title) { panel = nil }
+                case .characters:
+                    FilmCharacterSheet(trip: trip, title: title) { panel = nil }
+                case .start:
+                    FilmStartSheet(trip: trip, title: title) { panel = nil }
+                case .script:
+                    FilmScriptSheet(trip: trip, title: title, itemByID: itemByID) { panel = nil }
+                case .player:
+                    FilmPlayerSheet(chapterID: trip.id, title: title, open: { panel = $0 }) { panel = nil }
+                case .revise:
+                    FilmReviseSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
+                case .restyle:
+                    FilmRestyleSheet(trip: trip, title: title, onBack: { panel = .player }) { panel = nil }
+                case .sample:
+                    FilmSampleSheet(trip: trip, title: title, onChangeWords: { panel = .start }) { panel = nil }
+                }
+            }
+    }
+
+    private func finishConnection() {
+        setupPopover.dismiss()
+        director.follow()
+        panel = FilmToolbarButton.nextPanel(stage: director.stage(for: trip.id), director: director)
     }
 }
 

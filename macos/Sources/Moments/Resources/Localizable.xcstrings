@@ -6318,6 +6318,28 @@
         }
       }
     },
+    "Chapter Films not connected — click to set up" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitelfilme noch nicht verbunden – zum Einrichten klicken"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chapter Films not connected — click to set up"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未绑定篇章动画服务 — 点击配置"
+          }
+        }
+      }
+    },
     "Chapter kind: %@" : {
       "localizations" : {
         "de" : {
@@ -7404,6 +7426,28 @@
         }
       }
     },
+    "Connect" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbinden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "绑定"
+          }
+        }
+      }
+    },
     "Connect to the internet to get the original from iCloud" : {
       "localizations" : {
         "de" : {
@@ -7422,6 +7466,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要联网才能从 iCloud 取原图"
+          }
+        }
+      }
+    },
+    "Connect your film relay to turn chapters into short animated films." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbinde dein Film-Relais, um Kapitel in kurze Animationsfilme zu verwandeln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect your film relay to turn chapters into short animated films."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "绑定篇章动画服务后，即可将篇章制作成手绘动画短片。"
           }
         }
       }
@@ -10984,6 +11050,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "从「照片」App 导入…"
+          }
+        }
+      }
+    },
+    "Import Invite File…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einladungsdatei importieren…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import Invite File…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入邀请文件…"
           }
         }
       }
@@ -15679,6 +15767,28 @@
         }
       }
     },
+    "Only memories, route, and smaller photo copies go through your relay, never originals." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Erinnerungen, Route und kleinere Fotokopien laufen über dein Relais, niemals Originale."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only memories, route, and smaller photo copies go through your relay, never originals."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有回忆文字、路线与缩小后的照片副本会经由你的中转站发送，原图绝不离开设备。"
+          }
+        }
+      }
+    },
     "Only photos with memories (%lld)" : {
       "localizations" : {
         "de" : {
@@ -15969,6 +16079,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开设置"
+          }
+        }
+      }
+    },
+    "Open Settings…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einstellungen öffnen…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Settings…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前往设置…"
           }
         }
       }
@@ -16609,6 +16741,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对方的 Mac"
+          }
+        }
+      }
+    },
+    "Paste invite JSON or code" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einladungscode oder JSON einfügen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste invite JSON or code"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴邀请码或邀请 JSON"
           }
         }
       }
@@ -20078,6 +20232,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设定最早一张照片的时间，其余照片按相同幅度移动。"
+          }
+        }
+      }
+    },
+    "Set Up Chapter Films" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitelfilme einrichten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Up Chapter Films"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "绑定篇章动画服务"
           }
         }
       }
