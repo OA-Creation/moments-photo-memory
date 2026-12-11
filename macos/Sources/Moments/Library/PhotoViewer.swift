@@ -212,9 +212,7 @@ struct PhotoViewer: View {
             // its cell: the full image when it is ready, else the grid's.
             openedAt = Date()
             if image == nil {
-                image = PhotoViewerImageCache.shared.image(for: request.itemID)
-                    ?? ThumbnailCache.shared.cachedImage(for: request.itemID, width: 560, height: 420)
-                    ?? ThumbnailCache.shared.cachedImage(for: request.itemID, width: 280, height: 280)
+                image = Self.bestCachedImage(for: request.itemID)
             }
             isFocused = true
             installEventMonitor()
@@ -656,8 +654,13 @@ struct PhotoViewer: View {
     }
 
     /// The neighbour that slid in becomes the open photo, in place, with no
-    /// further movement.
+    /// further movement. Reads O(1) RAM cache synchronously so rapid arrow
+    /// double-presses never blank the photo or its upcoming neighbour.
     private func completePage(_ direction: Int) {
+        let targetID = neighbourID(direction)
+        let targetFallback = targetID.flatMap { Self.bestCachedImage(for: $0) }
+        let upcomingID = targetID.flatMap { paging.neighbour(of: $0, offset: direction) }
+        let upcomingFallback = upcomingID.flatMap { Self.bestCachedImage(for: $0) }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -667,12 +670,12 @@ struct PhotoViewer: View {
             revealID += 1
             if direction > 0 {
                 previousImage = image
-                image = nextImage
-                nextImage = nil
+                image = nextImage ?? targetFallback
+                nextImage = upcomingFallback
             } else {
                 nextImage = image
-                image = previousImage
-                previousImage = nil
+                image = previousImage ?? targetFallback
+                previousImage = upcomingFallback
             }
             pageOffset = 0
             zoom = ViewerZoom()
@@ -1054,12 +1057,17 @@ struct PhotoViewer: View {
         softImage = nil
         sharpOpacity = 1
         revealID += 1
-        image = PhotoViewerImageCache.shared.image(for: id) ?? ThumbnailCache.shared.cachedImage(for: id, width: 560, height: 420)
+        image = Self.bestCachedImage(for: id)
         // The photos ready either side were the old shot's neighbours.
         nextImage = nil
         previousImage = nil
         zoom = ViewerZoom()
         show(id)
+    }
+
+    private static func bestCachedImage(for id: String) -> NSImage? {
+        PhotoViewerImageCache.shared.image(for: id)
+            ?? ThumbnailCache.shared.bestCachedImage(for: id)
     }
 
     private func show(_ id: String) {
@@ -1126,35 +1134,51 @@ struct PhotoViewer: View {
         #endif
         loadStackMembers()
         zoom = ViewerZoom()
-        // Neighbours start loading now, alongside this photo, so a quick second
-        // swipe already has something to slide in.
-        async let neighbours: Void = loadNeighbours()
         if let cached = PhotoViewerImageCache.shared.image(for: id) {
             image = cached
             #if DEBUG
             PageProbe.thumbnailReady(token: probeToken)
             #endif
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            if found.kind == .video { startVideo(found) }
+            await loadNeighbours()
+            return
+        }
+        if image == nil {
+            if let ram = ThumbnailCache.shared.bestCachedImage(for: id) {
+                image = ram
+                #if DEBUG
+                PageProbe.thumbnailReady(token: probeToken)
+                #endif
+            } else {
+                let thumbnail = await ThumbnailCache.shared.image(for: found, width: 560, height: 420)
+                guard !Task.isCancelled else { return }
+                if image == nil { image = thumbnail }
+                #if DEBUG
+                if thumbnail != nil { PageProbe.thumbnailReady(token: probeToken) }
+                #endif
+            }
         } else {
-            // The grid's thumbnail first, so the photo appears at once; the
-            // full-size image replaces it when it is ready. A page turned in
-            // the meantime cancels this, and nothing is written after that.
-            let thumbnail = await ThumbnailCache.shared.image(for: found, width: 560, height: 420)
-            guard !Task.isCancelled else { return await neighbours }
-            if image == nil { image = thumbnail }
             #if DEBUG
-            if thumbnail != nil { PageProbe.thumbnailReady(token: probeToken) }
+            PageProbe.thumbnailReady(token: probeToken)
             #endif
-            // The photo on screen is the one thing downloaded from iCloud.
-            isLoadingSharp = true
-            let full = await PhotoViewerImageCache.shared.load(found, allowDownload: true)
-            if !Task.isCancelled {
-                withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) { isLoadingSharp = false }
-            }
-            if let full, !Task.isCancelled {
-                revealSharp(full)
-            } else if !Task.isCancelled, found.kind != .video {
-                originalProblem = problem(for: found)
-            }
+        }
+        // Defer 2000 px full-size decode and neighbour pre-warming until the GPU
+        // open flight settles so Frame 0–24 stay locked at 120Hz.
+        await TransitionFreezeGate.shared.waitUntilSettled()
+        guard !Task.isCancelled else { return }
+        async let neighbours: Void = loadNeighbours()
+        // The photo on screen is the one thing downloaded from iCloud.
+        isLoadingSharp = true
+        let full = await PhotoViewerImageCache.shared.load(found, allowDownload: true)
+        if !Task.isCancelled {
+            withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) { isLoadingSharp = false }
+        }
+        if let full, !Task.isCancelled {
+            revealSharp(full)
+        } else if !Task.isCancelled, found.kind != .video {
+            originalProblem = problem(for: found)
         }
         if !Task.isCancelled, found.kind == .video { startVideo(found) }
         await neighbours
@@ -1224,9 +1248,13 @@ struct PhotoViewer: View {
         }
         guard let id else { return set(nil) }
         if let cached = PhotoViewerImageCache.shared.image(for: id) { return set(cached) }
+        if (isNext ? nextImage : previousImage) == nil,
+           let ram = ThumbnailCache.shared.bestCachedImage(for: id) {
+            set(ram)
+        }
         guard let neighbour = model(id) else { return set(nil) }
-        if let thumbnail = await ThumbnailCache.shared.image(for: neighbour, width: 560, height: 420),
-           (isNext ? nextImage : previousImage) == nil {
+        if (isNext ? nextImage : previousImage) == nil,
+           let thumbnail = await ThumbnailCache.shared.image(for: neighbour, width: 560, height: 420) {
             set(thumbnail)
         }
         // Neighbours are not downloaded: only a photo someone opens is.
