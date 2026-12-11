@@ -128,21 +128,33 @@ struct ChapterReadCover: View {
                 sharpImage = nil
                 return
             }
-            let target = CGSize(width: 440, height: height)
-            if let cached: ThumbnailImage = thumbnails.cachedImage(for: coverPhotoID, size: target, scale: displayScale) {
+            let coverPixels = TextureSizeBucket.phoneChapterCoverPixels
+            if let cached: ThumbnailImage = thumbnails.cachedImage(
+                for: coverPhotoID,
+                width: coverPixels.width,
+                height: coverPixels.height
+            ) {
                 sharpImage = cached
+                await TransitionFreezeGate.shared.waitUntilSettled()
+                guard !Task.isCancelled else { return }
                 await computeFallbackFocusIfNeeded(photoID: coverPhotoID, image: cached)
                 return
             }
             let started: Date = .now
-            let loaded: ThumbnailImage? = await thumbnails.image(for: coverPhotoID, size: target, scale: displayScale)
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            let loaded: ThumbnailImage? = await thumbnails.image(
+                for: coverPhotoID,
+                width: coverPixels.width,
+                height: coverPixels.height
+            )
             guard !Task.isCancelled, let loaded else { return }
             let remaining: Double = MotionTiming.chapterSharpNotBefore - Date.now.timeIntervalSince(started)
             if remaining > 0, !reduceMotion {
                 try? await Task.sleep(for: .seconds(remaining))
             }
             guard !Task.isCancelled else { return }
-            withAnimation(Motion.fadeIn) {
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 sharpImage = loaded
             }
             await computeFallbackFocusIfNeeded(photoID: coverPhotoID, image: loaded)
@@ -155,21 +167,23 @@ struct ChapterReadCover: View {
         guard coverFocus == nil, let cgImage = image.cgImage, let shelf else { return }
         let computed = await shelf.ensureFocus(for: photoID, image: cgImage)
         guard !Task.isCancelled else { return }
-        fallbackFocus = computed
+        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            fallbackFocus = computed
+        }
     }
 
     private var coverTaskID: String {
         let edition: Int = coverPhotoID.map { thumbnails.edition(of: $0) } ?? 0
-        return "\(coverPhotoID ?? "none")-\(Int(height.rounded()))-\(edition)"
+        return "\(coverPhotoID ?? "none")-\(edition)"
     }
 
     private var coverPhoto: some View {
         let reduce: Bool = reduceMotion
         let resolvedFocus: CoverFocus? = coverFocus ?? fallbackFocus
-        let target = CGSize(width: 440, height: height)
+        let coverPixels = TextureSizeBucket.phoneChapterCoverPixels
         let cachedBase: ThumbnailImage? = coverPhotoID.flatMap { (id: String) in
-            thumbnails.cachedImage(for: id, size: target, scale: displayScale)
-                ?? thumbnails.cachedImage(for: id, size: ChapterPrintStack.frontPrintSize, scale: displayScale)
+            thumbnails.cachedImage(for: id, width: coverPixels.width, height: coverPixels.height)
+                ?? thumbnails.bestCachedImage(for: id)
         }
         return ZStack {
             Paper.well

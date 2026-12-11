@@ -1,8 +1,50 @@
 import AVFoundation
 import AVKit
 import MomentsCore
+import Observation
 import SwiftUI
 import UIKit
+
+/// Isolated scroll-tracking state for `ChapterReadPage` (Item 106 M2):
+/// Observed ONLY by the floating top bar and bottom "Write about <day>…" bar
+/// so 120Hz vertical scrolling triggers ZERO `ChapterReadPage.chapterContent`
+/// body rebuilds and ZERO SwiftData fetches.
+@MainActor
+@Observable
+final class ChapterScrollTracker {
+    private(set) var isHeaderCollapsed = false
+    private(set) var dayPositions: [String: Double] = [:]
+
+    func updateHeaderCollapsed(_ collapsed: Bool) {
+        if collapsed != isHeaderCollapsed {
+            isHeaderCollapsed = collapsed
+        }
+    }
+
+    func updateDayPosition(dayID: String, minY: Double) {
+        if let existing = dayPositions[dayID], abs(existing - minY) < 1.0 {
+            return
+        }
+        dayPositions[dayID] = minY
+    }
+
+    func activeDay(
+        in visibleDays: [TimelineDay],
+        safeTop: Double,
+        containerHeight: Double
+    ) -> TimelineDay? {
+        guard !visibleDays.isEmpty else { return nil }
+        let positions: [ChapterReadDayPosition] = visibleDays.compactMap { (day: TimelineDay) -> ChapterReadDayPosition? in
+            guard let minY = dayPositions[day.id] else { return nil }
+            return ChapterReadDayPosition(dayID: day.id, dayKey: day.memoryKey, date: day.date, minY: minY)
+        }
+        let threshold: Double = safeTop + max(180, containerHeight * 0.35)
+        guard let active = ChapterReadDayPosition.activeDay(in: positions, thresholdY: threshold) else {
+            return visibleDays.first
+        }
+        return visibleDays.first { (day: TimelineDay) -> Bool in day.id == active.dayID } ?? visibleDays.first
+    }
+}
 
 /// One chapter to read: full-bleed cover photo at top with focus-aware framing,
 /// optional on-demand Chapter Film playback, whole-chapter and day-by-day
@@ -32,10 +74,9 @@ struct ChapterReadPage: View {
 
     @State private var filter = ChapterReadFilter()
     @State private var isShowingFilter = false
-    @State private var isHeaderCollapsed = false
-    @State private var containerHeight: Double = 0
-    @State private var safeTop: Double = 0
-    @State private var dayPositions: [String: Double] = [:]
+    @State private var scrollTracker = ChapterScrollTracker()
+    @State private var containerHeight: Double = Self.initialWindowMetrics().height
+    @State private var safeTop: Double = Self.initialWindowMetrics().safeTop
     @State private var bodyShown = false
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
@@ -125,7 +166,6 @@ struct ChapterReadPage: View {
             by: \.scopeKey
         )
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
-        let activeDay: TimelineDay? = currentReadingDay(in: visibleDays)
         let availablePeople: [PhonePeople.Entry] = chapterPeople(for: photoInputs)
 
         return ZStack(alignment: .top) {
@@ -145,9 +185,7 @@ struct ChapterReadPage: View {
                         scrollSpaceName: scrollSpaceName
                     ) { (coverMaxY: Double) in
                         let collapsed: Bool = ChapterReadCoverMetrics.isHeaderCollapsed(coverMaxY: coverMaxY, safeTop: safeTop)
-                        if collapsed != isHeaderCollapsed {
-                            isHeaderCollapsed = collapsed
-                        }
+                        scrollTracker.updateHeaderCollapsed(collapsed)
                     }
 
                     VStack(alignment: .leading, spacing: 24) {
@@ -263,7 +301,7 @@ struct ChapterReadPage: View {
                                             shelf.setChapterCover(nil, forChapter: chapter.id)
                                         }
                                     ) { (minY: Double) in
-                                        dayPositions[day.id] = minY
+                                        scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
                                 }
                             }
@@ -280,20 +318,37 @@ struct ChapterReadPage: View {
             .coordinateSpace(name: scrollSpaceName)
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom) {
-                if isHeaderCollapsed, let day = activeDay {
-                    writeDayAccessory(
-                        day: day,
-                        chapter: chapter,
-                        dayMemoriesByKey: dayMemoriesByKey,
-                        tripMemories: tripMemories
-                    )
-                    .transition(.opacity)
-                }
+                ChapterReadScrollAwareWriteDayBar(
+                    tracker: scrollTracker,
+                    visibleDays: visibleDays,
+                    safeTop: safeTop,
+                    containerHeight: containerHeight,
+                    locale: locale,
+                    onWriteDay: { (day: TimelineDay) in
+                        if let dayKey = day.memoryKey {
+                            let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)?.text ?? ""
+                            editingCollectionMemory = ChapterCollectionMemoryTarget(
+                                scope: .day,
+                                scopeKey: dayKey,
+                                title: dayEditorTitle(for: day),
+                                initialText: existing
+                            )
+                        } else {
+                            let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
+                            editingCollectionMemory = ChapterCollectionMemoryTarget(
+                                scope: .trip,
+                                scopeKey: chapter.id,
+                                title: chapter.name,
+                                initialText: existing
+                            )
+                        }
+                    }
+                )
             }
 
-            ChapterReadTopBar(
+            ChapterReadScrollAwareTopBar(
+                tracker: scrollTracker,
                 title: chapter.name,
-                isCollapsed: isHeaderCollapsed,
                 activeFilterCount: filter.activeCount,
                 onBack: { dismiss() },
                 onFilter: { isShowingFilter = true },
@@ -319,14 +374,18 @@ struct ChapterReadPage: View {
         .onGeometryChange(for: CGSize.self) { (proxy: GeometryProxy) -> CGSize in
             proxy.size
         } action: { (size: CGSize) in
-            containerHeight = Double(size.height) + safeTop
+            let updated: Double = Double(size.height) + safeTop
+            if updated > 0, abs(updated - containerHeight) > 0.5 {
+                containerHeight = updated
+            }
         }
         .onGeometryChange(for: Double.self) { (proxy: GeometryProxy) -> Double in
             Double(proxy.safeAreaInsets.top)
         } action: { (top: Double) in
-            safeTop = top
+            if abs(top - safeTop) > 0.5 {
+                safeTop = top
+            }
         }
-        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isHeaderCollapsed)
         .onAppear {
             guard !bodyShown else { return }
             if reduceMotion {
@@ -394,65 +453,23 @@ struct ChapterReadPage: View {
         }
     }
 
-    // MARK: Scrolled bottom "Write about <day>…" bar (mock-up A4b + A-14)
+    // MARK: Frame-0 Window Seeding & Helpers
 
-    private func writeDayAccessory(
-        day: TimelineDay,
-        chapter: TimelineTrip,
-        dayMemoriesByKey: [String: [ChapterReadCollectionMemory]],
-        tripMemories: [ChapterReadCollectionMemory]
-    ) -> some View {
-        Button {
-            if let dayKey = day.memoryKey {
-                let existing = dayMemoriesByKey[dayKey]?.first(where: \.isOwn)?.text ?? ""
-                editingCollectionMemory = ChapterCollectionMemoryTarget(
-                    scope: .day,
-                    scopeKey: dayKey,
-                    title: dayEditorTitle(for: day),
-                    initialText: existing
-                )
-            } else {
-                let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
-                editingCollectionMemory = ChapterCollectionMemoryTarget(
-                    scope: .trip,
-                    scopeKey: chapter.id,
-                    title: chapter.name,
-                    initialText: existing
-                )
+    @MainActor
+    private static func initialWindowMetrics() -> (height: Double, safeTop: Double) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let window = activeScene?.keyWindow {
+            let height = Double(window.bounds.height)
+            let safeTop = Double(window.safeAreaInsets.top)
+            if height > 0 {
+                return (height, safeTop)
             }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "pencil")
-                    .foregroundStyle(Paper.accent)
-                    .accessibilityHidden(true)
-                writeDayLabel(for: day)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Paper.ink.opacity(0.85))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .frame(minHeight: PhoneMetrics.control)
-            .contentShape(Capsule())
-            .glassEffect(.regular.tint(Paper.raised.opacity(0.82)).interactive(), in: Capsule())
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, PhoneMetrics.screenInset)
-        .padding(.bottom, 8)
-        .accessibilityIdentifier("chapter.writeDay")
-    }
-
-    @ViewBuilder
-    private func writeDayLabel(for day: TimelineDay) -> some View {
-        if let date = day.date {
-            let formatted: String = date.formatted(.dateTime.month().day().locale(locale))
-            Text(String(localized: "Write about \(formatted)…"))
-        } else {
-            Text("Write about this day…")
+        if let screenHeight = activeScene?.screen.bounds.height, screenHeight > 0 {
+            return (Double(screenHeight), 59)
         }
+        return (852, 59)
     }
 
     private func dayEditorTitle(for day: TimelineDay) -> String {
@@ -550,19 +567,6 @@ struct ChapterReadPage: View {
         }
     }
 
-    private func currentReadingDay(in visibleDays: [TimelineDay]) -> TimelineDay? {
-        guard !visibleDays.isEmpty else { return nil }
-        let positions: [ChapterReadDayPosition] = visibleDays.compactMap { (day: TimelineDay) -> ChapterReadDayPosition? in
-            guard let minY = dayPositions[day.id] else { return nil }
-            return ChapterReadDayPosition(dayID: day.id, dayKey: day.memoryKey, date: day.date, minY: minY)
-        }
-        let threshold: Double = safeTop + max(180, containerHeight * 0.35)
-        guard let active = ChapterReadDayPosition.activeDay(in: positions, thresholdY: threshold) else {
-            return visibleDays.first
-        }
-        return visibleDays.first { (day: TimelineDay) -> Bool in day.id == active.dayID } ?? visibleDays.first
-    }
-
     private func dayFilterOptions(for chapter: TimelineTrip) -> [ChapterReadFilterSheet.DayOption] {
         var seen: Set<String> = []
         var options: [ChapterReadFilterSheet.DayOption] = []
@@ -585,6 +589,96 @@ struct ChapterReadPage: View {
             }
         }
         return places
+    }
+}
+
+/// Leaf observer of `ChapterScrollTracker` for the floating top bar so scroll
+/// state transitions never rebuild `ChapterReadPage.chapterContent`.
+private struct ChapterReadScrollAwareTopBar: View {
+    let tracker: ChapterScrollTracker
+    let title: String
+    let activeFilterCount: Int
+    let onBack: () -> Void
+    let onFilter: () -> Void
+    var onRename: (() -> Void)? = nil
+    var onWriteTripMemory: (() -> Void)? = nil
+    var hasManualCover: Bool = false
+    var onUseAutomaticCover: (() -> Void)? = nil
+
+    var body: some View {
+        ChapterReadTopBar(
+            title: title,
+            isCollapsed: tracker.isHeaderCollapsed,
+            activeFilterCount: activeFilterCount,
+            onBack: onBack,
+            onFilter: onFilter,
+            onRename: onRename,
+            onWriteTripMemory: onWriteTripMemory,
+            hasManualCover: hasManualCover,
+            onUseAutomaticCover: onUseAutomaticCover
+        )
+    }
+}
+
+/// Leaf observer of `ChapterScrollTracker` for the bottom "Write about <day>…"
+/// glass capsule so per-frame day positions never rebuild the scroll content.
+private struct ChapterReadScrollAwareWriteDayBar: View {
+    let tracker: ChapterScrollTracker
+    let visibleDays: [TimelineDay]
+    let safeTop: Double
+    let containerHeight: Double
+    let locale: Locale
+    let onWriteDay: (TimelineDay) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let collapsed: Bool = tracker.isHeaderCollapsed
+        let activeDay: TimelineDay? = collapsed
+            ? tracker.activeDay(in: visibleDays, safeTop: safeTop, containerHeight: containerHeight)
+            : nil
+
+        Group {
+            if let day = activeDay {
+                Button {
+                    onWriteDay(day)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pencil")
+                            .foregroundStyle(Paper.accent)
+                            .accessibilityHidden(true)
+                        writeDayLabel(for: day)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Paper.ink.opacity(0.85))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: PhoneMetrics.control)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular.tint(Paper.raised.opacity(0.82)).interactive(), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.bottom, 8)
+                .accessibilityIdentifier("chapter.writeDay")
+                .transition(.opacity)
+            }
+        }
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: collapsed)
+    }
+
+    @ViewBuilder
+    private func writeDayLabel(for day: TimelineDay) -> some View {
+        if let date = day.date {
+            let formatted: String = date.formatted(.dateTime.month().day().locale(locale))
+            Text(String(localized: "Write about \(formatted)…"))
+        } else {
+            Text("Write about this day…")
+        }
     }
 }
 

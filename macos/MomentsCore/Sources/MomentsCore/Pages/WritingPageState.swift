@@ -196,3 +196,103 @@ public enum PhotoDismissDrag {
         return 1.0 - 0.5 * progress
     }
 }
+
+/// Pure presentation metrics for the unified 120Hz iPhone `WritingPage`
+/// fixed-viewport media stage and Claude-style 1→6 line floating overlay
+/// composer (Item 106 Option 1).
+public enum WritingComposerMetrics {
+    /// Resting composer starts as a compact 1-line capsule so >90% of the
+    /// full-viewport photo remains unobstructed.
+    public static let initialLineLimit: Int = 1
+    /// Grows upward smoothly to 6 lines before scrolling internally.
+    public static let maximumLineLimit: Int = 6
+    /// SwiftUI vertical `TextField` line limit range (`1...6`).
+    public static let lineLimitRange: ClosedRange<Int> = initialLineLimit...maximumLineLimit
+    /// Downward drag distance (points) on the floating capsule that dismisses
+    /// the keyboard cleanly.
+    public static let keyboardDismissDragDistance: Double = 24
+    /// Downward flick velocity (points/second) on the floating capsule that
+    /// dismisses the keyboard cleanly.
+    public static let keyboardDismissVelocity: Double = 400
+    /// Keeps the keyboard closed on initial push so the opening transition runs
+    /// at 120Hz with >90% of the photo visible; tapping the capsule opens the
+    /// keyboard immediately.
+    public static let autoFocusOnInitialOpen: Bool = false
+    /// Maximum height fraction for the floating reading overlay card over the
+    /// unshrunk full-viewport photo (normal text sizes, collapsed place card).
+    public static let readingMaxHeightFraction: Double = 0.42
+    /// Top bar clearance reserved above the floating overlay card so Back /
+    /// Favorite / Done buttons are never covered even at AX5 or expanded notes.
+    public static let topBarClearance: Double = 88
+
+    /// Returns whether a drag gesture on the floating composer capsule should
+    /// dismiss the keyboard. Upward drags and non-finite inputs never trigger.
+    public static func shouldDismissKeyboard(translationY: Double, velocityY: Double) -> Bool {
+        let down: Double = translationY.isFinite ? max(0, translationY) : 0
+        if down >= keyboardDismissDragDistance {
+            return true
+        }
+        guard down > 0, velocityY.isFinite else { return false }
+        return velocityY >= keyboardDismissVelocity
+    }
+
+    /// Fixed-viewport media stage dimensions: always 100% of the physical
+    /// screen size regardless of `.typing` / `.reading` / fullscreen chrome or
+    /// keyboard height, preventing vertical jumps and decode re-keying.
+    public static func mediaViewportDimensions(
+        screenWidth: Double,
+        screenHeight: Double
+    ) -> (width: Double, height: Double) {
+        let width: Double = screenWidth.isFinite ? max(0, screenWidth) : 0
+        let height: Double = screenHeight.isFinite ? max(0, screenHeight) : 0
+        return (width, height)
+    }
+
+    /// Maximum height for the bottom floating reading overlay card over the
+    /// unshrunk photo without mutating parent layout state.
+    public static func readingOverlayMaxHeight(
+        screenHeight: Double,
+        isShowingPlaceDescription: Bool,
+        isAccessibilitySize: Bool
+    ) -> Double {
+        let resolvedHeight: Double = screenHeight.isFinite ? max(0, screenHeight) : 0
+        guard resolvedHeight > 0 else { return 0 }
+        let safeCap: Double = max(180, resolvedHeight - topBarClearance)
+        if isShowingPlaceDescription || isAccessibilitySize {
+            return min(safeCap, max(220, resolvedHeight * 0.68))
+        }
+        return min(safeCap, max(180, resolvedHeight * readingMaxHeightFraction))
+    }
+
+    /// Returns adjacent photo IDs around `activeID` within `radius` (e.g.
+    /// `radius: 1` returns `[i-1, i+1]`) in priority order (next first, then
+    /// previous) for post-settle RAM pre-warming.
+    public static func neighborPrefetchIDs(
+        around activeID: String,
+        in orderedPhotoIDs: [String],
+        radius: Int = 1
+    ) -> [String] {
+        guard radius > 0, let index = orderedPhotoIDs.firstIndex(of: activeID) else {
+            return []
+        }
+        var result: [String] = []
+        var seen: Set<String> = [activeID]
+        for step in 1...radius {
+            let nextIndex: Int = index + step
+            if orderedPhotoIDs.indices.contains(nextIndex) {
+                let candidate: String = orderedPhotoIDs[nextIndex]
+                if seen.insert(candidate).inserted {
+                    result.append(candidate)
+                }
+            }
+            let prevIndex: Int = index - step
+            if orderedPhotoIDs.indices.contains(prevIndex) {
+                let candidate: String = orderedPhotoIDs[prevIndex]
+                if seen.insert(candidate).inserted {
+                    result.append(candidate)
+                }
+            }
+        }
+        return result
+    }
+}

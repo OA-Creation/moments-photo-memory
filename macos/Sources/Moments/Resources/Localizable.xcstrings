@@ -9646,6 +9646,28 @@
         }
       }
     },
+    "Expand editor" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Editor vergrößern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand editor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开编辑器"
+          }
+        }
+      }
+    },
     "Export Diagnostics…" : {
       "localizations" : {
         "de" : {

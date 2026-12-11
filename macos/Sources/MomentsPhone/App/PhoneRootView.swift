@@ -120,6 +120,17 @@ private struct PhoneSessionView: View {
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active { session.askAgain() }
         }
+        // Freeze secondary decodes & fetches across route pushes / zoom flights
+        // so navigation transitions run at locked 120Hz before destination work.
+        .onChange(of: router.recentPath.count) { (old: Int, new: Int) in
+            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+        }
+        .onChange(of: router.chaptersPath.count) { (old: Int, new: Int) in
+            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+        }
+        .onChange(of: router.momentsPath.count) { (old: Int, new: Int) in
+            if new > old { _ = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(380)) }
+        }
         // The first shared chapter on show asks to send notifications.
         .task(id: asksForNotifications) {
             if asksForNotifications { await session.askForNotificationsIfUndecided() }

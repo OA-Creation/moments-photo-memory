@@ -588,19 +588,6 @@ struct RecentPage: View {
                 if let key = photo.dayKey, chapterByDayKey[key] == nil {
                     chapterByDayKey[key] = (id: chapter.id, name: chapter.name)
                 }
-                let badge: PhoneMediaBadge? = mediaIndex.badgesByMediaID[photo.id]
-                if let localID = thumbnails.source(for: photo.id)?.photosLocalIdentifier,
-                   !localID.isEmpty,
-                   libraryPhotoByLocalID[localID] == nil {
-                    libraryPhotoByLocalID[localID] = RecentLibraryPhotoLink(
-                        photoID: photo.id,
-                        chapterID: chapter.id,
-                        chapterName: chapter.name,
-                        isVideo: photo.kindRaw == MediaKind.video.rawValue || badge?.isVideo == true,
-                        duration: badge?.duration,
-                        isLivePhoto: photo.kindRaw == MediaKind.live.rawValue || badge?.isLivePhoto == true
-                    )
-                }
                 let hasWritten: Bool = photo.memories.contains { (memory: TimelineMemorySnippet) -> Bool in
                     !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }

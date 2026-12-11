@@ -124,9 +124,11 @@ enum PhoneMediaPlaybackMode: Equatable, Sendable {
     }
 }
 
-/// Pure Option-1 layout metrics for `WritingPage`: top uncropped `.scaledToFit()`
-/// photo/video viewport above the warm-paper memory panel, with a compact
-/// uncropped header preview when the keyboard is up in typing mode.
+/// Legacy Option-1 viewport metrics retained solely for backwards compatibility
+/// with existing unit tests (`PhoneMediaAndRecentEvolutionP9Tests`).
+/// `WritingPage` (Item 106 M2) now renders a fixed full-viewport `.scaledToFit()`
+/// media stage (`WritingComposerMetrics.mediaViewportDimensions`) that never
+/// shrinks in typing or reading mode.
 enum WritingMediaLayoutMetrics {
     /// Option 1 always uses `.scaledToFit()` (never `.scaledToFill()` cropping).
     static let usesAspectFit = true

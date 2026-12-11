@@ -1,0 +1,226 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import UIKit
+import XCTest
+@testable import MomentsPhone
+
+/// Unit tests for Item 106 Package M2:
+/// - Claude-style 1→6 line floating capsule & fixed-viewport media stage invariance
+/// - `PhoneThumbnails.bestCachedImage(for:)` 3× grid bucket hit, hot texture
+///   registration, quantized full-screen long edge, and neighbor prefetch
+/// - `PhoneActions` revision-keyed in-memory caches (hit proof + write invalidation)
+/// - `ChapterScrollTracker` isolated scroll state & sub-1pt jitter filtering
+@MainActor
+final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
+    private var wasReplicaEnabled = false
+
+    override func setUp() async throws {
+        wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+    }
+
+    override func tearDown() async throws {
+        PhotoReplica.isEnabled = wasReplicaEnabled
+        TransitionFreezeGate.shared.endAll()
+    }
+
+    // MARK: 1→6 line floating capsule & fixed-viewport invariance
+
+    func testFixedViewportAndClaudeComposerMetricsStayInvariantAcrossModes() {
+        let screen = CGSize(width: 393, height: 852)
+        let viewport = WritingComposerMetrics.mediaViewportDimensions(
+            screenWidth: Double(screen.width),
+            screenHeight: Double(screen.height)
+        )
+        XCTAssertEqual(viewport.width, 393, accuracy: 0.001)
+        XCTAssertEqual(viewport.height, 852, accuracy: 0.001)
+
+        // Quantized long edge is identical regardless of mode, overlay height,
+        // or keyboard height because it depends strictly on physical screen bounds.
+        let quantizedTyping: Int = PhoneThumbnails.quantizedScreenLongEdge(for: screen, scale: 3)
+        let quantizedReading: Int = PhoneThumbnails.quantizedScreenLongEdge(for: screen, scale: 3)
+        XCTAssertEqual(quantizedTyping, 2048)
+        XCTAssertEqual(quantizedReading, quantizedTyping)
+
+        // Claude-style capsule starts at 1 line, grows to 6, and keeps keyboard
+        // closed on initial open so >90% of the photo shines unobstructed.
+        XCTAssertEqual(WritingComposerMetrics.lineLimitRange, 1...6)
+        XCTAssertFalse(WritingComposerMetrics.autoFocusOnInitialOpen)
+        XCTAssertTrue(WritingComposerMetrics.shouldDismissKeyboard(translationY: 28, velocityY: 0))
+        XCTAssertFalse(WritingComposerMetrics.shouldDismissKeyboard(translationY: -28, velocityY: -500))
+
+        let readingCap = WritingComposerMetrics.readingOverlayMaxHeight(
+            screenHeight: Double(screen.height),
+            isShowingPlaceDescription: false,
+            isAccessibilitySize: false
+        )
+        XCTAssertLessThan(readingCap, Double(screen.height) * 0.45)
+        XCTAssertGreaterThanOrEqual(readingCap, 180)
+    }
+
+    // MARK: PhoneThumbnails Frame-0 3× RAM bridge & neighbor prefetch
+
+    func testPhoneThumbnailsBestCachedImageHitsAll3xGridBucketsAndHotTexture() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await waitUntil { await session.shelf.refresh() && session.shelf.isBuilt }
+        XCTAssertTrue(built)
+
+        let chapter: TimelineTrip = try XCTUnwrap(session.shelf.chapter(id: DemoSeeder.thirdDemoTripID))
+        let items: [TimelineItemSnapshot] = chapter.orderedItems
+        XCTAssertGreaterThanOrEqual(items.count, 3)
+
+        let momentsTileID: String = items[0].id
+        let chapterPairID: String = items[1].id
+        let chapterFeaturedID: String = items[2].id
+
+        // 1. Moments 3× square tile (160pt × 3 = 480×480) -> bestCachedImage hits immediately!
+        XCTAssertNil(session.thumbnails.bestCachedImage(for: momentsTileID))
+        let momentsImg = await session.thumbnails.image(for: momentsTileID, width: 480, height: 480)
+        XCTAssertNotNil(momentsImg)
+        let hitMoments = try XCTUnwrap(session.thumbnails.bestCachedImage(for: momentsTileID))
+        XCTAssertEqual(hitMoments.cgImage?.width, 480)
+        XCTAssertEqual(hitMoments.cgImage?.height, 480)
+
+        // 2. ChapterRead 3× pair tile (600×600) & featured tile (1200×900) -> bestCachedImage hits!
+        _ = await session.thumbnails.image(for: chapterPairID, width: 600, height: 600)
+        let hitPair = try XCTUnwrap(session.thumbnails.bestCachedImage(for: chapterPairID))
+        XCTAssertEqual(hitPair.cgImage?.width, 600)
+
+        _ = await session.thumbnails.image(for: chapterFeaturedID, width: 1200, height: 900)
+        let hitFeatured = try XCTUnwrap(session.thumbnails.bestCachedImage(for: chapterFeaturedID))
+        XCTAssertEqual(hitFeatured.cgImage?.width, 1200)
+        XCTAssertEqual(hitFeatured.cgImage?.height, 900)
+
+        // 3. registerHotTexture inserts a live tile bitmap directly into RAM.
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 90, height: 70))
+        let syntheticTile = renderer.image { ctx in
+            UIColor.brown.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 90, height: 70))
+        }
+        session.thumbnails.registerHotTexture(
+            for: "synthetic-hot-tile",
+            image: syntheticTile,
+            pixelWidth: 270,
+            pixelHeight: 210
+        )
+        XCTAssertNotNil(session.thumbnails.bestCachedImage(for: "synthetic-hot-tile"))
+
+        // 4. Prefetch warms adjacent photos into exact quantized long-edge cache.
+        await session.thumbnails.prefetch(photoIDs: [momentsTileID, chapterPairID], longEdgePixels: 512)
+        XCTAssertNotNil(session.thumbnails.cachedImage(for: momentsTileID, longEdgePixels: 512))
+        XCTAssertNotNil(session.thumbnails.cachedImage(for: chapterPairID, longEdgePixels: 512))
+    }
+
+    // MARK: PhoneActions revision-keyed caches (hit proof & write invalidation)
+
+    func testPhoneActionsCachesHitOnRepeatedReadsAndInvalidateImmediatelyOnMutations() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await waitUntil { await session.shelf.refresh() && session.shelf.isBuilt }
+        XCTAssertTrue(built)
+
+        let chapterID: String = DemoSeeder.thirdDemoTripID
+        let chapter: TimelineTrip = try XCTUnwrap(session.shelf.chapter(id: chapterID))
+        let photoID: String = try XCTUnwrap(chapter.orderedItems.first?.id)
+        let dayKey = "2026-08-14"
+
+        // 1. Collection memories cache: repeated reads execute 1 fetch, then save invalidates immediately.
+        let baselineCollectionFetches: Int = session.actions.collectionMemoriesFetchCount
+        _ = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
+        _ = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
+        _ = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
+        XCTAssertEqual(session.actions.collectionMemoriesFetchCount, baselineCollectionFetches + 1)
+
+        XCTAssertTrue(session.shelf.saveCollectionMemory(scope: .day, scopeKey: dayKey, text: "Evening breeze on the bridge."))
+        let afterSave = session.actions.collectionMemories(forChapter: chapterID, dayKeys: [dayKey])
+        XCTAssertEqual(session.actions.collectionMemoriesFetchCount, baselineCollectionFetches + 2)
+        XCTAssertEqual(afterSave.filter { $0.scope == .day && $0.scopeKey == dayKey }.map(\.text), ["Evening breeze on the bridge."])
+
+        // 2. Favorites cache: favoritePhotoIDs + isFavorite share 1 fetch, toggleFavorite invalidates immediately.
+        let baselineFavoriteFetches: Int = session.actions.favoritesFetchCount
+        let initialFavorite: Bool = session.actions.isFavorite(photoID: photoID)
+        _ = session.actions.favoritePhotoIDs()
+        _ = session.actions.isFavorite(photoID: photoID)
+        XCTAssertEqual(session.actions.favoritesFetchCount, baselineFavoriteFetches + 1)
+
+        XCTAssertEqual(session.actions.toggleFavorite(for: photoID), !initialFavorite)
+        XCTAssertEqual(session.actions.isFavorite(photoID: photoID), !initialFavorite)
+        XCTAssertEqual(session.actions.favoritesFetchCount, baselineFavoriteFetches + 2)
+
+        // 3. Comments cache: commentsByMemoryID / comments / commentThreads / commentCount share 1 fetch.
+        let targetMemoryID: String = try XCTUnwrap(
+            chapter.orderedItems.flatMap(\.memories).first { !$0.memoryID.isEmpty }?.memoryID
+        )
+        let baselineCommentFetches: Int = session.actions.commentsFetchCount
+        _ = session.actions.commentsByMemoryID()
+        _ = session.actions.comments(for: targetMemoryID)
+        _ = session.actions.commentThreads(for: targetMemoryID)
+        let initialCount: Int = session.actions.commentCount(for: targetMemoryID)
+        XCTAssertEqual(session.actions.commentsFetchCount, baselineCommentFetches + 1)
+
+        let added: PhoneComment = try XCTUnwrap(session.actions.addComment("Cached thread check.", to: targetMemoryID))
+        XCTAssertEqual(session.actions.commentCount(for: targetMemoryID), initialCount + 1)
+        XCTAssertEqual(session.actions.commentsFetchCount, baselineCommentFetches + 2)
+        XCTAssertTrue(session.actions.deleteComment(id: added.id))
+        XCTAssertEqual(session.actions.commentCount(for: targetMemoryID), initialCount)
+
+        // 4. Memory updated dates cache hits on repeated reads.
+        let baselineDateFetches: Int = session.actions.memoryDatesFetchCount
+        _ = session.actions.memoryUpdatedDates()
+        _ = session.actions.memoryUpdatedDates()
+        XCTAssertEqual(session.actions.memoryDatesFetchCount, baselineDateFetches + 1)
+
+        // 5. Writing supplementary cache: RAM-only probe returns nil before warm-up,
+        // hits RAM after writingSupplementary(for:), and invalidates after undoAI / save.
+        let baselineSuppFetches: Int = session.actions.writingSupplementaryFetchCount
+        XCTAssertNil(session.actions.cachedWritingSupplementary(for: photoID))
+        XCTAssertEqual(session.actions.writingSupplementaryFetchCount, baselineSuppFetches)
+
+        let loadedSupp = session.actions.writingSupplementary(for: photoID)
+        XCTAssertEqual(session.actions.writingSupplementaryFetchCount, baselineSuppFetches + 1)
+        XCTAssertEqual(session.actions.cachedWritingSupplementary(for: photoID), loadedSupp)
+        _ = session.actions.writingSupplementary(for: photoID)
+        XCTAssertEqual(session.actions.writingSupplementaryFetchCount, baselineSuppFetches + 1)
+
+        session.actions.undoAI(noteID: "non-existent-note-id")
+        XCTAssertNil(session.actions.cachedWritingSupplementary(for: photoID))
+    }
+
+    // MARK: Isolated ChapterScrollTracker
+
+    func testChapterScrollTrackerTracksActiveDayAndIgnoresSubPointJitter() {
+        let tracker = ChapterScrollTracker()
+        XCTAssertFalse(tracker.isHeaderCollapsed)
+
+        tracker.updateHeaderCollapsed(true)
+        XCTAssertTrue(tracker.isHeaderCollapsed)
+
+        let day1 = TimelineDay(id: "d1", date: Date(timeIntervalSince1970: 1_700_000_000), events: [])
+        let day2 = TimelineDay(id: "d2", date: Date(timeIntervalSince1970: 1_700_086_400), events: [])
+
+        tracker.updateDayPosition(dayID: "d1", minY: 120)
+        tracker.updateDayPosition(dayID: "d2", minY: 640)
+        XCTAssertEqual(tracker.activeDay(in: [day1, day2], safeTop: 59, containerHeight: 852)?.id, "d1")
+
+        // Sub-1pt jitter is filtered out.
+        tracker.updateDayPosition(dayID: "d1", minY: 120.4)
+        XCTAssertEqual(tracker.dayPositions["d1"], 120)
+
+        // Scrolling day 2 above the reading threshold switches activeDay cleanly.
+        tracker.updateDayPosition(dayID: "d1", minY: -200)
+        tracker.updateDayPosition(dayID: "d2", minY: 220)
+        XCTAssertEqual(tracker.activeDay(in: [day1, day2], safeTop: 59, containerHeight: 852)?.id, "d2")
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(5),
+        condition: () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return await condition()
+    }
+}
