@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(CoreFoundation)
+#if canImport(Darwin) && canImport(CoreFoundation)
 import CoreFoundation
 #endif
 #if canImport(NaturalLanguage)
@@ -43,7 +43,7 @@ public enum SearchFolding {
     /// mapping table on Linux so both platforms agree.
     public static func toSimplifiedChinese(_ text: String) -> String {
         var result = text
-        #if canImport(CoreFoundation)
+        #if canImport(Darwin) && canImport(CoreFoundation)
         let mutable = NSMutableString(string: text)
         if CFStringTransform(mutable, nil, "Traditional-Simplified" as CFString, false) {
             result = mutable as String
@@ -155,7 +155,7 @@ public enum SearchPinyin {
         for (phrase, reading) in polyphonePhrases where text.contains(phrase) {
             text = text.replacingOccurrences(of: phrase, with: " \(reading) ")
         }
-        #if canImport(CoreFoundation)
+        #if canImport(Darwin) && canImport(CoreFoundation)
         let mutable = NSMutableString(string: text)
         CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
         CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
@@ -222,7 +222,7 @@ public enum SearchPinyin {
         "星": "xing", "云": "yun", "雪": "xue", "花": "hua", "茶": "cha", "酒": "jiu", "猫": "mao", "狗": "gou",
         "鸟": "niao", "鱼": "yu", "船": "chuan", "桥": "qiao", "塔": "ta", "园": "yuan", "馆": "guan", "街": "jie",
         "巷": "xiang", "村": "cun", "镇": "zhen", "岛": "dao", "湖": "hu", "江": "jiang", "川": "chuan", "渝": "yu",
-        "沪": "hu", "粤": "yue", "闽": "min",
+        "沪": "hu", "粤": "yue", "闽": "min", "区": "qu", "盖": "gai", "堡": "bao",
     ]
 }
 
