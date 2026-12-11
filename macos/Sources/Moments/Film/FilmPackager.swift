@@ -21,6 +21,23 @@ enum FilmPackager {
     /// chapters (400–1,500+ photos) stay fast and memory-bounded.
     static let maxPackagePhotos = 400
 
+    struct PackProgress: Equatable, Sendable {
+        enum Phase: Equatable, Sendable {
+            case thumbnails
+            case clearCopies
+        }
+
+        var completed: Int
+        var total: Int
+        var phase: Phase
+    }
+
+    struct PhotoNoteSnapshot: Equatable, Sendable {
+        var text: String
+        var isOwn: Bool
+        var status: PhotoNoteStatus
+    }
+
     struct Prepared: Sendable {
         var input: FilmPackage.Input
         /// Where each photo's pictures are read from; never leaves the Mac.
@@ -46,6 +63,7 @@ enum FilmPackager {
         let ids = book.document.days.flatMap { $0.photos.map(\.id) }
         let favourites = try favouriteIDs(ids, context: context)
         let peopleByPhoto = try personIDsByPhoto(ids, context: context)
+        let notesByPhoto = try photoNotesByPhoto(ids, context: context)
         let names = try personNames(context: context)
 
         // Who the package names: the two people, then the friends seen most.
@@ -103,16 +121,23 @@ enum FilmPackager {
                 }
                 if let name = publicPlace, places.last != name { places.append(name) }
                 let written = photo.memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let extraNotes = supplementalPhotoNotes(
+                    existingMemoryTexts: written.map(\.text),
+                    notes: notesByPhoto[photo.id] ?? []
+                )
                 photos.append(FilmPackage.Photo(
                     sourceID: photo.id, day: number, takenAt: photo.date, place: publicPlace,
                     favorite: favourites.contains(photo.id),
                     people: (peopleByPhoto[photo.id] ?? []).compactMap { keyOf[$0] }.uniqued(),
-                    memoryCount: written.count,
+                    memoryCount: written.count + extraNotes.count,
                     commentCount: written.reduce(0) { $0 + $1.comments.count }
                 ))
                 for memory in written {
                     memories.append(.init(scope: .photo(photo.id), by: author(memory.isOwn), text: memory.text,
                                           comments: memory.comments.map { .init(by: author($0.isOwn), text: $0.text) }))
+                }
+                for note in extraNotes {
+                    memories.append(.init(scope: .photo(photo.id), by: author(note.isOwn), text: note.text))
                 }
             }
             if let date = day.date { days.append(.init(day: number, date: date, places: places)) }
@@ -193,6 +218,135 @@ enum FilmPackager {
         return result
     }
 
+    /// Normalizes text for strict note-vs-memory deduplication (trimmed,
+    /// collapsed internal whitespace, case-folded).
+    static func normalizedNoteText(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    /// Selects unorganized `PhotoNote` entries that add information beyond the
+    /// photo's authored `Memory` texts without ever duplicating lines.
+    /// - When a photo has no authored `Memory`, any non-empty `PhotoNote` is
+    ///   included (deduplicated against earlier notes) so AI-disabled users
+    ///   never lose their photo notes in films.
+    /// - When a photo already has `Memory` texts, only unorganized notes
+    ///   (`status != .done`) whose normalized text is not already contained in
+    ///   an existing `Memory` (or an earlier selected note) are included.
+    static func supplementalPhotoNotes(
+        existingMemoryTexts: [String],
+        notes: [PhotoNoteSnapshot]
+    ) -> [PhotoNoteSnapshot] {
+        let existingNormalized = existingMemoryTexts
+            .map(normalizedNoteText)
+            .filter { !$0.isEmpty }
+        let hasExistingMemories = !existingNormalized.isEmpty
+        var accepted: [PhotoNoteSnapshot] = []
+        var acceptedNormalized: [String] = []
+        for note in notes {
+            if hasExistingMemories && note.status == .done { continue }
+            let trimmed = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let normalized = normalizedNoteText(trimmed)
+            guard !normalized.isEmpty else { continue }
+            if existingNormalized.contains(where: { $0.contains(normalized) }) { continue }
+            if acceptedNormalized.contains(where: { $0.contains(normalized) }) { continue }
+            accepted.append(PhotoNoteSnapshot(text: trimmed, isOwn: note.isOwn, status: note.status))
+            acceptedNormalized.append(normalized)
+        }
+        return accepted
+    }
+
+    /// Builds a reference `TimelineTrip` for redrawing characters from Settings
+    /// (where no chapter page is open), prioritizing the chapter with the most
+    /// photos featuring the two main people, else the largest chapter or recent photos.
+    static func referenceTrip(
+        container: ModelContainer,
+        relations: PersonRelations = PeopleRelationStore.relations()
+    ) throws -> (trip: TimelineTrip, title: String)? {
+        let context = ModelContext(container)
+        let mainIDs = Set([relations.personID(for: .me), relations.personID(for: .partner)].compactMap { $0 })
+        let allItems = try context.fetch(FetchDescriptor<MediaItem>())
+            .filter { $0.deletedAt == nil }
+        guard !allItems.isEmpty else { return nil }
+        let itemByID = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
+
+        var mainMediaIDs: Set<String> = []
+        if !mainIDs.isEmpty {
+            var faceDesc = FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID != nil })
+            faceDesc.propertiesToFetch = [\.mediaID, \.personID]
+            for face in try context.fetch(faceDesc) {
+                if let pid = face.personID, mainIDs.contains(pid) {
+                    mainMediaIDs.insert(face.mediaID)
+                }
+            }
+        }
+
+        let trips = try context.fetch(FetchDescriptor<Trip>())
+        var bestTrip: (trip: Trip, items: [MediaItem], score: Int)?
+        for trip in trips {
+            let live = trip.items.filter { $0.deletedAt == nil }
+            guard !live.isEmpty else { continue }
+            let mainCount = live.reduce(0) { $0 + (mainMediaIDs.contains($1.id) ? 1 : 0) }
+            let score = mainCount * 10 + live.count
+            if bestTrip == nil || score > bestTrip!.score {
+                bestTrip = (trip, live, score)
+            }
+        }
+
+        let calendar = Calendar.current
+        if let best = bestTrip {
+            let snapshots = best.items.map { TimelineItemSnapshot(item: $0) }
+            let source = TimelineSourceTrip(id: best.trip.id, name: best.trip.effectiveName, itemIDs: best.items.map(\.id))
+            let doc = TimelineBuilder(calendar: calendar).build(items: snapshots, trips: [source])
+            if let built = doc.trips.first(where: { $0.id == best.trip.id }) {
+                return (built, best.trip.effectiveName)
+            }
+        }
+
+        let prioritized = allItems
+            .sorted { lhs, rhs in
+                let lMain = mainMediaIDs.contains(lhs.id)
+                let rMain = mainMediaIDs.contains(rhs.id)
+                if lMain != rMain { return lMain }
+                return (lhs.captureDate ?? .distantPast) > (rhs.captureDate ?? .distantPast)
+            }
+            .prefix(80)
+        let picked = prioritized.compactMap { itemByID[$0.id] }
+        guard !picked.isEmpty else { return nil }
+        let syntheticID = "characters-reference"
+        let title = String(localized: "Characters")
+        let snapshots = picked.map { TimelineItemSnapshot(item: $0) }
+        let source = TimelineSourceTrip(id: syntheticID, name: title, itemIDs: picked.map(\.id))
+        let doc = TimelineBuilder(calendar: calendar).build(items: snapshots, trips: [source])
+        guard let built = doc.trips.first(where: { $0.id == syntheticID }) else { return nil }
+        return (built, title)
+    }
+
+    private static func photoNotesByPhoto(_ ids: [String], context: ModelContext) throws -> [String: [PhotoNoteSnapshot]] {
+        var rawByMedia: [String: [PhotoNote]] = [:]
+        for chunk in ids.chunked(400) {
+            let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { chunk.contains($0.mediaID) })
+            for note in try context.fetch(descriptor) {
+                rawByMedia[note.mediaID, default: []].append(note)
+            }
+        }
+        var result: [String: [PhotoNoteSnapshot]] = [:]
+        for (mediaID, notes) in rawByMedia {
+            let ordered = notes.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+            result[mediaID] = ordered.map { note in
+                PhotoNoteSnapshot(
+                    text: note.text,
+                    isOwn: AuthorNames.isLocal(note.authorAccountID),
+                    status: note.status
+                )
+            }
+        }
+        return result
+    }
+
     private static func personNames(context: ModelContext) throws -> [String: String] {
         var result: [String: String] = [:]
         for person in try context.fetch(FetchDescriptor<Person>()) where !person.hidden {
@@ -261,7 +415,12 @@ enum FilmPackager {
     /// as JPEG with no metadata. A clear copy that is only in iCloud is
     /// fetched once at that size, never the original (AGENTS.md, People and
     /// iCloud).
-    static func pack(_ prepared: Prepared, extra: [String: Data] = [:]) async throws -> Packed {
+    static func pack(
+        _ prepared: Prepared,
+        extra: [String: Data] = [:],
+        onProgress: (@Sendable (PackProgress) -> Void)? = nil
+    ) async throws -> Packed {
+        try Task.checkCancellation()
         var input = prepared.input
         let hadPhotos = !input.photos.isEmpty
         let hasPrebuiltInputs = extra["script.json"] != nil || extra["source.zip"] != nil
@@ -271,10 +430,16 @@ enum FilmPackager {
         let capped = capPhotos(input.photos)
         let thumbSide = capped.count > 150 ? 384 : FilmPackage.thumbnailSide
         let thumbQuality: CGFloat = capped.count > 150 ? 0.72 : 0.8
-        let thumbnails = await pictures(capped.map(\.sourceID)) { id in
+        if !capped.isEmpty {
+            onProgress?(PackProgress(completed: 0, total: capped.count, phase: .thumbnails))
+        }
+        let thumbnails = try await pictures(capped.map(\.sourceID), onStep: { done, total in
+            onProgress?(PackProgress(completed: done, total: total, phase: .thumbnails))
+        }) { id in
             guard let source = prepared.sources[id] else { return nil }
             return await thumbnail(source, maxPixelSize: thumbSide, quality: thumbQuality)
         }
+        try Task.checkCancellation()
         let kept = capped.filter { thumbnails[$0.sourceID] != nil }
         if kept.isEmpty && (hadPhotos || !hasPrebuiltInputs) {
             throw FilmPackagerError.noReadablePhotos
@@ -282,10 +447,16 @@ enum FilmPackager {
         let skipped = input.photos.count - kept.count
         input.photos = kept
         let plan = try FilmPackage.plan(input)
-        var clear = await pictures(plan.clearCopies) { id in
+        if !plan.clearCopies.isEmpty {
+            onProgress?(PackProgress(completed: 0, total: plan.clearCopies.count, phase: .clearCopies))
+        }
+        var clear = try await pictures(plan.clearCopies, onStep: { done, total in
+            onProgress?(PackProgress(completed: done, total: total, phase: .clearCopies))
+        }) { id in
             guard let source = prepared.sources[id] else { return nil }
             return await clearCopy(source)
         }
+        try Task.checkCancellation()
         // Never leave a dangling `photos/large/pXXX.jpg` reference in chapter.json
         // when a clear copy could not be downloaded offline: fall back to its thumbnail.
         for id in plan.clearCopies where clear[id] == nil {
@@ -340,21 +511,42 @@ enum FilmPackager {
         }
     }
 
-    /// Makes pictures four at a time.
-    private static func pictures(_ ids: [String], make: @escaping @Sendable (String) async -> Data?) async -> [String: Data] {
-        await withTaskGroup(of: (String, Data?).self) { group in
+    /// Makes pictures four at a time, supporting cooperative cancellation and
+    /// reporting incremental completion progress.
+    private static func pictures(
+        _ ids: [String],
+        onStep: (@Sendable (Int, Int) -> Void)? = nil,
+        make: @escaping @Sendable (String) async -> Data?
+    ) async throws -> [String: Data] {
+        guard !ids.isEmpty else { return [:] }
+        try Task.checkCancellation()
+        return try await withThrowingTaskGroup(of: (String, Data?).self) { group in
             var result: [String: Data] = [:]
             var next = 0
-            while next < min(4, ids.count) {
+            var completed = 0
+            let total = ids.count
+            while next < min(4, total) {
                 let id = ids[next]
-                group.addTask { (id, await make(id)) }
+                group.addTask {
+                    try Task.checkCancellation()
+                    return (id, await make(id))
+                }
                 next += 1
             }
-            while let (id, data) = await group.next() {
+            while let (id, data) = try await group.next() {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    throw CancellationError()
+                }
                 if let data { result[id] = data }
-                if next < ids.count {
+                completed += 1
+                onStep?(completed, total)
+                if next < total {
                     let id = ids[next]
-                    group.addTask { (id, await make(id)) }
+                    group.addTask {
+                        try Task.checkCancellation()
+                        return (id, await make(id))
+                    }
                     next += 1
                 }
             }

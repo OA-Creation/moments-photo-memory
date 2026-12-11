@@ -112,7 +112,6 @@ struct FilmCastSheet: View {
     @State private var wishes: [String: String] = [:]
     @State private var friends: [String] = []
     @State private var candidates: [String] = []
-    @State private var modelID = ""
     private let director = FilmDirector.shared
 
     private var cast: [(key: String, name: String, role: String?)] {
@@ -160,7 +159,6 @@ struct FilmCastSheet: View {
                     .padding(.top, 10)
                     .accessibilityIdentifier("film.cast.add")
                 }
-                FilmModelRow(modelID: $modelID, accessibilityID: "film.cast.model")
             }
         } footer: {
             Text(String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."))
@@ -172,17 +170,13 @@ struct FilmCastSheet: View {
             Button(String(localized: "Draw the Characters")) {
                 let note: String = Self.note(cast.map(\.key), wishes: wishes)
                 let container = modelContext.container
-                let chosenModel: String? = modelID.isEmpty ? nil : modelID
-                Task { await director.drawCharacters(from: trip, title: title, note: note, model: chosenModel, container: container) }
+                Task { await director.drawCharacters(from: trip, title: title, note: note, container: container) }
                 onClose()
             }
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("film.cast.start")
         }
         .frame(width: 580)
-        .onAppear {
-            if modelID.isEmpty { modelID = director.studio.effectiveModelID ?? "" }
-        }
         .task {
             let container = modelContext.container
             let relations = PeopleRelationStore.relations()
@@ -255,6 +249,77 @@ struct FilmCharacterSheet: View {
             }
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("film.characters.approve")
+        }
+        .frame(width: 700)
+    }
+}
+
+/// Shown from Settings › Chapter Films so approved character cards can be
+/// inspected or regenerated at any time without unlinking the relay.
+struct FilmCharactersRedrawSheet: View {
+    var onClose: () -> Void
+    @Environment(\.modelContext) private var modelContext
+    @State private var wish = ""
+    private let director = FilmDirector.shared
+
+    var body: some View {
+        let _ = director.revision
+        let isReviewingNew = director.characters.waitingForYes
+        let posterURL = isReviewingNew ? director.newCharacterPoster : director.approvedCharacterPoster
+        let sheetTitle = isReviewingNew
+            ? String(localized: "Here Is How AI Drew You")
+            : String(localized: "Characters")
+        let sheetSubtitle = isReviewingNew
+            ? String(localized: "The style changes with each film; how you look stays the same.")
+            : String(localized: "Every film uses this character card. Redraw it anytime without disconnecting your relay.")
+        PaperSheet(sheetTitle, subtitle: sheetSubtitle) {
+            if let image = ImageDecoding.image(at: posterURL) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(String(localized: "Character card"))
+                    .accessibilityAddTraits(.isImage)
+                    .accessibilityIdentifier("film.characters.redraw.card")
+            } else {
+                PaperEmptyState(symbol: "person.2", title: String(localized: "The card couldn't be shown"))
+                    .frame(height: 240)
+            }
+        } footer: {
+            TextField(String(localized: "Something to change? Add a line… (like: longer hair)"), text: $wish)
+                .textFieldStyle(.paper)
+                .frame(maxWidth: 330)
+                .accessibilityIdentifier("film.characters.redraw.wish")
+            Spacer(minLength: 12)
+            Button(String(localized: "Cancel"), action: onClose)
+                .keyboardShortcut(.cancelAction)
+            if isReviewingNew {
+                Button(String(localized: "Redraw")) {
+                    let note = wish
+                    let container = modelContext.container
+                    Task { await director.redrawCharacters(wish: note, container: container) }
+                    onClose()
+                }
+                .disabled(director.characterStage != nil)
+                .accessibilityIdentifier("film.characters.redraw.go")
+                Button(String(localized: "That's It")) {
+                    director.approveCharacters()
+                    onClose()
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("film.characters.redraw.approve")
+            } else {
+                Button(String(localized: "Redraw")) {
+                    let note = wish
+                    let container = modelContext.container
+                    Task { await director.redrawCharacters(wish: note, container: container) }
+                    onClose()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(director.characterStage != nil)
+                .accessibilityIdentifier("film.characters.redraw.go")
+            }
         }
         .frame(width: 700)
     }
@@ -433,6 +498,7 @@ struct FilmScriptSheet: View {
     @State private var subtitleDrafts = FilmScriptSubtitleDrafts()
     @FocusState private var focusedSubtitle: FilmScriptSubtitleDrafts.Key?
     @State private var wish = ""
+    @State private var modelID = ""
     private let director = FilmDirector.shared
 
     struct Group: Identifiable, Equatable {
@@ -483,6 +549,7 @@ struct FilmScriptSheet: View {
                     WaitingIndicator()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                FilmModelRow(modelID: $modelID, accessibilityID: "film.script.model")
                 HStack(spacing: 10) {
                     TextField(String(localized: "For a bigger change, write one line and AI rewrites the script (like: more food on day two)"), text: $wish)
                         .textFieldStyle(.paper)
@@ -490,8 +557,9 @@ struct FilmScriptSheet: View {
                     Button(String(localized: "Rewrite the Script")) {
                         let line: String = wish.trimmingCharacters(in: .whitespacesAndNewlines)
                         let container = modelContext.container
+                        let chosenModel: String? = modelID.isEmpty ? nil : modelID
                         keep()
-                        Task { await director.rewrite(trip, wish: line, container: container) }
+                        Task { await director.rewrite(trip, wish: line, model: chosenModel, container: container) }
                         onClose()
                     }
                     .disabled(wish.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -519,7 +587,9 @@ struct FilmScriptSheet: View {
             Button(String(localized: "Draw It Like This")) {
                 keep()
                 let container = modelContext.container
-                Task { await director.draw(trip, container: container) }
+                let chosenModel: String? = modelID.isEmpty ? nil : modelID
+                let editedScript = script
+                Task { await director.draw(trip, script: editedScript, model: chosenModel, container: container) }
                 onClose()
             }
             .keyboardShortcut(.defaultAction)
@@ -531,6 +601,9 @@ struct FilmScriptSheet: View {
             script = director.folder.script(trip.id)
             original = script
             subtitleDrafts.clear()
+            if modelID.isEmpty {
+                modelID = director.records[trip.id]?.model ?? director.studio.effectiveModelID ?? ""
+            }
         }
         .onChange(of: focusedSubtitle) { previous, _ in
             if let previous {
@@ -590,9 +663,20 @@ struct FilmScriptSheet: View {
                 .foregroundStyle(Paper.muted)
                 .frame(width: 20, alignment: .trailing)
             HStack(spacing: 3) {
+                let recordPhotos = director.records[trip.id]?.photos ?? [:]
+                let orderedItemIDs = trip.orderedItems.map(\.id)
                 ForEach(shot.photos.prefix(2), id: \.self) { name in
-                    if let id = director.records[trip.id]?.photos[name], let item = itemByID[id] {
-                        ThumbnailView(item: item, width: 88, height: 60)
+                    if let mediaID = FilmScriptPhotoResolver.mediaID(
+                        forPackageKey: name,
+                        recordPhotos: recordPhotos,
+                        orderedItemIDs: orderedItemIDs
+                    ),
+                       let source = FilmScriptPhotoResolver.thumbnailSource(
+                        mediaID: mediaID,
+                        item: itemByID[mediaID],
+                        hasCachedThumbnail: ThumbnailCache.shared.cachedImage(for: mediaID, width: 88, height: 60) != nil
+                       ) {
+                        ThumbnailView(source: source, width: 88, height: 60)
                             .frame(width: 44, height: 30)
                             .clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
                     }
@@ -749,5 +833,70 @@ struct FilmScriptSubtitleDrafts: Equatable {
 
     mutating func clear() {
         drafts.removeAll()
+    }
+}
+
+/// Resolves package photo keys (`p001`, `p002`, …) in `FilmScriptSheet` back to
+/// local or partner-synced `ThumbnailSource`s so shared scripts display shot
+/// thumbnails on the partner's Mac even when local originals and `record.photos`
+/// are absent.
+enum FilmScriptPhotoResolver {
+    static func mediaID(
+        forPackageKey key: String,
+        recordPhotos: [String: String],
+        orderedItemIDs: [String]
+    ) -> String? {
+        if let mapped = recordPhotos[key], !mapped.isEmpty {
+            return mapped
+        }
+        guard let index = packageIndex(for: key), orderedItemIDs.indices.contains(index) else {
+            return nil
+        }
+        return orderedItemIDs[index]
+    }
+
+    static func packageIndex(for key: String) -> Int? {
+        let stem = key.split(separator: ".").first.map(String.init) ?? key
+        guard stem.hasPrefix("p"), let oneBased = Int(stem.dropFirst()), oneBased >= 1 else {
+            return nil
+        }
+        return oneBased - 1
+    }
+
+    static func thumbnailSource(
+        mediaID: String,
+        item: MediaItem?,
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        hasCachedThumbnail: Bool = false
+    ) -> ThumbnailSource? {
+        if let item {
+            let base = ThumbnailSource(item: item)
+            if base.sharedPreview != nil || base.photosLocalIdentifier != nil || base.bookmark != nil {
+                return base
+            }
+            if let preview = SharedPreviewFiles.presence.validatedURL(mediaID: item.id, in: previewFiles) {
+                return ThumbnailSource(
+                    id: item.id,
+                    photosLocalIdentifier: nil,
+                    bookmark: nil,
+                    sharedPreview: preview,
+                    isSyncedPhoto: true
+                )
+            }
+            return base
+        }
+        if let preview = SharedPreviewFiles.presence.validatedURL(mediaID: mediaID, in: previewFiles) {
+            return ThumbnailSource(
+                id: mediaID,
+                photosLocalIdentifier: nil,
+                bookmark: nil,
+                sharedPreview: preview,
+                isSyncedPhoto: true
+            )
+        }
+        if hasCachedThumbnail {
+            return ThumbnailSource(id: mediaID, isSyncedPhoto: true)
+        }
+        return nil
     }
 }

@@ -28,6 +28,8 @@ final class FilmDirector {
     private(set) var characterJob: FilmJob?
     /// Chapters being packed and uploaded now.
     private(set) var packing: Set<String> = []
+    /// Live photo-preparation progress (`completed / total`) while packing, by chapter id (or `charactersID`).
+    private(set) var packProgress: [String: FilmPackager.PackProgress] = [:]
     /// A line for the person when starting or following a run went wrong, by chapter id.
     private(set) var problems: [String: String] = [:]
     /// Goes up whenever a script, film or character card lands, so views
@@ -35,6 +37,8 @@ final class FilmDirector {
     private(set) var revision = 0
 
     private let pollInterval: Duration
+    /// In-flight packing/upload tasks so the user can cancel mid-preparation.
+    private var packingTasks: [String: Task<(FilmJob, FilmPackage.Plan)?, Never>] = [:]
     /// What each run was packed from, by job id, so a request for a clearer
     /// photo can be answered while Moments stays open. Never written to disk.
     private var packed: [String: (prepared: FilmPackager.Prepared, plan: FilmPackage.Plan)] = [:]
@@ -125,6 +129,9 @@ final class FilmDirector {
         jobs = [:]
         characterJob = nil
         asks = [:]
+        for task in packingTasks.values { task.cancel() }
+        packingTasks = [:]
+        packProgress = [:]
         packing = []
         problems = [:]
         packed = [:]
@@ -180,6 +187,110 @@ final class FilmDirector {
     }
 
     var newCharacterPoster: URL { folder.newCharactersFolder.appendingPathComponent("poster.jpg") }
+    var approvedCharacterPoster: URL { folder.charactersFolder.appendingPathComponent("poster.jpg") }
+
+    /// The relay's current pause reason when it affects an active run on this
+    /// chapter (owner only, matching Settings › Chapter Films).
+    func pauseForBanner(chapterID: String) -> FilmRelayStatus.Pause? {
+        guard studio.link?.isOwner == true,
+              let pause = studio.status?.pause,
+              !packing.contains(chapterID),
+              records[chapterID]?.jobID != nil else {
+            return nil
+        }
+        return pause
+    }
+
+    /// Cancels an in-flight local photo packaging / upload task cleanly.
+    func cancelPacking(for key: String) {
+        packingTasks.removeValue(forKey: key)?.cancel()
+        packProgress.removeValue(forKey: key)
+        packing.remove(key)
+    }
+
+    /// Escapes a stuck remote job on a chapter without deleting previously
+    /// completed versions. Best-effort cancels our own job on the relay.
+    func stopWaiting(for chapterID: String) async {
+        if packing.contains(chapterID) {
+            cancelPacking(for: chapterID)
+            return
+        }
+        guard var record = records[chapterID], let jobID = record.jobID else { return }
+        let wasByPartner = record.byPartner
+        record.jobID = nil
+        record.jobKind = nil
+        record.byPartner = false
+        keep(record)
+        jobs[chapterID] = nil
+        packed[jobID] = nil
+        runningScripts[jobID] = nil
+        problems[chapterID] = nil
+        Self.markCollected(jobID)
+        if !hasRunningJobs {
+            following?.cancel()
+            following = nil
+        }
+        if !wasByPartner, let client = studio.client() {
+            try? await client.deleteJob(jobID)
+        }
+    }
+
+    /// Escapes a stuck remote character-card generation job cleanly.
+    func stopWaitingForCharacters() async {
+        if packing.contains(Self.charactersID) {
+            cancelPacking(for: Self.charactersID)
+            return
+        }
+        guard let jobID = characters.jobID else { return }
+        var updated = characters
+        updated.jobID = nil
+        characters = updated
+        try? folder.save(updated)
+        characterJob = nil
+        packed[jobID] = nil
+        problems[Self.charactersID] = nil
+        if !hasRunningJobs {
+            following?.cancel()
+            following = nil
+        }
+        if let client = studio.client() {
+            try? await client.deleteJob(jobID)
+        }
+    }
+
+    /// Clears a transient inline problem banner for a chapter or characters.
+    func clearProblem(for key: String) {
+        problems.removeValue(forKey: key)
+    }
+
+    /// Starts a fresh character-card redraw from Settings using the library's
+    /// best reference chapter, without requiring unlinking or opening a chapter.
+    func redrawCharacters(wish: String?, container: ModelContainer) async {
+        guard !packing.contains(Self.charactersID), characters.jobID == nil else { return }
+        let relations = PeopleRelationStore.relations()
+        let reference: (trip: TimelineTrip, title: String)?
+        do {
+            reference = try await Task.detached(priority: .userInitiated) {
+                try FilmPackager.referenceTrip(container: container, relations: relations)
+            }.value
+        } catch {
+            MomentsLog.error(.trips, "film.characters-reference", error: error)
+            problems[Self.charactersID] = String(localized: "Moments couldn't find photos to redraw your characters.")
+            return
+        }
+        guard let reference else {
+            problems[Self.charactersID] = String(localized: "Add some photos first so AI can draw your characters.")
+            return
+        }
+        let trimmed = (wish ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let note: String?
+        if trimmed.isEmpty {
+            note = characters.note
+        } else {
+            note = (characters.note.map { $0 + "\n" } ?? "") + "Change: " + trimmed
+        }
+        await drawCharacters(from: reference.trip, title: reference.title, note: note, container: container)
+    }
 
     // MARK: Starting runs
 
@@ -431,37 +542,58 @@ final class FilmDirector {
             return nil
         }
         packing.insert(key)
+        packProgress[key] = nil
         problems[key] = nil
-        defer { packing.remove(key) }
+        defer {
+            packingTasks.removeValue(forKey: key)
+            packProgress.removeValue(forKey: key)
+            packing.remove(key)
+        }
         let character = folder.approvedCharacter.flatMap { try? FilmJSON.decode($0) }
         let isOwner = self.isOwner
         let relations = PeopleRelationStore.relations()
         let knownPlaces = KnownPlaceStore.book()
         let share = Self.isShared(chapterID: trip.id, container: container)
         let chosenModel = model ?? studio.effectiveModelID
-        do {
-            let prepared = try await Task.detached(priority: .userInitiated) {
-                try FilmPackager.prepare(trip, title: title, kind: kind.rawValue, isRelayOwner: isOwner, character: character,
-                                         container: container, relations: relations, knownPlaces: knownPlaces)
-            }.value
-            let package = try await FilmPackager.pack(prepared, extra: extra)
-            let made = try await client.createJob(.init(kind: kind, title: title, style: style, note: note, model: chosenModel,
-                                                        chapter: kind == .character ? nil : trip.id, share: share && kind != .character))
+        let workTask = Task<(FilmJob, FilmPackage.Plan)?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
             do {
-                let job = try await client.uploadPackage(job: made.id, package: package.zip)
-                packed[job.id] = (prepared, package.plan)
-                return (job, package.plan)
+                try Task.checkCancellation()
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    try FilmPackager.prepare(trip, title: title, kind: kind.rawValue, isRelayOwner: isOwner, character: character,
+                                             container: container, relations: relations, knownPlaces: knownPlaces)
+                }.value
+                try Task.checkCancellation()
+                let package = try await FilmPackager.pack(prepared, extra: extra) { progress in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.packing.contains(key) else { return }
+                        self.packProgress[key] = progress
+                    }
+                }
+                try Task.checkCancellation()
+                let made = try await client.createJob(.init(kind: kind, title: title, style: style, note: note, model: chosenModel,
+                                                            chapter: kind == .character ? nil : trip.id, share: share && kind != .character))
+                do {
+                    try Task.checkCancellation()
+                    let job = try await client.uploadPackage(job: made.id, package: package.zip)
+                    self.packed[job.id] = (prepared, package.plan)
+                    return (job, package.plan)
+                } catch {
+                    try? await client.deleteJob(made.id)
+                    throw error
+                }
+            } catch is CancellationError {
+                return nil
+            } catch let error as FilmRelayError {
+                self.problems[key] = FilmStudio.message(for: error)
             } catch {
-                try? await client.deleteJob(made.id)
-                throw error
+                MomentsLog.error(.trips, "film.pack", error: error)
+                self.problems[key] = String(localized: "Moments couldn't pack this chapter for the film.")
             }
-        } catch let error as FilmRelayError {
-            problems[key] = FilmStudio.message(for: error)
-        } catch {
-            MomentsLog.error(.trips, "film.pack", error: error)
-            problems[key] = String(localized: "Moments couldn't pack this chapter for the film.")
+            return nil
         }
-        return nil
+        packingTasks[key] = workTask
+        return await workTask.value
     }
 
     // MARK: Following runs
@@ -510,6 +642,10 @@ final class FilmDirector {
                 jobs[chapterID] = nil
                 Self.markCollected(id)
                 try? await client.deleteJob(id)
+            case .queued?:
+                if studio.link?.isOwner == true, studio.status?.pause == nil {
+                    await studio.refresh()
+                }
             default:
                 break
             }
@@ -557,6 +693,10 @@ final class FilmDirector {
                 problems[Self.charactersID] = String(localized: "The characters couldn't be drawn this time. Try again.")
                 characterJob = nil
                 try? await client.deleteJob(id)
+            case .queued?:
+                if studio.link?.isOwner == true, studio.status?.pause == nil {
+                    await studio.refresh()
+                }
             default:
                 break
             }
