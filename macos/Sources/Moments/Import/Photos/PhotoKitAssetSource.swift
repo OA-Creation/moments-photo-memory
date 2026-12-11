@@ -171,13 +171,22 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
     ) throws {
         var included = 0
         var screenshots = 0
+        var localSeen: Set<String> = []
+        if deduplicate {
+            swap(&localSeen, &seen)
+        }
+        defer {
+            if deduplicate {
+                swap(&seen, &localSeen)
+            }
+        }
         result.enumerateObjects { asset, index, stop in
             if (index & 1023) == 0, Task.isCancelled {
                 stop.pointee = true
                 return
             }
             let localID = asset.localIdentifier
-            if deduplicate, !seen.insert(localID).inserted { return }
+            if deduplicate, !localSeen.insert(localID).inserted { return }
             guard !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
                 localIdentifier: localID,
                 cloudIdentifier: nil
