@@ -13,13 +13,115 @@ enum MemoryBookCollector {
         var sources: [String: MemoryBookImages.Source]
         /// The other person's photos that are only a shared preview here.
         var previewOnlyIDs: Set<String>
+        /// Distinct geographical stops visited in this chapter, for a PDF
+        /// vector route-map frontispiece.
+        var routeStops: [TripRouteStop] = []
+    }
+
+    /// True when `stops` contains at least two coordinates separated by more
+    /// than ~50 m, so a vector route-map frontispiece is meaningful.
+    static func hasDistinctRoute(_ stops: [TripRouteStop]) -> Bool {
+        guard stops.count >= 2 else { return false }
+        var distinct: [TripRouteStop] = []
+        for stop in stops {
+            let isDuplicate = distinct.contains { existing in
+                abs(existing.latitude - stop.latitude) <= 0.0005
+                    && abs(existing.longitude - stop.longitude) <= 0.0005
+            }
+            if !isDuplicate {
+                distinct.append(stop)
+                if distinct.count >= 2 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Resolves blank author or partner names from People tagged `.me` / `.partner`,
+    /// preserving any explicitly filled name in `AuthorNames`.
+    static func resolvedAuthorNames(
+        myName: String,
+        partnerName: String,
+        container: ModelContainer,
+        relations: PersonRelations = PeopleRelationStore.relations()
+    ) -> (myName: String, partnerName: String) {
+        var resolvedMy = myName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolvedPartner = partnerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard resolvedMy.isEmpty || resolvedPartner.isEmpty else {
+            return (resolvedMy, resolvedPartner)
+        }
+        let context = ModelContext(container)
+        let people = (try? context.fetch(FetchDescriptor<Person>())) ?? []
+        func taggedName(for role: PersonRelation.Role) -> String? {
+            guard let personID = relations.personID(for: role),
+                  let person = people.first(where: { $0.id == personID && !$0.hidden }) else {
+                return nil
+            }
+            guard let rawName = person.name else { return nil }
+            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if resolvedMy.isEmpty, let meName = taggedName(for: .me) {
+            resolvedMy = meName
+        }
+        if resolvedPartner.isEmpty, let sweetheartName = taggedName(for: .partner) {
+            resolvedPartner = sweetheartName
+        }
+        return (resolvedMy, resolvedPartner)
+    }
+
+    /// Collapses burst stacks in `orderedIDs` to each stack's best
+    /// representative (`stack.coverID`), while ALWAYS preserving every frame
+    /// in `preservedIDs` (photos with written memories or favorites) so zero
+    /// written memories or favorites are ever omitted from an export.
+    static func collapseBurstIDs(
+        _ orderedIDs: [String],
+        stacks: PhotoStackIndex,
+        preservedIDs: Set<String>
+    ) -> [String] {
+        guard !stacks.isEmpty else { return orderedIDs }
+        let present = Set(orderedIDs)
+        var membersByStack: [String: [String]] = [:]
+        for id in orderedIDs {
+            if let stackID = stacks.stackIDByMember[id] {
+                membersByStack[stackID, default: []].append(id)
+            }
+        }
+        var keep: Set<String> = []
+        var handledStacks: Set<String> = []
+        for id in orderedIDs {
+            guard let stackID = stacks.stackIDByMember[id],
+                  let stack = stacks.stacks[stackID],
+                  let members = membersByStack[stackID],
+                  members.count > 1 else {
+                keep.insert(id)
+                continue
+            }
+            guard handledStacks.insert(stackID).inserted else { continue }
+            let preservedMembers = members.filter { preservedIDs.contains($0) }
+            if !preservedMembers.isEmpty {
+                keep.formUnion(preservedMembers)
+            } else {
+                let representative = present.contains(stack.coverID) ? stack.coverID : members[0]
+                keep.insert(representative)
+            }
+        }
+        return orderedIDs.filter { keep.contains($0) }
     }
 
     /// The chapter as the Chapters page shows it: its days and places as
     /// laid out there, with the memories, comments and notes of each. A place
     /// visited again and again passes its visits' days, so the book numbers
     /// its days as the page does.
-    static func book(_ trip: TimelineTrip, title: String, startDate: Date?, endDate: Date?, visits: [ChapterDays] = [], container: ModelContainer) throws -> Book {
+    static func book(
+        _ trip: TimelineTrip,
+        title: String,
+        startDate: Date?,
+        endDate: Date?,
+        visits: [ChapterDays] = [],
+        container: ModelContainer,
+        collapseBursts: Bool = true,
+        stackAnalysis: [String: PhotoStackAnalysis] = [:]
+    ) throws -> Book {
         let context = ModelContext(container)
         let ids = trip.orderedItems.map(\.id)
         let items = try mediaItems(ids, context: context)
@@ -31,8 +133,45 @@ enum MemoryBookCollector {
         let placeNotes = Dictionary(grouping: try context.fetch(FetchDescriptor<PlaceNote>())
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }, by: \.placeKey)
 
+        let stackIndex: PhotoStackIndex
+        if collapseBursts {
+            let stackKind = UserGroup.Kind.stack.rawValue
+            let stackRecords = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate { $0.kindRaw == stackKind }))) ?? []
+            let decisions = stackRecords.compactMap(PhotoStackModel.decision(of:))
+            let stackPhotos: [StackPhoto] = items.values.compactMap { item in
+                guard item.kind != .video, !item.isScreenshot else { return nil }
+                let entry = stackAnalysis[item.id]
+                return StackPhoto(
+                    id: item.id,
+                    captureDate: item.effectiveCaptureDate,
+                    perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash),
+                    featurePrint: entry?.featurePrint,
+                    quality: entry?.quality
+                )
+            }
+            stackIndex = PhotoStackDetector().detect(stackPhotos, decisions: decisions)
+        } else {
+            stackIndex = .empty
+        }
+        let preservedIDs: Set<String> = Set(items.values.compactMap { item in
+            let hasMemory = !item.writtenMemories.isEmpty
+            let isFavorited = item.favorites.contains { $0.isFavorite }
+            return (hasMemory || isFavorited) ? item.id : nil
+        })
+        let keptIDs: Set<String> = Set(collapseBurstIDs(ids, stacks: stackIndex, preservedIDs: preservedIDs))
+
         var sources: [String: MemoryBookImages.Source] = [:]
         var previewOnly: Set<String> = []
+        // Always populate sources for every item so a manual/AI chapter cover
+        // remains resolvable even if its burst collapsed to another frame.
+        for item in items.values {
+            let source = source(for: item)
+            sources[item.id] = source
+            if source.sharedPreview != nil, source.original.photosLocalIdentifier == nil, source.original.bookmarkData == nil {
+                previewOnly.insert(item.id)
+            }
+        }
+
         var notedPlaces: Set<String> = []
         var placeNames: [String] = []
         var days: [MemoryBookDay] = []
@@ -55,16 +194,11 @@ enum MemoryBookCollector {
                     }
                 }
                 for snapshot in place.items {
-                    guard let item = items[snapshot.id] else { continue }
+                    guard keptIDs.contains(snapshot.id), let item = items[snapshot.id] else { continue }
                     let photoMemories = item.writtenMemories.map { memory in
                         MemoryBookMemory(text: memory.text, isOwn: memory.isOwn, comments: comments[memory.id] ?? [])
                     }
                     bookDay.photos.append(MemoryBookPhoto(id: item.id, date: snapshot.date, placeName: place.name, memories: photoMemories))
-                    let source = source(for: item)
-                    sources[item.id] = source
-                    if source.sharedPreview != nil, source.original.photosLocalIdentifier == nil, source.original.bookmarkData == nil {
-                        previewOnly.insert(item.id)
-                    }
                 }
             }
             days.append(bookDay)
@@ -82,7 +216,7 @@ enum MemoryBookCollector {
             days: days,
             visits: visits
         )
-        return Book(document: document, sources: sources, previewOnlyIDs: previewOnly)
+        return Book(document: document, sources: sources, previewOnlyIDs: previewOnly, routeStops: trip.routeStops)
     }
 
     /// Everything both people wrote, for "Save Memories as Text". Each photo
@@ -135,6 +269,42 @@ enum MemoryBookCollector {
                 dayKey: dayKey,
                 photo: MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: item.namedPlace, memories: [entry])
             )
+        }
+        // Include raw / unorganized PhotoNote records that aren't already represented
+        // verbatim in the photo's Memory text for the same author side.
+        let photoNotes = try context.fetch(FetchDescriptor<PhotoNote>())
+            .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        if !photoNotes.isEmpty {
+            let noteItems = try mediaItems(Array(Set(photoNotes.map(\.mediaID))), context: context)
+            for note in photoNotes {
+                guard let item = noteItems[note.mediaID], item.deletedAt == nil else { continue }
+                let trimmed = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isOwn = AuthorNames.isLocal(note.authorAccountID)
+                if let existing = photos[item.id] {
+                    let alreadyPresent = existing.photo.memories.contains { memory in
+                        memory.isOwn == isOwn
+                            && memory.text.trimmingCharacters(in: .whitespacesAndNewlines).contains(trimmed)
+                    }
+                    if !alreadyPresent {
+                        photos[item.id]?.photo.memories.append(MemoryBookMemory(text: note.text, isOwn: isOwn))
+                    }
+                } else {
+                    let chapterID = item.tripID.flatMap { chapters[$0] == nil ? nil : $0 } ?? groupOfMedia[item.id]
+                    let dayKey = PhotoNoteDay.key(for: item)
+                    if let chapterID, let dayKey { chapters[chapterID]?.dayKeys.insert(dayKey) }
+                    photos[item.id] = MemoryArchive.Photo(
+                        chapterID: chapterID,
+                        dayKey: dayKey,
+                        photo: MemoryBookPhoto(
+                            id: item.id,
+                            date: item.effectiveCaptureDate,
+                            placeName: item.namedPlace,
+                            memories: [MemoryBookMemory(text: note.text, isOwn: isOwn)]
+                        )
+                    )
+                }
+            }
         }
         let collection = try context.fetch(FetchDescriptor<CollectionMemory>())
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -220,8 +390,12 @@ enum MemoryBookCollector {
         let first = calendar.startOfDay(for: start)
         let last = calendar.startOfDay(for: end ?? start)
         let count = calendar.dateComponents([.day], from: first, to: last).day ?? 0
+        // Guard only against corrupt extreme dates (>100 years) while removing
+        // any artificial 400-day cap for multi-year chapters and long stays.
+        let bounded = min(max(count, 0), 40_000)
         var keys: Set<String> = []
-        for offset in 0...min(max(count, 0), 400) {
+        keys.reserveCapacity(bounded + 1)
+        for offset in 0...bounded {
             if let day = calendar.date(byAdding: .day, value: offset, to: first) {
                 keys.insert(PhotoNoteDay.key(for: day, calendar: calendar))
             }

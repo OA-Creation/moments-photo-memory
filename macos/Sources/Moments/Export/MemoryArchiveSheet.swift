@@ -38,9 +38,23 @@ struct MemoryArchiveSheet: View {
     @State private var savedURL: URL?
     @State private var errorText: String?
 
-    private var namesFilled: Bool {
-        !myName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var hasPartnerWriting: Bool {
+        guard let input else { return false }
+        if input.chapters.contains(where: { $0.memories.contains { !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }) {
+            return true
+        }
+        if input.dayMemories.contains(where: { $0.memories.contains { !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }) {
+            return true
+        }
+        if input.placeNotes.contains(where: { !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return true
+        }
+        return input.photos.contains { entry in
+            entry.photo.memories.contains { memory in
+                (!memory.isOwn && !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    || memory.comments.contains { !$0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+        }
     }
 
     var body: some View {
@@ -127,17 +141,13 @@ struct MemoryArchiveSheet: View {
                     .font(.callout)
                     .foregroundStyle(Paper.accent)
                     .lineLimit(2)
-            } else if !namesFilled, input != nil {
-                Text(String(localized: "Fill in both names first"))
-                    .font(.callout)
-                    .foregroundStyle(Paper.muted)
             }
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("memoryArchive.cancel")
             Button(String(localized: "Save…")) { export() }
                 .keyboardShortcut(.defaultAction)
-                .disabled(input == nil || !namesFilled || isSaving)
+                .disabled(input == nil || isSaving)
                 .accessibilityIdentifier("memoryArchive.export")
         }
     }
@@ -146,9 +156,19 @@ struct MemoryArchiveSheet: View {
         guard !didLoad else { return }
         didLoad = true
         let container = modelContext.container
-        let loaded = await Task.detached(priority: .userInitiated) {
-            try? MemoryBookCollector.archive(container: container)
+        let currentMy = myName
+        let currentPartner = partnerName
+        let (loaded, prefilled) = await Task.detached(priority: .userInitiated) {
+            let archive = try? MemoryBookCollector.archive(container: container)
+            let names = MemoryBookCollector.resolvedAuthorNames(myName: currentMy, partnerName: currentPartner, container: container)
+            return (archive, names)
         }.value
+        if myName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !prefilled.myName.isEmpty {
+            myName = prefilled.myName
+        }
+        if partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !prefilled.partnerName.isEmpty {
+            partnerName = prefilled.partnerName
+        }
         if let loaded {
             input = loaded
         } else {
@@ -157,20 +177,24 @@ struct MemoryArchiveSheet: View {
     }
 
     private func export() {
-        guard let input, namesFilled, !isSaving else { return }
+        guard let input, !isSaving else { return }
         errorText = nil
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = String(localized: "Our memories") + ".md"
-        let book = MemoryBookExporter.strings(myName: myName, partnerName: partnerName)
+        let includesPartner = !partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasPartnerWriting
+        let book = MemoryBookExporter.strings(myName: myName, partnerName: partnerName, hasPartnerWriting: includesPartner)
         let mine = AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         let theirs = AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
         let today = Date.now.formatted(date: .long, time: .omitted)
+        let subtitle = includesPartner
+            ? String(localized: "\(mine) and \(theirs) · exported on \(today)")
+            : "\(mine) · \(today)"
         let strings = MemoryArchive.Strings(
             book: book,
             title: String(localized: "Our memories"),
-            subtitle: String(localized: "\(mine) and \(theirs) · exported on \(today)"),
+            subtitle: subtitle,
             notInAChapter: String(localized: "Memories not in a chapter"),
             placeNotes: String(localized: "Place descriptions")
         )
@@ -190,7 +214,7 @@ struct MemoryArchiveSheet: View {
                     savedURL = url
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 case let .failure(error):
-                    errorText = String(localized: "Couldn’t save the memory book: \(error.localizedDescription)")
+                    errorText = "\(String(localized: "Couldn't save the file.")) \(error.localizedDescription)"
                 }
             }
         }

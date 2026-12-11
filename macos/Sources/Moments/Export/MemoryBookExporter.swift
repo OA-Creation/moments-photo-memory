@@ -28,15 +28,25 @@ enum MemoryBookExporter {
 
     // MARK: Words
 
-    /// The book's words in the person's language, with the two names from
-    /// Settings (the sheet asks for them first, so neither is empty).
-    static func strings(myName: String, partnerName: String, timeZone: TimeZone? = nil) -> MemoryBookStrings {
+    /// The book's words in the person's language, with the names from Settings.
+    /// Single-author books (blank partner name and no partner writing) omit
+    /// the partner placeholder on the cover line.
+    static func strings(
+        myName: String,
+        partnerName: String,
+        timeZone: TimeZone? = nil,
+        hasPartnerWriting: Bool = true
+    ) -> MemoryBookStrings {
         let mine = AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         let theirs = AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
+        let hasPartnerName = !partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let memoriesOf = (hasPartnerName || hasPartnerWriting)
+            ? String(localized: "Memories of \(mine) and \(theirs)")
+            : mine
         let defaultZone = timeZone ?? .autoupdatingCurrent
         return MemoryBookStrings(
             author: { $0 ? mine : theirs },
-            memoriesOf: String(localized: "Memories of \(mine) and \(theirs)"),
+            memoriesOf: memoriesOf,
             beforeWeBegin: String(localized: "Before we begin"),
             dayHeading: { number, date in
                 guard let date else { return String(localized: "Day \(number)") }
@@ -91,6 +101,7 @@ enum MemoryBookExporter {
         coverPhotoID: String? = nil,
         coverFocus: CoverFocus? = nil,
         photoTimeZoneOffsets: [String: Int] = [:],
+        routeStops: [TripRouteStop] = [],
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> Result {
         let fileManager = FileManager.default
@@ -129,6 +140,7 @@ enum MemoryBookExporter {
                     return Self.formattedPhotoCaption(date: date, timeZone: zone, placeName: place)
                 }
             }
+            let includesRouteMap = MemoryBookCollector.hasDistinctRoute(routeStops)
             let input = MemoryBookLayout.Input(
                 document: book,
                 strings: strings,
@@ -137,7 +149,8 @@ enum MemoryBookExporter {
                 coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide)),
                 madeWith: String(localized: "Made with Moments"),
                 photoTimeZoneOffsets: photoTimeZoneOffsets,
-                photoCaptionInZone: captionInZone
+                photoCaptionInZone: captionInZone,
+                includesRouteMap: includesRouteMap
             )
             let pages = MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure)
             var resolvedCoverFocus = coverFocus
@@ -148,7 +161,13 @@ enum MemoryBookExporter {
                 }
             }
             var counted: Set<String> = []
-            try await MemoryBookPDF.write(pages, title: book.title, to: work, coverFocus: resolvedCoverFocus, image: { id, frame, fills in
+            try await MemoryBookPDF.write(
+                pages,
+                title: book.title,
+                to: work,
+                coverFocus: resolvedCoverFocus,
+                routeStops: includesRouteMap ? routeStops : [],
+                image: { id, frame, fills in
                 guard let source = sources[id] else { return nil }
                 let loaded = await MemoryBookImages.load(source)
                 if counted.insert(id).inserted {

@@ -112,6 +112,7 @@ enum MemoryBookPDF {
         title: String,
         to url: URL,
         coverFocus: CoverFocus? = nil,
+        routeStops: [TripRouteStop] = [],
         image: (_ id: String, _ frame: MemoryBookRect, _ fills: Bool) async -> CGImage?,
         page: (Int) async throws -> Void
     ) async throws {
@@ -134,7 +135,7 @@ enum MemoryBookPDF {
             // Top-left origin, as the layout measures.
             context.translateBy(x: 0, y: mediaBox.height)
             context.scaleBy(x: 1, y: -1)
-            draw(content, images: images, coverFocus: coverFocus, in: context)
+            draw(content, images: images, coverFocus: coverFocus, routeStops: routeStops, in: context)
             context.restoreGState()
             context.endPDFPage()
             try await page(index)
@@ -144,7 +145,13 @@ enum MemoryBookPDF {
     }
 
     /// One page into a context whose origin is the page's top left.
-    static func draw(_ content: MemoryBookPage, images: [Int: CGImage], coverFocus: CoverFocus? = nil, in context: CGContext) {
+    static func draw(
+        _ content: MemoryBookPage,
+        images: [Int: CGImage],
+        coverFocus: CoverFocus? = nil,
+        routeStops: [TripRouteStop] = [],
+        in context: CGContext
+    ) {
         for (position, piece) in content.pieces.enumerated() {
             switch piece.content {
             case let .text(text):
@@ -157,12 +164,17 @@ enum MemoryBookPDF {
                     context.setFillColor(placeholder)
                     context.fill(frame)
                 }
+            case .divider:
+                drawDivider(in: cgRect(piece.frame), context: context)
+            case .routeMap:
+                drawRouteMap(stops: routeStops, in: cgRect(piece.frame), context: context)
             }
         }
-        // The footer: a thin rule, the chapter's name and the page number.
+        // The footer: a thin rule, the chapter's name and the page number, aligned
+        // to the page's mirrored binding column.
         let y = metrics.pageHeight - metrics.margin + 6
-        let left = CGFloat(metrics.margin)
-        let width = CGFloat(metrics.contentWidth)
+        let left = CGFloat(content.contentX)
+        let width = CGFloat(content.contentWidth)
         context.setStrokeColor(rule)
         context.setLineWidth(0.5)
         context.move(to: CGPoint(x: left, y: y))
@@ -171,6 +183,156 @@ enum MemoryBookPDF {
         let box = CGRect(x: left, y: y + 5, width: width, height: 14)
         drawText(MemoryBookText([.plain(content.footer.left)], style: .footer), in: box, alignment: .left, context: context)
         drawText(MemoryBookText([.plain(content.footer.right)], style: .footer), in: box, alignment: .right, context: context)
+    }
+
+    private static func drawDivider(in rect: CGRect, context: CGContext) {
+        let lineWidth = rect.width * 0.36
+        let startX = rect.midX - lineWidth / 2
+        let y = rect.midY
+        context.saveGState()
+        context.setStrokeColor(rule)
+        context.setLineWidth(0.6)
+        context.move(to: CGPoint(x: startX, y: y))
+        context.addLine(to: CGPoint(x: startX + lineWidth, y: y))
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    /// Vector journal route-map frontispiece drawn directly in CoreGraphics
+    /// (zero map tiles, zero raw coordinates emitted as text).
+    private static func drawRouteMap(stops: [TripRouteStop], in rect: CGRect, context: CGContext) {
+        guard !stops.isEmpty, rect.width > 20, rect.height > 20 else { return }
+        context.saveGState()
+        let clipPath = CGPath(roundedRect: rect, cornerWidth: PaperRadius.photo, cornerHeight: PaperRadius.photo, transform: nil)
+        context.addPath(clipPath)
+        context.clip()
+
+        context.setFillColor(Paper.cgColor(Paper.well))
+        context.fill(rect)
+
+        let localSize = rect.size
+        context.translateBy(x: rect.minX, y: rect.minY)
+        let inset = CGSize(width: 28, height: 24)
+        let box = CGRect(origin: .zero, size: localSize).insetBy(dx: inset.width, dy: inset.height)
+        let projection = TripRouteMap.projection(stops, in: box)
+        let points: [CGPoint]
+        if let projection {
+            points = stops.map { projection.point(longitude: $0.longitude, latitude: $0.latitude) }
+            let view = CGRect(origin: .zero, size: localSize).insetBy(dx: -4, dy: -4)
+            let bounds = projection.bounds(of: view)
+            let land = CGMutablePath()
+            for ring in WorldOutline.shared.rings(longitudes: bounds.longitudes, latitudes: bounds.latitudes) {
+                guard let first = ring.points.first else { continue }
+                land.move(to: projection.point(longitude: first.x, latitude: first.y))
+                for pt in ring.points.dropFirst() {
+                    land.addLine(to: projection.point(longitude: pt.x, latitude: pt.y))
+                }
+                land.closeSubpath()
+            }
+            if !land.isEmpty {
+                context.addPath(land)
+                context.setFillColor(Paper.cgColor(Paper.raised, opacity: 0.92))
+                context.fillPath()
+                context.addPath(land)
+                context.setStrokeColor(Paper.cgColor(Paper.rule, opacity: 0.9))
+                context.setLineWidth(0.75)
+                context.setLineJoin(.round)
+                context.strokePath()
+            }
+        } else {
+            points = TripRouteMap.layout(stops, in: box)
+        }
+
+        // Subtle journal paper dot grid.
+        context.setFillColor(Paper.cgColor(Paper.rule, opacity: 0.6))
+        for gx in stride(from: 12.0, to: Double(localSize.width), by: 16.0) {
+            for gy in stride(from: 12.0, to: Double(localSize.height), by: 16.0) {
+                context.fillEllipse(in: CGRect(x: gx - 0.5, y: gy - 0.5, width: 1.0, height: 1.0))
+            }
+        }
+
+        // North mark in top-right corner.
+        let north = CGPoint(x: localSize.width - 14, y: 15)
+        context.setFillColor(Paper.cgColor(Paper.muted, opacity: 0.55))
+        context.move(to: CGPoint(x: north.x, y: north.y - 6))
+        context.addLine(to: CGPoint(x: north.x + 3.5, y: north.y + 4))
+        context.addLine(to: CGPoint(x: north.x, y: north.y + 2))
+        context.addLine(to: CGPoint(x: north.x - 3.5, y: north.y + 4))
+        context.closePath()
+        context.fillPath()
+
+        // Dashed, gently curved route path joining stops in visiting order.
+        if points.count > 1 {
+            let route = CGMutablePath()
+            route.move(to: points[0])
+            for index in 1..<points.count {
+                let from = points[index - 1], to = points[index]
+                let mid = CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2)
+                let dx = to.x - from.x, dy = to.y - from.y
+                let bend: CGFloat = index.isMultiple(of: 2) ? 0.18 : -0.18
+                route.addQuadCurve(to: to, control: CGPoint(x: mid.x - dy * bend, y: mid.y + dx * bend))
+            }
+            context.saveGState()
+            context.addPath(route)
+            context.setStrokeColor(Paper.cgColor(Paper.accent, opacity: 0.85))
+            context.setLineWidth(1.5)
+            context.setLineCap(.round)
+            context.setLineDash(phase: 0, lengths: [4, 4.5])
+            context.strokePath()
+            context.restoreGState()
+        }
+
+        // Stop stamps (start filled dot, intermediate rings, end pin dot).
+        for (index, point) in points.enumerated() {
+            if index == 0 || index == points.count - 1 {
+                context.setFillColor(Paper.cgColor(Paper.accent))
+                context.fillEllipse(in: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
+                context.setFillColor(Paper.cgColor(Paper.raised))
+                context.fillEllipse(in: CGRect(x: point.x - 1.8, y: point.y - 1.8, width: 3.6, height: 3.6))
+            } else {
+                let ring = CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)
+                context.setFillColor(Paper.cgColor(Paper.raised))
+                context.fillEllipse(in: ring)
+                context.setStrokeColor(Paper.cgColor(Paper.accent))
+                context.setLineWidth(1.3)
+                context.strokeEllipse(in: ring)
+            }
+        }
+
+        // Collision-free stop place name labels (never coordinates).
+        let labelled: Set<Int> = points.count <= 6 ? Set(points.indices) : [0, points.count - 1]
+        var placed: [CGRect] = points.map { CGRect(x: $0.x - 5, y: $0.y - 5, width: 10, height: 10) }
+        let order = points.count > 1 ? [0, points.count - 1] + Array(1..<(points.count - 1)) : [0]
+        let maxLabelWidth = max(20.0, Double(localSize.width) - 12.0)
+        for index in order where labelled.contains(index) && index < stops.count {
+            let name = stops[index].name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let labelText = MemoryBookText([.plain(name)], style: .sectionLabel)
+            let attr = attributed(labelText)
+            let setter = CTFramesetterCreateWithAttributedString(attr)
+            let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+                setter, CFRange(location: 0, length: 0), nil,
+                CGSize(width: maxLabelWidth, height: 18), nil
+            )
+            let labelSize = CGSize(width: ceil(suggested.width) + 2, height: ceil(suggested.height) + 1)
+            let point = points[index]
+            let candidates = [
+                CGRect(x: point.x - labelSize.width / 2, y: point.y + 8, width: labelSize.width, height: labelSize.height),
+                CGRect(x: point.x - labelSize.width / 2, y: point.y - 9 - labelSize.height, width: labelSize.width, height: labelSize.height),
+                CGRect(x: point.x + 8, y: point.y - labelSize.height / 2, width: labelSize.width, height: labelSize.height),
+                CGRect(x: point.x - 8 - labelSize.width, y: point.y - labelSize.height / 2, width: labelSize.width, height: labelSize.height),
+            ].map { rect in
+                rect.offsetBy(
+                    dx: min(max(0, 6 - rect.minX), localSize.width - 6 - rect.maxX),
+                    dy: min(max(0, 6 - rect.minY), localSize.height - 6 - rect.maxY)
+                )
+            }
+            let others = placed.enumerated().filter { $0.offset != index }.map(\.element)
+            guard let spot = candidates.first(where: { candidate in !others.contains { $0.intersects(candidate.insetBy(dx: -2, dy: -1)) } }) else { continue }
+            placed.append(spot)
+            drawText(labelText, in: spot, alignment: .center, context: context)
+        }
+        context.restoreGState()
     }
 
     private static func cgRect(_ rect: MemoryBookRect) -> CGRect {

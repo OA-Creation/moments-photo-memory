@@ -20,8 +20,8 @@ public struct MemoryBookRect: Equatable, Sendable {
     public var maxX: Double { x + width }
     public var maxY: Double { y + height }
 
-    public func offsetBy(dy: Double) -> MemoryBookRect {
-        MemoryBookRect(x: x, y: y + dy, width: width, height: height)
+    public func offsetBy(dx: Double = 0, dy: Double) -> MemoryBookRect {
+        MemoryBookRect(x: x + dx, y: y + dy, width: width, height: height)
     }
 
     public func intersects(_ other: MemoryBookRect) -> Bool {
@@ -77,6 +77,10 @@ public struct MemoryBookPiece: Equatable, Sendable {
         /// `fills`: the photo is cropped to fill its frame (the cover);
         /// otherwise the frame already has the photo's shape.
         case photo(id: String, fills: Bool)
+        /// A subtle centered hairline divider when light days share a page.
+        case divider
+        /// A vector route-map frontispiece drawn for multi-stop chapters.
+        case routeMap
     }
 
     public var content: Content
@@ -88,9 +92,29 @@ public struct MemoryBookPage: Equatable, Sendable {
     /// Left and right of the footer line: the chapter's name and the page
     /// number, or "Made with Moments" and the month on the cover.
     public var footer: (left: String, right: String)
+    /// Horizontal origin and width of this page's text column (mirrored for
+    /// odd/even bookbinding inner gutters).
+    public var contentX: Double
+    public var contentWidth: Double
+
+    public init(
+        pieces: [MemoryBookPiece],
+        footer: (left: String, right: String),
+        contentX: Double = MemoryBookLayoutMetrics.a4.margin,
+        contentWidth: Double = MemoryBookLayoutMetrics.a4.usableContentWidth
+    ) {
+        self.pieces = pieces
+        self.footer = footer
+        self.contentX = contentX
+        self.contentWidth = contentWidth
+    }
 
     public static func == (lhs: MemoryBookPage, rhs: MemoryBookPage) -> Bool {
-        lhs.pieces == rhs.pieces && lhs.footer.left == rhs.footer.left && lhs.footer.right == rhs.footer.right
+        lhs.pieces == rhs.pieces
+            && lhs.footer.left == rhs.footer.left
+            && lhs.footer.right == rhs.footer.right
+            && lhs.contentX == rhs.contentX
+            && lhs.contentWidth == rhs.contentWidth
     }
 
     public var photoIDs: [String] {
@@ -126,13 +150,29 @@ public struct MemoryBookLayoutMetrics: Equatable, Sendable {
     public var pairPhotoMaxHeight = 220.0
     /// The cover photo's height as a share of the text width.
     public var coverPhotoRatio = 0.85
+    /// Subtle bookbinding inner margin mirrored across recto/verso pages.
+    public var mirrorGutter = 10.0
+    /// Height of the vector route-map frontispiece on multi-stop chapters.
+    public var routeMapHeight = 220.0
+    /// Generous vertical gap (including hairline rule) between light days sharing a page.
+    public var dayDividerSpace = 26.0
+    /// Minimum share of page height remaining to allow a light day to share a page.
+    public var sharedDayMinimumRemainingShare = 0.45
 
     public init() {}
 
     public static let a4 = MemoryBookLayoutMetrics()
 
     public var contentWidth: Double { pageWidth - margin * 2 }
+    public var usableContentWidth: Double { max(1, contentWidth - mirrorGutter) }
     public var contentHeight: Double { pageHeight - margin * 2 - footerHeight }
+
+    /// Horizontal origin of the text column on 0-based `pageIndex`.
+    /// Recto (1-based odd page, even index) shifts inward from the left spine;
+    /// verso (1-based even page, odd index) starts at `margin`, leaving the spine on the right.
+    public func pageOriginX(forPageIndex pageIndex: Int) -> Double {
+        pageIndex.isMultiple(of: 2) ? margin + mirrorGutter : margin
+    }
 }
 
 public enum MemoryBookLayout {
@@ -156,6 +196,9 @@ public enum MemoryBookLayout {
         public var photoTimeZoneOffsets: [String: Int]
         /// Optional zone-aware photo caption formatter.
         public var photoCaptionInZone: (@Sendable (_ date: Date?, _ timeZoneOffsetMinutes: Int?, _ placeName: String?) -> String)?
+        /// True when the chapter has >= 2 distinct route stops and should include
+        /// a vector route-map frontispiece before the first day.
+        public var includesRouteMap: Bool
 
         public init(
             document: MemoryBookDocument,
@@ -165,7 +208,8 @@ public enum MemoryBookLayout {
             coverFooterRight: String = "",
             madeWith: String,
             photoTimeZoneOffsets: [String: Int] = [:],
-            photoCaptionInZone: (@Sendable (_ date: Date?, _ timeZoneOffsetMinutes: Int?, _ placeName: String?) -> String)? = nil
+            photoCaptionInZone: (@Sendable (_ date: Date?, _ timeZoneOffsetMinutes: Int?, _ placeName: String?) -> String)? = nil,
+            includesRouteMap: Bool = false
         ) {
             self.document = document
             self.strings = strings
@@ -175,6 +219,7 @@ public enum MemoryBookLayout {
             self.madeWith = madeWith
             self.photoTimeZoneOffsets = photoTimeZoneOffsets
             self.photoCaptionInZone = photoCaptionInZone
+            self.includesRouteMap = includesRouteMap
         }
     }
 
@@ -183,41 +228,74 @@ public enum MemoryBookLayout {
         var pieces: [MemoryBookPiece]
         var keepsWithNext = false
         var startsPage = false
+        var sharedDayMinimumRemainingShare: Double? = nil
+        var sharedPageLeadingSpace = 0.0
     }
 
     /// The pages, in order. Positions are in points from the page's top-left.
     public static func pages(_ input: Input, metrics: MemoryBookLayoutMetrics = .a4, measure: Measure) -> [MemoryBookPage] {
         let laidOut = blocks(input, metrics: metrics, measure: measure)
         let indexes = MemoryBookPagination.pages(
-            laidOut.map { MemoryBookPagination.Block(height: $0.height, keepsWithNext: $0.keepsWithNext, startsPage: $0.startsPage) },
+            laidOut.map {
+                MemoryBookPagination.Block(
+                    height: $0.height,
+                    keepsWithNext: $0.keepsWithNext,
+                    startsPage: $0.startsPage,
+                    sharedDayMinimumRemainingShare: $0.sharedDayMinimumRemainingShare,
+                    sharedPageLeadingSpace: $0.sharedPageLeadingSpace
+                )
+            },
             pageHeight: metrics.contentHeight,
             spacing: metrics.blockSpacing
         )
+        let columnWidth = metrics.usableContentWidth
         return indexes.enumerated().map { (pageIndex: Int, blockIndexes: [Int]) -> MemoryBookPage in
+            let originX = metrics.pageOriginX(forPageIndex: pageIndex)
             var y = metrics.margin
             var pieces: [MemoryBookPiece] = []
             for (position, index) in blockIndexes.enumerated() {
-                if position > 0 { y += metrics.blockSpacing }
                 let block = laidOut[index]
-                pieces.append(contentsOf: block.pieces.map { MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dy: y)) })
+                if position > 0 {
+                    y += metrics.blockSpacing
+                    if block.sharedPageLeadingSpace > 0 {
+                        let dividerY = y + (block.sharedPageLeadingSpace / 2).rounded(.down)
+                        pieces.append(MemoryBookPiece(
+                            content: .divider,
+                            frame: MemoryBookRect(x: originX, y: dividerY, width: columnWidth, height: 1)
+                        ))
+                        y += block.sharedPageLeadingSpace
+                    }
+                }
+                pieces.append(contentsOf: block.pieces.map {
+                    MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dx: originX, dy: y))
+                })
                 y += block.height
             }
             let footer = pageIndex == 0
                 ? (left: input.madeWith, right: input.coverFooterRight)
                 : (left: input.document.title, right: String(pageIndex + 1))
-            return MemoryBookPage(pieces: pieces, footer: footer)
+            return MemoryBookPage(pieces: pieces, footer: footer, contentX: originX, contentWidth: columnWidth)
         }
+    }
+
+    /// True when a day has at most 2 photos, all short without comments, and
+    /// brief day/place notes so it can share a page cleanly with a light neighbour.
+    static func isLightDay(_ day: MemoryBookDay) -> Bool {
+        guard day.photos.count <= 2 else { return false }
+        guard day.photos.allSatisfy(MemoryBookPlan.isShort) else { return false }
+        let noteLength = day.memories.reduce(0) { $0 + $1.text.count }
+            + day.placeNotes.reduce(0) { $0 + $1.text.count }
+        return noteLength <= 120
     }
 
     static func blocks(_ input: Input, metrics: MemoryBookLayoutMetrics, measure: Measure) -> [Block] {
         let document = input.document
         let strings = input.strings
-        let width = metrics.contentWidth
-        let x = metrics.margin
+        let width = metrics.usableContentWidth
         var blocks: [Block] = []
 
         // The cover: photo, title, dates and places, whose memories these are.
-        var cover = Stack(x: x, width: width, spacing: metrics.innerSpacing)
+        var cover = Stack(x: 0, width: width, spacing: metrics.innerSpacing)
         if let id = input.coverPhotoID {
             cover.photo(id, width: width, height: (width * metrics.coverPhotoRatio).rounded(), fills: true)
             cover.space(10)
@@ -230,26 +308,58 @@ public enum MemoryBookLayout {
         if !document.placeNames.isEmpty { details.append(document.placeNames.joined(separator: ", ")) }
         if !details.isEmpty { cover.text(MemoryBookText([.plain(details.joined(separator: " · "))], style: .coverDetail), measure) }
         cover.text(MemoryBookText([.plain(strings.memoriesOf)], style: .coverNames), measure)
-        blocks.append(cover.block(startsPage: true, keepsWithNext: !document.chapterMemories.isEmpty))
+        blocks.append(cover.block(startsPage: true, keepsWithNext: !input.includesRouteMap && !document.chapterMemories.isEmpty))
+
+        if input.includesRouteMap {
+            let mapFrame = MemoryBookRect(x: 0, y: 0, width: width, height: metrics.routeMapHeight)
+            blocks.append(Block(
+                height: metrics.routeMapHeight,
+                pieces: [MemoryBookPiece(content: .routeMap, frame: mapFrame)],
+                keepsWithNext: !document.chapterMemories.isEmpty,
+                startsPage: true
+            ))
+        }
 
         if !document.chapterMemories.isEmpty {
-            blocks.append(textBlock(MemoryBookText([.plain(strings.beforeWeBegin)], style: .sectionLabel), x: x, width: width, measure: measure, keepsWithNext: true))
+            blocks.append(textBlock(MemoryBookText([.plain(strings.beforeWeBegin)], style: .sectionLabel), x: 0, width: width, measure: measure, keepsWithNext: true))
             for note in document.chapterMemories {
-                blocks.append(contentsOf: noteBlocks(note.text, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: x, width: width, measure: measure))
+                blocks.append(contentsOf: noteBlocks(note.text, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
             }
         }
 
-        for day in document.days {
-            blocks.append(textBlock(MemoryBookText([.plain(strings.heading(for: day))], style: .dayHeading), x: x, width: width, measure: measure, keepsWithNext: true, startsPage: true))
+        for (dayIndex, day) in document.days.enumerated() {
+            let sharesWhenLight = dayIndex > 0 && isLightDay(day)
+            var heading = textBlock(
+                MemoryBookText([.plain(strings.heading(for: day))], style: .dayHeading),
+                x: 0,
+                width: width,
+                measure: measure,
+                keepsWithNext: true,
+                startsPage: !sharesWhenLight
+            )
+            if sharesWhenLight {
+                heading.sharedDayMinimumRemainingShare = metrics.sharedDayMinimumRemainingShare
+                heading.sharedPageLeadingSpace = metrics.dayDividerSpace
+            }
+            blocks.append(heading)
+
+            var leadNotes: [Block] = []
             for note in day.memories {
-                blocks.append(contentsOf: noteBlocks(note.text, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: x, width: width, measure: measure))
+                leadNotes.append(contentsOf: noteBlocks(note.text, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
             }
             for note in day.placeNotes {
-                blocks.append(contentsOf: noteBlocks(note.text, lead: note.placeName, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: x, width: width, measure: measure))
+                leadNotes.append(contentsOf: noteBlocks(note.text, lead: note.placeName, author: strings.author(note.isOwn), isOwn: note.isOwn, style: .body, x: 0, width: width, measure: measure))
             }
+            if sharesWhenLight, !day.photos.isEmpty, !leadNotes.isEmpty {
+                for index in leadNotes.indices {
+                    leadNotes[index].keepsWithNext = true
+                }
+            }
+            blocks.append(contentsOf: leadNotes)
+
             for row in MemoryBookPlan.rows(day.photos) {
                 if row.count == 2 {
-                    blocks.append(pairBlock(row, input: input, metrics: metrics, measure: measure))
+                    blocks.append(contentsOf: pairBlocks(row, input: input, metrics: metrics, measure: measure))
                 } else if let photo = row.first {
                     blocks.append(contentsOf: singleBlocks(photo, input: input, metrics: metrics, measure: measure))
                 }
@@ -258,50 +368,171 @@ public enum MemoryBookLayout {
         return blocks
     }
 
-    /// A photo on its own: the photo and caption together, then each memory
-    /// and comment, so long writing can carry on to the next page.
+    /// A photo on its own: portrait photos with written memories use a classic
+    /// two-column editorial spread (photo left, serif text right); long overflow
+    /// paragraphs flow full-width beneath so nothing is clipped across pages.
     static func singleBlocks(_ photo: MemoryBookPhoto, input: Input, metrics: MemoryBookLayoutMetrics, measure: Measure) -> [Block] {
-        let x = metrics.margin
-        let width = metrics.contentWidth
+        let width = metrics.usableContentWidth
         let ratio = aspect(photo.id, input)
+        if ratio < 0.95, !photo.memories.isEmpty {
+            if let editorial = portraitEditorialBlocks(photo, ratio: ratio, input: input, metrics: metrics, measure: measure) {
+                return editorial
+            }
+        }
         var height = width / ratio
         var photoWidth = width
         if height > metrics.singlePhotoMaxHeight {
             height = metrics.singlePhotoMaxHeight
             photoWidth = height * ratio
         }
-        var stack = Stack(x: x, width: width, spacing: metrics.innerSpacing)
-        stack.photo(photo.id, width: photoWidth.rounded(.down), height: height.rounded(.down), fills: false)
-        stack.text(caption(photo, input), measure)
-        var blocks = [stack.block(keepsWithNext: !photo.memories.isEmpty)]
+        photoWidth = photoWidth.rounded(.down)
+        height = height.rounded(.down)
+        let photoX = ((width - photoWidth) / 2).rounded(.down)
+        let captionX = photoWidth < 160 ? 0.0 : photoX
+        let captionWidth = photoWidth < 160 ? width : photoWidth
+        var pieces = [
+            MemoryBookPiece(content: .photo(id: photo.id, fills: false), frame: MemoryBookRect(x: photoX, y: 0, width: photoWidth, height: height)),
+        ]
+        let captionText = caption(photo, input)
+        let captionHeight = measure(captionText, captionWidth).rounded(.up)
+        let captionY = height + metrics.innerSpacing
+        pieces.append(MemoryBookPiece(content: .text(captionText), frame: MemoryBookRect(x: captionX, y: captionY, width: captionWidth, height: captionHeight)))
+        var blocks = [Block(height: captionY + captionHeight, pieces: pieces, keepsWithNext: !photo.memories.isEmpty)]
         for memory in photo.memories {
-            blocks.append(contentsOf: noteBlocks(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body, x: x, width: width, measure: measure))
+            blocks.append(contentsOf: noteBlocks(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body, x: 0, width: width, measure: measure))
             for comment in memory.comments {
                 let indent = metrics.commentIndent * Double(1 + min(max(comment.depth, 0), 1))
                 let name = input.strings.author(comment.isOwn)
                 let text = MemoryBookText([.author(name + nameSeparator(name), isOwn: comment.isOwn), .plain(comment.text)], style: .comment)
-                blocks.append(textBlock(text, x: x + indent, width: width - indent, measure: measure))
+                blocks.append(textBlock(text, x: indent, width: width - indent, measure: measure))
             }
         }
         return blocks
     }
 
-    /// Two photos with short memories side by side, each with its words.
-    static func pairBlock(_ photos: [MemoryBookPhoto], input: Input, metrics: MemoryBookLayoutMetrics, measure: Measure) -> Block {
-        let columnWidth = ((metrics.contentWidth - metrics.columnGap) / 2).rounded(.down)
+    private struct EditorialLine {
+        let text: MemoryBookText
+        let indent: Double
+        let spacingBefore: Double
+    }
+
+    private static func portraitEditorialBlocks(
+        _ photo: MemoryBookPhoto,
+        ratio: Double,
+        input: Input,
+        metrics: MemoryBookLayoutMetrics,
+        measure: Measure
+    ) -> [Block]? {
+        let width = metrics.usableContentWidth
+        let maxLeftWidth = ((width - metrics.columnGap) * 0.48).rounded(.down)
+        guard maxLeftWidth >= 120 else { return nil }
+        var photoHeight = maxLeftWidth / ratio
+        var photoWidth = maxLeftWidth
+        if photoHeight > metrics.singlePhotoMaxHeight {
+            photoHeight = metrics.singlePhotoMaxHeight
+            photoWidth = photoHeight * ratio
+        }
+        photoWidth = photoWidth.rounded(.down)
+        photoHeight = photoHeight.rounded(.down)
+        let rightX = photoWidth + metrics.columnGap
+        let rightWidth = width - rightX
+        guard rightWidth >= 160 else { return nil }
+
+        var leftStack = Stack(x: 0, width: photoWidth, spacing: metrics.innerSpacing)
+        leftStack.photo(photo.id, width: photoWidth, height: photoHeight, fills: false)
+        leftStack.text(caption(photo, input), measure)
+
+        var lines: [EditorialLine] = []
+        for (memoryIndex, memory) in photo.memories.enumerated() {
+            let paragraphs = MemoryBookPlan.paragraphs(memory.text)
+            let author = input.strings.author(memory.isOwn)
+            for (index, paragraph) in paragraphs.enumerated() {
+                var runs: [MemoryBookRun] = [.plain(paragraph)]
+                if index == paragraphs.count - 1 {
+                    runs.append(.author(" — " + author, isOwn: memory.isOwn))
+                }
+                let gap = (memoryIndex == 0 && index == 0) ? 0.0 : (index == 0 ? metrics.blockSpacing : metrics.innerSpacing)
+                lines.append(EditorialLine(text: MemoryBookText(runs, style: .body), indent: 0, spacingBefore: gap))
+            }
+            for comment in memory.comments {
+                let indent = metrics.commentIndent * Double(1 + min(max(comment.depth, 0), 1))
+                let name = input.strings.author(comment.isOwn)
+                let text = MemoryBookText([.author(name + nameSeparator(name), isOwn: comment.isOwn), .plain(comment.text)], style: .comment)
+                lines.append(EditorialLine(text: text, indent: min(indent, rightWidth * 0.25), spacingBefore: metrics.innerSpacing))
+            }
+        }
+        guard !lines.isEmpty else { return nil }
+
+        let sideBudget = min(metrics.contentHeight, max(leftStack.height + 100, metrics.singlePhotoMaxHeight))
+        var rightPieces: [MemoryBookPiece] = []
+        var rightY = 0.0
+        var consumed = 0
+        for line in lines {
+            let lineWidth = max(40, rightWidth - line.indent)
+            let lineHeight = measure(line.text, lineWidth).rounded(.up)
+            let gap = rightPieces.isEmpty ? 0.0 : line.spacingBefore
+            if rightY + gap + lineHeight > sideBudget {
+                break
+            }
+            rightY += gap
+            rightPieces.append(MemoryBookPiece(
+                content: .text(line.text),
+                frame: MemoryBookRect(x: rightX + line.indent, y: rightY, width: lineWidth, height: lineHeight)
+            ))
+            rightY += lineHeight
+            consumed += 1
+        }
+        // If even the opening paragraph is too tall for the side column, fall back
+        // to full-width stacked layout so prose stays comfortable to read.
+        guard consumed > 0 else { return nil }
+
+        let remaining = lines.dropFirst(consumed)
+        var blocks = [Block(
+            height: max(leftStack.height, rightY),
+            pieces: leftStack.pieces + rightPieces,
+            keepsWithNext: !remaining.isEmpty
+        )]
+        for line in remaining {
+            let indent = line.indent
+            blocks.append(textBlock(line.text, x: indent, width: width - indent, measure: measure))
+        }
+        return blocks
+    }
+
+    /// Two photos with short memories side by side at equal photo height,
+    /// dividing width in proportion to `w1/h1 : w2/h2` so mixed landscape and
+    /// portrait pairs align cleanly top and bottom.
+    static func pairBlocks(_ photos: [MemoryBookPhoto], input: Input, metrics: MemoryBookLayoutMetrics, measure: Measure) -> [Block] {
+        guard photos.count == 2 else {
+            return photos.flatMap { singleBlocks($0, input: input, metrics: metrics, measure: measure) }
+        }
+        let width = metrics.usableContentWidth
+        let r1 = aspect(photos[0].id, input)
+        let r2 = aspect(photos[1].id, input)
+        let availableWidth = width - metrics.columnGap
+        var sharedHeight = min(metrics.pairPhotoMaxHeight, availableWidth / (r1 + r2)).rounded(.down)
+        var w1 = (sharedHeight * r1).rounded(.down)
+        var w2 = (sharedHeight * r2).rounded(.down)
+        while w1 + metrics.columnGap + w2 > width, sharedHeight > 1 {
+            sharedHeight -= 1
+            w1 = (sharedHeight * r1).rounded(.down)
+            w2 = (sharedHeight * r2).rounded(.down)
+        }
+        if min(w1, w2) < 85 {
+            return photos.flatMap { singleBlocks($0, input: input, metrics: metrics, measure: measure) }
+        }
+
+        let widths = [w1, w2]
+        let totalWidth = w1 + metrics.columnGap + w2
+        let startX = ((width - totalWidth) / 2).rounded(.down)
+        let origins = [startX, startX + w1 + metrics.columnGap]
+
         var pieces: [MemoryBookPiece] = []
         var height = 0.0
         for (index, photo) in photos.enumerated() {
-            let x = metrics.margin + Double(index) * (columnWidth + metrics.columnGap)
-            let ratio = aspect(photo.id, input)
-            var photoHeight = columnWidth / ratio
-            var photoWidth = columnWidth
-            if photoHeight > metrics.pairPhotoMaxHeight {
-                photoHeight = metrics.pairPhotoMaxHeight
-                photoWidth = photoHeight * ratio
-            }
-            var stack = Stack(x: x, width: columnWidth, spacing: metrics.innerSpacing)
-            stack.photo(photo.id, width: photoWidth.rounded(.down), height: photoHeight.rounded(.down), fills: false)
+            let columnWidth = widths[index]
+            var stack = Stack(x: origins[index], width: columnWidth, spacing: metrics.innerSpacing)
+            stack.photo(photo.id, width: columnWidth, height: sharedHeight, fills: false)
             stack.text(caption(photo, input), measure)
             for memory in photo.memories {
                 stack.text(authored(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body), measure)
@@ -309,7 +540,21 @@ public enum MemoryBookLayout {
             pieces.append(contentsOf: stack.pieces)
             height = max(height, stack.height)
         }
-        return Block(height: height, pieces: pieces)
+        return [Block(height: height, pieces: pieces)]
+    }
+
+    /// Backwards-compatible single-block wrapper for two-photo rows.
+    static func pairBlock(_ photos: [MemoryBookPhoto], input: Input, metrics: MemoryBookLayoutMetrics, measure: Measure) -> Block {
+        let laidOut = pairBlocks(photos, input: input, metrics: metrics, measure: measure)
+        if laidOut.count == 1, let first = laidOut.first { return first }
+        var pieces: [MemoryBookPiece] = []
+        var y = 0.0
+        for (index, block) in laidOut.enumerated() {
+            if index > 0 { y += metrics.blockSpacing }
+            pieces.append(contentsOf: block.pieces.map { MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dy: y)) })
+            y += block.height
+        }
+        return Block(height: y, pieces: pieces)
     }
 
     /// A note split at its paragraphs, the name after the last one, so a
