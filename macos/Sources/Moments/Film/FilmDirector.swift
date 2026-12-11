@@ -1,3 +1,5 @@
+import AppKit
+import AVFoundation
 import Foundation
 import MomentsCore
 import Observation
@@ -36,14 +38,24 @@ final class FilmDirector {
     /// What each run was packed from, by job id, so a request for a clearer
     /// photo can be answered while Moments stays open. Never written to disk.
     private var packed: [String: (prepared: FilmPackager.Prepared, plan: FilmPackage.Plan)] = [:]
+    /// The script bytes sent with each in-flight draw/revise job, so collecting
+    /// the finished film persists the exact script alongside that version.
+    private var runningScripts: [String: Data] = [:]
     private var answered: Set<String> = []
     private var following: Task<Void, Never>?
     /// Films the partner asked for that wait for the owner's yes, by chapter
     /// id (the owner's Mac only).
     private(set) var asks: [String: FilmJob] = [:]
     private var watching: Task<Void, Never>?
+    private var foregroundObserver: NSObjectProtocol?
+    private var consecutiveIdleChecks = 0
 
     static let charactersID = "characters"
+
+    /// True while the background job-polling loop is running.
+    var isFollowingJobs: Bool { following != nil }
+    /// True while the background partner-polling loop is running.
+    var isWatchingPartner: Bool { watching != nil }
 
     init(studio: FilmStudio, folder: FilmFolder, pollInterval: Duration = .seconds(15)) {
         self.studio = studio
@@ -52,6 +64,87 @@ final class FilmDirector {
         FilmStyle.folder = folder
         self.characters = folder.characters
         for record in folder.records() { records[record.chapterID] = record }
+        studio.onConnectionChanged = { [weak self] link in
+            guard let self else { return }
+            if link == nil {
+                self.handleDisconnect()
+            } else {
+                self.follow()
+                self.watchPartner()
+            }
+        }
+    }
+
+    /// Resumes in-progress film and character runs at app launch, cleans up
+    /// stale temporary export/invite files, removes orphaned chapter film
+    /// folders, and installs foreground partner checks when linked.
+    func resumeAtLaunch(container: ModelContainer) {
+        FilmVideoSaver.cleanUpStaleTemporaryCopies()
+        FilmStudio.cleanUpStaleInviteFiles()
+        pruneOrphanedChapters(container: container)
+        follow()
+        watchPartner()
+    }
+
+    /// Removes film folders on disk whose chapter was permanently deleted,
+    /// keeping dynamic long-stay chapters (`stay.*`) and any chapter with an
+    /// active run.
+    @discardableResult
+    func pruneOrphanedChapters(container: ModelContainer) -> [String] {
+        let context = ModelContext(container)
+        var tripDescriptor = FetchDescriptor<Trip>()
+        tripDescriptor.propertiesToFetch = [\.id]
+        var groupDescriptor = FetchDescriptor<UserGroup>()
+        groupDescriptor.propertiesToFetch = [\.id]
+        guard let trips = try? context.fetch(tripDescriptor),
+              let groups = try? context.fetch(groupDescriptor) else {
+            return []
+        }
+        var validIDs = Set(trips.map(\.id))
+        validIDs.formUnion(groups.map(\.id))
+        validIDs.formUnion(packing)
+        let removed = folder.pruneOrphanedChapters(keeping: validIDs)
+        for chapterID in removed {
+            records.removeValue(forKey: chapterID)
+            jobs.removeValue(forKey: chapterID)
+            asks.removeValue(forKey: chapterID)
+            problems.removeValue(forKey: chapterID)
+        }
+        if !removed.isEmpty { revision += 1 }
+        return removed
+    }
+
+    /// Stops all polling and clears active in-flight state when this Mac
+    /// disconnects from the relay. Already-collected film versions remain on disk.
+    func handleDisconnect() {
+        following?.cancel()
+        following = nil
+        watching?.cancel()
+        watching = nil
+        consecutiveIdleChecks = 0
+        jobs = [:]
+        characterJob = nil
+        asks = [:]
+        packing = []
+        problems = [:]
+        packed = [:]
+        runningScripts = [:]
+        answered = []
+        if characters.jobID != nil {
+            var updated = characters
+            updated.jobID = nil
+            characters = updated
+            try? folder.save(updated)
+        }
+        for (chapterID, var record) in records where record.jobID != nil {
+            record.jobID = nil
+            record.jobKind = nil
+            keep(record)
+        }
+    }
+
+    private func isBusy(chapterID: String) -> Bool {
+        packing.contains(chapterID) || records[chapterID]?.jobID != nil
     }
 
     private var isOwner: Bool { studio.link?.isOwner ?? true }
@@ -93,6 +186,7 @@ final class FilmDirector {
     /// Draws the characters once, from this chapter's photos. `note` holds
     /// what each person asked for, one line each.
     func drawCharacters(from trip: TimelineTrip, title: String, note: String?, model: String? = nil, container: ModelContainer) async {
+        guard !packing.contains(Self.charactersID), characters.jobID == nil else { return }
         var record = characters
         record.note = note
         let chosenModel = model ?? studio.effectiveModelID
@@ -119,6 +213,7 @@ final class FilmDirector {
 
     /// Writes the script for a chapter. The film keeps the style it is started with.
     func start(_ trip: TimelineTrip, title: String, style: String, note: String?, model: String? = nil, container: ModelContainer) async {
+        guard !isBusy(chapterID: trip.id) else { return }
         var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: title, style: style)
         let chosenModel = model ?? studio.effectiveModelID
         record.title = title
@@ -131,7 +226,7 @@ final class FilmDirector {
 
     /// "Rewrite it": a new script from the one being read and the person's sentence.
     func rewrite(_ trip: TimelineTrip, wish: String, model: String? = nil, container: ModelContainer) async {
-        guard var record = records[trip.id] else { return }
+        guard !isBusy(chapterID: trip.id), var record = records[trip.id] else { return }
         var extra = characterFiles()
         if let script = folder.script(trip.id), let data = try? script.data() { extra["script.json"] = data }
         let chosenModel = model ?? record.model ?? studio.effectiveModelID
@@ -151,8 +246,11 @@ final class FilmDirector {
     }
 
     /// "Draw it like this": draws exactly the script as edited.
-    func draw(_ trip: TimelineTrip, model: String? = nil, container: ModelContainer) async {
-        guard var record = records[trip.id], let script = folder.script(trip.id), let data = try? script.data() else { return }
+    func draw(_ trip: TimelineTrip, script explicitScript: FilmScript? = nil, model: String? = nil, container: ModelContainer) async {
+        guard !isBusy(chapterID: trip.id), var record = records[trip.id] else { return }
+        let selectedScript: FilmScript? = explicitScript
+            ?? (record.scriptReady ? folder.script(trip.id) : folder.script(trip.id, version: record.shownVersion?.id))
+        guard let script = selectedScript, let data = try? script.data() else { return }
         let chosenModel = model ?? record.model ?? studio.effectiveModelID
         record.model = chosenModel
         record.modelLabel = studio.modelLabel(for: chosenModel) ?? record.modelLabel
@@ -164,6 +262,7 @@ final class FilmDirector {
     /// "Draw a sample first": a self-described style, from the people's
     /// words. A second try starts from the style the first one wrote.
     func sample(_ trip: TimelineTrip, title: String, words: String, note: String?, model: String? = nil, container: ModelContainer) async {
+        guard !isBusy(chapterID: trip.id) else { return }
         var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: title, style: FilmCustomStyle.relayID)
         let chosenModel = model ?? studio.effectiveModelID
         record.title = title
@@ -180,7 +279,7 @@ final class FilmDirector {
     /// "That's it, make the whole film": the sample's style becomes a card
     /// and the script is written in it.
     func takeSample(_ trip: TimelineTrip, container: ModelContainer) async {
-        guard var record = records[trip.id] else { return }
+        guard !isBusy(chapterID: trip.id), var record = records[trip.id] else { return }
         do {
             let style = try folder.keepSampleAsStyle(trip.id)
             record.style = style
@@ -198,9 +297,10 @@ final class FilmDirector {
     /// when some are picked) from the sources of the film playing now. The
     /// film before stays, so they can change back.
     func revise(_ trip: TimelineTrip, wish: String, shots: Set<String>, model: String? = nil, container: ModelContainer) async {
-        guard var record = records[trip.id] else { return }
+        guard !isBusy(chapterID: trip.id), var record = records[trip.id] else { return }
         let chosenModel = model ?? record.shownVersion?.model ?? record.model ?? studio.effectiveModelID
-        record.note = FilmRevision.note(wish: wish, shots: shots, in: folder.script(trip.id))
+        let versionScript = folder.script(trip.id, version: record.shownVersion?.id)
+        record.note = FilmRevision.note(wish: wish, shots: shots, in: versionScript)
         record.model = chosenModel
         record.modelLabel = studio.modelLabel(for: chosenModel) ?? record.modelLabel
         await reviseAgain(record, trip: trip, model: chosenModel, container: container)
@@ -213,21 +313,24 @@ final class FilmDirector {
             return
         }
         var extra = characterFiles()
-        if let script = folder.script(trip.id), let data = try? script.data() { extra["script.json"] = data }
+        if let script = folder.script(trip.id, version: version.id), let data = try? script.data() { extra["script.json"] = data }
         extra["source.zip"] = source
         await run(.revise, record: record, trip: trip, extra: extra, model: model ?? record.model ?? studio.effectiveModelID, container: container)
     }
 
     /// "Change style": the same script drawn again in another style or with another model.
     func restyle(_ trip: TimelineTrip, style: String, model: String? = nil, container: ModelContainer) async {
-        guard var record = records[trip.id] else { return }
+        guard !isBusy(chapterID: trip.id), var record = records[trip.id] else { return }
+        let versionScript = folder.script(trip.id, version: record.shownVersion?.id)
+        guard let script = versionScript, let data = try? script.data() else { return }
         let chosenModel = model ?? studio.effectiveModelID
         record.style = style
         record.note = nil
         record.model = chosenModel
         record.modelLabel = studio.modelLabel(for: chosenModel)
-        keep(record)
-        await draw(trip, model: chosenModel, container: container)
+        var extra = characterFiles()
+        extra["script.json"] = data
+        await run(.draw, record: record, trip: trip, extra: extra, model: chosenModel, container: container)
     }
 
     /// "Change back": plays an earlier version (or the newest again).
@@ -239,12 +342,12 @@ final class FilmDirector {
 
     /// "Try again" after a failed run: the same step again.
     func retry(_ trip: TimelineTrip, container: ModelContainer) async {
-        guard let record = records[trip.id], let kind = record.failed else { return }
+        guard !isBusy(chapterID: trip.id), let record = records[trip.id], let kind = record.failed else { return }
         if kind == .sample, let words = record.sampleWords {
             await sample(trip, title: record.title, words: words, note: record.note, model: record.model, container: container)
         } else if kind == .revise, record.note != nil, record.shownVersion != nil {
             await reviseAgain(record, trip: trip, model: record.model, container: container)
-        } else if kind == .draw || kind == .revise, folder.script(trip.id) != nil {
+        } else if kind == .draw || kind == .revise, folder.script(trip.id, version: record.shownVersion?.id) != nil {
             await draw(trip, model: record.model, container: container)
         } else {
             await start(trip, title: record.title, style: record.style, note: record.note, model: record.model, container: container)
@@ -271,6 +374,8 @@ final class FilmDirector {
     /// note when nil); a film in a self-described style carries its card.
     private func run(_ kind: FilmJob.Kind, record: FilmChapterRecord, trip: TimelineTrip, extra: [String: Data],
                      note: String? = nil, model: String? = nil, container: ModelContainer) async {
+        guard !isBusy(chapterID: record.chapterID) else { return }
+        let previousRecord = records[record.chapterID]
         var record = record
         var extra = extra
         if kind != .sample, record.style.hasPrefix(FilmCustomStyle.prefix) {
@@ -284,25 +389,32 @@ final class FilmDirector {
         record.jobKind = kind
         record.jobID = nil
         record.failed = nil
-        record.scriptReady = false
-        record.sampleReady = false
         record.model = chosenModel
         record.modelLabel = studio.modelLabel(for: chosenModel) ?? record.modelLabel
-        keep(record)
+        // Keep the in-memory stage responsive while packing, without wiping
+        // persisted `scriptReady`/`sampleReady` on disk before the relay accepts
+        // the new job.
+        records[record.chapterID] = record
         guard let started = await startRun(kind: kind, key: record.chapterID, trip: trip, title: record.title,
                                            style: FilmCustomStyle.relayStyle(record.style),
                                            note: note ?? record.note, model: chosenModel, extra: extra, container: container) else {
-            // Nothing started: back to where it was.
-            record.jobKind = nil
-            record.scriptReady = kind == .draw && folder.script(record.chapterID) != nil
-            keep(record)
+            if let previousRecord {
+                records[record.chapterID] = previousRecord
+            } else {
+                records.removeValue(forKey: record.chapterID)
+            }
             return
         }
         let (job, plan) = started
         record.jobID = job.id
+        record.scriptReady = false
+        record.sampleReady = false
         if let resolvedModel = job.model ?? chosenModel {
             record.model = resolvedModel
             record.modelLabel = studio.modelLabel(for: resolvedModel) ?? record.modelLabel
+        }
+        if let scriptBytes = extra["script.json"] {
+            runningScripts[job.id] = scriptBytes
         }
         record.photos = Dictionary(plan.packageIDs.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
         keep(record)
@@ -408,6 +520,13 @@ final class FilmDirector {
             record.jobID = nil
             keep(record)
             jobs[chapterID] = nil
+        } catch let error as FilmRelayError where Self.isPermanentRelayError(error) {
+            guard var record = records[chapterID] else { return }
+            if !record.byPartner { record.failed = record.jobKind ?? .script }
+            record.jobID = nil
+            keep(record)
+            jobs[chapterID] = nil
+            problems[chapterID] = FilmStudio.message(for: error)
         } catch {
             // Offline or a passing problem: look again next time.
         }
@@ -447,8 +566,26 @@ final class FilmDirector {
             characters = record
             try? folder.save(record)
             characterJob = nil
+        } catch let error as FilmRelayError where Self.isPermanentRelayError(error) {
+            var record = characters
+            record.jobID = nil
+            characters = record
+            try? folder.save(record)
+            characterJob = nil
+            problems[Self.charactersID] = FilmStudio.message(for: error)
         } catch {
             // Look again next time.
+        }
+    }
+
+    private static func isPermanentRelayError(_ error: FilmRelayError) -> Bool {
+        switch error {
+        case .notJoined:
+            return true
+        case .refused(_, let code):
+            return code == "unknown-device" || code == "clock"
+        default:
+            return false
         }
     }
 
@@ -459,9 +596,13 @@ final class FilmDirector {
         for request in job.requests {
             let key = job.id + "/" + request.name
             guard !answered.contains(key) else { continue }
-            answered.insert(key)
             guard let data = await FilmPackager.requestedCopy(request.name, plan: packed.plan, sources: packed.prepared.sources) else { continue }
-            try? await client.uploadFile(job: job.id, name: request.name, data: data)
+            do {
+                try await client.uploadFile(job: job.id, name: request.name, data: data)
+                answered.insert(key)
+            } catch {
+                // Keep unanswered so the next poll can retry after transient drops.
+            }
         }
     }
 
@@ -474,6 +615,7 @@ final class FilmDirector {
                     files[name] = try await client.output(job: job.id, name: name)
                 }
                 try folder.keepSample(files, for: chapterID)
+                record = records[chapterID] ?? record
                 if let model = job.model {
                     record.model = model
                     record.modelLabel = studio.modelLabel(for: model) ?? record.modelLabel
@@ -488,6 +630,7 @@ final class FilmDirector {
             } else if job.kind == .script {
                 let script = try FilmScript(data: try await client.output(job: job.id, name: "script.json"))
                 try folder.saveScript(script, for: chapterID)
+                record = records[chapterID] ?? record
                 if let model = job.model {
                     record.model = model
                     record.modelLabel = studio.modelLabel(for: model) ?? record.modelLabel
@@ -504,15 +647,28 @@ final class FilmDirector {
                 for name in FilmFolder.filmFiles where job.outputs.contains(name) {
                     files[name] = try await client.output(job: job.id, name: name)
                 }
+                if let scriptBytes = runningScripts[job.id] {
+                    files["script.json"] = scriptBytes
+                }
+                record = records[chapterID] ?? record
                 let resolvedModel = job.model ?? record.model
                 let resolvedLabel = studio.modelLabel(for: resolvedModel) ?? record.modelLabel
+                let fallbackSeconds: Double? = files["script.json"]
+                    .flatMap { try? FilmScript(data: $0).seconds }
+                    ?? folder.script(chapterID)?.seconds
                 let version = FilmChapterRecord.Version(id: job.id, style: record.style, madeAt: job.finishedAt ?? .now,
-                                                        seconds: folder.script(chapterID)?.seconds,
+                                                        seconds: fallbackSeconds,
                                                         model: resolvedModel, modelLabel: resolvedLabel)
                 record.model = resolvedModel
                 record.modelLabel = resolvedLabel
                 record.jobID = nil
                 record = try folder.addVersion(version, files: files, to: record)
+                if let measured = await Self.measuredVideoSeconds(at: folder.filmURL(chapterID, version: version.id)),
+                   measured.isFinite, measured > 0,
+                   let idx = record.versions.firstIndex(where: { $0.id == version.id }) {
+                    record.versions[idx].seconds = measured
+                    try? folder.save(record)
+                }
                 records[chapterID] = record
                 FilmNotifier.post(
                     title: String(format: String(localized: "“%@” is now a film"), record.title),
@@ -521,12 +677,23 @@ final class FilmDirector {
             }
             jobs[chapterID] = nil
             packed[job.id] = nil
+            runningScripts[job.id] = nil
             revision += 1
             Self.markCollected(job.id)
             try? await client.deleteJob(job.id)
         } catch {
             MomentsLog.error(.trips, "film.collect", error: error)
         }
+    }
+
+    private static func measuredVideoSeconds(at url: URL) async -> Double? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.intValue, size > 0 else {
+            return nil
+        }
+        let duration = try? await AVURLAsset(url: url).load(.duration)
+        guard let seconds = duration?.seconds, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds
     }
 
     private func keep(_ record: FilmChapterRecord) {
@@ -540,18 +707,104 @@ final class FilmDirector {
 
     // MARK: The partner's films, on the owner's Mac
 
-    /// While Moments is open on the owner's Mac, looks now and then for
-    /// films the partner asked for: one that waits gets a notification with
-    /// Confirm and Cancel and the same line on its chapter; one that started
-    /// by itself (auto-confirm) only a notification. Also notices when the
-    /// relay paused itself, since that holds jobs.
+    /// Whether this Mac should run a periodic background partner-watch loop.
+    /// Unlinked Macs and non-owner (partner) Macs never run an unconditional
+    /// idle HTTP loop; partner Macs check on foreground activation instead.
+    var shouldPollPartnerInBackground: Bool {
+        guard let link = studio.link else { return false }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") { return true }
+        #endif
+        return link.isOwner
+    }
+
+    /// Exponential backoff for idle background partner checks (60s → 120s →
+    /// 240s → 480s → 900s max), reset to `base` on foreground activation or
+    /// whenever active/waiting jobs are present.
+    static func nextIdlePollInterval(
+        consecutiveIdleChecks: Int,
+        base: Duration = .seconds(60),
+        max maximum: Duration = .seconds(900)
+    ) -> Duration {
+        let clamped = Swift.max(0, Swift.min(consecutiveIdleChecks, 10))
+        let baseSeconds = Double(base.components.seconds) + Double(base.components.attoseconds) / 1e18
+        let maxSeconds = Double(maximum.components.seconds) + Double(maximum.components.attoseconds) / 1e18
+        let scaled = Swift.min(maxSeconds, baseSeconds * pow(2.0, Double(clamped)))
+        return .seconds(scaled)
+    }
+
+    /// While Moments is open on a linked Mac, checks for partner film requests
+    /// on foreground activation and, for the owner's Mac, backs off
+    /// exponentially when idle instead of polling unconditionally every 60s.
     func watchPartner() {
-        guard watching == nil else { return }
+        guard studio.link != nil else {
+            watching?.cancel()
+            watching = nil
+            return
+        }
+        installForegroundObserverIfNeeded()
+        guard watching == nil, shouldPollPartnerInBackground else { return }
+        consecutiveIdleChecks = 0
         watching = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let self else { break }
+                guard let self, self.shouldPollPartnerInBackground else { break }
                 await self.lookForPartnersFilms()
-                try? await Task.sleep(for: self.partnerInterval)
+                let isBusy = !self.asks.isEmpty || self.hasRunningJobs
+                let delay: Duration
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
+                    delay = .milliseconds(500)
+                } else {
+                    if isBusy {
+                        self.consecutiveIdleChecks = 0
+                    } else {
+                        self.consecutiveIdleChecks += 1
+                    }
+                    delay = Self.nextIdlePollInterval(
+                        consecutiveIdleChecks: isBusy ? 0 : self.consecutiveIdleChecks - 1,
+                        base: self.partnerInterval
+                    )
+                }
+                #else
+                if isBusy {
+                    self.consecutiveIdleChecks = 0
+                } else {
+                    self.consecutiveIdleChecks += 1
+                }
+                delay = Self.nextIdlePollInterval(
+                    consecutiveIdleChecks: isBusy ? 0 : self.consecutiveIdleChecks - 1,
+                    base: self.partnerInterval
+                )
+                #endif
+                try? await Task.sleep(for: delay)
+            }
+            self?.watching = nil
+        }
+    }
+
+    /// Foreground activation hook: checks once when the user brings Moments to
+    /// the front and resets idle backoff.
+    func checkOnForegroundActivation() {
+        guard studio.link != nil else { return }
+        consecutiveIdleChecks = 0
+        follow()
+        Task { @MainActor [weak self] in
+            await self?.lookForPartnersFilms()
+        }
+    }
+
+    private func installForegroundObserverIfNeeded() {
+        guard foregroundObserver == nil else { return }
+        #if DEBUG
+        if UnitTestHostDelegate.isUnitTestHost { return }
+        #endif
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.checkOnForegroundActivation()
             }
         }
     }
@@ -573,9 +826,12 @@ final class FilmDirector {
         guard studio.link?.isOwner == true else { return }
         var waiting: [String: FilmJob] = [:]
         for job in all where job.by == "partner" {
-            if job.status == .waiting, let chapter = job.chapter {
-                waiting[chapter] = job
-                noticeOnce(job) { FilmNotifier.postAsk(job) }
+            if job.status == .waiting {
+                let key = job.kind == .character ? Self.charactersID : job.chapter
+                if let key {
+                    waiting[key] = job
+                    noticeOnce(job) { FilmNotifier.postAsk(job) }
+                }
             } else if job.autoConfirmed, job.status == .running || job.status == .queued {
                 noticeOnce(job) {
                     FilmNotifier.post(
@@ -765,19 +1021,58 @@ enum FilmNotifier {
     }
 }
 
-/// Answers Confirm and Cancel on the partner's request. Every other
-/// notification keeps behaving as before: not shown while Moments is in
-/// front, a click opens Moments.
+/// Bridges Mac system notification clicks (partner memories/replies as well as
+/// chapter film notifications) into the active window's navigation state.
+@MainActor
+final class MacNotificationRouter {
+    static let shared = MacNotificationRouter()
+    private(set) var pendingLink: PageLink?
+
+    func route(_ link: PageLink) {
+        pendingLink = link
+        NotificationCenter.default.post(name: .momentsOpenPageLink, object: link)
+    }
+
+    func consumePendingLink() -> PageLink? {
+        defer { pendingLink = nil }
+        return pendingLink
+    }
+
+    /// Parses a notification `userInfo` payload into a `PageLink` and queues it
+    /// for navigation when present. Returns true if a page link was routed.
+    @discardableResult
+    func handleNotificationUserInfo(_ userInfo: [AnyHashable: Any]) -> Bool {
+        guard let link = PageLink(notification: userInfo) else { return false }
+        route(link)
+        return true
+    }
+}
+
+extension Notification.Name {
+    static let momentsOpenPageLink = Notification.Name("moments.openPageLink")
+}
+
+/// Answers Confirm and Cancel on the partner's film request and routes clicks
+/// on partner memory/reply notifications into the Mac window.
 final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let id = response.notification.request.content.userInfo["filmJob"] as? String else { return }
-        switch response.actionIdentifier {
-        case FilmNotifier.confirmAction:
-            await FilmDirector.shared.confirm(job: id)
-        case FilmNotifier.declineAction:
-            await FilmDirector.shared.decline(job: id)
-        default:
-            break
+        let userInfo = response.notification.request.content.userInfo
+        if let id = userInfo["filmJob"] as? String {
+            switch response.actionIdentifier {
+            case FilmNotifier.confirmAction:
+                await FilmDirector.shared.confirm(job: id)
+            case FilmNotifier.declineAction:
+                await FilmDirector.shared.decline(job: id)
+            default:
+                await MainActor.run {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            return
+        }
+        await MainActor.run {
+            NSApp.activate(ignoringOtherApps: true)
+            _ = MacNotificationRouter.shared.handleNotificationUserInfo(userInfo)
         }
     }
 

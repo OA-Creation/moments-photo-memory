@@ -407,9 +407,14 @@ struct MomentsApp: App {
                         }
                         stackAnalyzer.configure(container: modelContainer)
                         stackAnalyzer.analyzeIfNeeded()
-                        // The owner's Mac hears about films the partner asks for.
+                        // Resume any in-progress film/character runs, clean stale
+                        // temp files & orphaned film folders, and watch partner
+                        // requests only when linked.
                         FilmNotifier.prepare()
-                        FilmDirector.shared.watchPartner()
+                        FilmDirector.shared.resumeAtLaunch(container: modelContainer)
+                        if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
+                            Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
+                        }
                         // Order pages, forwarded screenshots and the like that
                         // Photos did not mark as screenshots.
                         ScreenImageSweeper.shared.start(container: modelContainer)
@@ -437,6 +442,11 @@ struct MomentsApp: App {
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .momentsShowPhotosImport)) { _ in
                         showingPhotosImport = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .momentsOpenPageLink)) { notification in
+                        guard let link = (notification.object as? PageLink) ?? MacNotificationRouter.shared.consumePendingLink() else { return }
+                        _ = MacNotificationRouter.shared.consumePendingLink()
+                        Self.openPageLink(link, selection: selection, container: modelContainer)
                     }
                     // Builds Chapters ahead of time while the app is quiet,
                     // so the first visit reuses a finished build. The trigger lives in its own tiny view,
@@ -481,6 +491,35 @@ struct MomentsApp: App {
         }
         .modifier(BackupRestoreAlert())
         .preferredColorScheme(.light)
+    }
+
+    /// Routes a clicked system notification (`PageLink`) into the window:
+    /// opens the photo of a partner memory/comment in the viewer, opens a
+    /// photo directly, or jumps to a chapter.
+    @MainActor
+    static func openPageLink(_ link: PageLink, selection: SelectionModel, container: ModelContainer) {
+        let context = container.mainContext
+        switch link {
+        case .chapter(let chapterID):
+            selection.showTrip(chapterID)
+        case .photo(let photoID):
+            let id = photoID
+            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id && $0.deletedAt == nil })
+            descriptor.fetchLimit = 1
+            if let item = try? context.fetch(descriptor).first {
+                selection.select(item.id)
+                selection.openViewer(item.id, in: [item.id])
+            }
+        case .memory(let memoryID):
+            let id = memoryID
+            var descriptor = FetchDescriptor<Memory>(predicate: #Predicate { $0.id == id })
+            descriptor.fetchLimit = 1
+            if let memory = try? context.fetch(descriptor).first,
+               let item = memory.mediaItem, item.deletedAt == nil {
+                selection.select(item.id)
+                selection.openViewer(item.id, in: [item.id])
+            }
+        }
     }
 
     var body: some Scene {

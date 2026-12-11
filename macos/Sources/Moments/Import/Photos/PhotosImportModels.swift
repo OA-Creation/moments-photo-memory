@@ -73,6 +73,7 @@ public struct PhotosAssetDescriptor: Identifiable, Equatable, Sendable {
     public let pixelHeight: Int
     public let isFavorite: Bool
     public let albumIdentifiers: [String]
+    public let originalFilename: String?
 
     public var id: String { localIdentifier }
 
@@ -88,7 +89,8 @@ public struct PhotosAssetDescriptor: Identifiable, Equatable, Sendable {
         pixelWidth: Int,
         pixelHeight: Int,
         isFavorite: Bool = false,
-        albumIdentifiers: [String] = []
+        albumIdentifiers: [String] = [],
+        originalFilename: String? = nil
     ) {
         self.localIdentifier = localIdentifier
         self.cloudIdentifier = cloudIdentifier
@@ -102,6 +104,7 @@ public struct PhotosAssetDescriptor: Identifiable, Equatable, Sendable {
         self.pixelHeight = max(0, pixelHeight)
         self.isFavorite = isFavorite
         self.albumIdentifiers = albumIdentifiers
+        self.originalFilename = originalFilename
     }
 }
 

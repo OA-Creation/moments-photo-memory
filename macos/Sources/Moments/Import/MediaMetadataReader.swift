@@ -53,22 +53,34 @@ struct MediaMetadataReader {
                 }
                 hash = Self.sha256(data: data)
                 // Any bytes named .jpg open as an image source. One with no size,
-                // or nothing to draw (not a photo, or damaged), is not imported:
-                // Moments could only show a made-up picture for it.
-                guard let result = ImageDecoding.propertiesAndThumbnail(from: data, maxPixelSize: 64) else {
+                // truncated container framing, or nothing to draw (not a photo,
+                // or damaged), is not imported: Moments could only show a
+                // made-up picture for it.
+                guard Self.hasCompleteImageContainer(data),
+                      let result = ImageDecoding.propertiesAndThumbnail(from: data, maxPixelSize: 64),
+                      result.thumbnail.width > 0, result.thumbnail.height > 0 else {
+                    throw MediaMetadataReaderError.unreadable(url)
+                }
+                if data.count < 65_536, ImageDecoding.image(from: data, decodeImmediately: true) == nil {
                     throw MediaMetadataReaderError.unreadable(url)
                 }
                 decoded = result
             } else {
                 hash = try Self.sha256(url: url)
-                guard let result = ImageDecoding.propertiesAndThumbnail(at: url, maxPixelSize: 64) else {
+                guard let result = ImageDecoding.propertiesAndThumbnail(at: url, maxPixelSize: 64),
+                      result.thumbnail.width > 0, result.thumbnail.height > 0 else {
                     throw MediaMetadataReaderError.unreadable(url)
                 }
                 decoded = result
             }
             let properties = decoded.properties
-            let pixelWidth = decoded.pixelWidth
-            let pixelHeight = decoded.pixelHeight
+            let oriented = Self.orientedDimensions(
+                width: decoded.pixelWidth,
+                height: decoded.pixelHeight,
+                properties: properties
+            )
+            let pixelWidth = oriented.width
+            let pixelHeight = oriented.height
             let perceptualHash = PerceptualHash.dHash(decoded.thumbnail)
             let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
             let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any]
@@ -208,6 +220,42 @@ struct MediaMetadataReader {
             return QuickTimeMetadata.CreationDate(date: absolute, offsetMinutes: nil, isWallClock: false)
         }
         return quickTime.creationDate
+    }
+
+    /// Swaps raw pixel width and height when EXIF/TIFF orientation indicates a
+    /// 90° or 270° rotation (orientations 5 through 8), matching display aspect.
+    static func orientedDimensions(width: Int, height: Int, properties: [CFString: Any]) -> (width: Int, height: Int) {
+        let orientation: Int? = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue
+            ?? ((properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFOrientation] as? NSNumber)?.intValue
+        if let orientation, (5...8).contains(orientation) {
+            return (height, width)
+        }
+        return (width, height)
+    }
+
+    /// Rejects obviously truncated/corrupt JPEG or PNG files that still carry a
+    /// readable header (which ImageIO can otherwise turn into half-decoded gray
+    /// frames or empty rows).
+    static func hasCompleteImageContainer(_ data: Data) -> Bool {
+        guard data.count >= 16 else { return false }
+        let bytes = [UInt8](data.prefix(8))
+        // JPEG: starts with SOI (FF D8) and must terminate with EOI (FF D9).
+        if bytes[0] == 0xFF && bytes[1] == 0xD8 {
+            let tailCount = min(data.count, 16)
+            let tail = [UInt8](data.suffix(tailCount))
+            // Ignore trailing NUL/whitespace padding some cameras append after EOI.
+            var end = tail.count - 1
+            while end > 0 && (tail[end] == 0x00 || tail[end] == 0x0A || tail[end] == 0x0D) {
+                end -= 1
+            }
+            return end >= 1 && tail[end - 1] == 0xFF && tail[end] == 0xD9
+        }
+        // PNG: 8-byte signature must end with an IEND chunk (49 45 4E 44).
+        if bytes == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+            let tail = data.suffix(min(data.count, 32))
+            return tail.range(of: Data([0x49, 0x45, 0x4E, 0x44])) != nil
+        }
+        return true
     }
 
     private func mediaKind(for url: URL, contentType: UTType?) -> MediaKind {

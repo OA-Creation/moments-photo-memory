@@ -71,35 +71,50 @@ enum RecentlyDeleted {
     /// Purges the photos whose 30 days are up. Returns how many went.
     @MainActor
     @discardableResult
-    static func purgeExpired(now: Date = .now, context: ModelContext) -> Int {
+    static func purgeExpired(
+        now: Date = .now,
+        context: ModelContext,
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+    ) -> Int {
         let expired = trashedItems(context: context).filter { isExpired($0, now: now) }
         // Whoever deleted it, the 30 days are the same for both of us.
-        return purge(expired, context: context)
+        return purge(expired, context: context, previewFiles: previewFiles)
     }
 
     /// Removes photos in Recently Deleted from Moments for good, with what
-    /// hangs off them: memories, notes, tags, favorites, faces and their
-    /// places in groups and chapters. Photos still in the library and a
+    /// hangs off them: memories, comments, notes, tags, favorites, faces and
+    /// their places in groups and chapters. Photos still in the library and a
     /// partner's photos are never purged here. Cannot be undone.
     @MainActor
     @discardableResult
-    static func deletePermanently(_ items: [MediaItem], accountID: String = MomentsAccount.localID, context: ModelContext) -> Int {
-        purge(items.filter { canDelete($0, accountID: accountID) }, context: context)
+    static func deletePermanently(
+        _ items: [MediaItem],
+        accountID: String = MomentsAccount.localID,
+        context: ModelContext,
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+    ) -> Int {
+        purge(items.filter { canDelete($0, accountID: accountID) }, context: context, previewFiles: previewFiles)
     }
 
     @MainActor
-    private static func purge(_ candidates: [MediaItem], context: ModelContext) -> Int {
+    private static func purge(
+        _ candidates: [MediaItem],
+        context: ModelContext,
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+    ) -> Int {
         let items = candidates.filter { $0.deletedAt != nil }
         guard !items.isEmpty else { return 0 }
         let idSet = Set(items.map(\.id))
+        let memoryIDs: [String] = items.flatMap { $0.memories.map(\.id) }
         // String-keyed records first, all fetched before anything is deleted,
         // in chunks so a large purge stays a small query. If any fetch
-        // fails, nothing is purged: no photo goes while its faces or notes
-        // would stay behind.
+        // fails, nothing is purged: no photo goes while its faces, notes or
+        // comments would stay behind.
         var notes: [PhotoNote] = []
         var memberships: [UserGroupItem] = []
         var faces: [FaceObservation] = []
         var scans: [FaceScanRecord] = []
+        var comments: [Comment] = []
         do {
             for start in stride(from: 0, to: items.count, by: 500) {
                 let ids = items[start..<min(start + 500, items.count)].map(\.id)
@@ -107,6 +122,10 @@ enum RecentlyDeleted {
                 memberships += try context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate { ids.contains($0.mediaID) }))
                 faces += try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { ids.contains($0.mediaID) }))
                 scans += try context.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { ids.contains($0.id) }))
+            }
+            for start in stride(from: 0, to: memoryIDs.count, by: 500) {
+                let chunk = Array(memoryIDs[start..<min(start + 500, memoryIDs.count)])
+                comments += try context.fetch(FetchDescriptor<Comment>(predicate: #Predicate { chunk.contains($0.memoryID) }))
             }
         } catch {
             return 0
@@ -123,6 +142,7 @@ enum RecentlyDeleted {
         for record in memberships { context.delete(record) }
         for record in faces { context.delete(record) }
         for record in scans { context.delete(record) }
+        for record in comments { context.delete(record) }
         for item in items {
             for join in item.mediaTags { context.delete(join) }
             for favorite in item.favorites { context.delete(favorite) }
@@ -135,6 +155,8 @@ enum RecentlyDeleted {
         PhotosRemovedInMoments.add(removedAssets)
         // Gone for good: a restore in Photos no longer brings them back.
         PhotosDeletedWithPhotos.remove(removedAssets)
+        // Remove any cached shared preview JPEGs for the purged photos.
+        previewFiles?.removeFiles(for: idSet)
         // The thumbnail cache is the Mac app's; the iPhone app will clear
         // its own previews here once it keeps any.
         #if os(macOS)

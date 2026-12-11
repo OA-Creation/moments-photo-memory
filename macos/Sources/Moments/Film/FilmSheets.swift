@@ -430,6 +430,8 @@ struct FilmScriptSheet: View {
     @State private var script: FilmScript?
     @State private var original: FilmScript?
     @State private var undo: [FilmScript] = []
+    @State private var subtitleDrafts = FilmScriptSubtitleDrafts()
+    @FocusState private var focusedSubtitle: FilmScriptSubtitleDrafts.Key?
     @State private var wish = ""
     private let director = FilmDirector.shared
 
@@ -528,6 +530,15 @@ struct FilmScriptSheet: View {
         .onAppear {
             script = director.folder.script(trip.id)
             original = script
+            subtitleDrafts.clear()
+        }
+        .onChange(of: focusedSubtitle) { previous, _ in
+            if let previous {
+                commitSubtitle(previous)
+            }
+        }
+        .onDisappear {
+            keep()
         }
     }
 
@@ -627,21 +638,26 @@ struct FilmScriptSheet: View {
         let fromA: Bool = subtitle.by == "A"
         let isOwn: Bool = fromA == (director.studio.link?.isOwner ?? true)
         let wasQuote: Bool = original?.shots.first(where: { $0.id == shot.id })?.subtitles.dropFirst(index).first?.quote != nil
+        let key = FilmScriptSubtitleDrafts.Key(shotID: shot.id, index: index)
         return HStack(spacing: 7) {
             Text(AuthorNames.label(isOwn: isOwn))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
                 .paperChip()
             TextField(String(localized: "Subtitle"), text: Binding(
-                get: { subtitle.text },
+                get: { subtitleDrafts.text(for: key, fallback: subtitle.text) },
                 set: { text in
-                    guard var current = script else { return }
-                    current.setSubtitle(shot: shot.id, index: index, text: text)
-                    script = current
+                    // Keep raw keystrokes (including trailing spaces) in the
+                    // draft until submit or focus leaves the field.
+                    subtitleDrafts.setDraft(text, for: key)
                 }
             ))
             .textFieldStyle(.plain)
             .font(PaperType.memory)
+            .focused($focusedSubtitle, equals: key)
+            .onSubmit {
+                commitSubtitle(key)
+            }
             .accessibilityIdentifier("film.script.subtitle")
             if subtitle.quote != nil {
                 Text(String(localized: "Their own words")).font(.caption).foregroundStyle(Paper.muted)
@@ -651,12 +667,23 @@ struct FilmScriptSheet: View {
         }
     }
 
+    private func commitSubtitle(_ key: FilmScriptSubtitleDrafts.Key) {
+        guard var current = script else { return }
+        let before = current
+        if subtitleDrafts.commit(key, into: &current) {
+            undo.append(before)
+            script = current
+            director.save(current, for: trip.id)
+        }
+    }
+
     private func move(_ source: [Int], to destination: Int) {
         change { $0.moveShots(from: source, to: destination) }
     }
 
     private func change(_ edit: (inout FilmScript) -> Void) {
         guard var current = script else { return }
+        _ = subtitleDrafts.commitAll(into: &current)
         undo.append(current)
         edit(&current)
         script = current
@@ -665,12 +692,62 @@ struct FilmScriptSheet: View {
 
     private func stepBack() {
         guard let last = undo.popLast() else { return }
+        subtitleDrafts.clear()
         script = last
-        keep()
+        director.save(last, for: trip.id)
     }
 
     private func keep() {
-        guard let script else { return }
-        director.save(script, for: trip.id)
+        guard var current = script else { return }
+        let before = current
+        if subtitleDrafts.commitAll(into: &current) {
+            undo.append(before)
+            script = current
+        }
+        director.save(current, for: trip.id)
+    }
+}
+
+/// Holds in-progress subtitle text while typing in `FilmScriptSheet` so
+/// trailing spaces in multi-word subtitles are preserved mid-keystroke and
+/// trimmed only when committed.
+struct FilmScriptSubtitleDrafts: Equatable {
+    struct Key: Hashable {
+        let shotID: String
+        let index: Int
+    }
+
+    private var drafts: [Key: String] = [:]
+
+    func text(for key: Key, fallback: String) -> String {
+        drafts[key] ?? fallback
+    }
+
+    mutating func setDraft(_ text: String, for key: Key) {
+        drafts[key] = text
+    }
+
+    @discardableResult
+    mutating func commit(_ key: Key, into script: inout FilmScript) -> Bool {
+        guard let text = drafts.removeValue(forKey: key) else { return false }
+        let before = script
+        script.setSubtitle(shot: key.shotID, index: key.index, text: text)
+        return script != before
+    }
+
+    @discardableResult
+    mutating func commitAll(into script: inout FilmScript) -> Bool {
+        guard !drafts.isEmpty else { return false }
+        let pending = drafts
+        drafts.removeAll()
+        let before = script
+        for (key, text) in pending {
+            script.setSubtitle(shot: key.shotID, index: key.index, text: text)
+        }
+        return script != before
+    }
+
+    mutating func clear() {
+        drafts.removeAll()
     }
 }

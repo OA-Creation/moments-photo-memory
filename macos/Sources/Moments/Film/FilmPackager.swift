@@ -8,11 +8,18 @@ import SwiftData
 /// wrote (through `MemoryBookCollector`), who is in each photo, and the
 /// pictures. What may go is the owner's rule for chapter films (AGENTS.md,
 /// Privacy); `FilmPackage` decides the layout and which photos get a clear copy.
+enum FilmPackagerError: Error, Equatable, Sendable {
+    case noReadablePhotos
+}
+
 enum FilmPackager {
     /// A known place (home, work) within this distance makes a route point private.
     static let privatePlaceMeters: Double = 2_000
     /// Named friends beside the two people, most photos first.
     static let friendLimit = 6
+    /// Upper bound on photos packed into one chapter film request so large
+    /// chapters (400–1,500+ photos) stay fast and memory-bounded.
+    static let maxPackagePhotos = 400
 
     struct Prepared: Sendable {
         var input: FilmPackage.Input
@@ -45,7 +52,11 @@ enum FilmPackager {
         let meID = relations.personID(for: .me)
         let partnerID = relations.personID(for: .partner)
         var counts: [String: Int] = [:]
-        for personIDs in peopleByPhoto.values { for id in personIDs where id != meID && id != partnerID && names[id] != nil { counts[id, default: 0] += 1 } }
+        for personIDs in peopleByPhoto.values {
+            for id in Set(personIDs) where id != meID && id != partnerID && names[id] != nil {
+                counts[id, default: 0] += 1
+            }
+        }
         let friends = counts.filter { $0.value >= 2 }.sorted { ($0.value, names[$1.key] ?? "") > ($1.value, names[$0.key] ?? "") }.prefix(friendLimit)
         var keyOf: [String: String] = [:]
         if let meID { keyOf[meID] = FilmPackage.Role.me.rawValue }
@@ -63,6 +74,9 @@ enum FilmPackager {
         }
         let me = FilmPackage.Role.me.rawValue, partner = FilmPackage.Role.partner.rawValue
         let author: (Bool) -> String = { $0 ? me : partner }
+
+        let routePoints = route(trip, knownPlaces: knownPlaces)
+        let privatePlaces = Set(routePoints.filter(\.isPrivate).map(\.place))
 
         var days: [FilmPackage.Day] = []
         var photos: [FilmPackage.Photo] = []
@@ -83,10 +97,14 @@ enum FilmPackager {
             }
             var places: [String] = []
             for photo in day.photos {
-                if let name = photo.placeName, !name.isEmpty, places.last != name { places.append(name) }
+                let publicPlace: String? = photo.placeName.flatMap { name in
+                    guard !name.isEmpty, !privatePlaces.contains(name) else { return nil }
+                    return name
+                }
+                if let name = publicPlace, places.last != name { places.append(name) }
                 let written = photo.memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 photos.append(FilmPackage.Photo(
-                    sourceID: photo.id, day: number, takenAt: photo.date, place: photo.placeName,
+                    sourceID: photo.id, day: number, takenAt: photo.date, place: publicPlace,
                     favorite: favourites.contains(photo.id),
                     people: (peopleByPhoto[photo.id] ?? []).compactMap { keyOf[$0] }.uniqued(),
                     memoryCount: written.count,
@@ -99,14 +117,16 @@ enum FilmPackager {
             }
             if let date = day.date { days.append(.init(day: number, date: date, places: places)) }
             for note in day.memories { memories.append(.init(scope: .day(number), by: author(note.isOwn), text: note.text)) }
-            for note in day.placeNotes { placeNotes.append(.init(place: note.placeName, by: author(note.isOwn), text: note.text)) }
+            for note in day.placeNotes where !privatePlaces.contains(note.placeName) {
+                placeNotes.append(.init(place: note.placeName, by: author(note.isOwn), text: note.text))
+            }
         }
         for note in book.document.chapterMemories { memories.append(.init(scope: .chapter, by: author(note.isOwn), text: note.text)) }
 
         let input = FilmPackage.Input(
             title: title, kind: kind,
             startDate: book.document.startDate, endDate: book.document.endDate,
-            people: people, days: days, route: route(trip, knownPlaces: knownPlaces),
+            people: people, days: days, route: routePoints,
             photos: photos, memories: memories, placeNotes: placeNotes,
             character: character
         )
@@ -148,11 +168,15 @@ enum FilmPackager {
         }
     }
 
+    /// Includes both this person's favorites and the partner's favorites so
+    /// photos loved by either person rank higher for the chapter film.
     private static func favouriteIDs(_ ids: [String], context: ModelContext) throws -> Set<String> {
         var result: Set<String> = []
         for chunk in ids.chunked(400) {
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
-            for item in try context.fetch(descriptor) where item.isFavorite { result.insert(item.id) }
+            for item in try context.fetch(descriptor) where item.favorites.contains(where: \.isFavorite) {
+                result.insert(item.id)
+            }
         }
         return result
     }
@@ -179,23 +203,95 @@ enum FilmPackager {
 
     // MARK: Pictures
 
-    /// A thumbnail for every photo (long side 512) and a clear copy (2048)
-    /// for those `FilmPackage` picks, all re-encoded as JPEG with no
-    /// metadata. A clear copy that is only in iCloud is fetched once at
-    /// that size, never the original (AGENTS.md, People and iCloud).
+    /// Caps oversized chapters (e.g. 400+ photos) cleanly before thumbnail
+    /// generation: keeps photos with memories, comments, or favorites first,
+    /// then distributes remaining slots evenly across every day in order.
+    static func capPhotos(_ photos: [FilmPackage.Photo], limit: Int = maxPackagePhotos) -> [FilmPackage.Photo] {
+        guard limit > 0, photos.count > limit else { return photos }
+        func priority(_ photo: FilmPackage.Photo) -> Int {
+            let hasPeople = photo.people.contains(FilmPackage.Role.me.rawValue) || photo.people.contains(FilmPackage.Role.partner.rawValue)
+            return min(photo.memoryCount, 2) * 8 + min(photo.commentCount, 3) * 2 + (photo.favorite ? 4 : 0) + (hasPeople ? 1 : 0)
+        }
+        var chosen: Set<String> = []
+        let highSignal = photos.enumerated()
+            .filter { priority($0.element) > 1 }
+            .sorted { (priority($0.element), -$0.offset) > (priority($1.element), -$1.offset) }
+        for (_, photo) in highSignal.prefix(limit * 3 / 4) {
+            chosen.insert(photo.sourceID)
+        }
+        let remainingRoom = limit - chosen.count
+        if remainingRoom > 0 {
+            let rest = photos.filter { !chosen.contains($0.sourceID) }
+            // Group leftovers by day so every day gets balanced representation.
+            var byDay: [(day: Int, items: [FilmPackage.Photo])] = []
+            for photo in rest {
+                if let index = byDay.firstIndex(where: { $0.day == photo.day }) {
+                    byDay[index].items.append(photo)
+                } else {
+                    byDay.append((photo.day, [photo]))
+                }
+            }
+            var added = 0
+            // First guarantee at least one photo per day if room permits.
+            var perDayCursor: [Int: Int] = [:]
+            for group in byDay where added < remainingRoom {
+                let middle = group.items.count / 2
+                chosen.insert(group.items[middle].sourceID)
+                perDayCursor[group.day] = middle
+                added += 1
+            }
+            // Spread any leftover slots evenly across remaining unchosen photos.
+            if added < remainingRoom {
+                let stillLeft = rest.filter { !chosen.contains($0.sourceID) }
+                let needed = min(remainingRoom - added, stillLeft.count)
+                if needed > 0 {
+                    let step = Double(stillLeft.count) / Double(needed)
+                    for index in 0..<needed {
+                        let pick = min(stillLeft.count - 1, Int((Double(index) + 0.5) * step))
+                        chosen.insert(stillLeft[pick].sourceID)
+                    }
+                }
+            }
+        }
+        return photos.filter { chosen.contains($0.sourceID) }
+    }
+
+    /// A thumbnail for every photo (long side 512, or 384 for large chapters)
+    /// and a clear copy (2048) for those `FilmPackage` picks, all re-encoded
+    /// as JPEG with no metadata. A clear copy that is only in iCloud is
+    /// fetched once at that size, never the original (AGENTS.md, People and
+    /// iCloud).
     static func pack(_ prepared: Prepared, extra: [String: Data] = [:]) async throws -> Packed {
         var input = prepared.input
-        let thumbnails = await pictures(input.photos.map(\.sourceID)) { id in
-            guard let source = prepared.sources[id] else { return nil }
-            return await thumbnail(source)
+        let hadPhotos = !input.photos.isEmpty
+        let hasPrebuiltInputs = extra["script.json"] != nil || extra["source.zip"] != nil
+        if !hadPhotos && !hasPrebuiltInputs {
+            throw FilmPackagerError.noReadablePhotos
         }
-        let kept = input.photos.filter { thumbnails[$0.sourceID] != nil }
+        let capped = capPhotos(input.photos)
+        let thumbSide = capped.count > 150 ? 384 : FilmPackage.thumbnailSide
+        let thumbQuality: CGFloat = capped.count > 150 ? 0.72 : 0.8
+        let thumbnails = await pictures(capped.map(\.sourceID)) { id in
+            guard let source = prepared.sources[id] else { return nil }
+            return await thumbnail(source, maxPixelSize: thumbSide, quality: thumbQuality)
+        }
+        let kept = capped.filter { thumbnails[$0.sourceID] != nil }
+        if kept.isEmpty && (hadPhotos || !hasPrebuiltInputs) {
+            throw FilmPackagerError.noReadablePhotos
+        }
         let skipped = input.photos.count - kept.count
         input.photos = kept
         let plan = try FilmPackage.plan(input)
-        let clear = await pictures(plan.clearCopies) { id in
+        var clear = await pictures(plan.clearCopies) { id in
             guard let source = prepared.sources[id] else { return nil }
             return await clearCopy(source)
+        }
+        // Never leave a dangling `photos/large/pXXX.jpg` reference in chapter.json
+        // when a clear copy could not be downloaded offline: fall back to its thumbnail.
+        for id in plan.clearCopies where clear[id] == nil {
+            if let thumb = thumbnails[id] {
+                clear[id] = thumb
+            }
         }
         let zip = try FilmPackage.zip(plan: plan, thumbnails: thumbnails, clear: clear, extra: extra)
         return Packed(zip: zip, plan: plan, skipped: skipped)
@@ -208,27 +304,40 @@ enum FilmPackager {
         return await clearCopy(source)
     }
 
-    static func thumbnail(_ source: MemoryBookImages.Source) async -> Data? {
-        let side = FilmPackage.thumbnailSide
-        if let image = await ThumbnailCache.shared.image(for: source.thumbnail, width: side, height: side),
+    static func thumbnail(_ source: MemoryBookImages.Source, maxPixelSize: Int = FilmPackage.thumbnailSide, quality: CGFloat = 0.8) async -> Data? {
+        if let image = await ThumbnailCache.shared.image(for: source.thumbnail, width: maxPixelSize, height: maxPixelSize),
            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            return MemoryBookImages.jpeg(cgImage, maxPixelSize: side, quality: 0.8)
+            return autoreleasepool {
+                MemoryBookImages.jpeg(cgImage, maxPixelSize: maxPixelSize, quality: quality)
+            }
         }
         let (image, _) = await MemoryBookImages.load(source)
-        return image.flatMap { MemoryBookImages.jpeg($0, maxPixelSize: side, quality: 0.8) }
+        return image.flatMap { loaded in
+            autoreleasepool {
+                MemoryBookImages.jpeg(loaded, maxPixelSize: maxPixelSize, quality: quality)
+            }
+        }
     }
 
     static func clearCopy(_ source: MemoryBookImages.Source) async -> Data? {
         let side = FilmPackage.clearSide
         let (image, quality) = await MemoryBookImages.load(source)
         if let image, quality == .original || quality == .sharedPreview {
-            return MemoryBookImages.jpeg(image, maxPixelSize: side)
+            return autoreleasepool {
+                MemoryBookImages.jpeg(image, maxPixelSize: side, quality: 0.78)
+            }
         }
         if source.original.photosLocalIdentifier != nil,
            let fetched = await PeopleImageLoader.load(source.original, allowDownload: true) {
-            return MemoryBookImages.jpeg(fetched, maxPixelSize: side)
+            return autoreleasepool {
+                MemoryBookImages.jpeg(fetched, maxPixelSize: side, quality: 0.78)
+            }
         }
-        return image.flatMap { MemoryBookImages.jpeg($0, maxPixelSize: side) }
+        return image.flatMap { loaded in
+            autoreleasepool {
+                MemoryBookImages.jpeg(loaded, maxPixelSize: side, quality: 0.78)
+            }
+        }
     }
 
     /// Makes pictures four at a time.

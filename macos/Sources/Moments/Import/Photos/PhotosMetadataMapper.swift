@@ -19,10 +19,14 @@ public struct PhotosMetadataMapper: Sendable {
         }
         let bookmark = Data("photos-reference:\(asset.localIdentifier)".utf8)
         let location = ImportLocation.usable(latitude: asset.location?.latitude, longitude: asset.location?.longitude)
+        let resolvedFilename: String = {
+            let trimmed = asset.originalFilename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? "Apple Photos asset" : trimmed
+        }()
         let metadata = ImportedMediaMetadata(
             id: "photos-\(stableID)",
             bookmarkData: bookmark,
-            fileName: "Apple Photos asset",
+            fileName: resolvedFilename,
             contentHash: "photos-\(stableID)",
             captureDate: captureDate,
             captureDateSource: hasCaptureDate ? .asset : .fileDateFallback,

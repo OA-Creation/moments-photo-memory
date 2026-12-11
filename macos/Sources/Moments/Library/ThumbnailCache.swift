@@ -12,6 +12,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Observation
+import os
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -141,6 +142,10 @@ struct ThumbnailSource: Sendable, Equatable {
 @MainActor
 final class ThumbnailCache {
     static let shared = ThumbnailCache(directory: ThumbnailCache.defaultDirectory, photos: PhotoKitAssetSource())
+    /// Maximum disk budget for cached thumbnails before background LRU eviction
+    /// trims the oldest-accessed files.
+    nonisolated static let defaultDiskByteLimit: Int64 = 1_024 * 1_024 * 1_024
+    nonisolated private static let writeCounter = OSAllocatedUnfairLock(initialState: 0)
 
     private let directory: URL?
     private let photos: (any PhotosAssetSource)?
@@ -309,7 +314,7 @@ final class ThumbnailCache {
         return await videoFrame(url: resolved.url, maxPixelSize: maxPixelSize)
     }
 
-    nonisolated private static func videoFrame(url: URL, maxPixelSize: Int) async -> CGImage? {
+    nonisolated static func videoFrame(url: URL, maxPixelSize: Int) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxPixelSize, height: maxPixelSize)
@@ -344,7 +349,21 @@ final class ThumbnailCache {
         guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return }
-        try? (data as Data).write(to: url, options: .atomic)
+        guard (try? (data as Data).write(to: url, options: .atomic)) != nil else { return }
+        let shouldEvict = writeCounter.withLock { count -> Bool in
+            count += 1
+            if count >= 200 {
+                count = 0
+                return true
+            }
+            return false
+        }
+        if shouldEvict {
+            let directory = url.deletingLastPathComponent()
+            Task.detached(priority: .background) {
+                _ = Self.evictDiskCacheIfNeeded(in: directory, maxBytes: Self.defaultDiskByteLimit)
+            }
+        }
     }
 
     /// Drops the saved thumbnails of photos purged from Moments, at every size.
@@ -410,12 +429,69 @@ final class ThumbnailCache {
         id.replacingOccurrences(of: "/", with: "_")
     }
 
-    /// Creates the folder and, once, removes the PNG thumbnails of earlier
-    /// versions: some of them saved the generated picture for real photos.
-    /// On iOS, also clears once any stale JPEG stand-ins saved for synced
-    /// photos before `isSyncedPhoto` kept them off disk.
+    /// Marks a thumbnail cache directory as excluded from Time Machine and
+    /// device backups.
+    nonisolated static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
+    }
+
+    /// Evicts the oldest-accessed cached thumbnail files in `directory` when
+    /// total disk usage exceeds `maxBytes`. Returns the number of evicted files.
+    @discardableResult
+    nonisolated static func evictDiskCacheIfNeeded(
+        in directory: URL,
+        maxBytes: Int64 = defaultDiskByteLimit
+    ) -> Int {
+        guard maxBytes >= 0 else { return 0 }
+        let manager = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentAccessDateKey, .contentModificationDateKey]
+        guard let urls = try? manager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        struct Entry {
+            let url: URL
+            let bytes: Int64
+            let lastUsed: Date
+        }
+        var entries: [Entry] = []
+        entries.reserveCapacity(urls.count)
+        var totalBytes: Int64 = 0
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            let lastUsed = values.contentAccessDate ?? values.contentModificationDate ?? .distantPast
+            entries.append(Entry(url: url, bytes: size, lastUsed: lastUsed))
+            totalBytes += size
+        }
+        guard totalBytes > maxBytes else { return 0 }
+        entries.sort { lhs, rhs in
+            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed < rhs.lastUsed }
+            return lhs.url.lastPathComponent < rhs.url.lastPathComponent
+        }
+        var evicted = 0
+        for entry in entries where totalBytes > maxBytes {
+            if (try? manager.removeItem(at: entry.url)) != nil {
+                totalBytes -= entry.bytes
+                evicted += 1
+            }
+        }
+        return evicted
+    }
+
+    /// Creates the folder, marks it excluded from backups, removes legacy PNG
+    /// thumbnails (and stale iOS stand-ins once), and enforces the 1 GB disk
+    /// LRU cap in the background.
     private static func prepare(_ directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        Self.excludeFromBackup(directory)
         #if os(iOS)
         let purgeSyncedStandIns: Bool = {
             guard directory == defaultDirectory else { return false }
@@ -429,10 +505,12 @@ final class ThumbnailCache {
         #endif
         Task.detached(priority: .utility) {
             let manager = FileManager.default
-            guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return }
-            for name in names where name.hasSuffix(".png") || (purgeSyncedStandIns && name.hasSuffix(".jpg")) {
-                try? manager.removeItem(at: directory.appending(path: name))
+            if let names = try? manager.contentsOfDirectory(atPath: directory.path) {
+                for name in names where name.hasSuffix(".png") || (purgeSyncedStandIns && name.hasSuffix(".jpg")) {
+                    try? manager.removeItem(at: directory.appending(path: name))
+                }
             }
+            Self.evictDiskCacheIfNeeded(in: directory, maxBytes: Self.defaultDiskByteLimit)
         }
     }
 }

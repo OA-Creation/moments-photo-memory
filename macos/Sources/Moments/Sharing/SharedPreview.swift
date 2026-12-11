@@ -109,8 +109,10 @@ struct SharedPreviewFiles {
     func write(_ data: Data, mediaID: String) throws -> URL {
         defer { Self.presence.forget(mediaID: mediaID) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Self.excludeFromBackup(folder)
         let url = url(mediaID: mediaID)
         try data.write(to: url, options: .atomic)
+        Self.excludeFromBackup(url)
         return url
     }
 
@@ -121,6 +123,21 @@ struct SharedPreviewFiles {
     func remove(mediaID: String) {
         try? FileManager.default.removeItem(at: url(mediaID: mediaID))
         Self.presence.forget(mediaID: mediaID)
+    }
+
+    func removeFiles(for mediaIDs: Set<String>) {
+        guard !mediaIDs.isEmpty else { return }
+        for mediaID in mediaIDs {
+            try? FileManager.default.removeItem(at: url(mediaID: mediaID))
+            Self.presence.forget(mediaID: mediaID)
+        }
+    }
+
+    static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
     }
 }
 
