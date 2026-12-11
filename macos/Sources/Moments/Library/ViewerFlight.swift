@@ -24,9 +24,16 @@ final class ViewerFlight {
         let id: Int
         let image: NSImage
         let from: CGRect
-        /// Where it is heading; nil until the viewer has laid out the photo.
+        /// Where the viewer reported its photo; nil until `photoMoved` fires.
         var to: CGRect?
+        /// Deterministic Frame-0 predicted viewer photo rect so the GPU layer
+        /// begins flying immediately without waiting 2–3 frames for `GeometryReader`.
+        var predictedTo: CGRect? = nil
         var isClosing: Bool
+
+        /// Target rect driven by the GPU compositor: authoritative `to` once
+        /// reported, otherwise the Frame-0 deterministic prediction.
+        var effectiveTarget: CGRect? { to ?? predictedTo }
     }
 
     /// The photo in the air, drawn over the whole window; nil when none flies.
@@ -53,14 +60,22 @@ final class ViewerFlight {
     /// How many grids that mark their cells are on screen; only then is a
     /// late cell frame worth waiting for.
     @ObservationIgnored private(set) var sourceGrids = 0
-    /// The cell's decoded thumbnail, the one the grid shows.
+    /// The cell's decoded thumbnail, using O(1) best-available RAM lookup so
+    /// 400×320 chapter prints, 1600×720 covers, and 560×420 library tiles all hit.
     @ObservationIgnored var thumbnail: (String) -> NSImage? = { id in
-        ThumbnailCache.shared.cachedImage(for: id, width: 560, height: 420)
-            ?? ThumbnailCache.shared.cachedImage(for: id, width: 280, height: 280)
+        PhotoViewerImageCache.shared.image(for: id)
+            ?? ThumbnailCache.shared.bestCachedImage(for: id)
     }
+    @ObservationIgnored private var freezeToken: TransitionFreezeGate.Token?
 
     /// How long a flight may wait for a frame before the plain fade wins.
     static let patience: Duration = .milliseconds(200)
+
+    /// Deterministically computes where `PhotoViewer` lays out `image` inside
+    /// `bounds` on Frame 0.
+    static func predictedPhotoRect(for image: NSImage, in bounds: CGRect) -> CGRect? {
+        MacHeroLayout.predictedViewerPhotoRect(imageSize: image.size, in: bounds)
+    }
 
     func gridAppeared() { sourceGrids += 1 }
     func gridDisappeared() { sourceGrids = max(0, sourceGrids - 1) }
@@ -80,6 +95,7 @@ final class ViewerFlight {
         awaitedCell = nil
         shot = nil
         hidesViewerPhoto = false
+        endFreezeWindow()
         guard !reduceMotion || Self.forcesMotion else {
             Self.note("open:faded(reduce motion)")
             return
@@ -114,7 +130,13 @@ final class ViewerFlight {
         nextID += 1
         let shotID = nextID
         landsAt = .now + (MotionStep.open.tempo(on: .current)?.duration ?? 0)
-        shot = Shot(id: shotID, image: image, from: cell, to: nil, isClosing: false)
+        let predicted: CGRect? = {
+            guard let rect = Self.predictedPhotoRect(for: image, in: bounds),
+                  ViewerZoomPath.canFly(cell: cell, photo: rect, bounds: bounds) else { return nil }
+            return rect
+        }()
+        beginFreezeWindow()
+        shot = Shot(id: shotID, image: image, from: cell, to: nil, predictedTo: predicted, isClosing: false)
         hidesViewerPhoto = true
         if let photoRect, let photoViewer { photoMoved(photoRect, by: photoViewer) }
         // The viewer never laid out a photo (none could be read): no flight.
@@ -146,11 +168,12 @@ final class ViewerFlight {
         if closing {
             Self.note("close:landed")
         } else {
-            Self.note("open:flew \(Self.describe(landed.from))>\(Self.describe(landed.to))")
+            Self.note("open:flew \(Self.describe(landed.from))>\(Self.describe(landed.effectiveTarget))")
         }
         shot = nil
         hidesViewerPhoto = false
         landsAt = .now
+        endFreezeWindow()
     }
 
     private func abort(_ id: Int, reason: String) {
@@ -158,6 +181,7 @@ final class ViewerFlight {
         Self.note("\(aborted.isClosing ? "close" : "open"):faded(\(reason))")
         shot = nil
         hidesViewerPhoto = false
+        endFreezeWindow()
     }
 
     /// The viewer is closing on `itemID`; it shrinks back into `cellID`'s
@@ -176,9 +200,11 @@ final class ViewerFlight {
                 return
             }
             opening.to = target
+            opening.predictedTo = nil
             opening.isClosing = true
             shot = opening
             hidesViewerPhoto = true
+            beginFreezeWindow()
             Self.note("close:flew turned round")
             expire(opening.id)
             return
@@ -187,10 +213,12 @@ final class ViewerFlight {
               ViewerZoomPath.canFly(cell: target, photo: from, bounds: bounds) else {
             shot = nil
             hidesViewerPhoto = false
+            endFreezeWindow()
             Self.note("close:faded")
             return
         }
         nextID += 1
+        beginFreezeWindow()
         shot = Shot(id: nextID, image: flying, from: from, to: target, isClosing: true)
         // The card fades; its copy of the photo must not linger under this one.
         hidesViewerPhoto = true
@@ -206,6 +234,7 @@ final class ViewerFlight {
             guard let self, self.shot?.id == id else { return }
             self.shot = nil
             self.hidesViewerPhoto = false
+            self.endFreezeWindow()
         }
     }
 
@@ -225,7 +254,19 @@ final class ViewerFlight {
         if shot?.isClosing != true {
             shot = nil
             hidesViewerPhoto = false
+            endFreezeWindow()
         }
+    }
+
+    private func beginFreezeWindow() {
+        endFreezeWindow()
+        freezeToken = TransitionFreezeGate.shared.begin(maxDuration: .milliseconds(900))
+    }
+
+    private func endFreezeWindow() {
+        guard let token = freezeToken else { return }
+        freezeToken = nil
+        TransitionFreezeGate.shared.end(token)
     }
 
     #if DEBUG
@@ -248,7 +289,7 @@ final class ViewerFlight {
     }
 }
 
-/// Draws the flying photo, over the whole window content.
+/// Draws the flying photo on GPU `CALayer`s over the whole window content.
 struct ViewerFlightLayer: View {
     @Environment(ViewerFlight.self) private var flight: ViewerFlight?
     /// Where this layer itself is in the window.
@@ -257,8 +298,8 @@ struct ViewerFlightLayer: View {
     var body: some View {
         ZStack {
             if let shot = flight?.shot {
-                FlyingPhoto(shot: shot, origin: origin) { closing in
-                    flight?.land(shot.id, closing: closing)
+                MacHeroCompositor(spec: makeSpec(for: shot)) { _, isClosing in
+                    flight?.land(shot.id, closing: isClosing)
                 }
                 .id(shot.id)
             }
@@ -272,6 +313,36 @@ struct ViewerFlightLayer: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func makeSpec(for shot: ViewerFlight.Shot) -> MacHeroCardSpec {
+        let localFrom = shot.from.offsetBy(dx: -origin.x, dy: -origin.y)
+        let localTo = shot.effectiveTarget?.offsetBy(dx: -origin.x, dy: -origin.y)
+        return MacHeroCardSpec(
+            id: "viewer-\(shot.id)",
+            image: shot.image,
+            solidFill: nil,
+            fromRect: localFrom,
+            fromRotation: 0,
+            fromBorder: 0,
+            fromCornerRadius: 0,
+            fromFocus: CoverFocus(x: 0.5, y: 0.5),
+            toRect: localTo,
+            toRotation: 0,
+            toBorder: 0,
+            toCornerRadius: 0,
+            toFocus: CoverFocus(x: 0.5, y: 0.5),
+            step: shot.isClosing ? .close : .open,
+            showsShadow: true,
+            shadowOpacity: 0.12,
+            shadowRadius: 10,
+            shadowOffset: CGSize(width: 0, height: 4),
+            backs: [],
+            backsStepAsideOnStart: false,
+            backsReturnDelay: 0,
+            fadeOutOnArrival: false,
+            isFadingOut: false
+        )
     }
 }
 
@@ -289,47 +360,6 @@ struct ViewerFlightTraceProbe: View {
     }
 }
 #endif
-
-private struct FlyingPhoto: View {
-    let shot: ViewerFlight.Shot
-    let origin: CGPoint
-    let landed: (_ closing: Bool) -> Void
-    @State private var rect: CGRect
-    /// Only the latest animation's end counts as arriving.
-    @State private var leg = 0
-
-    init(shot: ViewerFlight.Shot, origin: CGPoint, landed: @escaping (_ closing: Bool) -> Void) {
-        self.shot = shot
-        self.origin = origin
-        self.landed = landed
-        _rect = State(initialValue: shot.from)
-    }
-
-    var body: some View {
-        Image(nsImage: shot.image)
-            .resizable()
-            .interpolation(.high)
-            .scaledToFill()
-            .frame(width: rect.width, height: rect.height)
-            .clipped()
-            .shadow(color: Paper.shadow.opacity(0.12), radius: 10, y: 4)
-            .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
-            .onAppear { fly(to: shot.to, closing: shot.isClosing) }
-            .onChange(of: shot) { _, next in fly(to: next.to, closing: next.isClosing) }
-    }
-
-    /// A spring started while another runs keeps the photo's speed.
-    private func fly(to target: CGRect?, closing: Bool) {
-        guard let target else { return }
-        leg += 1
-        let current = leg
-        withAnimation(closing ? Motion.close : Motion.open) {
-            rect = target
-        } completion: {
-            if leg == current { landed(closing) }
-        }
-    }
-}
 
 extension View {
     /// Marks a grid whose cells carry `viewerZoomSource`.

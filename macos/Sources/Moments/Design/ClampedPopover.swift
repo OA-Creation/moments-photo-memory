@@ -263,10 +263,18 @@ private struct ClampedPopoverHost<Content: View>: NSViewRepresentable {
         context.coordinator.hostingView = hosting
         container.onLayoutSizeChange = { [weak hosting] in
             guard let hosting else { return }
-            reportSize(of: hosting, coordinator: context.coordinator)
+            reportSize(of: hosting, coordinator: context.coordinator, asynchronous: true)
         }
         holder.view = container
-        reportSize(of: hosting, coordinator: context.coordinator)
+        // Measure initial fittingSize synchronously before first paint so the
+        // container never lays out at 0×0 on Frame 0.
+        hosting.layoutSubtreeIfNeeded()
+        let initialFitting = hosting.fittingSize
+        if initialFitting.width > 0, initialFitting.height > 0 {
+            container.setFrameSize(initialFitting)
+            context.coordinator.lastReportedSize = initialFitting
+        }
+        reportSize(of: hosting, coordinator: context.coordinator, asynchronous: true)
         return container
     }
 
@@ -274,7 +282,7 @@ private struct ClampedPopoverHost<Content: View>: NSViewRepresentable {
         holder.view = nsView
         guard let hosting = context.coordinator.hostingView else { return }
         hosting.rootView = content
-        reportSize(of: hosting, coordinator: context.coordinator)
+        reportSize(of: hosting, coordinator: context.coordinator, asynchronous: true)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PopoverAccessibilityContainerView, context: Context) -> CGSize? {
@@ -285,11 +293,15 @@ private struct ClampedPopoverHost<Content: View>: NSViewRepresentable {
         return fitting
     }
 
-    private func reportSize(of hosting: NSHostingView<Content>, coordinator: Coordinator) {
+    private func reportSize(of hosting: NSHostingView<Content>, coordinator: Coordinator, asynchronous: Bool) {
         let fitting = hosting.fittingSize
         guard fitting.width > 0, fitting.height > 0, fitting != coordinator.lastReportedSize else { return }
         coordinator.lastReportedSize = fitting
-        DispatchQueue.main.async {
+        if asynchronous {
+            DispatchQueue.main.async {
+                onSizeChange(fitting)
+            }
+        } else {
             onSizeChange(fitting)
         }
     }
@@ -399,6 +411,7 @@ struct ClampedPopoverOverlay<Content: View>: View {
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                 .onAppear {
                     refreshTriggerGeometry()
+                    measureInitialSizeIfNeeded()
                     installMonitors()
                 }
                 .onDisappear {
@@ -412,6 +425,7 @@ struct ClampedPopoverOverlay<Content: View>: View {
         .onChange(of: state.isPresented) { _, presented in
             if presented {
                 refreshTriggerGeometry()
+                measureInitialSizeIfNeeded()
             } else {
                 removeMonitors()
             }
@@ -438,6 +452,20 @@ struct ClampedPopoverOverlay<Content: View>: View {
             }
             .shadow(color: Paper.shadow.opacity(0.14), radius: 14, y: 6)
             .shadow(color: Paper.shadow.opacity(0.06), radius: 3, y: 1)
+    }
+
+    /// Synchronously measures intrinsic popover content size before the first
+    /// paint so `offset` and `arrowX` land accurately on Frame 0 with zero jump.
+    private func measureInitialSizeIfNeeded() {
+        guard bubbleSize.width <= 0 || bubbleSize.height <= 0 else { return }
+        let probeShape = ClampedPopoverBubbleShape(cornerRadius: cornerRadius, arrowX: 120)
+        let probe = NSHostingView(rootView: bubbleBody(shape: probeShape))
+        probe.sizingOptions = .intrinsicContentSize
+        probe.layoutSubtreeIfNeeded()
+        let fitting = probe.fittingSize
+        if fitting.width > 0, fitting.height > 0 {
+            bubbleSize = fitting
+        }
     }
 
     private func refreshTriggerGeometry() {

@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import AVKit
+import Combine
 import MomentsCore
 import Observation
 import SwiftUI
@@ -349,22 +350,110 @@ final class FilmSplitSyncController {
     }
 }
 
-/// Borderless `AVPlayerView` without per-player controls so side-by-side split
-/// players stay strictly controlled by the shared synchronized transport bar.
-private struct FilmBorderlessVideoView: NSViewRepresentable {
+/// In-memory poster cache so opening `FilmPlayerSheet` or toggling Compare A/B
+/// renders the chapter film's `poster.jpg` synchronously on Frame 0 with zero
+/// black flash while `AVPlayerView` prepares its first decoded video frame.
+@MainActor
+private enum FilmPosterCache {
+    private static let cache: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.countLimit = 24
+        return cache
+    }()
+
+    static func image(at url: URL) -> NSImage? {
+        let key = url as NSURL
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let cgImage = ImageDecoding.image(at: url) else { return nil }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+/// AppKit `AVPlayerView` wrapper for single-film playback (matching
+/// `PhotoViewer.VideoPlayerView`, avoiding SwiftUI `VideoPlayer` instability
+/// on macOS 27) and reporting `isReadyForDisplay` so the Frame-0 poster fades
+/// away only once the first video frame is composited.
+private struct FilmSingleVideoView: NSViewRepresentable {
     let player: AVPlayer?
+    let onReadyForDisplay: @MainActor (Bool) -> Void
+
+    final class Coordinator {
+        var readyObservation: AnyCancellable?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
-        view.controlsStyle = .none
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = false
         view.videoGravity = .resizeAspect
         view.player = player
+        observeReady(on: view, coordinator: context.coordinator)
         return view
     }
 
     func updateNSView(_ view: AVPlayerView, context: Context) {
         if view.player !== player {
             view.player = player
+            DispatchQueue.main.async {
+                onReadyForDisplay(view.isReadyForDisplay)
+            }
+        }
+    }
+
+    private func observeReady(on view: AVPlayerView, coordinator: Coordinator) {
+        coordinator.readyObservation = view.publisher(for: \.isReadyForDisplay, options: [.initial, .new])
+            .receive(on: RunLoop.main)
+            .sink { ready in
+                MainActor.assumeIsolated {
+                    onReadyForDisplay(ready)
+                }
+            }
+    }
+}
+
+/// Borderless `AVPlayerView` without per-player controls so side-by-side split
+/// players stay strictly controlled by the shared synchronized transport bar.
+private struct FilmBorderlessVideoView: NSViewRepresentable {
+    let player: AVPlayer?
+    var onReadyForDisplay: (@MainActor (Bool) -> Void)? = nil
+
+    final class Coordinator {
+        var readyObservation: AnyCancellable?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .none
+        view.videoGravity = .resizeAspect
+        view.player = player
+        if let onReadyForDisplay {
+            context.coordinator.readyObservation = view.publisher(for: \.isReadyForDisplay, options: [.initial, .new])
+                .receive(on: RunLoop.main)
+                .sink { ready in
+                    MainActor.assumeIsolated {
+                        onReadyForDisplay(ready)
+                    }
+                }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player {
+            view.player = player
+            if let onReadyForDisplay {
+                DispatchQueue.main.async {
+                    onReadyForDisplay(view.isReadyForDisplay)
+                }
+            }
         }
     }
 }
@@ -381,10 +470,14 @@ struct FilmPlayerSheet: View {
     var open: (FilmPanel) -> Void
     var onClose: () -> Void
     @State private var player: AVPlayer?
+    @State private var isSingleVideoReady = false
+    @State private var isLeftSplitReady = false
+    @State private var isRightSplitReady = false
     @State private var switchTask: Task<Void, Never>?
     @State private var isComparing = false
     @State private var split = FilmSplitSyncController()
     @State private var anchor = SharingPickerAnchor.Holder()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let director = FilmDirector.shared
 
     var body: some View {
@@ -401,7 +494,7 @@ struct FilmPlayerSheet: View {
                 if isComparing, canCompare {
                     splitComparisonBody(versions: versions)
                 } else {
-                    singlePlayerBody(versions: versions)
+                    singlePlayerBody(versions: versions, posterURL: film?.poster)
                 }
             }
         } footer: {
@@ -427,6 +520,7 @@ struct FilmPlayerSheet: View {
             .accessibilityIdentifier("film.player.save")
         }
         .frame(width: isComparing ? 1040 : 860)
+        .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: isComparing)
         .onChange(of: director.latestFilm(chapterID)?.version.id) {
             guard !isComparing else { return }
             switchSinglePlayerPreservingState()
@@ -503,11 +597,21 @@ struct FilmPlayerSheet: View {
         }
     }
 
-    private func singlePlayerBody(versions: [FilmChapterRecord.Version]) -> some View {
-        ZStack {
+    private func singlePlayerBody(versions: [FilmChapterRecord.Version], posterURL: URL?) -> some View {
+        let poster = posterURL.flatMap { FilmPosterCache.image(at: $0) }
+        return ZStack {
             Paper.well
-            if let player {
-                VideoPlayer(player: player)
+            FilmSingleVideoView(player: player) { ready in
+                withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                    isSingleVideoReady = ready
+                }
+            }
+            if let poster {
+                Image(nsImage: poster)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .opacity(isSingleVideoReady ? 0 : 1)
+                    .allowsHitTesting(false)
             }
             // Instant ⌘1–⌘6 version hotkeys when 2+ versions exist.
             if versions.count >= 2 {
@@ -632,7 +736,24 @@ struct FilmPlayerSheet: View {
             }
             ZStack {
                 Paper.well
-                FilmBorderlessVideoView(player: player)
+                let isReady = (side == .left) ? isLeftSplitReady : isRightSplitReady
+                FilmBorderlessVideoView(player: player) { ready in
+                    withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                        if side == .left {
+                            isLeftSplitReady = ready
+                        } else {
+                            isRightSplitReady = ready
+                        }
+                    }
+                }
+                if let selectedID,
+                   let poster = FilmPosterCache.image(at: director.folder.posterURL(chapterID, version: selectedID)) {
+                    Image(nsImage: poster)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .opacity(isReady ? 0 : 1)
+                        .allowsHitTesting(false)
+                }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
@@ -678,6 +799,7 @@ struct FilmPlayerSheet: View {
             let resumeSeconds = split.currentSeconds
             let wasPlaying = split.isPlaying
             split.tearDown()
+            isSingleVideoReady = false
             isComparing = false
             resumeSinglePlayer(at: CMTime(seconds: resumeSeconds, preferredTimescale: 600), play: wasPlaying)
         } else {
@@ -686,6 +808,8 @@ struct FilmPlayerSheet: View {
             switchTask?.cancel()
             switchTask = nil
             player?.pause()
+            isLeftSplitReady = false
+            isRightSplitReady = false
             isComparing = true
             split.configure(
                 versions: versions,
@@ -711,6 +835,7 @@ struct FilmPlayerSheet: View {
     private func resumeSinglePlayer(at savedTime: CMTime, play shouldPlay: Bool) {
         switchTask?.cancel()
         player?.pause()
+        isSingleVideoReady = false
         guard let nextFilm = director.latestFilm(chapterID) else {
             player = nil
             return

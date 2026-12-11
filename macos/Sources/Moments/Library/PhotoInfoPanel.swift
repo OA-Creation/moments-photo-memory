@@ -22,8 +22,12 @@ struct PhotoInfoPanel: View {
     /// Just opened: the lines come in one after another under the photo.
     let entrance: Bool
 
-    @Query private var trips: [Trip]
-    @Query private var people: [Person]
+    /// Loaded lazily after `TransitionFreezeGate` settles (and cached by
+    /// `PhotoInfoPanelCache`) so opening `PhotoViewer` never attaches two cold
+    /// SwiftData `@Query`s on Frame 0.
+    @State private var trips: [Trip] = []
+    @State private var people: [Person] = []
+    @State private var listRefreshToken = 0
 
     @State private var placeText = ""
     @State private var tripNameText = ""
@@ -99,7 +103,23 @@ struct PhotoInfoPanel: View {
             }
             .padding(20)
         }
-        .onAppear { placeText = item.namedPlace ?? "" }
+        .onAppear {
+            placeText = item.namedPlace ?? ""
+            if trips.isEmpty, let cached = PhotoInfoPanelCache.cachedTrips(for: store) {
+                trips = cached
+            }
+            if people.isEmpty, !faces.isEmpty, let cached = PhotoInfoPanelCache.cachedPeople(for: store) {
+                people = cached
+            }
+        }
+        .task(id: panelListsKey) {
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            trips = PhotoInfoPanelCache.loadTrips(in: modelContext, store: store)
+            if !faces.isEmpty {
+                people = PhotoInfoPanelCache.loadPeople(in: modelContext, store: store)
+            }
+        }
         .onChange(of: item.namedPlace) { _, name in
             // The AI or another screen corrected the place while the field was idle.
             if field != .place { placeText = name ?? "" }
@@ -492,10 +512,27 @@ struct PhotoInfoPanel: View {
         return hasher.finalize()
     }
 
-    /// Works out the order of each face's menu. While faces keep moving (an
-    /// import or a scan) it waits for a pause, so a run of saves reads the
-    /// library's faces once; until then the menus keep the last order.
+    /// Moves whenever `Trip` or `Person` rows or local edits change.
+    private var panelListsKey: Int {
+        var hasher = Hasher()
+        hasher.combine(item.id)
+        hasher.combine(store.serial)
+        hasher.combine(store.chapterSourcesRevision)
+        hasher.combine(store.writtenTextRevision)
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(listRefreshToken)
+        return hasher.finalize()
+    }
+
+    /// Works out the order of each face's menu. Waits for any active open flight
+    /// to settle first; while faces keep moving (an import or a scan) it waits
+    /// for a pause, so a run of saves reads the library's faces once.
     private func refreshFaceMenuOrder() async {
+        await TransitionFreezeGate.shared.waitUntilSettled()
+        guard !Task.isCancelled else { return }
+        if people.isEmpty {
+            people = PhotoInfoPanelCache.loadPeople(in: modelContext, store: store)
+        }
         let shown: [FaceObservation] = visibleFaces
         guard !shown.isEmpty else { return }
         if let revision = faceMenuOrder.revision, revision != store.photoFaceRevision {
@@ -613,6 +650,12 @@ struct PhotoInfoPanel: View {
 
     private func save() {
         modelContext.saveOrReport()
+        PhotoInfoPanelCache.invalidate()
+        trips = PhotoInfoPanelCache.loadTrips(in: modelContext, store: store)
+        if !faces.isEmpty || !people.isEmpty {
+            people = PhotoInfoPanelCache.loadPeople(in: modelContext, store: store)
+        }
+        listRefreshToken &+= 1
     }
 
     struct MergedMemoryState {
@@ -819,11 +862,22 @@ private extension View {
     }
 }
 
-/// Caches sorted chapter and named-person lists for `PhotoInfoPanel` across
-/// viewer opens and photo paging, invalidated whenever `Trip` or `Person`
+/// Caches fetched and sorted chapter and named-person lists for `PhotoInfoPanel`
+/// across viewer opens and photo paging, invalidated whenever `Trip` or `Person`
 /// revisions move on `LibraryStore` or while unsaved edits exist.
 @MainActor
 private enum PhotoInfoPanelCache {
+    private struct TripsFetchKey: Equatable {
+        let storeSerial: Int
+        let chapterSourcesRevision: Int
+    }
+
+    private struct PeopleFetchKey: Equatable {
+        let storeSerial: Int
+        let writtenTextRevision: Int
+        let photoFaceRevision: Int
+    }
+
     private struct TripsKey: Equatable {
         let storeSerial: Int
         let chapterSourcesRevision: Int
@@ -840,8 +894,59 @@ private enum PhotoInfoPanelCache {
         let lastID: PersistentIdentifier?
     }
 
+    private static var fetchedTripsCache: (key: TripsFetchKey, trips: [Trip])?
+    private static var fetchedPeopleCache: (key: PeopleFetchKey, people: [Person])?
     private static var tripsCache: (key: TripsKey, trips: [Trip])?
     private static var peopleCache: (key: PeopleKey, people: [Person])?
+
+    static func invalidate() {
+        fetchedTripsCache = nil
+        fetchedPeopleCache = nil
+        tripsCache = nil
+        peopleCache = nil
+    }
+
+    static func cachedTrips(for store: LibraryStore) -> [Trip]? {
+        guard !store.hasUnsavedEdits else { return nil }
+        let key = TripsFetchKey(storeSerial: store.serial, chapterSourcesRevision: store.chapterSourcesRevision)
+        guard let cached = fetchedTripsCache, cached.key == key else { return nil }
+        return cached.trips
+    }
+
+    static func cachedPeople(for store: LibraryStore) -> [Person]? {
+        guard !store.hasUnsavedEdits else { return nil }
+        let key = PeopleFetchKey(
+            storeSerial: store.serial,
+            writtenTextRevision: store.writtenTextRevision,
+            photoFaceRevision: store.photoFaceRevision
+        )
+        guard let cached = fetchedPeopleCache, cached.key == key else { return nil }
+        return cached.people
+    }
+
+    static func loadTrips(in context: ModelContext, store: LibraryStore) -> [Trip] {
+        if let cached = cachedTrips(for: store) { return cached }
+        let fetched: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        if !store.hasUnsavedEdits {
+            let key = TripsFetchKey(storeSerial: store.serial, chapterSourcesRevision: store.chapterSourcesRevision)
+            fetchedTripsCache = (key, fetched)
+        }
+        return fetched
+    }
+
+    static func loadPeople(in context: ModelContext, store: LibraryStore) -> [Person] {
+        if let cached = cachedPeople(for: store) { return cached }
+        let fetched: [Person] = (try? context.fetch(FetchDescriptor<Person>())) ?? []
+        if !store.hasUnsavedEdits {
+            let key = PeopleFetchKey(
+                storeSerial: store.serial,
+                writtenTextRevision: store.writtenTextRevision,
+                photoFaceRevision: store.photoFaceRevision
+            )
+            fetchedPeopleCache = (key, fetched)
+        }
+        return fetched
+    }
 
     static func namedTrips(from trips: [Trip], store: LibraryStore) -> [Trip] {
         let key = TripsKey(

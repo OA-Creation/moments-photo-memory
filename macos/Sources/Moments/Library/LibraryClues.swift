@@ -1403,10 +1403,25 @@ struct ChapterPeopleRow: View {
     /// The spacing of the stack this row sits in, taken back while there is
     /// nobody to show, so an empty row leaves no gap.
     var stackSpacing: CGFloat = 0
+    /// Pre-seeded companions passed directly from `TripShelfView` so Frame 0
+    /// shows faces immediately without a cold `@Query(Person)` spin.
+    var initialEntries: [PeopleStripEntry] = []
     @Environment(LibraryStore.self) private var store
     @Environment(SelectionModel.self) private var selection
-    @Query(sort: \Person.name) private var people: [Person]
-    @State private var entries: [PeopleStripEntry] = []
+    @Environment(\.modelContext) private var modelContext
+    @State private var people: [Person] = []
+    @State private var entries: [PeopleStripEntry]
+
+    init(
+        itemIDs: Set<String>,
+        stackSpacing: CGFloat = 0,
+        initialEntries: [PeopleStripEntry] = []
+    ) {
+        self.itemIDs = itemIDs
+        self.stackSpacing = stackSpacing
+        self.initialEntries = initialEntries
+        _entries = State(initialValue: initialEntries)
+    }
 
     private var key: Int {
         var hasher = Hasher()
@@ -1414,11 +1429,8 @@ struct ChapterPeopleRow: View {
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.refreshCount)
         hasher.combine(store.keyFaceRevision)
-        for person in people {
-            hasher.combine(person.id)
-            hasher.combine(person.name)
-            hasher.combine(person.hidden)
-        }
+        hasher.combine(store.writtenTextRevision)
+        hasher.combine(store.relationRevision)
         return hasher.finalize()
     }
 
@@ -1446,7 +1458,12 @@ struct ChapterPeopleRow: View {
             }
         }
         .task(id: key) {
-            let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(in: ["chapter": itemIDs], store: store, people: people, limit: 6)
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            let fetched: [Person] = (try? modelContext.fetch(FetchDescriptor<Person>(sortBy: [SortDescriptor(\Person.name)]))) ?? []
+            guard !Task.isCancelled else { return }
+            people = fetched
+            let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(in: ["chapter": itemIDs], store: store, people: fetched, limit: 6)
             guard !Task.isCancelled else { return }
             entries = found["chapter"] ?? []
         }
