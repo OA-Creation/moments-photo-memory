@@ -15,6 +15,10 @@ public struct SearchCorpus: Sendable {
     private let bytes: [UInt8]
     /// Where each photo's block starts in `bytes`, ascending.
     private let starts: [Int]
+    /// End byte offset of each photo's primary fields (title/chapter/place/person/tags).
+    private let primaryEnds: [Int]
+    /// End byte offset of each photo's memory body fields.
+    private let memoryEnds: [Int]
     /// The photo id of each block, in the same order as `starts`.
     private let ids: [String]
     /// Packed `YYYYMMDD` local day key per block (`0` when unknown).
@@ -39,12 +43,16 @@ public struct SearchCorpus: Sendable {
     public init(textsByID: [String: [String]], metaByID: [String: SearchPhotoMeta]) {
         var bytes: [UInt8] = []
         var starts: [Int] = []
+        var primaryEnds: [Int] = []
+        var memoryEnds: [Int] = []
         var ids: [String] = []
         var packedDays: [Int32] = []
         var flags: [UInt8] = []
         var exactTokenBlocks: [String: [Int]] = [:]
 
         starts.reserveCapacity(textsByID.count)
+        primaryEnds.reserveCapacity(textsByID.count)
+        memoryEnds.reserveCapacity(textsByID.count)
         ids.reserveCapacity(textsByID.count)
         packedDays.reserveCapacity(textsByID.count)
         flags.reserveCapacity(textsByID.count)
@@ -52,17 +60,34 @@ public struct SearchCorpus: Sendable {
         // Sorted so the same texts always give the same corpus.
         for id in textsByID.keys.sorted() {
             let blockIndex = ids.count
-            starts.append(bytes.count)
+            let blockStart = bytes.count
+            starts.append(blockStart)
             ids.append(id)
-            for text in textsByID[id] ?? [] {
-                let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                bytes.append(contentsOf: SearchFolding.fold(trimmed).utf8)
-                bytes.append(Self.separator)
-            }
-            if bytes.last != Self.separator { bytes.append(Self.separator) }
-
             let meta = metaByID[id] ?? .empty
+            let entries = textsByID[id] ?? []
+            let primaryLimit = min(meta.primaryTextCount, entries.count)
+            let memoryLimit = min(primaryLimit + meta.memoryTextCount, entries.count)
+            var primaryEnd = blockStart
+            var memoryEnd = blockStart
+            for (index, text) in entries.enumerated() {
+                let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    bytes.append(contentsOf: SearchFolding.fold(trimmed).utf8)
+                    bytes.append(Self.separator)
+                }
+                if index + 1 == primaryLimit {
+                    primaryEnd = bytes.count
+                }
+                if index + 1 == memoryLimit {
+                    memoryEnd = bytes.count
+                }
+            }
+            if primaryLimit == 0 { primaryEnd = blockStart }
+            if memoryLimit == primaryLimit { memoryEnd = primaryEnd }
+            if bytes.last != Self.separator { bytes.append(Self.separator) }
+            primaryEnds.append(primaryEnd)
+            memoryEnds.append(memoryEnd)
+
             packedDays.append(SearchDateFilter.pack(dayKey: meta.dayKey))
             var mask: UInt8 = 0
             if meta.isVideo { mask |= Self.flagVideo }
@@ -81,6 +106,8 @@ public struct SearchCorpus: Sendable {
         }
         self.bytes = bytes
         self.starts = starts
+        self.primaryEnds = primaryEnds
+        self.memoryEnds = memoryEnds
         self.ids = ids
         self.packedDays = packedDays
         self.flags = flags
@@ -106,30 +133,140 @@ public struct SearchCorpus: Sendable {
         return ids(matchingParsed: parsed)
     }
 
-    /// Lightweight integer relevance scores for matching photos.
+    /// Multi-signal integer relevance scores for matching photos.
+    ///
+    /// Ranking order:
+    /// - Title / chapter / place / person / tag exact or prefix match (highest)
+    /// - Memory body match (medium)
+    /// - Comment / reply / visual scene / secondary mention (base)
+    /// - Boosted by favorites and authored memories.
     public func scoredIDs(
         matching query: String,
         referenceDay: NaturalSearchQueryParser.CalendarDay? = nil
     ) -> [String: Int]? {
         let parsed = NaturalSearchQueryParser.parse(query, referenceDay: referenceDay)
         guard !parsed.isEmpty else { return nil }
+        return scoredIDs(matchingParsed: parsed)
+    }
+
+    func scoredIDs(matchingParsed parsed: ParsedSearchQuery) -> [String: Int] {
         let matched = matchedBlocks(for: parsed)
+        guard !matched.isEmpty else { return [:] }
         var scores: [String: Int] = [:]
         scores.reserveCapacity(matched.count)
-        for block in matched {
-            var score = 20
-            for term in parsed.terms {
-                if exactTokenBlocks[term.raw]?.contains(block) == true {
-                    score += 80
-                } else {
-                    score += 40
+        bytes.withUnsafeBufferPointer { (hay: UnsafeBufferPointer<UInt8>) in
+            for block in matched {
+                let blockStart = starts[block]
+                let blockEnd = end(of: block)
+                let primaryEnd = primaryEnds[block]
+                let memoryEnd = memoryEnds[block]
+                let hasTiers = primaryEnd > blockStart || memoryEnd > blockStart
+
+                var score = 10
+                for term in parsed.terms {
+                    score += bestTermScore(
+                        term,
+                        in: block,
+                        hay: hay,
+                        blockStart: blockStart,
+                        primaryEnd: primaryEnd,
+                        memoryEnd: memoryEnd,
+                        blockEnd: blockEnd,
+                        hasTiers: hasTiers
+                    )
                 }
+                if !parsed.dateFilters.isEmpty { score += 20 }
+                if !parsed.facets.isEmpty { score += 15 }
+                if (flags[block] & Self.flagFavorite) != 0 { score += 15 }
+                if (flags[block] & Self.flagWrittenMemory) != 0 { score += 10 }
+                scores[ids[block]] = score
             }
-            if !parsed.dateFilters.isEmpty { score += 30 }
-            if !parsed.facets.isEmpty { score += 25 }
-            scores[ids[block]] = score
         }
         return scores
+    }
+
+    private func bestTermScore(
+        _ term: SearchQueryTerm,
+        in block: Int,
+        hay: UnsafeBufferPointer<UInt8>,
+        blockStart: Int,
+        primaryEnd: Int,
+        memoryEnd: Int,
+        blockEnd: Int,
+        hasTiers: Bool
+    ) -> Int {
+        var best = 0
+        for alternative in term.alternatives {
+            var altTotal = 0
+            for token in alternative {
+                let pin = Array(token.utf8)
+                guard !pin.isEmpty else { continue }
+                let tokenScore = pin.withUnsafeBufferPointer { (pinBuf: UnsafeBufferPointer<UInt8>) -> Int in
+                    var score = 0
+                    if hasTiers {
+                        if let hit = bestLineMatch(hay, pinBuf, from: blockStart, to: primaryEnd) {
+                            score = max(score, hit == .exact ? 120 : (hit == .prefix ? 95 : 75))
+                        }
+                        if exactTokenBlocks[token]?.contains(block) == true {
+                            score = max(score, 85)
+                        }
+                        if score == 0, search(hay, pinBuf, from: primaryEnd, to: memoryEnd) != nil {
+                            score = 45
+                        }
+                        if score == 0, search(hay, pinBuf, from: memoryEnd, to: blockEnd) != nil {
+                            score = 20
+                        }
+                    } else {
+                        if let hit = bestLineMatch(hay, pinBuf, from: blockStart, to: blockEnd) {
+                            score = max(score, hit == .exact ? 90 : (hit == .prefix ? 70 : 50))
+                        }
+                        if exactTokenBlocks[token]?.contains(block) == true {
+                            score = max(score, 80)
+                        }
+                    }
+                    return score
+                }
+                altTotal += tokenScore
+            }
+            if !alternative.isEmpty {
+                best = max(best, altTotal / alternative.count)
+            }
+        }
+        return best
+    }
+
+    private enum LineMatchStrength {
+        case exact
+        case prefix
+        case substring
+    }
+
+    /// Scans `from..<to` for the strongest match of `pin` relative to newline
+    /// boundaries: full-line exact > line prefix > substring.
+    private func bestLineMatch(
+        _ hay: UnsafeBufferPointer<UInt8>,
+        _ pin: UnsafeBufferPointer<UInt8>,
+        from: Int,
+        to: Int
+    ) -> LineMatchStrength? {
+        guard to > from, pin.count > 0, to - from >= pin.count else { return nil }
+        var position = from
+        var best: LineMatchStrength?
+        while let hit = search(hay, pin, from: position, to: to) {
+            let atStart = hit == from || hay[hit - 1] == Self.separator
+            let endPos = hit + pin.count
+            let atEnd = endPos == to || hay[endPos] == Self.separator
+            if atStart && atEnd {
+                return .exact
+            }
+            if atStart {
+                best = .prefix
+            } else if best == nil {
+                best = .substring
+            }
+            position = hit + 1
+        }
+        return best
     }
 
     /// Folded words, rarest-looking first: the longest word usually leaves

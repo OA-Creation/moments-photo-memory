@@ -1,15 +1,14 @@
 import Foundation
-import Observation
-import SwiftUI
+import MomentsCore
 
 // MARK: - Group
 
-/// A named group of people, such as Family or Friends. A person can be in
-/// several groups.
+/// Legacy named group of people retained for CloudKit own-zone sync and
+/// migration compatibility (`SyncModelCoding` / `SyncModelApplying`).
 ///
-/// Groups are library decisions (`LibraryDecisions`): rows in the local
-/// store under the keys below, so they travel with backups. The name is the
-/// owner's own text and stays on this Mac.
+/// The People UI derives dynamic relation groups (`All` / `Me & Sweetheart` /
+/// `Family` / `Friends`) directly from `PersonRelation` (`PersonRelationFilter`)
+/// rather than maintaining a second manual group store.
 struct PeopleGroup: Codable, Equatable, Identifiable {
     let id: String
     var name: String
@@ -17,9 +16,19 @@ struct PeopleGroup: Codable, Equatable, Identifiable {
 
 // MARK: - Storage
 
-/// The owner's groups and their members, stored beside the other People
-/// preferences. Only opaque person IDs are written, never names or faces.
+/// Compatibility storage shim for legacy `PeopleGroup` own-zone records and
+/// merge-undo snapshots (`PeopleStoreActions`). New UI code derives people
+/// groups directly from `PersonRelation` via `relationDerivedMembers(for:relations:)`.
 enum PeopleGroupStore {
+    /// Dynamic relation-derived membership (`B-10`), superseding manual group
+    /// lists in the People UI.
+    static func relationDerivedMembers(
+        for filter: PersonRelationFilter,
+        relations: PersonRelations = PeopleRelationStore.relations()
+    ) -> Set<String> {
+        relations.members(matching: filter)
+    }
+
     /// The groups, in display order, as a JSON array of `PeopleGroup`.
     static let groupsKey = PeopleDecisionKeys.groups
     /// Group ID → person IDs, as JSON. Opaque IDs only.

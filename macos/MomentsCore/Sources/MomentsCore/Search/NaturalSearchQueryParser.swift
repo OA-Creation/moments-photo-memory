@@ -11,6 +11,13 @@ public struct SearchPhotoMeta: Equatable, Sendable {
     public var isLivePhoto: Bool
     public var isFavorite: Bool
     public var hasWrittenMemory: Bool
+    /// Number of leading entries in a photo's `texts` array that belong to
+    /// high-signal primary fields (place, person, chapter/photo title, user tags).
+    public var primaryTextCount: Int
+    /// Number of entries immediately following primary fields that belong to
+    /// memory bodies (photo/day/chapter/place memories). Any remaining entries
+    /// are scored as comments/replies, visual scene tags, or expansions.
+    public var memoryTextCount: Int
 
     public init(
         dayKey: String? = nil,
@@ -18,7 +25,9 @@ public struct SearchPhotoMeta: Equatable, Sendable {
         isVideo: Bool = false,
         isLivePhoto: Bool = false,
         isFavorite: Bool = false,
-        hasWrittenMemory: Bool = false
+        hasWrittenMemory: Bool = false,
+        primaryTextCount: Int = 0,
+        memoryTextCount: Int = 0
     ) {
         self.dayKey = dayKey
         self.exactTokens = exactTokens
@@ -26,6 +35,8 @@ public struct SearchPhotoMeta: Equatable, Sendable {
         self.isLivePhoto = isLivePhoto
         self.isFavorite = isFavorite
         self.hasWrittenMemory = hasWrittenMemory
+        self.primaryTextCount = max(0, primaryTextCount)
+        self.memoryTextCount = max(0, memoryTextCount)
     }
 
     public static let empty = SearchPhotoMeta()

@@ -156,4 +156,22 @@ public struct SearchIndex: Sendable {
         }
         return result
     }
+
+    /// Multi-signal relevance scores for every photo matching `query`; nil when
+    /// the query has no substantive words or filters.
+    public func scoredIDs(
+        matching query: String,
+        referenceDay: NaturalSearchQueryParser.CalendarDay? = nil
+    ) -> [String: Int]? {
+        let parsed = NaturalSearchQueryParser.parse(query, referenceDay: referenceDay)
+        guard !parsed.isEmpty else { return nil }
+        var scores: [String: Int] = [:]
+        for corpus in corpora where corpus.count > 0 {
+            let chunkScores = corpus.scoredIDs(matchingParsed: parsed)
+            if !chunkScores.isEmpty {
+                scores.merge(chunkScores) { current, incoming in max(current, incoming) }
+            }
+        }
+        return scores
+    }
 }

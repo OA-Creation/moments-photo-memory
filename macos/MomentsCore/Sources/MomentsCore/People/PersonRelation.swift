@@ -250,6 +250,65 @@ public enum PersonRelation: Hashable, Sendable {
     }
 
     static let familyWord = "家人"
+
+    /// True when this relation belongs to the family group (`father`, `mother`,
+    /// siblings, or a custom label whose words match one of them).
+    public var isFamily: Bool {
+        switch self {
+        case .kind(let kind):
+            return Kind.family.contains(kind)
+        case .custom(let text):
+            guard let kind = Self.kind(matching: text) else { return false }
+            return Kind.family.contains(kind)
+        }
+    }
+
+    /// True when this relation belongs to friends / social circles (`friend`,
+    /// `bestFriend`, `classmate`, `colleague`, or a custom non-family non-self/partner label).
+    public var isFriendOrSocial: Bool {
+        switch self {
+        case .kind(let kind):
+            return Kind.others.contains(kind)
+        case .custom:
+            return role == .other && !isFamily
+        }
+    }
+}
+
+/// Dynamic relation-based filter capsules for the People strip (`All`,
+/// `Me & Sweetheart`, `Family`, `Friends`), derived directly from
+/// `PersonRelation` instead of a separate manually maintained group store.
+public enum PersonRelationFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case meAndPartner
+    case family
+    case friends
+
+    /// Minimum number of named people required before the relation filter bar
+    /// appears automatically; smaller libraries stay uncluttered.
+    public static let minimumNamedPeople = 15
+
+    public var id: String { rawValue }
+
+    /// Shown only when the library has at least `minimumNamedPeople` named people.
+    public static func shouldShow(namedPeopleCount: Int) -> Bool {
+        namedPeopleCount >= minimumNamedPeople
+    }
+
+    /// Whether a person carrying `relation` belongs in this capsule.
+    public func matches(_ relation: PersonRelation?) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .meAndPartner:
+            guard let role = relation?.role else { return false }
+            return role == .me || role == .partner
+        case .family:
+            return relation?.isFamily == true
+        case .friends:
+            return relation?.isFriendOrSocial == true
+        }
+    }
 }
 
 /// Everyone's relations on this Mac, by person ID. At most one person is
@@ -341,6 +400,15 @@ public struct PersonRelations: Equatable, Sendable {
         case .partner?: return 1
         default: return 2
         }
+    }
+
+    /// Person IDs derived dynamically from `PersonRelation` for a relation
+    /// filter capsule (replacing manually maintained duplicate people groups).
+    public func members(matching filter: PersonRelationFilter) -> Set<String> {
+        guard filter != .all else { return Set(values.keys) }
+        return Set(values.compactMap { (personID: String, relation: PersonRelation) -> String? in
+            filter.matches(relation) ? personID : nil
+        })
     }
 }
 

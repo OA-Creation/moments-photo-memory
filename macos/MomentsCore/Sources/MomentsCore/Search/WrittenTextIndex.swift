@@ -302,6 +302,56 @@ public enum WrittenTextIndex {
         /// How many records the book holds.
         public var count: Int { records.count }
 
+        /// Tiered written texts for `photo`, separating chapter/trip titles
+        /// (highest relevance), memory bodies (medium), and comments/replies
+        /// (base) for multi-signal search scoring.
+        public func tieredTexts(for photo: Photo) -> (titles: [String], memories: [String], comments: [String]) {
+            var buckets: [Bucket] = [.photo(photo.id)]
+            if let day = photo.dayKey { buckets.append(.day(day)) }
+            var seenChapters = Set<String>()
+            for chapter in photo.chapterKeys where seenChapters.insert(chapter).inserted {
+                buckets.append(.chapter(chapter))
+            }
+            var seenPlaces = Set<String>()
+            for name in photo.placeNames {
+                let key = WrittenTextIndex.placeKey(for: name)
+                guard !key.isEmpty, seenPlaces.insert(key).inserted else { continue }
+                buckets.append(.place(key))
+            }
+
+            var titles: [String] = []
+            var memories: [String] = []
+            var comments: [String] = []
+            for bucket in buckets {
+                for key in filed[bucket] ?? [] {
+                    guard let record = records[key] else { continue }
+                    let text = Self.text(of: record)
+                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                    switch record {
+                    case .tripName:
+                        titles.append(text)
+                    case .photo, .collection, .place:
+                        memories.append(text)
+                    case .comment:
+                        comments.append(text)
+                    }
+                }
+                for memoryID in memoriesIn[bucket] ?? [] {
+                    for key in commentsUnder[memoryID] ?? [] {
+                        guard let record = records[key] else { continue }
+                        let text = Self.text(of: record)
+                        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            comments.append(text)
+                        }
+                    }
+                }
+            }
+            titles.sort()
+            memories.sort()
+            comments.sort()
+            return (titles, memories, comments)
+        }
+
         /// Sets each record by its key; nil removes it. Returns where the
         /// lookup changed.
         @discardableResult

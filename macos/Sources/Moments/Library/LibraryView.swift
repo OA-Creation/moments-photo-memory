@@ -401,6 +401,13 @@ struct LibraryView: View {
     @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
     @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
 
+    /// Active sort mode while a search query is typed (`Relevance` surfaces
+    /// title/place/person hits first; `Time` restores chronological chapters).
+    @State private var searchSortOrder: LibrarySearchSortOrder = .relevance
+    /// Dynamic relation filter for the People strip (only shown when named
+    /// people count is >= `PersonRelationFilter.minimumNamedPeople`).
+    @State private var peopleRelationFilter: PersonRelationFilter = .all
+
     @State private var cachedSections: [LibrarySection] = []
     /// Each section's photos before stacks were folded.
     @State private var cachedUnfoldedSectionItems: [String: [String]] = [:]
@@ -542,6 +549,9 @@ struct LibraryView: View {
     /// The chips' choices, hashed the same way for the regroup key and the probe.
     private func combineFilters(into hasher: inout Hasher) {
         hasher.combine(query)
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            hasher.combine(searchSortOrder)
+        }
         hasher.combine(typeRaw)
         hasher.combine(fromDateInterval)
         hasher.combine(toDateInterval)
@@ -851,6 +861,9 @@ struct LibraryView: View {
             if let scope = selection.libraryScope {
                 LibraryScopeHeading(scope: scope, photoCount: cachedVisibleCount)
             }
+            if !criteria.searchText.isEmpty {
+                searchAccessoryBar
+            }
             ImportStatusView()
                 .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 7)
@@ -909,7 +922,8 @@ struct LibraryView: View {
                     // nor on the brief frame after leaving a scope before the
                     // unscoped sections have replaced the scoped ones.
                     if selection.libraryScope == nil && !cachedHasScope && !criteria.isFiltered {
-                        LibraryPeopleStrip(entries: state.peopleEntries)
+                        peopleSectionHeader
+                        LibraryPeopleStrip(entries: visiblePeopleEntries)
                             .id("library.people.top")
                     }
                     ForEach(cachedSections) { section in
@@ -1111,13 +1125,15 @@ struct LibraryView: View {
         // time, not read again per keystroke. With nothing typed, the index
         // is read in slices so it is ready for the first word.
         let personIndex: [String: Set<String>] = currentPersonIndex()
-        let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
+        let searchResult: LibrarySearchIndex.SearchMatchResult? = LibrarySearchIndex.matchingResult(
             query: criteria.searchText,
             store: store,
             people: people,
             personIndex: personIndex,
             context: modelContext
         )
+        let searchMatches: Set<String>? = searchResult?.ids
+        let relevanceScores: [String: Int]? = (searchSortOrder == .relevance) ? searchResult?.scores : nil
         if searchMatches == nil {
             LibrarySearchIndex.warmUp(store: store, people: people, personIndex: personIndex, context: modelContext)
         }
@@ -1126,15 +1142,15 @@ struct LibraryView: View {
         // grid. Large libraries (> 2,000 photos) always build off the main
         // thread so launch never stalls for 500+ ms on the first regroup.
         if (hasGrouped || store.regularIDs.count > 2_000),
-           await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
+           await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches, relevanceScores: relevanceScores) {
             return
         }
         guard !Task.isCancelled else { return }
         if !hasGrouped,
-           regroupFirstGridFromFacts(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
+           regroupFirstGridFromFacts(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches, relevanceScores: relevanceScores) {
             return
         }
-        regroupOnMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches)
+        regroupOnMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches, relevanceScores: relevanceScores)
     }
 
     /// Reads every photo's facts once the first grid is up, a slice at a
@@ -1280,7 +1296,8 @@ struct LibraryView: View {
         baseKey: Int,
         photoFaceRevision: Int,
         personIndex: [String: Set<String>],
-        searchMatches: Set<String>?
+        searchMatches: Set<String>?,
+        relevanceScores: [String: Int]? = nil
     ) async -> Bool {
         #if DEBUG
         var stepStarted: CFTimeInterval = CACurrentMediaTime()
@@ -1344,12 +1361,37 @@ struct LibraryView: View {
         let cancellation = LibraryRegroupEngine.Cancellation()
         if let running = Self.runningPass, running.baseKey != baseKey { running.cancellation.cancel() }
         Self.runningPass = (baseKey: baseKey, cancellation: cancellation)
+        let bestMatchesTitle = String(localized: "Best matches")
         let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
             () -> LibraryRegroupEngine.Output? in
             // A pass already overtaken does not put the lists together.
             guard !cancellation.isCancelled, let facts = loan.takePhotos()?.facts() else { return nil }
             let filled: LibraryRegroupEngine.Input = input.with(items: facts.regular, screenshots: facts.screenshots)
-            guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(filled, cancellation: cancellation) else { return nil }
+            guard var output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(filled, cancellation: cancellation) else { return nil }
+            if let relevanceScores, !relevanceScores.isEmpty {
+                var dateByID: [String: Date] = [:]
+                var videoIDs = Set<String>()
+                var dayKeyByID: [String: String] = [:]
+                for item in facts.regular {
+                    if let d = item.captureDate { dateByID[item.id] = d }
+                    if item.kindRaw == MediaKind.video.rawValue { videoIDs.insert(item.id) }
+                    if let dk = item.dayKey { dayKeyByID[item.id] = dk }
+                }
+                for item in facts.screenshots {
+                    if let d = item.captureDate { dateByID[item.id] = d }
+                    if item.kindRaw == MediaKind.video.rawValue { videoIDs.insert(item.id) }
+                    if let dk = item.dayKey { dayKeyByID[item.id] = dk }
+                }
+                output = Self.applyingSearchRelevance(
+                    to: output,
+                    scores: relevanceScores,
+                    captureDateByID: dateByID,
+                    videoIDs: videoIDs,
+                    dayKeyByID: dayKeyByID,
+                    stackIndex: input.stackIndex,
+                    sectionTitle: bestMatchesTitle
+                )
+            }
             if let items: LibraryLiveItems = loan.items {
                 loan.models = LibraryRegroupModels(output, lookup: items)
             }
@@ -1485,7 +1527,8 @@ struct LibraryView: View {
         baseKey: Int,
         photoFaceRevision: Int,
         personIndex: [String: Set<String>],
-        searchMatches: Set<String>?
+        searchMatches: Set<String>?,
+        relevanceScores: [String: Int]? = nil
     ) -> Bool {
         let currentCriteria: LibraryFilterCriteria = criteria
         guard LibraryRegroupEngine.canRun(criteria: currentCriteria, searchMatches: searchMatches) else { return false }
@@ -1529,7 +1572,31 @@ struct LibraryView: View {
             searchMatches: searchMatches,
             stackIndex: stackIndex
         )
-        guard let output = LibraryRegroupEngine.run(input) else { return false }
+        guard var output = LibraryRegroupEngine.run(input) else { return false }
+        if let relevanceScores, !relevanceScores.isEmpty {
+            var dateByID: [String: Date] = [:]
+            var videoIDs = Set<String>()
+            var dayKeyByID: [String: String] = [:]
+            for item in facts.regular {
+                if let d = item.captureDate { dateByID[item.id] = d }
+                if item.kindRaw == MediaKind.video.rawValue { videoIDs.insert(item.id) }
+                if let dk = item.dayKey { dayKeyByID[item.id] = dk }
+            }
+            for item in facts.screenshots {
+                if let d = item.captureDate { dateByID[item.id] = d }
+                if item.kindRaw == MediaKind.video.rawValue { videoIDs.insert(item.id) }
+                if let dk = item.dayKey { dayKeyByID[item.id] = dk }
+            }
+            output = Self.applyingSearchRelevance(
+                to: output,
+                scores: relevanceScores,
+                captureDateByID: dateByID,
+                videoIDs: videoIDs,
+                dayKeyByID: dayKeyByID,
+                stackIndex: stackIndex,
+                sectionTitle: String(localized: "Best matches")
+            )
+        }
         #if DEBUG
         step("pass")
         #endif
@@ -1556,7 +1623,8 @@ struct LibraryView: View {
         baseKey: Int,
         photoFaceRevision: Int,
         personIndex: [String: Set<String>],
-        searchMatches: Set<String>?
+        searchMatches: Set<String>?,
+        relevanceScores: [String: Int]? = nil
     ) {
         #if DEBUG
         var stepStarted: CFTimeInterval = CACurrentMediaTime()
@@ -1613,7 +1681,31 @@ struct LibraryView: View {
         #if DEBUG
         step("stacks update")
         #endif
-        let unfolded = LibraryFilterEngine.sections(forVisibleItems: visible, by: grouping, sortOrder: .newestFirst)
+        let unfolded: [LibrarySection]
+        if let relevanceScores, !relevanceScores.isEmpty {
+            let dateByID = Dictionary(uniqueKeysWithValues: visible.compactMap { item -> (String, Date)? in
+                guard let date = item.effectiveCaptureDate else { return nil }
+                return (item.id, date)
+            })
+            let orderedIDs = Self.relevanceOrderedIDs(
+                itemIDs: visible.map(\.id),
+                scores: relevanceScores,
+                captureDateByID: dateByID
+            )
+            let videoCount = visible.filter { $0.kind == .video }.count
+            unfolded = orderedIDs.isEmpty ? [] : [
+                LibrarySection(
+                    id: "search.relevance",
+                    title: String(localized: "Best matches"),
+                    itemIDs: orderedIDs,
+                    startDate: nil,
+                    endDate: nil,
+                    videoCount: videoCount
+                )
+            ]
+        } else {
+            unfolded = LibraryFilterEngine.sections(forVisibleItems: visible, by: grouping, sortOrder: .newestFirst)
+        }
         #if DEBUG
         step("sections")
         #endif
@@ -1924,6 +2016,366 @@ struct LibraryView: View {
         hasher.combine(Self.gridGeneration)
         hasher.combine(cachedSections.count)
         return hasher.finalize()
+    }
+
+    // MARK: Search relevance & restrained entity autocomplete (A-08 + C-08)
+
+    /// Restrained single-row bar shown only while a search query is active:
+    /// up to 4 matching entity pills (`Person`, `PersonRelation`, `Place`,
+    /// `Chapter`) on the leading side and a compact `Relevance | Time`
+    /// segmented switcher on the trailing side.
+    private var searchAccessoryBar: some View {
+        let suggestions = SearchAutocomplete.suggestions(
+            for: query,
+            candidates: searchAutocompleteCandidates,
+            limit: SearchAutocomplete.defaultLimit
+        )
+        return HStack(spacing: 12) {
+            if !suggestions.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(suggestions) { suggestion in
+                            Button {
+                                query = suggestion.queryText
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: Self.suggestionSymbol(for: suggestion.kind))
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.accent)
+                                    Text(verbatim: suggestion.title)
+                                        .font(.caption)
+                                        .foregroundStyle(Paper.ink)
+                                        .lineLimit(1)
+                                    if let subtitle = suggestion.subtitle, !subtitle.isEmpty {
+                                        Text(verbatim: subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(Paper.muted)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Paper.well, in: Capsule())
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help(suggestion.queryText)
+                            .accessibilityIdentifier("library.search.suggestion.\(suggestion.id)")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .scrollIndicators(.never)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("library.search.suggestions")
+            }
+
+            Spacer(minLength: 8)
+
+            Picker(String(localized: "Search order"), selection: $searchSortOrder) {
+                ForEach(LibrarySearchSortOrder.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityLabel(String(localized: "Search order"))
+            .accessibilityIdentifier("library.search.sort")
+        }
+        .padding(.horizontal, PaperMetrics.screenInset)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: suggestions)
+    }
+
+    private static func suggestionSymbol(for kind: SearchSuggestion.Kind) -> String {
+        switch kind {
+        case .person: return "person.fill"
+        case .relation: return "heart.fill"
+        case .place: return "mappin.and.ellipse"
+        case .chapter: return "book.closed.fill"
+        }
+    }
+
+    private var searchAutocompleteCandidates: [SearchAutocomplete.Candidate] {
+        Self.buildAutocompleteCandidates(
+            peopleEntries: state.peopleEntries,
+            places: allPlaces,
+            tripNames: tripNames.names
+        )
+    }
+
+    /// Builds entity autocomplete candidates from named people, active
+    /// relations, known places, and chapters.
+    static func buildAutocompleteCandidates(
+        peopleEntries: [PeopleStripEntry],
+        places: [Place],
+        tripNames: [String: String]
+    ) -> [SearchAutocomplete.Candidate] {
+        var candidates: [SearchAutocomplete.Candidate] = []
+        var activeRelations = Set<PersonRelationFilter>()
+
+        // 1. Named people
+        for entry in peopleEntries {
+            guard let personID = entry.personID,
+                  let rawName = entry.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawName.isEmpty
+            else { continue }
+            var terms: [String] = []
+            var subtitle: String? = nil
+            if let relation = entry.relation {
+                let label = PeopleRelationStore.label(relation)
+                subtitle = label
+                terms.append(label)
+                terms.append(contentsOf: relation.searchWords)
+                terms.append(contentsOf: relation.wordBoundarySearchWords)
+                for filter in PersonRelationFilter.allCases where filter != .all && filter.matches(relation) {
+                    activeRelations.insert(filter)
+                }
+            }
+            candidates.append(SearchAutocomplete.Candidate(
+                id: "person.\(personID)",
+                kind: .person,
+                title: rawName,
+                subtitle: subtitle,
+                queryText: rawName,
+                matchTerms: terms,
+                weight: entry.photoCount,
+                personID: personID
+            ))
+        }
+
+        // 2. Active relation categories present in this library
+        if activeRelations.contains(.family) {
+            let title = String(localized: "Family")
+            candidates.append(SearchAutocomplete.Candidate(
+                id: "relation.family",
+                kind: .relation,
+                title: title,
+                subtitle: String(localized: "People"),
+                queryText: title,
+                matchTerms: ["家人", "family", "familie", "父母", "爸爸", "妈妈"],
+                weight: 50
+            ))
+        }
+        if activeRelations.contains(.meAndPartner) {
+            let title = String(localized: "Sweetheart")
+            candidates.append(SearchAutocomplete.Candidate(
+                id: "relation.sweetheart",
+                kind: .relation,
+                title: title,
+                subtitle: String(localized: "People"),
+                queryText: title,
+                matchTerms: ["恋人", "sweetheart", "partner", "partnerin", "wife", "husband"],
+                weight: 60
+            ))
+        }
+        if activeRelations.contains(.friends) {
+            let title = String(localized: "Friends")
+            candidates.append(SearchAutocomplete.Candidate(
+                id: "relation.friends",
+                kind: .relation,
+                title: title,
+                subtitle: String(localized: "People"),
+                queryText: title,
+                matchTerms: ["朋友", "闺蜜", "friend", "friends", "bestie", "freund", "freunde"],
+                weight: 40
+            ))
+        }
+
+        // 3. Places (deduplicated by folded display name)
+        var seenPlaces = Set<String>()
+        for place in places {
+            guard let name = PlaceDisplayName.resolvedName(of: place)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty
+            else { continue }
+            let folded = SearchFolding.fold(name)
+            guard !folded.isEmpty, seenPlaces.insert(folded).inserted else { continue }
+            var terms = PlaceDisplayName.allNames(of: place)
+            if let lat = place.latitude, let lon = place.longitude, let offline = OfflinePlaces.shipped {
+                terms += offline.searchNames(at: GeoPoint(latitude: lat, longitude: lon))
+            }
+            candidates.append(SearchAutocomplete.Candidate(
+                id: "place.\(place.id)",
+                kind: .place,
+                title: name,
+                subtitle: String(localized: "Place"),
+                queryText: name,
+                matchTerms: terms,
+                weight: 25
+            ))
+        }
+
+        // 4. Chapters / trips
+        var seenChapters = Set<String>()
+        for (tripID, rawTitle) in tripNames {
+            let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            let folded = SearchFolding.fold(title)
+            guard !folded.isEmpty, seenChapters.insert(folded).inserted else { continue }
+            candidates.append(SearchAutocomplete.Candidate(
+                id: "chapter.\(tripID)",
+                kind: .chapter,
+                title: title,
+                subtitle: String(localized: "Chapter"),
+                queryText: title,
+                matchTerms: [],
+                weight: 15
+            ))
+        }
+
+        return candidates
+    }
+
+    // MARK: People relation filter capsules (C-09)
+
+    private var namedPeopleCount: Int {
+        state.peopleEntries.filter { $0.personID != nil }.count
+    }
+
+    private var showsPeopleRelationFilter: Bool {
+        PersonRelationFilter.shouldShow(namedPeopleCount: namedPeopleCount)
+    }
+
+    private var visiblePeopleEntries: [PeopleStripEntry] {
+        guard showsPeopleRelationFilter else { return state.peopleEntries }
+        return Self.filteredPeopleEntries(state.peopleEntries, by: peopleRelationFilter)
+    }
+
+    static func filteredPeopleEntries(
+        _ entries: [PeopleStripEntry],
+        by filter: PersonRelationFilter
+    ) -> [PeopleStripEntry] {
+        guard filter != .all else { return entries }
+        return entries.filter { entry in
+            entry.personID != nil && filter.matches(entry.relation)
+        }
+    }
+
+    @ViewBuilder
+    private var peopleSectionHeader: some View {
+        if showsPeopleRelationFilter {
+            HStack(spacing: 8) {
+                ForEach(PersonRelationFilter.allCases) { filter in
+                    let isSelected = peopleRelationFilter == filter
+                    Button {
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            peopleRelationFilter = filter
+                        }
+                    } label: {
+                        Text(Self.relationFilterTitle(filter))
+                            .font(.caption)
+                            .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                isSelected ? Paper.accent.opacity(0.10) : Paper.well,
+                                in: Capsule()
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("library.people.filter.\(filter.rawValue)")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.bottom, 10)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("library.people.relationFilter")
+        }
+    }
+
+    private static func relationFilterTitle(_ filter: PersonRelationFilter) -> String {
+        switch filter {
+        case .all: return String(localized: "All")
+        case .meAndPartner: return String(localized: "Me & Sweetheart")
+        case .family: return String(localized: "Family")
+        case .friends: return String(localized: "Friends")
+        }
+    }
+
+    // MARK: Relevance ordering helper (A-08)
+
+    nonisolated static func relevanceOrderedIDs(
+        itemIDs: [String],
+        scores: [String: Int],
+        captureDateByID: [String: Date]
+    ) -> [String] {
+        var seen = Set<String>()
+        var unique: [String] = []
+        unique.reserveCapacity(itemIDs.count)
+        for id in itemIDs where seen.insert(id).inserted {
+            unique.append(id)
+        }
+        return unique.sorted { lhs, rhs in
+            let leftScore = scores[lhs] ?? 0
+            let rightScore = scores[rhs] ?? 0
+            if leftScore != rightScore { return leftScore > rightScore }
+            let leftDate = captureDateByID[lhs] ?? .distantPast
+            let rightDate = captureDateByID[rhs] ?? .distantPast
+            if leftDate != rightDate { return leftDate > rightDate }
+            return lhs < rhs
+        }
+    }
+
+    nonisolated private static func applyingSearchRelevance(
+        to output: LibraryRegroupEngine.Output,
+        scores: [String: Int],
+        captureDateByID: [String: Date],
+        videoIDs: Set<String>,
+        dayKeyByID: [String: String],
+        stackIndex: PhotoStackIndex,
+        sectionTitle: String
+    ) -> LibraryRegroupEngine.Output {
+        let allIDs = output.unfolded.flatMap(\.itemIDs)
+        guard !allIDs.isEmpty else { return output }
+        let ordered = relevanceOrderedIDs(
+            itemIDs: allIDs,
+            scores: scores,
+            captureDateByID: captureDateByID
+        )
+        let videoCount = ordered.filter { videoIDs.contains($0) }.count
+        let section = LibrarySection(
+            id: "search.relevance",
+            title: sectionTitle,
+            itemIDs: ordered,
+            startDate: nil,
+            endDate: nil,
+            videoCount: videoCount
+        )
+        let unfolded = [section]
+        let folded = LibraryFilterEngine.folding(unfolded, with: stackIndex)
+        var sectionDayKeys: [String: Set<String>] = [:]
+        for foldedSection in folded.sections {
+            sectionDayKeys[foldedSection.id] = Set(foldedSection.itemIDs.compactMap { dayKeyByID[$0] })
+        }
+        return LibraryRegroupEngine.Output(
+            filteredIDs: output.filteredIDs,
+            visibleIDs: output.visibleIDs,
+            publishedIDs: output.publishedIDs,
+            unfolded: unfolded,
+            sections: folded.sections,
+            stackCounts: folded.stackCounts,
+            sectionDayKeys: sectionDayKeys
+        )
+    }
+}
+
+/// Sort mode for active search results in the Library (`A-08`).
+enum LibrarySearchSortOrder: String, CaseIterable, Identifiable, Sendable {
+    case relevance
+    case time
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .relevance: return String(localized: "Relevance")
+        case .time: return String(localized: "Time")
+        }
     }
 }
 
