@@ -46,6 +46,46 @@ final class ChapterScrollTracker {
     }
 }
 
+/// Physical window metrics for `ChapterReadPage` (Item 106 M2c):
+/// Read strictly from `UIWindowScene` window bounds and window top safe area
+/// (never from child `GeometryProxy.size` or child `safeAreaInsets`), so
+/// NavigationBar / TabBar visibility transitions during push or pop can never
+/// alter `coverHeight` or yank scroll content vertically.
+struct ChapterReadWindowMetrics: Equatable, Sendable {
+    let height: Double
+    let safeTop: Double
+
+    static let fallback = ChapterReadWindowMetrics(height: 852, safeTop: 59)
+
+    func updating(from candidate: ChapterReadWindowMetrics, tolerance: Double = 0.5) -> ChapterReadWindowMetrics {
+        let nextHeight: Double = (candidate.height > 0 && abs(candidate.height - height) > tolerance)
+            ? candidate.height
+            : height
+        let nextSafeTop: Double = (candidate.safeTop >= 0 && abs(candidate.safeTop - safeTop) > tolerance)
+            ? candidate.safeTop
+            : safeTop
+        return ChapterReadWindowMetrics(height: nextHeight, safeTop: nextSafeTop)
+    }
+
+    @MainActor
+    static func current() -> ChapterReadWindowMetrics {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let keyWindow: UIWindow? = activeScene?.keyWindow ?? activeScene?.windows.first
+        if let window = keyWindow {
+            let height = Double(window.bounds.height)
+            let safeTop = Double(window.safeAreaInsets.top)
+            if height > 0 {
+                return ChapterReadWindowMetrics(height: height, safeTop: safeTop)
+            }
+        }
+        if let screenHeight = activeScene?.screen.bounds.height, screenHeight > 0 {
+            return ChapterReadWindowMetrics(height: Double(screenHeight), safeTop: Self.fallback.safeTop)
+        }
+        return .fallback
+    }
+}
+
 /// One chapter to read: full-bleed cover photo at top with focus-aware framing,
 /// optional on-demand Chapter Film playback, whole-chapter and day-by-day
 /// `CollectionMemory` reading and editing, large featured photos with both
@@ -75,8 +115,7 @@ struct ChapterReadPage: View {
     @State private var filter = ChapterReadFilter()
     @State private var isShowingFilter = false
     @State private var scrollTracker = ChapterScrollTracker()
-    @State private var containerHeight: Double = Self.initialWindowMetrics().height
-    @State private var safeTop: Double = Self.initialWindowMetrics().safeTop
+    @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
     @State private var bodyShown = false
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
@@ -117,7 +156,11 @@ struct ChapterReadPage: View {
                 isShowingFilter = false
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            refreshWindowMetrics()
+        }
         .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .phoneInteractivePopEnabled()
     }
 
@@ -165,6 +208,8 @@ struct ChapterReadPage: View {
             grouping: resolvedCollectionMemories.filter { (memory: ChapterReadCollectionMemory) -> Bool in memory.scope == .day },
             by: \.scopeKey
         )
+        let containerHeight: Double = windowMetrics.height
+        let safeTop: Double = windowMetrics.safeTop
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
         let availablePeople: [PhonePeople.Entry] = chapterPeople(for: photoInputs)
 
@@ -371,22 +416,8 @@ struct ChapterReadPage: View {
             )
         }
         .background(Paper.canvas.ignoresSafeArea())
-        .onGeometryChange(for: CGSize.self) { (proxy: GeometryProxy) -> CGSize in
-            proxy.size
-        } action: { (size: CGSize) in
-            let updated: Double = Double(size.height) + safeTop
-            if updated > 0, abs(updated - containerHeight) > 0.5 {
-                containerHeight = updated
-            }
-        }
-        .onGeometryChange(for: Double.self) { (proxy: GeometryProxy) -> Double in
-            Double(proxy.safeAreaInsets.top)
-        } action: { (top: Double) in
-            if abs(top - safeTop) > 0.5 {
-                safeTop = top
-            }
-        }
         .onAppear {
+            refreshWindowMetrics()
             guard !bodyShown else { return }
             if reduceMotion {
                 withAnimation(Motion.fadeIn) { bodyShown = true }
@@ -455,21 +486,11 @@ struct ChapterReadPage: View {
 
     // MARK: Frame-0 Window Seeding & Helpers
 
-    @MainActor
-    private static func initialWindowMetrics() -> (height: Double, safeTop: Double) {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        if let window = activeScene?.keyWindow {
-            let height = Double(window.bounds.height)
-            let safeTop = Double(window.safeAreaInsets.top)
-            if height > 0 {
-                return (height, safeTop)
-            }
+    private func refreshWindowMetrics() {
+        let updated: ChapterReadWindowMetrics = windowMetrics.updating(from: ChapterReadWindowMetrics.current())
+        if updated != windowMetrics {
+            windowMetrics = updated
         }
-        if let screenHeight = activeScene?.screen.bounds.height, screenHeight > 0 {
-            return (Double(screenHeight), 59)
-        }
-        return (852, 59)
     }
 
     private func dayEditorTitle(for day: TimelineDay) -> String {

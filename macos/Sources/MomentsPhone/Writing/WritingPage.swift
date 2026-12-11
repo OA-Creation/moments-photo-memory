@@ -201,6 +201,21 @@ struct WritingPage: View {
                     await prewarmAdjacentPhotos(around: currentID, longEdgePixels: quantizedLongEdge)
                 }
 
+            // Leading-edge interactive-pop lane (Item 106 M2c): sits as a
+            // sibling ABOVE the horizontal photo pager (`ScrollView(.horizontal)`)
+            // and strictly between the top bar and bottom card so leading-edge
+            // back-swipes hit a view outside the horizontal `UIScrollView`
+            // without ever overlapping `<` Back or bottom card controls.
+            if photo != nil, !isZoomed, !isEditorFocused, chapterPhotoIDs.count > 1 {
+                let topLaneInset: CGFloat = fixedSafeTop + PhoneMetrics.control + 20
+                let bottomLaneInset: CGFloat = min(220, fullViewportSize.height * 0.25)
+                let laneHeight: CGFloat = max(120, fullViewportSize.height - topLaneInset - bottomLaneInset)
+                WritingLeadingEdgePopLane()
+                    .frame(width: PhoneInteractivePopPolicy.leadingEdgeBand, height: laneHeight)
+                    .padding(.top, topLaneInset)
+                    .ignoresSafeArea(.all)
+            }
+
             // Layers 2–5: Safe-area-aware chrome & floating overlays.
             ZStack {
                 // Layer 2: Paper plane sent animation centered over the unshrunk photo.
@@ -1585,6 +1600,21 @@ struct WritingPage: View {
         let safeTop: CGFloat = keyWindow?.safeAreaInsets.top ?? 59
         return (size: size, safeTop: safeTop)
     }
+}
+
+/// Transparent UIKit hit-test lane along the leading edge of `WritingPage`
+/// (sibling above the horizontal photo pager, below top/bottom chrome) so
+/// leading-edge interactive pop gestures receive touches outside the
+/// horizontal `UIScrollView`.
+private struct WritingLeadingEdgePopLane: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = true
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 /// Optional full-screen warm-paper sheet launched from the Claude-style floating

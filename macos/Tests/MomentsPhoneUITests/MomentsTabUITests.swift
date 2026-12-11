@@ -48,4 +48,88 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
         expect("moments.empty", "Empty library should show PaperEmptyState on Moments tab")
     }
+
+    func testWritingPopBackToMomentsHasZeroPostPopJump() {
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+
+        let title: XCUIElement = expect("moments.title", "Moments title is missing")
+        let photo: XCUIElement = expect("moments.photo", "Moments photo grid tile is missing")
+        settle(0.6)
+
+        let beforePhotoMinY: CGFloat = photo.frame.minY
+        let beforePhotoHeight: CGFloat = photo.frame.height
+        let beforeTitleMinY: CGFloat = title.frame.minY
+        XCTAssertGreaterThan(beforePhotoHeight, 40, "Moments photo height must be valid before push")
+
+        // 1. Push WritingPage and pop back via interactive left-edge swipe.
+        photo.tap()
+        let writingBackSwipe: XCUIElement = expect("writing.back", "tapping Moments photo did not open WritingPage")
+        settle(0.5)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        let edgeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: 0.35))
+        let edgeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
+        edgeStart.press(forDuration: 0.02, thenDragTo: edgeEnd, withVelocity: .default, thenHoldForDuration: 0)
+
+        XCTAssertTrue(
+            writingBackSwipe.waitForNonExistence(timeout: timeout),
+            "left-edge swipe did not dismiss WritingPage back to Moments"
+        )
+        let returnedPhotoSwipe: XCUIElement = expect("moments.photo", "Moments photo did not reappear after swipe pop")
+        let swipeImmediateMinY: CGFloat = returnedPhotoSwipe.frame.minY
+        settle(0.25)
+        let swipe250MinY: CGFloat = returnedPhotoSwipe.frame.minY
+        settle(0.35)
+        let swipeSettledMinY: CGFloat = returnedPhotoSwipe.frame.minY
+        let swipeSettledTitleMinY: CGFloat = title.frame.minY
+
+        XCTAssertEqual(
+            beforePhotoMinY, swipeImmediateMinY, accuracy: 0.5,
+            "Moments photo minY shifted immediately after swipe pop (before=\(beforePhotoMinY), immediate=\(swipeImmediateMinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateMinY, swipe250MinY, accuracy: 0.5,
+            "Moments photo minY jumped at +250ms after swipe pop (immediate=\(swipeImmediateMinY), +250ms=\(swipe250MinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateMinY, swipeSettledMinY, accuracy: 0.5,
+            "Moments photo minY jumped at +600ms after swipe pop (immediate=\(swipeImmediateMinY), settled=\(swipeSettledMinY))"
+        )
+        XCTAssertEqual(
+            beforeTitleMinY, swipeSettledTitleMinY, accuracy: 0.5,
+            "Moments title minY shifted after swipe pop (before=\(beforeTitleMinY), after=\(swipeSettledTitleMinY))"
+        )
+
+        // 2. Push WritingPage again and pop back via Back button tap.
+        returnedPhotoSwipe.tap()
+        let writingBackTap: XCUIElement = expect("writing.back", "tapping Moments photo a second time did not open WritingPage")
+        settle(0.5)
+        writingBackTap.tap()
+
+        XCTAssertTrue(
+            writingBackTap.waitForNonExistence(timeout: timeout),
+            "tapping Back did not dismiss WritingPage back to Moments"
+        )
+        let returnedPhotoTap: XCUIElement = expect("moments.photo", "Moments photo did not reappear after Back tap")
+        let tapImmediateMinY: CGFloat = returnedPhotoTap.frame.minY
+        settle(0.25)
+        let tap250MinY: CGFloat = returnedPhotoTap.frame.minY
+        settle(0.35)
+        let tapSettledMinY: CGFloat = returnedPhotoTap.frame.minY
+
+        XCTAssertEqual(
+            beforePhotoMinY, tapImmediateMinY, accuracy: 0.5,
+            "Moments photo minY shifted immediately after Back tap (before=\(beforePhotoMinY), immediate=\(tapImmediateMinY))"
+        )
+        XCTAssertEqual(
+            tapImmediateMinY, tap250MinY, accuracy: 0.5,
+            "Moments photo minY jumped at +250ms after Back tap (immediate=\(tapImmediateMinY), +250ms=\(tap250MinY))"
+        )
+        XCTAssertEqual(
+            tapImmediateMinY, tapSettledMinY, accuracy: 0.5,
+            "Moments photo minY jumped at +600ms after Back tap (immediate=\(tapImmediateMinY), settled=\(tapSettledMinY))"
+        )
+    }
 }
