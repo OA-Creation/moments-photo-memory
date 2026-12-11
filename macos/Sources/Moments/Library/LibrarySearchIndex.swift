@@ -57,6 +57,9 @@ enum LibrarySearchIndex {
                 guard let item = store.liveItem(id: id) else { continue }
                 var extras: [String] = LibraryFilterEngine.dateWords(of: item, calendar: calendar)
                 extras += (personIndex[id] ?? []).flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }
+                if let placeID = item.place?.id, let ancestors = state.placeAncestorsByID[placeID] {
+                    extras += ancestors
+                }
                 if LibraryFilterEngine.matchesSearch(item, query, extras: extras) { found.insert(id) }
             }
             #if DEBUG
@@ -130,6 +133,7 @@ enum LibrarySearchIndex {
         let rowsRead: Int
         let names: [String: [String]]
         let exactNames: [String: [String]]
+        let placeAncestorsByID: [String: [String]]
         let pending: [String]
         let pendingSet: Set<String>
     }
@@ -173,6 +177,7 @@ enum LibrarySearchIndex {
             let bgContext = ModelContext(container)
             let tags: [String: [String]] = tagsByPhoto(context: bgContext)
             let memberships: [String: [String]] = chapterKeysByPhoto(context: bgContext)
+            let placeAncestorsByID: [String: [String]] = placeAncestorsMap(context: bgContext)
             var recordKeysByRow: [PersistentIdentifier: [String]] = [:]
             var rowIDs: [PersistentIdentifier: String] = [:]
             var rowsByEntity: [String: Set<PersistentIdentifier>] = [:]
@@ -222,6 +227,7 @@ enum LibrarySearchIndex {
                 rowsRead: rowsRead,
                 names: names,
                 exactNames: exactNames,
+                placeAncestorsByID: placeAncestorsByID,
                 pending: pending,
                 pendingSet: pendingSet
             )
@@ -257,7 +263,7 @@ enum LibrarySearchIndex {
         state.namesFaceRevision = faceRevision
         state.names = prepared.names
         state.exactNames = prepared.exactNames
-        state.placeAncestorsByID = Self.placeAncestorsMap(in: store)
+        state.placeAncestorsByID = prepared.placeAncestorsByID
         state.pending = prepared.pending
         state.pendingSet = prepared.pendingSet
         state.photoRevision = photoRevision
@@ -349,6 +355,7 @@ enum LibrarySearchIndex {
         state.map {
             $0.pending.isEmpty && !$0.fullReadRequested
                 && $0.membershipsTask == nil && $0.writtenTask == nil && $0.tagsTask == nil
+                && $0.placeAncestorsTask == nil
                 && $0.backgroundEnqueueTask == nil && $0.deferredReadIDs.isEmpty && $0.deferredRewriteIDs.isEmpty
         } ?? false
     }
@@ -368,6 +375,20 @@ enum LibrarySearchIndex {
             let moved: Set<String> = differing(tags, state.tags)
             state.tags = tags
             state.refresh(moved)
+        }
+        if state.placeAncestorsTask != nil, let key = state.placeAncestorsWanted, let container = state.placeAncestorsContainer {
+            state.cancelPlaceAncestorsRead()
+            let nextAncestors: [String: [String]] = placeAncestorsMap(context: ModelContext(container))
+            let changedPlaceIDs: Set<String> = differing(nextAncestors, state.placeAncestorsByID)
+            state.placeAncestorsByID = nextAncestors
+            state.placeKey = key
+            if !changedPlaceIDs.isEmpty {
+                var renamedPhotoIDs: Set<String> = []
+                for placeID in changedPlaceIDs {
+                    if let photos = state.photosByPlaceID[placeID] { renamedPhotoIDs.formUnion(photos) }
+                }
+                state.refresh(renamedPhotoIDs)
+            }
         }
         if state.writtenTask != nil, let store = state.store, let container = state.writtenContainer {
             state.cancelWrittenRead()
@@ -493,6 +514,9 @@ enum LibrarySearchIndex {
         var tagsWanted: Int?
         var tagsTask: Task<Void, Never>?
         var tagsContainer: ModelContainer?
+        var placeAncestorsWanted: Int?
+        var placeAncestorsTask: Task<Void, Never>?
+        var placeAncestorsContainer: ModelContainer?
         /// Large batches waiting to be sorted by index chunk off the main
         /// thread before joining `pending`, avoiding tens of thousands of
         /// main-thread `index.chunk(of:)` lookups and `SearchIndex.update`
@@ -996,10 +1020,17 @@ enum LibrarySearchIndex {
             tagsWanted = nil
         }
 
+        func cancelPlaceAncestorsRead() {
+            placeAncestorsTask?.cancel()
+            placeAncestorsTask = nil
+            placeAncestorsWanted = nil
+        }
+
         func cancelBackgroundReads() {
             cancelMembershipsRead()
             cancelWrittenRead()
             cancelTagsRead()
+            cancelPlaceAncestorsRead()
             backgroundEnqueueTask?.cancel()
             backgroundEnqueueTask = nil
             deferredReadIDs = []
@@ -1195,45 +1226,62 @@ enum LibrarySearchIndex {
         placeHasher.combine(store.searchSourceRevision(of: placeOverrideEntity))
         let placeKey: Int = placeHasher.finalize()
         if state.photoRevision == nil {
+            state.cancelPlaceAncestorsRead()
             state.placeAncestorsByID = placeAncestorsMap(in: store)
+            state.placeKey = placeKey
             state.syncMembership()
         } else if state.placeKey != placeKey {
-            // Rebuild place ancestor snapshot and find which places changed
-            // name so an active search refreshes their photos immediately
-            // (eliminating the 10-second place-rename blind spot).
-            let nextAncestors = placeAncestorsMap(in: store)
-            var changedPlaceIDs: Set<String> = []
-            for (placeID, names) in nextAncestors where state.placeAncestorsByID[placeID] != names {
-                changedPlaceIDs.insert(placeID)
-            }
-            for placeID in state.placeAncestorsByID.keys where nextAncestors[placeID] == nil {
-                changedPlaceIDs.insert(placeID)
-            }
-            state.placeAncestorsByID = nextAncestors
+            if exact || context.hasChanges {
+                // Rebuild place ancestor snapshot synchronously when actively
+                // searching or when unsaved edits exist, eliminating the
+                // 10-second place-rename blind spot.
+                state.cancelPlaceAncestorsRead()
+                let nextAncestors = placeAncestorsMap(in: store)
+                let changedPlaceIDs: Set<String> = differing(nextAncestors, state.placeAncestorsByID)
+                state.placeAncestorsByID = nextAncestors
+                state.placeKey = placeKey
 
-            if let from = state.photoRevision, let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
-                if !exact && ids.count > State.backgroundEnqueueThreshold {
-                    state.enqueueInBackground(ids, rewriteOnly: false)
+                if let from = state.photoRevision, let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
+                    if !exact && ids.count > State.backgroundEnqueueThreshold {
+                        state.enqueueInBackground(ids, rewriteOnly: false)
+                    } else {
+                        state.enqueue(ids)
+                    }
                 } else {
-                    state.enqueue(ids)
+                    state.syncMembership()
                 }
-            } else {
-                state.syncMembership()
-            }
 
-            if exact && !changedPlaceIDs.isEmpty {
-                var renamedPhotoIDs: Set<String> = []
-                for placeID in changedPlaceIDs {
-                    if let photos = state.photosByPlaceID[placeID] {
-                        renamedPhotoIDs.formUnion(photos)
+                if exact && !changedPlaceIDs.isEmpty {
+                    var renamedPhotoIDs: Set<String> = []
+                    for placeID in changedPlaceIDs {
+                        if let photos = state.photosByPlaceID[placeID] {
+                            renamedPhotoIDs.formUnion(photos)
+                        }
+                    }
+                    if !renamedPhotoIDs.isEmpty {
+                        state.forceModelRead.formUnion(renamedPhotoIDs)
+                        state.enqueue(renamedPhotoIDs)
                     }
                 }
-                if !renamedPhotoIDs.isEmpty {
-                    state.forceModelRead.formUnion(renamedPhotoIDs)
-                    state.enqueue(renamedPhotoIDs)
+                state.fullReadRequested = true
+            } else {
+                // Background warmUp: read place ancestors off the main thread
+                // so thousands of places never fault synchronously on main.
+                let newPlaceKey: Bool = state.placeAncestorsWanted != placeKey
+                readPlaceAncestorsOffMain(for: state, key: placeKey, container: context.container)
+                if newPlaceKey || state.photoRevision != store.photoFaceRevision {
+                    if let from = state.photoRevision, let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
+                        if ids.count > State.backgroundEnqueueThreshold {
+                            state.enqueueInBackground(ids, rewriteOnly: false)
+                        } else {
+                            state.enqueue(ids)
+                        }
+                    } else {
+                        state.syncMembership()
+                    }
+                    state.fullReadRequested = true
                 }
             }
-            state.fullReadRequested = true
         } else if let from = state.photoRevision, from != store.photoFaceRevision {
             if let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
                 // The photos changed, added, trashed, restored or removed
@@ -1252,7 +1300,6 @@ enum LibrarySearchIndex {
             }
         }
         state.photoRevision = store.photoFaceRevision
-        state.placeKey = placeKey
 
         // The photo replica swaps records in after the store's revision has
         // moved: a photo read meanwhile came from its model, and one whose
@@ -1541,6 +1588,51 @@ enum LibrarySearchIndex {
         }
     }
 
+    /// Reads place ancestor chains off the main thread during background
+    /// `warmUp` so faulting thousands of `Place` models never stalls main.
+    private static func readPlaceAncestorsOffMain(for state: State, key: Int, container: ModelContainer) {
+        state.placeAncestorsWanted = key
+        state.placeAncestorsContainer = container
+        guard state.placeAncestorsTask == nil else { return }
+        state.placeAncestorsTask = Task { @MainActor [weak state] in
+            var reading: Int = key
+            while true {
+                let read: (map: [String: [String]], seconds: CFTimeInterval) = await Task.detached(priority: .utility) {
+                    () -> (map: [String: [String]], seconds: CFTimeInterval) in
+                    let started: CFTimeInterval = CACurrentMediaTime()
+                    let map: [String: [String]] = placeAncestorsMap(context: ModelContext(container))
+                    return (map, CACurrentMediaTime() - started)
+                }.value
+                guard !Task.isCancelled, let state else { return }
+                #if DEBUG
+                PageProbe.tally("search: place ancestors read (off main)", seconds: read.seconds)
+                #endif
+                let changedPlaceIDs: Set<String> = differing(read.map, state.placeAncestorsByID)
+                state.placeAncestorsByID = read.map
+                state.placeKey = reading
+                if !changedPlaceIDs.isEmpty {
+                    var renamedPhotoIDs: Set<String> = []
+                    for placeID in changedPlaceIDs {
+                        if let photos = state.photosByPlaceID[placeID] {
+                            renamedPhotoIDs.formUnion(photos)
+                        }
+                    }
+                    if !renamedPhotoIDs.isEmpty {
+                        state.refresh(renamedPhotoIDs, budget: refreshBudget)
+                    }
+                }
+                scheduleSlices(state)
+                if let wanted = state.placeAncestorsWanted, wanted != reading {
+                    reading = wanted
+                    continue
+                }
+                state.placeAncestorsTask = nil
+                state.placeAncestorsWanted = nil
+                return
+            }
+        }
+    }
+
     /// Reads photo tags off the main thread during background `warmUp`.
     private static func readTagsOffMain(for state: State, key: Int, container: ModelContainer) {
         state.tagsWanted = key
@@ -1663,6 +1755,17 @@ enum LibrarySearchIndex {
     private static func placeAncestorsMap(in store: LibraryStore) -> [String: [String]] {
         var map: [String: [String]] = [:]
         let places = store.places
+        map.reserveCapacity(places.count)
+        for place in places {
+            let names = PlaceDisplayName.allNames(of: place)
+            if !names.isEmpty { map[place.id] = names }
+        }
+        return map
+    }
+
+    nonisolated private static func placeAncestorsMap(context: ModelContext) -> [String: [String]] {
+        let places: [Place] = (try? context.fetch(FetchDescriptor<Place>())) ?? []
+        var map: [String: [String]] = [:]
         map.reserveCapacity(places.count)
         for place in places {
             let names = PlaceDisplayName.allNames(of: place)

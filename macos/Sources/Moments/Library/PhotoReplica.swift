@@ -585,10 +585,16 @@ final class PhotoReplica {
     /// The read in flight reads everything.
     @ObservationIgnored private var readIsFull = false
     @ObservationIgnored private var snapshotWriting: Task<Void, Never>?
+    /// True while `snapshotWriting` is sleeping on the long `snapshotIntervalSeconds`
+    /// throttle (for metadata-only edits), so a subsequent photo insert/delete
+    /// can wake it without cancelling an in-progress write.
+    @ObservationIgnored private var snapshotWaitingForInterval = false
     /// Moves each time photo records change; a snapshot is due while it is
     /// not where it was when the last one was written (or read).
     @ObservationIgnored private var photoChanges = 0
     @ObservationIgnored private var photoChangesWritten = 0
+    /// Number of photos in the snapshot currently on disk, if any.
+    @ObservationIgnored private var photoCountWritten: Int?
     @ObservationIgnored private var lastPhotoChangeAt: CFTimeInterval = 0
     @ObservationIgnored private var lastSnapshotAttemptAt: CFTimeInterval?
     /// Counts saves noted that could change a photo record: a snapshot
@@ -1743,6 +1749,7 @@ extension PhotoReplica {
         // do many saves of anything else (a face scan), so the history read
         // at the next launch stays short.
         photoChangesWritten = photoChanges
+        photoCountWritten = loaded.recordByRow.count
         if !read.changedRows.isEmpty || read.transactionsSince > Self.snapshotHistoryLimit { notePhotosChanged() }
         #if DEBUG
         snapshotsRead += 1
@@ -2083,22 +2090,45 @@ extension PhotoReplica {
     /// Writes a snapshot once photos are current and none changed for a
     /// while (see `snapshotQuietSeconds`).
     fileprivate func scheduleSnapshotWrite() {
-        guard snapshotURL != nil, snapshotWriting == nil, photoChanges != photoChangesWritten, snapshotCanBeWritten else { return }
+        guard snapshotURL != nil, photoChanges != photoChangesWritten, snapshotCanBeWritten else { return }
+        if snapshotWriting != nil {
+            // If the task is only sleeping on the long edit interval and the
+            // photo count now differs from the file on disk (which would be
+            // dropped on next launch), cancel the sleep and reschedule.
+            if snapshotWaitingForInterval, photoCountWritten != tables.recordByRow.count {
+                snapshotWriting?.cancel()
+                snapshotWriting = nil
+                snapshotWaitingForInterval = false
+            } else {
+                return
+            }
+        }
         snapshotWriting = Task { @MainActor [weak self] in
             // The replica is not held while it waits.
-            while let wait = self?.snapshotWait(), wait > 0 {
+            while let self, !Task.isCancelled {
+                let wait: Double = self.snapshotWait()
+                guard wait > 0 else { break }
+                self.snapshotWaitingForInterval = self.photoCountWritten == self.tables.recordByRow.count
                 try? await Task.sleep(for: .seconds(wait))
+                self.snapshotWaitingForInterval = false
             }
+            guard !Task.isCancelled else { return }
             await self?.writeSnapshotIfChanged()
         }
     }
 
     /// Seconds until a snapshot is due: photos unchanged for
     /// `snapshotQuietSeconds`, and `snapshotIntervalSeconds` since the last
-    /// try.
+    /// try (shortened to `snapshotQuietSeconds` when the photo count changed,
+    /// because the on-disk snapshot is already unusable on next launch).
     private func snapshotWait() -> Double {
         var due: CFTimeInterval = lastPhotoChangeAt + Self.snapshotQuietSeconds
-        if let last = lastSnapshotAttemptAt { due = max(due, last + Self.snapshotIntervalSeconds) }
+        if let last = lastSnapshotAttemptAt {
+            let cooldown: Double = photoCountWritten == tables.recordByRow.count
+                ? Self.snapshotIntervalSeconds
+                : Self.snapshotQuietSeconds
+            due = max(due, last + cooldown)
+        }
         return due - CACurrentMediaTime()
     }
 
@@ -2122,6 +2152,7 @@ extension PhotoReplica {
         let saves: Int = photoSavesNoted
         // Photo records changed while it is written keep the next one due.
         let changes: Int = photoChanges
+        let count: Int = tables.recordByRow.count
         let previous: DefaultHistoryToken? = historyToken
         let build: String = Self.buildStamp
         let settle: Double = Self.snapshotSettleSeconds
@@ -2171,6 +2202,7 @@ extension PhotoReplica {
         }
         historyToken = made.token
         photoChangesWritten = changes
+        photoCountWritten = count
         #if DEBUG
         lastSnapshotWriteFailure = nil
         snapshotsWritten += 1
