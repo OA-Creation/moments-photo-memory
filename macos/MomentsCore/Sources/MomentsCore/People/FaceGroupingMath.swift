@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Accelerate)
+import Accelerate
+#endif
 
 /// Pure vector maths for the People screen's face grouping.
 ///
@@ -204,34 +207,206 @@ public enum FaceGroupingMath {
     /// (self excluded). `k` is clamped to `count - 1` (and to at least zero).
     /// Returns indices and distances with the same shape.
     public static func nearestNeighbours(_ unit: [[Double]], k: Int) -> (indices: [[Int]], distances: [[Double]]) {
+        nearestNeighbours(unit, k: k, shouldStop: { false }) ?? (
+            Array(repeating: [Int](), count: unit.count),
+            Array(repeating: [Double](), count: unit.count)
+        )
+    }
+
+    /// Cooperative, bounded-memory k-nearest-neighbour search by cosine
+    /// distance (nearest first, self excluded).
+    ///
+    /// Keeps a fixed-size sorted top-k buffer per row (`O(N * k)` memory, no
+    /// per-row full sort) and checks `shouldStop()` every 64 rows, returning
+    /// `nil` immediately when interrupted. On Apple platforms, large matrices
+    /// compute block dot products with `vDSP_mmulD`.
+    public static func nearestNeighbours(
+        _ unit: [[Double]],
+        k: Int,
+        shouldStop: () -> Bool
+    ) -> (indices: [[Int]], distances: [[Double]])? {
+        if shouldStop() { return nil }
         let count = unit.count
         let limit = max(0, min(k, count - 1))
         var indices = Array(repeating: [Int](), count: count)
         var distances = Array(repeating: [Double](), count: count)
         guard limit > 0 else { return (indices, distances) }
+
+        let dimension = unit[0].count
+        let uniformDimension = dimension > 0 && unit.allSatisfy { (row: [Double]) -> Bool in row.count == dimension }
+
+        /// Maintains the `limit` smallest `(distance, index)` pairs in
+        /// ascending order without allocating a full `count`-sized array.
+        @inline(__always)
+        func insertTopK(
+            distance: Double,
+            other: Int,
+            topDistances: inout [Double],
+            topIndices: inout [Int],
+            filled: inout Int,
+            limit: Int
+        ) {
+            if filled == limit {
+                let last = limit - 1
+                let worstDistance = topDistances[last]
+                if distance > worstDistance { return }
+                if distance == worstDistance && other >= topIndices[last] { return }
+            }
+            var pos = filled
+            if pos < limit {
+                filled += 1
+            } else {
+                pos = limit - 1
+            }
+            while pos > 0 {
+                let prev = pos - 1
+                let prevDist = topDistances[prev]
+                if distance < prevDist || (distance == prevDist && other < topIndices[prev]) {
+                    topDistances[pos] = prevDist
+                    topIndices[pos] = topIndices[prev]
+                    pos = prev
+                } else {
+                    break
+                }
+            }
+            topDistances[pos] = distance
+            topIndices[pos] = other
+        }
+
+        // Small inputs (and ragged edge-case inputs) use the exact scalar
+        // `cosineDistance` path so bit-level floating-point equality holds.
+        if !uniformDimension || count < 128 {
+            var topDistances = Array(repeating: Double.infinity, count: limit)
+            var topIndices = Array(repeating: Int.max, count: limit)
+            for row in 0..<count {
+                if row % 64 == 0 && shouldStop() { return nil }
+                var filled = 0
+                for other in 0..<count where other != row {
+                    let distance = cosineDistance(unit[row], unit[other])
+                    insertTopK(
+                        distance: distance,
+                        other: other,
+                        topDistances: &topDistances,
+                        topIndices: &topIndices,
+                        filled: &filled,
+                        limit: limit
+                    )
+                }
+                indices[row] = Array(topIndices[0..<filled])
+                distances[row] = Array(topDistances[0..<filled])
+            }
+            return (indices, distances)
+        }
+
+        let blockSize = 64
+        #if canImport(Accelerate)
+        // Build transposed matrix `flatT` (dimension x count) once so each
+        // 64-row block multiplies `block (B x D) * flatT (D x N)` in one call.
+        var flatT = Array(repeating: 0.0, count: dimension * count)
         for row in 0..<count {
-            var pairs: [(distance: Double, index: Int)] = []
-            pairs.reserveCapacity(count - 1)
-            for other in 0..<count where other != row {
-                pairs.append((distance: cosineDistance(unit[row], unit[other]), index: other))
+            let src = unit[row]
+            for d in 0..<dimension {
+                flatT[d * count + row] = src[d]
             }
-            pairs.sort { (lhs: (distance: Double, index: Int), rhs: (distance: Double, index: Int)) -> Bool in
-                if lhs.distance == rhs.distance { return lhs.index < rhs.index }
-                return lhs.distance < rhs.distance
+        }
+        var blockA = Array(repeating: 0.0, count: blockSize * dimension)
+        var dots = Array(repeating: 0.0, count: blockSize * count)
+        var topDistances = Array(repeating: Double.infinity, count: limit)
+        var topIndices = Array(repeating: Int.max, count: limit)
+
+        var startRow = 0
+        while startRow < count {
+            if shouldStop() { return nil }
+            let rowsInBlock = min(blockSize, count - startRow)
+            for local in 0..<rowsInBlock {
+                let src = unit[startRow + local]
+                let baseOffset = local * dimension
+                for d in 0..<dimension {
+                    blockA[baseOffset + d] = src[d]
+                }
             }
-            let take = min(limit, pairs.count)
-            var rowIndices: [Int] = []
-            var rowDistances: [Double] = []
-            rowIndices.reserveCapacity(take)
-            rowDistances.reserveCapacity(take)
-            for position in 0..<take {
-                rowIndices.append(pairs[position].index)
-                rowDistances.append(pairs[position].distance)
+            blockA.withUnsafeBufferPointer { aPtr in
+                flatT.withUnsafeBufferPointer { bPtr in
+                    dots.withUnsafeMutableBufferPointer { cPtr in
+                        vDSP_mmulD(
+                            aPtr.baseAddress!, 1,
+                            bPtr.baseAddress!, 1,
+                            cPtr.baseAddress!, 1,
+                            vDSP_Length(rowsInBlock),
+                            vDSP_Length(count),
+                            vDSP_Length(dimension)
+                        )
+                    }
+                }
             }
-            indices[row] = rowIndices
-            distances[row] = rowDistances
+            for local in 0..<rowsInBlock {
+                let row = startRow + local
+                let rowOffset = local * count
+                var filled = 0
+                for other in 0..<count where other != row {
+                    let distance = 1.0 - dots[rowOffset + other]
+                    insertTopK(
+                        distance: distance,
+                        other: other,
+                        topDistances: &topDistances,
+                        topIndices: &topIndices,
+                        filled: &filled,
+                        limit: limit
+                    )
+                }
+                indices[row] = Array(topIndices[0..<filled])
+                distances[row] = Array(topDistances[0..<filled])
+            }
+            startRow += rowsInBlock
         }
         return (indices, distances)
+        #else
+        var flat = Array(repeating: 0.0, count: count * dimension)
+        for row in 0..<count {
+            let base = row * dimension
+            let src = unit[row]
+            for d in 0..<dimension {
+                flat[base + d] = src[d]
+            }
+        }
+        var topDistances = Array(repeating: Double.infinity, count: limit)
+        var topIndices = Array(repeating: Int.max, count: limit)
+        flat.withUnsafeBufferPointer { ptr in
+            for row in 0..<count {
+                if row % blockSize == 0 && shouldStop() { return }
+                let rowBase = row * dimension
+                var filled = 0
+                for other in 0..<count where other != row {
+                    let otherBase = other * dimension
+                    var dot = 0.0
+                    var d = 0
+                    while d + 3 < dimension {
+                        dot += ptr[rowBase + d] * ptr[otherBase + d]
+                            + ptr[rowBase + d + 1] * ptr[otherBase + d + 1]
+                            + ptr[rowBase + d + 2] * ptr[otherBase + d + 2]
+                            + ptr[rowBase + d + 3] * ptr[otherBase + d + 3]
+                        d += 4
+                    }
+                    while d < dimension {
+                        dot += ptr[rowBase + d] * ptr[otherBase + d]
+                        d += 1
+                    }
+                    insertTopK(
+                        distance: 1.0 - dot,
+                        other: other,
+                        topDistances: &topDistances,
+                        topIndices: &topIndices,
+                        filled: &filled,
+                        limit: limit
+                    )
+                }
+                indices[row] = Array(topIndices[0..<filled])
+                distances[row] = Array(topDistances[0..<filled])
+            }
+        }
+        if shouldStop() { return nil }
+        return (indices, distances)
+        #endif
     }
 
     // MARK: - Mutual edges and components

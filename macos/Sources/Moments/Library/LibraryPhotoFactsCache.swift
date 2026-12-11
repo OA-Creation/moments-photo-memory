@@ -66,6 +66,8 @@ final class LibraryPhotoFactsCache {
     private var placeOverrideStamps: [String: Int] = [:]
     private var placesRenamed: Set<String> = []
     private var favoriteRevision: Int?
+    private var replicaGeneration: Int?
+    private var needsFavoriteSweep = false
     private var placeRevision: Int?
     private var timeZoneID: String?
     private(set) var places: [String: LibraryPlaceFacts] = [:]
@@ -117,6 +119,8 @@ final class LibraryPhotoFactsCache {
         placeOverrideStamps = [:]
         placesRenamed = []
         favoriteRevision = nil
+        replicaGeneration = nil
+        needsFavoriteSweep = false
         placeRevision = nil
         timeZoneID = nil
         places = [:]
@@ -209,14 +213,31 @@ final class LibraryPhotoFactsCache {
 
         // Photos the store says changed since the last call.
         let mark: LibraryStore.PhotoEditMark = store.photoEditMark
+        var editedPhotos: Set<String>? = nil
         if let editMark {
             if let edited = store.photosEdited(since: editMark) {
                 for photoID in edited { byID[photoID] = nil }
+                editedPhotos = edited
             } else {
                 byID = [:]
             }
         }
         editMark = mark
+
+        // Track replica changes incrementally so a favorite saved without
+        // touching its MediaItem still invalidates only its photo ID.
+        let replica = store.photoReplica
+        var replicaChangedIDs: Set<String>? = nil
+        if replica.isReady {
+            if let from = replicaGeneration, from != replica.generation {
+                if let ids = replica.changedIDs(since: from) {
+                    let idSet = Set(ids)
+                    for photoID in idSet { byID[photoID] = nil }
+                    replicaChangedIDs = idSet
+                }
+            }
+            replicaGeneration = replica.generation
+        }
 
         // A memory written, edited or removed: that photo's memory flag.
         let newMemoryStamps: [String: Int] = Self.stamps(memories)
@@ -241,14 +262,27 @@ final class LibraryPhotoFactsCache {
             placeOverrideStamps = newOverrideStamps.places
         }
 
-        // A favorite always touches its photo too, which the store lists;
-        // when the Favorites filter is on, a favorite saved without its photo
-        // must not be missed, so then any change to favorites reads them all.
-        if favoritesMatter, favoriteRevision != store.favoriteRevision {
-            if favoriteRevision != nil { byID = [:] }
+        // Track `favoriteRevision` incrementally on every pass: normal heart
+        // toggles already invalidate their exact photo via `photosEdited` or
+        // `photoReplica.changedIDs`, so toggling the Favorites filter later
+        // never wipes the entire 50k `byID` cache. Only an unexplained favorite
+        // bump with no known delta falls back to a full sweep when favorites matter.
+        if let previousFavorite = favoriteRevision {
+            if previousFavorite != store.favoriteRevision {
+                let coveredByDelta = (editedPhotos?.isEmpty == false)
+                    || (replicaChangedIDs?.isEmpty == false)
+                    || byID.isEmpty
+                if !coveredByDelta {
+                    needsFavoriteSweep = true
+                }
+                favoriteRevision = store.favoriteRevision
+            }
+        } else {
             favoriteRevision = store.favoriteRevision
-        } else if favoriteRevision == nil {
-            favoriteRevision = store.favoriteRevision
+        }
+        if favoritesMatter && needsFavoriteSweep {
+            byID = [:]
+            needsFavoriteSweep = false
         }
 
         if placeRevision != store.placeRevision || !placesRenamed.isEmpty {

@@ -60,6 +60,44 @@ enum PlaceDisplayName {
         return nil
     }
 
+    /// Every non-placeholder name along the place's ancestor chain
+    /// (`spot -> area -> city`), nearest first, deduplicated. Stops at a place
+    /// carrying an explicit user `correctedName` so a manual rename overrides
+    /// older imported parent names.
+    static func allNames(of place: Place) -> [String] {
+        var names: [String] = []
+        var seen: Set<String> = []
+        var current: Place? = place
+        var depth = 0
+        while let candidate = current, depth < 4 {
+            if let name = ownName(of: candidate) {
+                let key = name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                if seen.insert(key).inserted {
+                    names.append(name)
+                }
+            }
+            if candidate.correctedName != nil { break }
+            current = candidate.parent
+            depth += 1
+        }
+        return names
+    }
+
+    /// City-level name for `place`: its `.city` ancestor's own name when
+    /// present, otherwise `resolvedName(of:)`.
+    static func preferredCityName(of place: Place) -> String? {
+        var current: Place? = place
+        var depth = 0
+        while let candidate = current, depth < 4 {
+            if candidate.kind == .city, let name = ownName(of: candidate) {
+                return name
+            }
+            current = candidate.parent
+            depth += 1
+        }
+        return resolvedName(of: place)
+    }
+
     /// True when `placeID` is `place` or one of its parents.
     static func place(_ place: Place?, isWithin placeID: String) -> Bool {
         var current = place

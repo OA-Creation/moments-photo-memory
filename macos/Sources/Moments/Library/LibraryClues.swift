@@ -831,8 +831,31 @@ struct LibraryScopeHeading: View {
             guard let person = people.first(where: { (person: Person) -> Bool in person.id == personID }) else { return }
             if let target {
                 let shownName: String = target.name ?? pending.name
-                PeopleStoreActions.merge(sourceID: personID, into: target.id, people: people, observations: store.faces(mergingFrom: personID), context: modelContext)
+                let snapshot = PeopleStoreActions.mergeWithUndoSnapshot(
+                    sourceID: personID,
+                    into: target.id,
+                    people: people,
+                    observations: store.faces(mergingFrom: personID),
+                    context: modelContext,
+                    avatars: PersonAvatarFiles.standard
+                )
                 modelContext.saveOrReport()
+                store.relationsChanged()
+                if let snapshot {
+                    let restoredName: String = snapshot.sourceName ?? String(localized: "Unnamed person")
+                    selection.recordCorrection(
+                        CorrectionUndo(
+                            message: String(localized: "Merged into “\(shownName)”"),
+                            actionName: String(localized: "Merge"),
+                            restore: { context in
+                                PeopleStoreActions.restore(snapshot, context: context, avatars: PersonAvatarFiles.standard)
+                                store.relationsChanged()
+                                PersonClue.showPhotos(ofPerson: snapshot.sourceID, name: restoredName, store: store, selection: selection, replacing: true)
+                            }
+                        ),
+                        context: modelContext
+                    )
+                }
                 // Both people's photos, now one person's.
                 PersonClue.showPhotos(ofPerson: target.id, name: shownName, store: store, selection: selection, replacing: true)
             } else {
@@ -1357,7 +1380,9 @@ enum MiniMapStops {
     static func make(_ items: [MediaItem], limit: Int = 12) -> [TripRouteStop] {
         var sums: [String: (latitude: Double, longitude: Double, count: Int)] = [:]
         for item in items {
-            guard let latitude = item.latitude, let longitude = item.longitude else { continue }
+            guard let location = item.mapLocation else { continue }
+            let latitude = location.latitude
+            let longitude = location.longitude
             let cell: String = "\(Int((latitude * 2).rounded())):\(Int((longitude * 2).rounded()))"
             let sum = sums[cell] ?? (0, 0, 0)
             sums[cell] = (sum.latitude + latitude, sum.longitude + longitude, sum.count + 1)

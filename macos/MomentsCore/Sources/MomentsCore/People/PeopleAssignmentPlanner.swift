@@ -143,7 +143,10 @@ public enum PeopleAssignmentPlanner {
                 embedding: face.embedding,
                 quality: face.quality,
                 photoID: face.photoID,
-                day: face.day
+                day: face.day,
+                id: face.id,
+                confirmedPersonID: face.isUserConfirmed ? face.personID : nil,
+                rejectedPersonIDs: face.rejectedPersonIDs
             )
         }
         guard let groupingPlan = PeopleGrouping.plan(
@@ -320,12 +323,15 @@ public enum PeopleAssignmentPlanner {
             photosByPerson[person, default: []].insert(faces[index].photoID)
         }
         for index in faces.indices where !faces[index].isUserConfirmed && !settled[index] {
+            let photo = faces[index].photoID
             var bestPerson: String? = nil
             var bestDistance = Double.infinity
-            // Rule 5 takes the nearest centre first and then checks it: a
-            // rejected nearest person sends the face loose, it does not fall
-            // through to the second-nearest person.
+            // Filter out rejected people and people who already appear in the
+            // same photo first, so a rejected or co-occurring nearest person
+            // falls through cleanly to the next-closest eligible person.
             for person in personIDs {
+                guard !faces[index].rejectedPersonIDs.contains(person) else { continue }
+                if !photo.isEmpty, photosByPerson[person]?.contains(photo) == true { continue }
                 guard let centre = personCentres[person] else { continue }
                 let distance = FaceGroupingMath.cosineDistance(centre, unit[index])
                 if distance < bestDistance {
@@ -333,15 +339,7 @@ public enum PeopleAssignmentPlanner {
                     bestPerson = person
                 }
             }
-            let photo = faces[index].photoID
-            var photoFree = true
-            if let person = bestPerson, !photo.isEmpty {
-                photoFree = !(photosByPerson[person]?.contains(photo) ?? false)
-            }
-            let accepted = bestPerson.map { (person: String) -> Bool in
-                !faces[index].rejectedPersonIDs.contains(person)
-            } ?? false
-            if let person = bestPerson, bestDistance < personAttach, photoFree, accepted {
+            if let person = bestPerson, bestDistance < personAttach {
                 outputPerson[index] = person
                 outputCluster[index] = nil
                 settled[index] = true

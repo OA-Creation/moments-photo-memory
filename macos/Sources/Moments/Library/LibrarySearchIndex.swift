@@ -33,9 +33,12 @@ enum LibrarySearchIndex {
         people: [Person],
         personIndex: [String: Set<String>],
         context: ModelContext,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        now: Date = Date()
     ) -> Set<String>? {
-        guard !SearchFolding.words(of: query).isEmpty else { return nil }
+        let referenceDay = NaturalSearchQueryParser.CalendarDay.today(calendar: calendar, now: now)
+        let parsed = NaturalSearchQueryParser.parse(query, referenceDay: referenceDay)
+        guard !parsed.isEmpty else { return nil }
         warmUpTask?.cancel()
         warmUpTask = nil
         // Exact: the Library keeps what a regroup found under keys a later
@@ -45,7 +48,7 @@ enum LibrarySearchIndex {
         // library waits for the slices.
         state.readPending(budget: Self.keystrokeBudget)
         scheduleSlices(state)
-        guard var found: Set<String> = state.index.ids(matching: query) else { return nil }
+        guard var found: Set<String> = state.index.ids(matching: query, referenceDay: referenceDay) else { return nil }
         // Photos not read yet: the old search, so none is missing meanwhile.
         let unread: [String] = state.pending.filter { !state.index.contains($0) }
         if !unread.isEmpty {
@@ -126,6 +129,7 @@ enum LibrarySearchIndex {
         let rowsByEntity: [String: Set<PersistentIdentifier>]
         let rowsRead: Int
         let names: [String: [String]]
+        let exactNames: [String: [String]]
         let pending: [String]
         let pendingSet: Set<String>
     }
@@ -159,6 +163,7 @@ enum LibrarySearchIndex {
         let relations: PersonRelations = PeopleRelationStore.relations()
         let wordsKey: Int = PeopleRelationStore.searchKey(people: people, relations: relations)
         let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
+        let exactWordsByPerson: [String: [String]] = PeopleRelationStore.exactSearchWords(people: people, relations: relations)
         let personIndex: [String: Set<String>] = store.personIDsByPhoto()
 
         #if DEBUG
@@ -191,9 +196,13 @@ enum LibrarySearchIndex {
 
             var names: [String: [String]] = [:]
             names.reserveCapacity(personIndex.count)
+            var exactNames: [String: [String]] = [:]
+            exactNames.reserveCapacity(personIndex.count)
             for (photoID, peopleSet) in personIndex {
                 let found: [String] = peopleSet.flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }.sorted()
                 if !found.isEmpty { names[photoID] = found }
+                let exactFound: [String] = peopleSet.flatMap { (personID: String) -> [String] in exactWordsByPerson[personID] ?? [] }.sorted()
+                if !exactFound.isEmpty { exactNames[photoID] = exactFound }
             }
 
             var pending: [String] = []
@@ -212,6 +221,7 @@ enum LibrarySearchIndex {
                 rowsByEntity: rowsByEntity,
                 rowsRead: rowsRead,
                 names: names,
+                exactNames: exactNames,
                 pending: pending,
                 pendingSet: pendingSet
             )
@@ -242,9 +252,12 @@ enum LibrarySearchIndex {
         state.sourceRevisions["tags"] = tagKey
         state.personIndex = personIndex
         state.wordsByPerson = wordsByPerson
+        state.exactWordsByPerson = exactWordsByPerson
         state.wordsKey = wordsKey
         state.namesFaceRevision = faceRevision
         state.names = prepared.names
+        state.exactNames = prepared.exactNames
+        state.placeAncestorsByID = Self.placeAncestorsMap(in: store)
         state.pending = prepared.pending
         state.pendingSet = prepared.pendingSet
         state.photoRevision = photoRevision
@@ -382,8 +395,21 @@ enum LibrarySearchIndex {
     private struct Fields: Equatable {
         var texts: [String]
         var dayKey: String?
+        /// Capture day key used for structured date search (`YYYY-MM-DD`).
+        var searchDayKey: String?
         var tripIDs: [String]
         var placeNames: [String]
+        var placeID: String?
+        /// True when the photo has its own local `PlaceOverride` name, which
+        /// supersedes its linked `Place` hierarchy.
+        var hasPlaceOverride: Bool
+        var latitude: Double?
+        var longitude: Double?
+        var title: String
+        var isVideo: Bool
+        var isLivePhoto: Bool
+        var isFavorite: Bool
+        var hasWrittenMemory: Bool
     }
 
     /// Where a photo's entry was filed, so a change of day, chapter or
@@ -392,6 +418,7 @@ enum LibrarySearchIndex {
         var dayKey: String?
         var chapterKeys: Set<String>
         var placeKeys: Set<String>
+        var placeID: String?
     }
 
     private static let writtenEntities: [String] = [
@@ -418,6 +445,7 @@ enum LibrarySearchIndex {
         var fields: [String: Fields] = [:]
         var tags: [String: [String]] = [:]
         var names: [String: [String]] = [:]
+        var exactNames: [String: [String]] = [:]
         var memberships: [String: [String]] = [:]
         /// Everything written, record by record, and which records each
         /// row gave, so a save reads again only the rows it changed.
@@ -431,6 +459,11 @@ enum LibrarySearchIndex {
         var photosByDay: [String: Set<String>] = [:]
         var photosByChapter: [String: Set<String>] = [:]
         var photosByPlace: [String: Set<String>] = [:]
+        var photosByPlaceID: [String: Set<String>] = [:]
+        /// Cached full ancestor-chain place names (`placeID -> [spot, area, city]`).
+        var placeAncestorsByID: [String: [String]] = [:]
+        /// Quantized 0.05° cache for offline trilingual country + nearby town names.
+        var offlinePlaceCache: [String: [String]] = [:]
 
         /// The revisions the index is current to; nil before the first read.
         var photoRevision: Int?
@@ -440,6 +473,7 @@ enum LibrarySearchIndex {
         /// last worked out from, so only what changed is worked out again.
         var personIndex: [String: Set<String>] = [:]
         var wordsByPerson: [String: [String]] = [:]
+        var exactWordsByPerson: [String: [String]] = [:]
         var wordsKey: Int?
         var namesFaceRevision: Int?
         /// The chapters key `memberships` is current to; nil before the
@@ -474,6 +508,9 @@ enum LibrarySearchIndex {
         /// wait to be written again (people's words, chapter members or
         /// written texts moved, more than a refresh's budget allowed).
         var rewriteOnly: Set<String> = []
+        /// Photos whose place was just renamed: read directly from the live
+        /// model so an instant keystroke never sees a pre-swap replica table.
+        var forceModelRead: Set<String> = []
         /// Every photo should be read again (places renamed, a save that
         /// could not say which photos changed), once the interval allows.
         var fullReadRequested = false
@@ -761,7 +798,7 @@ enum LibrarySearchIndex {
             #if DEBUG
             defer { PageProbe.job("search: read photos", since: started) }
             #endif
-            var changes: [String: [String]?] = [:]
+            var changes: [String: (texts: [String], meta: SearchPhotoMeta)?] = [:]
             var taken = 0
             var fromModels = 0
             // A changed photo folds its whole chunk again after the loop,
@@ -773,13 +810,14 @@ enum LibrarySearchIndex {
                 taken += 1
                 pendingSet.remove(id)
                 let rewrite: Bool = rewriteOnly.isEmpty ? false : rewriteOnly.remove(id) != nil
-                let texts: [String]?
+                let built: (texts: [String], meta: SearchPhotoMeta)?
                 // Never a model a batch has removed while the store's map
                 // still holds it: reading it would trap.
                 if let item = store.liveItem(id: id) {
+                    let forcedModel = !forceModelRead.isEmpty && forceModelRead.remove(id) != nil
                     if rewrite, fields[id] != nil {
                         // Its fields are current: only its entry is written.
-                    } else if let record = replica.record(for: id), let names = replica.placeNames(of: record) {
+                    } else if !forcedModel, let record = replica.record(for: id), let names = replica.placeNames(of: record) {
                         // The photo's copy when it and the place table are
                         // current: no model is read.
                         fields[id] = LibrarySearchIndex.fields(of: record, names: names, calendar: calendar)
@@ -790,17 +828,21 @@ enum LibrarySearchIndex {
                         fromModels += 1
                         photosRead += 1
                     }
-                    texts = entry(for: id)
+                    built = entry(for: id)
                 } else {
                     fields[id] = nil
                     unfile(id)
-                    texts = nil
+                    built = nil
                 }
-                changes[id] = .some(texts)
+                changes[id] = .some(built)
                 var foldsMore = false
-                if let old = index.texts(of: id) {
-                    if old != texts, let chunk = index.chunk(of: id) { foldsMore = foldedChunks.insert(chunk).inserted }
-                } else if texts != nil {
+                if let oldTexts = index.texts(of: id) {
+                    let oldMeta = index.meta(of: id) ?? .empty
+                    if oldTexts != built?.texts || oldMeta != (built?.meta ?? .empty),
+                       let chunk = index.chunk(of: id) {
+                        foldsMore = foldedChunks.insert(chunk).inserted
+                    }
+                } else if built != nil {
                     added += 1
                     foldsMore = added % index.chunkSize == 1
                 }
@@ -819,7 +861,7 @@ enum LibrarySearchIndex {
             #endif
             let folds: Int = foldedChunks.count + (added + index.chunkSize - 1) / index.chunkSize
             let updateStarted: CFTimeInterval = CACurrentMediaTime()
-            entriesChanged += index.update(changes)
+            entriesChanged += index.updateWithMeta(changes)
             if folds > 0 {
                 let perChunk: CFTimeInterval = (CACurrentMediaTime() - updateStarted) / Double(folds)
                 foldSecondsPerChunk = max(0.0002, foldSecondsPerChunk * 0.7 + perChunk * 0.3)
@@ -855,7 +897,7 @@ enum LibrarySearchIndex {
                     return
                 }
             }
-            var changes: [String: [String]?] = [:]
+            var changes: [String: (texts: [String], meta: SearchPhotoMeta)?] = [:]
             var folds = 0
             if budget == .infinity {
                 for id in ids where fields[id] != nil { changes[id] = entry(for: id) }
@@ -893,7 +935,7 @@ enum LibrarySearchIndex {
             }
             guard !changes.isEmpty else { return }
             let updateStarted: CFTimeInterval = CACurrentMediaTime()
-            entriesChanged += index.update(changes)
+            entriesChanged += index.updateWithMeta(changes)
             if folds > 0 {
                 let perChunk: CFTimeInterval = (CACurrentMediaTime() - updateStarted) / Double(folds)
                 foldSecondsPerChunk = max(0.0002, foldSecondsPerChunk * 0.7 + perChunk * 0.3)
@@ -967,14 +1009,23 @@ enum LibrarySearchIndex {
         /// Works out the people's words of each photo again where they can
         /// have changed: the photos whose people changed, and the photos of
         /// a person whose words changed. Returns the photos whose words did.
-        func updateNames(personIndex next: [String: Set<String>], wordsKey key: Int, words: () -> [String: [String]]) -> Set<String> {
+        func updateNames(
+            personIndex next: [String: Set<String>],
+            wordsKey key: Int,
+            words: () -> (substring: [String: [String]], exact: [String: [String]])
+        ) -> Set<String> {
             let previous: [String: Set<String>] = personIndex
             let wordsChanged: Bool = wordsKey != key
-            let nextWords: [String: [String]] = wordsChanged ? words() : wordsByPerson
+            let resolved: (substring: [String: [String]], exact: [String: [String]]) = wordsChanged
+                ? words()
+                : (wordsByPerson, exactWordsByPerson)
+            let nextWords = resolved.substring
+            let nextExactWords = resolved.exact
             var affected: Set<String> = []
             if wordsKey == nil {
                 affected = Set(next.keys)
                 affected.formUnion(names.keys)
+                affected.formUnion(exactNames.keys)
             } else {
                 for (photoID, people) in next where previous[photoID] != people { affected.insert(photoID) }
                 for photoID in previous.keys where next[photoID] == nil { affected.insert(photoID) }
@@ -982,6 +1033,8 @@ enum LibrarySearchIndex {
                     var changedPeople: Set<String> = []
                     for (personID, list) in nextWords where wordsByPerson[personID] != list { changedPeople.insert(personID) }
                     for personID in wordsByPerson.keys where nextWords[personID] == nil { changedPeople.insert(personID) }
+                    for (personID, list) in nextExactWords where exactWordsByPerson[personID] != list { changedPeople.insert(personID) }
+                    for personID in exactWordsByPerson.keys where nextExactWords[personID] == nil { changedPeople.insert(personID) }
                     if !changedPeople.isEmpty {
                         for (photoID, people) in next where !people.isDisjoint(with: changedPeople) { affected.insert(photoID) }
                     }
@@ -989,36 +1042,94 @@ enum LibrarySearchIndex {
             }
             personIndex = next
             wordsByPerson = nextWords
+            exactWordsByPerson = nextExactWords
             wordsKey = key
             var changed: Set<String> = []
             for photoID in affected {
                 let people: Set<String> = next[photoID] ?? []
                 let found: [String] = people.flatMap { (personID: String) -> [String] in nextWords[personID] ?? [] }.sorted()
                 let value: [String]? = found.isEmpty ? nil : found
-                if names[photoID] != value {
+                let exactFound: [String] = people.flatMap { (personID: String) -> [String] in nextExactWords[personID] ?? [] }.sorted()
+                let exactValue: [String]? = exactFound.isEmpty ? nil : exactFound
+                if names[photoID] != value || exactNames[photoID] != exactValue {
                     names[photoID] = value
+                    exactNames[photoID] = exactValue
                     changed.insert(photoID)
                 }
             }
             return changed
         }
 
+        /// Quantized 0.05° offline lookup for trilingual country + nearby town names.
+        private func offlinePlaceNames(latitude: Double?, longitude: Double?) -> [String] {
+            guard let latitude, let longitude, let offline = OfflinePlaces.shipped else { return [] }
+            let latCell = Int((latitude * 20).rounded())
+            let lonCell = Int((longitude * 20).rounded())
+            let key = "\(latCell):\(lonCell)"
+            if let cached = offlinePlaceCache[key] { return cached }
+            let names = offline.searchNames(at: GeoPoint(latitude: latitude, longitude: longitude))
+            offlinePlaceCache[key] = names
+            return names
+        }
+
         /// A photo's entry, and where it is filed. Its fields are read.
-        private func entry(for id: String) -> [String] {
-            guard let own = fields[id] else { return [] }
+        private func entry(for id: String) -> (texts: [String], meta: SearchPhotoMeta) {
+            guard let own = fields[id] else { return ([], .empty) }
             var chapters: [String] = own.tripIDs
             chapters += memberships[id] ?? []
-            let photo = WrittenTextIndex.Photo(id: id, dayKey: own.dayKey, chapterKeys: chapters, placeNames: own.placeNames)
+            let ancestors: [String] = own.hasPlaceOverride ? [] : (own.placeID.flatMap { placeAncestorsByID[$0] } ?? [])
+            let allPlaceNames: [String] = own.placeNames + ancestors
+            let photo = WrittenTextIndex.Photo(id: id, dayKey: own.dayKey, chapterKeys: chapters, placeNames: allPlaceNames)
             file(id, Filed(
                 dayKey: own.dayKey,
                 chapterKeys: Set(chapters),
-                placeKeys: Set(own.placeNames.map(WrittenTextIndex.placeKey(for:)).filter { !$0.isEmpty })
+                placeKeys: Set(allPlaceNames.map(WrittenTextIndex.placeKey(for:)).filter { !$0.isEmpty }),
+                placeID: own.placeID
             ))
             var texts: [String] = own.texts
-            texts += tags[id] ?? []
-            texts += names[id] ?? []
-            texts += book.lookup.texts(for: photo)
-            return texts
+            if !ancestors.isEmpty { texts += ancestors }
+            let offlineNames = offlinePlaceNames(latitude: own.latitude, longitude: own.longitude)
+            if !offlineNames.isEmpty { texts += offlineNames }
+            if !own.title.isEmpty { texts.append(own.title) }
+            let photoTags = tags[id] ?? []
+            if !photoTags.isEmpty { texts += photoTags }
+            let photoNames = names[id] ?? []
+            if !photoNames.isEmpty { texts += photoNames }
+            let written = book.lookup.texts(for: photo)
+            if !written.isEmpty { texts += written }
+
+            // Controlled Pinyin expansion on high-SNR structured terms ONLY
+            // (place names, offline place names, tags, and each person's primary
+            // name — never relation synonyms or long narrative text).
+            var exactTokens: [String] = exactNames[id] ?? []
+            var structuredTerms: [String] = allPlaceNames + offlineNames + photoTags
+            if let peopleSet = personIndex[id] {
+                for personID in peopleSet {
+                    if let primaryName = wordsByPerson[personID]?.first {
+                        structuredTerms.append(primaryName)
+                    }
+                }
+            }
+            var seenPinyin = Set<String>()
+            for term in structuredTerms {
+                guard let expansion = SearchPinyin.expand(term) else { continue }
+                if seenPinyin.insert(expansion.full).inserted {
+                    texts.append(expansion.full)
+                }
+                if let initials = expansion.initials {
+                    exactTokens.append(initials)
+                }
+            }
+
+            let meta = SearchPhotoMeta(
+                dayKey: own.searchDayKey,
+                exactTokens: exactTokens,
+                isVideo: own.isVideo,
+                isLivePhoto: own.isLivePhoto,
+                isFavorite: own.isFavorite,
+                hasWrittenMemory: own.hasWrittenMemory || !written.isEmpty
+            )
+            return (texts, meta)
         }
 
         private func file(_ id: String, _ new: Filed) {
@@ -1030,6 +1141,7 @@ enum LibrarySearchIndex {
             if let day = new.dayKey { photosByDay[day, default: []].insert(id) }
             for key in new.chapterKeys { photosByChapter[key, default: []].insert(id) }
             for key in new.placeKeys { photosByPlace[key, default: []].insert(id) }
+            if let placeID = new.placeID { photosByPlaceID[placeID, default: []].insert(id) }
         }
 
         private func unfile(_ id: String) {
@@ -1037,6 +1149,7 @@ enum LibrarySearchIndex {
             if let day = old.dayKey { photosByDay[day]?.remove(id) }
             for key in old.chapterKeys { photosByChapter[key]?.remove(id) }
             for key in old.placeKeys { photosByPlace[key]?.remove(id) }
+            if let placeID = old.placeID { photosByPlaceID[placeID]?.remove(id) }
         }
 
         /// The photos a change of the written texts reaches.
@@ -1082,13 +1195,22 @@ enum LibrarySearchIndex {
         placeHasher.combine(store.searchSourceRevision(of: placeOverrideEntity))
         let placeKey: Int = placeHasher.finalize()
         if state.photoRevision == nil {
+            state.placeAncestorsByID = placeAncestorsMap(in: store)
             state.syncMembership()
         } else if state.placeKey != placeKey {
-            // A place's name feeds every photo there: read them all again.
-            // The photos added or removed meanwhile come first: from the
-            // store's log when it lists them (adding photos at a new place
-            // moves both), which spares a pass over every id on the main
-            // thread; else from that pass.
+            // Rebuild place ancestor snapshot and find which places changed
+            // name so an active search refreshes their photos immediately
+            // (eliminating the 10-second place-rename blind spot).
+            let nextAncestors = placeAncestorsMap(in: store)
+            var changedPlaceIDs: Set<String> = []
+            for (placeID, names) in nextAncestors where state.placeAncestorsByID[placeID] != names {
+                changedPlaceIDs.insert(placeID)
+            }
+            for placeID in state.placeAncestorsByID.keys where nextAncestors[placeID] == nil {
+                changedPlaceIDs.insert(placeID)
+            }
+            state.placeAncestorsByID = nextAncestors
+
             if let from = state.photoRevision, let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
                 if !exact && ids.count > State.backgroundEnqueueThreshold {
                     state.enqueueInBackground(ids, rewriteOnly: false)
@@ -1097,6 +1219,19 @@ enum LibrarySearchIndex {
                 }
             } else {
                 state.syncMembership()
+            }
+
+            if exact && !changedPlaceIDs.isEmpty {
+                var renamedPhotoIDs: Set<String> = []
+                for placeID in changedPlaceIDs {
+                    if let photos = state.photosByPlaceID[placeID] {
+                        renamedPhotoIDs.formUnion(photos)
+                    }
+                }
+                if !renamedPhotoIDs.isEmpty {
+                    state.forceModelRead.formUnion(renamedPhotoIDs)
+                    state.enqueue(renamedPhotoIDs)
+                }
             }
             state.fullReadRequested = true
         } else if let from = state.photoRevision, from != store.photoFaceRevision {
@@ -1199,8 +1334,11 @@ enum LibrarySearchIndex {
         if state.wordsKey != wordsKey || state.namesFaceRevision != store.faceFactsRevision
             || state.personIndex.count != personIndex.count {
             state.namesFaceRevision = store.faceFactsRevision
-            touched.formUnion(state.updateNames(personIndex: personIndex, wordsKey: wordsKey) { () -> [String: [String]] in
-                PeopleRelationStore.searchWords(people: people, relations: relations)
+            touched.formUnion(state.updateNames(personIndex: personIndex, wordsKey: wordsKey) { () -> (substring: [String: [String]], exact: [String: [String]]) in
+                (
+                    PeopleRelationStore.searchWords(people: people, relations: relations),
+                    PeopleRelationStore.exactSearchWords(people: people, relations: relations)
+                )
             })
         }
 
@@ -1522,20 +1660,95 @@ enum LibrarySearchIndex {
         return keys
     }
 
+    private static func placeAncestorsMap(in store: LibraryStore) -> [String: [String]] {
+        var map: [String: [String]] = [:]
+        let places = store.places
+        map.reserveCapacity(places.count)
+        for place in places {
+            let names = PlaceDisplayName.allNames(of: place)
+            if !names.isEmpty { map[place.id] = names }
+        }
+        return map
+    }
+
+    /// Computes the `YYYY-MM-DD` capture day key for date search: prefers
+    /// `localDayKey` when it reflects the photo's real capture timezone (within
+    /// 2 days of `effectiveCaptureDate`, or when no date exists), otherwise uses
+    /// `effectiveCaptureDate` formatted in `calendar`.
+    private static func resolvedSearchDayKey(
+        localDayKey: String?,
+        dateWasCorrected: Bool,
+        effectiveCaptureDate: Date?,
+        calendar: Calendar
+    ) -> String? {
+        let calDayKey: String? = effectiveCaptureDate.flatMap { date -> String? in
+            let p = calendar.dateComponents([.year, .month, .day], from: date)
+            guard let y = p.year, let m = p.month, let d = p.day else { return nil }
+            return String(format: "%04d-%02d-%02d", y, m, d)
+        }
+        guard !dateWasCorrected, let localDayKey, SearchDateFilter.pack(dayKey: localDayKey) > 0 else {
+            return calDayKey
+        }
+        guard let effectiveCaptureDate else { return localDayKey }
+        let packedLocal = SearchDateFilter.pack(dayKey: localDayKey)
+        let ly = Int(packedLocal / 10_000)
+        let lm = Int((packedLocal / 100) % 100)
+        let ld = Int(packedLocal % 100)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        if let localMidday = utc.date(from: DateComponents(year: ly, month: lm, day: ld, hour: 12)),
+           abs(localMidday.timeIntervalSince(effectiveCaptureDate)) <= 48 * 3_600 {
+            return localDayKey
+        }
+        return calDayKey
+    }
+
+    /// Date words derived from the photo's resolved capture day key.
+    private static func perPhotoDateWords(searchDayKey: String?, effectiveCaptureDate: Date?, calendar: Calendar) -> [String] {
+        let packed = SearchDateFilter.pack(dayKey: searchDayKey)
+        if packed > 0 {
+            let year = Int(packed / 10_000)
+            let month = Int((packed / 100) % 100)
+            let symbols = calendar.monthSymbols
+            let monthName = (month >= 1 && month <= symbols.count) ? symbols[month - 1] : ""
+            let padded = month < 10 ? "0\(month)" : "\(month)"
+            return ["\(year)", "\(year)-\(padded)", "\(year)年\(month)月", "\(monthName) \(year)"]
+        }
+        return LibraryFilterEngine.dateWords(of: effectiveCaptureDate, calendar: calendar)
+    }
+
     /// The same fields from the photo's replica record and its place names
     /// from the place table, which hold the same values read off the main
     /// thread (the tests compare the two).
     private static func fields(of record: PhotoRecord, names: PhotoPlaceNames, calendar: Calendar) -> Fields {
         var texts: [String] = [names.effective, names.display].compactMap { $0 }
-        texts += LibraryFilterEngine.dateWords(of: record.effectiveCaptureDate, calendar: calendar)
+        let dayKey = record.dayKey
+        let searchDayKey = resolvedSearchDayKey(
+            localDayKey: record.localDayKey,
+            dateWasCorrected: record.dateWasCorrected,
+            effectiveCaptureDate: record.effectiveCaptureDate,
+            calendar: calendar
+        )
+        texts += perPhotoDateWords(searchDayKey: searchDayKey, effectiveCaptureDate: record.effectiveCaptureDate, calendar: calendar)
         var tripIDs: [String] = []
         if let tripID = record.tripID { tripIDs.append(tripID) }
         if let tripID = record.tripRelationID, tripID != record.tripID { tripIDs.append(tripID) }
+        let trimmedOverride = record.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
         return Fields(
             texts: texts,
-            dayKey: record.dayKey,
+            dayKey: dayKey,
+            searchDayKey: searchDayKey,
             tripIDs: tripIDs,
-            placeNames: [names.named, names.effective, names.display].compactMap { $0 }
+            placeNames: [names.named, names.effective, names.display].compactMap { $0 },
+            placeID: record.placeID,
+            hasPlaceOverride: trimmedOverride?.isEmpty == false,
+            latitude: record.latitude,
+            longitude: record.longitude,
+            title: record.title.trimmingCharacters(in: .whitespacesAndNewlines),
+            isVideo: record.kind == .video,
+            isLivePhoto: record.kind == .live,
+            isFavorite: record.isFavorite,
+            hasWrittenMemory: record.hasWrittenMemory
         )
     }
 
@@ -1551,15 +1764,33 @@ enum LibrarySearchIndex {
     /// A photo's own fields: where it was taken and when.
     private static func fields(of item: MediaItem, calendar: Calendar) -> Fields {
         var texts: [String] = [item.effectivePlaceName, item.displayPlaceName].compactMap { $0 }
-        texts += LibraryFilterEngine.dateWords(of: item, calendar: calendar)
+        let dayKey = PhotoNoteDay.key(for: item)
+        let searchDayKey = resolvedSearchDayKey(
+            localDayKey: item.localDayKey,
+            dateWasCorrected: item.userCorrectedCaptureDateUTC != nil,
+            effectiveCaptureDate: item.effectiveCaptureDate,
+            calendar: calendar
+        )
+        texts += perPhotoDateWords(searchDayKey: searchDayKey, effectiveCaptureDate: item.effectiveCaptureDate, calendar: calendar)
         var tripIDs: [String] = []
         if let tripID = item.tripID { tripIDs.append(tripID) }
         if let tripID = item.trip?.id, tripID != item.tripID { tripIDs.append(tripID) }
+        let trimmedOverride = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
         return Fields(
             texts: texts,
-            dayKey: PhotoNoteDay.key(for: item),
+            dayKey: dayKey,
+            searchDayKey: searchDayKey,
             tripIDs: tripIDs,
-            placeNames: [item.namedPlace, item.effectivePlaceName, item.displayPlaceName].compactMap { $0 }
+            placeNames: [item.namedPlace, item.effectivePlaceName, item.displayPlaceName].compactMap { $0 },
+            placeID: item.place?.id,
+            hasPlaceOverride: trimmedOverride?.isEmpty == false,
+            latitude: item.latitude,
+            longitude: item.longitude,
+            title: item.title.trimmingCharacters(in: .whitespacesAndNewlines),
+            isVideo: item.kind == .video,
+            isLivePhoto: item.kind == .live,
+            isFavorite: item.isFavorite,
+            hasWrittenMemory: item.hasWrittenMemory
         )
     }
 

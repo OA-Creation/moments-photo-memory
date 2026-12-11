@@ -115,18 +115,20 @@ final class FootprintsGeocodeCache {
     }
 
     func result(for coordinate: GeoPoint) -> FootprintsGeocodeResult? {
-        values[Self.key(for: coordinate)]
+        values[Self.key(for: coordinate)] ?? values[Self.legacyKey(for: coordinate)]
     }
 
     func insert(_ result: FootprintsGeocodeResult, for coordinate: GeoPoint) {
         let key: String = Self.key(for: coordinate)
         values[key] = result
         nothingFound[key] = nil
+        nothingFound[Self.legacyKey(for: coordinate)] = nil
     }
 
     /// True while the geocoder's "nothing here" for this place is recent.
     func knowsNothing(at coordinate: GeoPoint, now: Date) -> Bool {
-        guard let date = nothingFound[Self.key(for: coordinate)] else { return false }
+        let date = nothingFound[Self.key(for: coordinate)] ?? nothingFound[Self.legacyKey(for: coordinate)]
+        guard let date else { return false }
         return now.timeIntervalSince(date) < Self.nothingFoundLifetime
     }
 
@@ -153,9 +155,25 @@ final class FootprintsGeocodeCache {
         return fileURL.deletingLastPathComponent().appending(path: name)
     }
 
-    /// Rounded to 0.1° (about 11 km): a city's centre moves slightly whenever a
-    /// photo is added, and the country does not change at that scale.
+    /// Rounded to 0.02° (about 2.2 km): fine enough to keep border cities
+    /// (Shenzhen/Hong Kong, Ceuta/Fnideq, Gibraltar/La Línea, Singapore/JB)
+    /// in separate country buckets while still sharing cache hits within a
+    /// neighbourhood.
     static func key(for coordinate: GeoPoint) -> String {
+        let step = 0.02
+        let lat = (coordinate.latitude / step).rounded() * step
+        let lon = (coordinate.longitude / step).rounded() * step
+        return String(
+            format: "%.2f,%.2f",
+            locale: Locale(identifier: "en_US_POSIX"),
+            lat == 0 ? 0 : lat,
+            lon == 0 ? 0 : lon
+        )
+    }
+
+    /// Legacy 0.1° (~11 km) bucket key kept read-only so existing on-disk
+    /// caches stay warm until refreshed at 0.02° precision.
+    static func legacyKey(for coordinate: GeoPoint) -> String {
         String(
             format: "%.1f,%.1f",
             locale: Locale(identifier: "en_US_POSIX"),
