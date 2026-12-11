@@ -295,9 +295,18 @@ struct FolderImporter {
         let relocated = relocatingSourceID.flatMap { ImportSources.relocate(sourceID: $0, to: folderURL, context: context) }
         let source = relocated ?? ImportSources.folderSource(for: folderURL, context: context)
         let existing = try context.fetch(FetchDescriptor<MediaItem>())
-        let existingHashes = Set(existing.compactMap(\.originalContentHash))
+        // Own photos only participate in local folder deduplication and device-swap
+        // re-binding so a partner's shared photo is never hijacked by local import.
+        let ownExisting = existing.filter { SyncModelCoding.isOwnPhoto($0) }
+        let orderedOwnExisting = ownExisting.sorted { lhs, rhs in
+            let lhsDeleted = lhs.deletedAt != nil
+            let rhsDeleted = rhs.deletedAt != nil
+            if lhsDeleted != rhsDeleted { return !lhsDeleted }
+            return lhs.id < rhs.id
+        }
+        let existingHashes = Set(orderedOwnExisting.compactMap(\.originalContentHash))
         let existingIDs = Set(existing.map(\.id))
-        let existingByHash = Dictionary(existing.compactMap { item in
+        let existingByHash = Dictionary(orderedOwnExisting.compactMap { item in
             item.originalContentHash.map { ($0, item) }
         }, uniquingKeysWith: { first, _ in first })
         let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -309,14 +318,18 @@ struct FolderImporter {
         // Recently Deleted: choosing the folder says "I want these".
         var recovered: [MediaItem] = []
         var recoveredSourceCount = 0
-        for item in organizedMetadata where existingHashes.contains(item.contentHash) || existingIDs.contains(item.id) {
-            guard let existingItem = existingByHash[item.contentHash] ?? existingByID[item.id] else { continue }
+        var matchedIncomingIDs = Set<String>()
+        var claimedExistingIDs = Set<String>()
+
+        func attachToExisting(_ existingItem: MediaItem, from item: ImportedMediaMetadata) {
             let oldReferences = sourceReferencesFromJSON(existingItem.sourceReferencesRaw, decoder: jsonDecoder)
             let merged = Array(Set(oldReferences + item.sourceReferences)).sorted { $0.fileName < $1.fileName }
             if merged.count > oldReferences.count {
                 existingItem.sourceReferencesRaw = sourceReferencesJSON(merged, encoder: jsonEncoder)
             }
-            if relocated != nil, existingItem.importSourceIDs.contains(source.id), existingItem.source == .file {
+            if Self.isUnlinkedOwnSynced(existingItem) {
+                rebindOwnSyncedItem(existingItem, to: item)
+            } else if relocated != nil, existingItem.importSourceIDs.contains(source.id), existingItem.source == .file {
                 // The moved folder's photo: open it from its new place.
                 existingItem.originalBookmarkData = item.bookmarkData
                 if item.pairedVideoBookmarkData != nil {
@@ -331,12 +344,42 @@ struct FolderImporter {
                 recoveredSourceCount += item.sourceReferences.count
             }
         }
+
+        for item in organizedMetadata where existingHashes.contains(item.contentHash) || existingIDs.contains(item.id) {
+            guard let existingItem = existingByHash[item.contentHash] ?? existingByID[item.id] else { continue }
+            matchedIncomingIDs.insert(item.id)
+            claimedExistingIDs.insert(existingItem.id)
+            attachToExisting(existingItem, from: item)
+        }
+
+        // Own photos synced from another device via `moments-own` arrive with
+        // `sourceRaw == "shared"`, `isOwnPhoto == true`, and no local file
+        // bookmark or Apple Photos identifier. Re-bind matching incoming files
+        // in place (via SamePhotoMatcher when content hash wasn't matched above)
+        // so device swaps preserve existing UUIDs, memories, favorites, tags,
+        // faces, and chapters without duplicating the library.
+        let remainingMetadata = organizedMetadata.filter { !matchedIncomingIDs.contains($0.id) }
+        let unlinkedOwnSynced = orderedOwnExisting.filter {
+            !claimedExistingIDs.contains($0.id) && Self.isUnlinkedOwnSynced($0)
+        }
+        let reboundByIncomingID = matchUnlinkedOwnSyncedItems(
+            incoming: remainingMetadata,
+            unlinkedOwnSynced: unlinkedOwnSynced
+        )
+        if !reboundByIncomingID.isEmpty {
+            for item in remainingMetadata {
+                guard let existingItem = reboundByIncomingID[item.id] else { continue }
+                matchedIncomingIDs.insert(item.id)
+                attachToExisting(existingItem, from: item)
+            }
+        }
+
         for item in recovered {
             item.deletedAt = nil
             item.deletedBy = nil
             item.updatedAt = .now
         }
-        let fresh = organizedMetadata.filter { !existingHashes.contains($0.contentHash) && !existingIDs.contains($0.id) }
+        let fresh = organizedMetadata.filter { !matchedIncomingIDs.contains($0.id) }
         let freshSourceCount = fresh.reduce(into: 0) { $0 += $1.sourceReferences.count }
         let skippedCount = max(0, sourceFileCount - freshSourceCount - recoveredSourceCount)
         if fresh.isEmpty {
@@ -466,6 +509,122 @@ struct FolderImporter {
             unreadableFiles: unreadable,
             joined: joined
         )
+    }
+
+    private static func isUnlinkedOwnSynced(_ item: MediaItem) -> Bool {
+        item.photosLocalIdentifier == nil
+            && item.originalBookmarkData == nil
+            && SyncModelCoding.isFromZone(item)
+            && SyncModelCoding.isOwnPhoto(item)
+    }
+
+    private func matchUnlinkedOwnSyncedItems(
+        incoming: [ImportedMediaMetadata],
+        unlinkedOwnSynced: [MediaItem]
+    ) -> [String: MediaItem] {
+        guard !incoming.isEmpty, !unlinkedOwnSynced.isEmpty else { return [:] }
+        var matched: [String: MediaItem] = [:]
+        var claimedExistingIDs = Set<String>()
+
+        let matcher = SamePhotoMatcher()
+        let incomingByJoinID = Dictionary(incoming.compactMap { item -> (String, (ImportedMediaMetadata, JoinPhoto))? in
+            guard let date = item.exactCaptureDate else { return nil }
+            let location: GeoPoint? = {
+                guard let lat = item.latitude, let lon = item.longitude else { return nil }
+                return GeoPoint(latitude: lat, longitude: lon)
+            }()
+            let joinID = "incoming:\(item.id)"
+            let photo = JoinPhoto(
+                id: joinID,
+                captureDate: date,
+                location: location,
+                pixelWidth: item.width,
+                pixelHeight: item.height,
+                isVideo: item.kind == .video,
+                duration: item.duration,
+                perceptualHash: item.perceptualHash,
+                fileChecksum: item.contentHash
+            )
+            return (joinID, (item, photo))
+        }, uniquingKeysWith: { first, _ in first })
+        guard !incomingByJoinID.isEmpty else { return [:] }
+
+        func matchPass(against pool: [MediaItem]) {
+            let unclaimedIncoming = incomingByJoinID.values
+                .filter { matched[$0.0.id] == nil }
+                .map(\.1)
+            guard !unclaimedIncoming.isEmpty else { return }
+
+            var existingByJoinID: [String: MediaItem] = [:]
+            var existingPhotos: [JoinPhoto] = []
+            for item in pool where !claimedExistingIDs.contains(item.id) {
+                guard let date = item.captureDate ?? item.userCorrectedCaptureDateUTC else { continue }
+                let location: GeoPoint? = {
+                    guard let lat = item.latitude, let lon = item.longitude else { return nil }
+                    return GeoPoint(latitude: lat, longitude: lon)
+                }()
+                let joinID = "existing:\(item.id)"
+                existingByJoinID[joinID] = item
+                existingPhotos.append(JoinPhoto(
+                    id: joinID,
+                    captureDate: date,
+                    location: location,
+                    pixelWidth: item.width,
+                    pixelHeight: item.height,
+                    isVideo: item.kind == .video,
+                    duration: item.duration,
+                    perceptualHash: item.perceptualHash,
+                    fileChecksum: item.originalContentHash
+                ))
+            }
+            guard !existingPhotos.isEmpty else { return }
+
+            let pairs = matcher.pairs(unclaimedIncoming, in: existingPhotos)
+            for (incomingJoinID, existingJoinID) in pairs {
+                guard let incomingItem = incomingByJoinID[incomingJoinID]?.0,
+                      let existingItem = existingByJoinID[existingJoinID],
+                      !claimedExistingIDs.contains(existingItem.id) else { continue }
+                matched[incomingItem.id] = existingItem
+                claimedExistingIDs.insert(existingItem.id)
+            }
+        }
+
+        matchPass(against: unlinkedOwnSynced.filter { $0.deletedAt == nil })
+        matchPass(against: unlinkedOwnSynced.filter { $0.deletedAt != nil })
+        return matched
+    }
+
+    private func rebindOwnSyncedItem(_ existing: MediaItem, to item: ImportedMediaMetadata) {
+        existing.source = .file
+        existing.originalBookmarkData = item.bookmarkData
+        if item.pairedVideoBookmarkData != nil {
+            existing.pairedVideoBookmarkData = item.pairedVideoBookmarkData
+        }
+        if existing.pairedVideoContentHash == nil, let pairedHash = item.pairedVideoContentHash {
+            existing.pairedVideoContentHash = pairedHash
+        }
+        if existing.originalFileName == nil || existing.originalFileName?.isEmpty == true {
+            existing.originalFileName = item.fileName
+        }
+        if existing.title.isEmpty {
+            existing.title = item.fileName
+        }
+        if existing.originalContentHash == nil {
+            existing.originalContentHash = item.contentHash
+        }
+        if existing.perceptualHash == nil, let perceptualHash = item.perceptualHash {
+            existing.perceptualHash = perceptualHash
+        }
+        if existing.captureDateSourceRaw == nil {
+            existing.captureDateSourceRaw = item.captureDateSource.rawValue
+        }
+        if existing.originalCaptureDateUTC == nil {
+            existing.originalCaptureDateUTC = item.exactCaptureDate
+        }
+        if existing.importedAt == nil {
+            existing.importedAt = .now
+        }
+        existing.updatedAt = .now
     }
 
     /// An import that found nothing to bring in.

@@ -92,11 +92,33 @@ struct SharedPreviewFiles {
         defaultFolder.map { SharedPreviewFiles(folder: $0) }
     }
 
+    /// Fast check that a preview file exists on disk and is non-empty.
+    static func isNonEmptyFile(at url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let byteSize = (attributes[.size] as? NSNumber)?.intValue else {
+            return false
+        }
+        return byteSize > 0
+    }
+
+    /// Verifies that a preview file exists, is non-empty, and has valid
+    /// positive pixel dimensions readable by ImageIO.
+    static func isReadableImageFile(at url: URL) -> Bool {
+        guard isNonEmptyFile(at: url),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil), // design-allow: image-decode 仅读取预览文件头尺寸元数据，拦截 0 字节或损坏文件
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+            return false
+        }
+        return width > 0 && height > 0
+    }
+
     /// The preview to show for a photo that came from the other person, if
-    /// it has arrived.
+    /// it has arrived and is a readable image file.
     static func previewURL(for item: MediaItem) -> URL? {
         guard item.sourceRaw == SyncModelCoding.sharedSourceRaw else { return nil }
-        return presence.url(mediaID: item.id, in: standard)
+        return presence.validatedURL(mediaID: item.id, in: standard)
     }
 
     /// Which previews are on disk, remembered per photo for the screens.
@@ -113,6 +135,12 @@ struct SharedPreviewFiles {
         let url = url(mediaID: mediaID)
         try data.write(to: url, options: .atomic)
         Self.excludeFromBackup(url)
+        if let standardFolder = Self.defaultFolder,
+           folder.standardizedFileURL == standardFolder.standardizedFileURL {
+            Task { @MainActor in
+                await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
+            }
+        }
         return url
     }
 
@@ -149,6 +177,8 @@ final class PreviewPresence: Sendable {
     private struct State {
         /// The file, or nil when there was none yet.
         var found: [String: URL?] = [:]
+        /// Validated image files (rejecting 0-byte and unreadable corrupt files).
+        var validatedFound: [String: URL?] = [:]
         /// Bumped by every write and removal.
         var generation = 0
     }
@@ -161,7 +191,17 @@ final class PreviewPresence: Sendable {
         if let known { return known }
         guard let files = files() else { return nil }
         let url = files.url(mediaID: mediaID)
-        let found: URL? = FileManager.default.fileExists(atPath: url.path) ? url : nil
+        let found: URL?
+        if FileManager.default.fileExists(atPath: url.path) {
+            if SharedPreviewFiles.isNonEmptyFile(at: url) {
+                found = url
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                found = nil
+            }
+        } else {
+            found = nil
+        }
         // A preview written or removed while the disk was asked may have
         // made this answer old: keep it only when nothing changed meanwhile.
         state.withLock { state in
@@ -170,9 +210,34 @@ final class PreviewPresence: Sendable {
         return found
     }
 
+    /// Like ``url(mediaID:in:)``, but also verifies the file is a readable image
+    /// with positive pixel dimensions, removing any 0-byte or corrupt file on disk.
+    func validatedURL(mediaID: String, in files: @autoclosure () -> SharedPreviewFiles?) -> URL? {
+        let (known, generation) = state.withLock { ($0.validatedFound[mediaID], $0.generation) }
+        if let known { return known }
+        guard let files = files() else { return nil }
+        let url = files.url(mediaID: mediaID)
+        let found: URL?
+        if FileManager.default.fileExists(atPath: url.path) {
+            if SharedPreviewFiles.isReadableImageFile(at: url) {
+                found = url
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                found = nil
+            }
+        } else {
+            found = nil
+        }
+        state.withLock { state in
+            if state.generation == generation { state.validatedFound[mediaID] = .some(found) }
+        }
+        return found
+    }
+
     func forget(mediaID: String) {
         state.withLock { state in
             state.found.removeValue(forKey: mediaID)
+            state.validatedFound.removeValue(forKey: mediaID)
             state.generation &+= 1
         }
     }

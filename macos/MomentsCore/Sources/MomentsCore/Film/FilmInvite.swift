@@ -45,10 +45,72 @@ public struct FilmInvite: Equatable, Sendable {
     }
 
     /// Parses pasted invite text: JSON, optionally wrapped in surrounding
-    /// whitespace or Markdown code fences (such as ```json ... ```).
+    /// whitespace, Markdown code fences (such as ```json ... ```), or chat
+    /// prose containing a JSON object block.
     public static func parse(text: String, now: Date = Date()) -> Result<FilmInvite, Problem> {
         let cleaned = stripFences(text)
-        return parse(Data(cleaned.utf8), now: now)
+        let direct = parse(Data(cleaned.utf8), now: now)
+        if case .success = direct { return direct }
+
+        var bestFailure: Problem = {
+            if case .failure(let problem) = direct { return problem }
+            return .notAnInvite
+        }()
+        for candidate in extractBalancedJSONObjects(from: text) {
+            switch parse(Data(candidate.utf8), now: now) {
+            case .success(let invite):
+                return .success(invite)
+            case .failure(let problem):
+                if bestFailure == .notAnInvite && problem != .notAnInvite {
+                    bestFailure = problem
+                }
+            }
+        }
+        return .failure(bestFailure)
+    }
+
+    /// Extracts balanced `{ ... }` JSON object substrings from mixed chat
+    /// messages, respecting JSON string literals and backslash escapes even
+    /// when earlier prose contains an unmatched `{`.
+    private static func extractBalancedJSONObjects(from raw: String) -> [String] {
+        var objects: [String] = []
+        var searchIndex = raw.startIndex
+        while searchIndex < raw.endIndex {
+            guard let start = raw[searchIndex...].firstIndex(of: "{") else { break }
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var cursor = start
+            var scannedBytes = 0
+            while cursor < raw.endIndex && scannedBytes < 16_384 {
+                let ch = raw[cursor]
+                scannedBytes += ch.utf8.count
+                if inString {
+                    if escaped {
+                        escaped = false
+                    } else if ch == "\\" {
+                        escaped = true
+                    } else if ch == "\"" {
+                        inString = false
+                    }
+                } else {
+                    if ch == "\"" {
+                        inString = true
+                    } else if ch == "{" {
+                        depth += 1
+                    } else if ch == "}" {
+                        depth -= 1
+                        if depth == 0 {
+                            objects.append(String(raw[start...cursor]))
+                            break
+                        }
+                    }
+                }
+                cursor = raw.index(after: cursor)
+            }
+            searchIndex = raw.index(after: start)
+        }
+        return objects
     }
 
     private static func stripFences(_ raw: String) -> String {

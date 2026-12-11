@@ -3325,7 +3325,7 @@ private struct TripCoverCard: View {
 /// Warm-paper cover picker shared by the shelf card front print and the
 /// chapter detail cover: Vision-ranked suggested covers first, then all
 /// photos in the chapter, plus a reset back to automatic selection.
-private struct TripCoverPicker: View {
+struct TripCoverPicker: View {
     let photos: [MediaItem]
     let shortlistIDs: [String]
     let memoryItemIDs: Set<String>
@@ -3347,6 +3347,17 @@ private struct TripCoverPicker: View {
         return shortlistIDs.prefix(CoverRanking.shortlistSize).compactMap { byID[$0] }
     }
 
+    /// Caps the picker's scroll height so it fits cleanly inside compact
+    /// (652pt-tall) windows below the cover without protruding past the bottom edge.
+    static func maxScrollHeight(windowHeight: CGFloat?) -> CGFloat {
+        guard let windowHeight, windowHeight > 0 else { return 296 }
+        let coverHeight = min(
+            ChapterCoverMetrics.maximumHeight,
+            max(ChapterCoverMetrics.minimumHeight, (windowHeight * ChapterCoverMetrics.pageShare).rounded())
+        )
+        return min(360, max(180, windowHeight - coverHeight - 104))
+    }
+
     private func estimatedHeight(suggestedCount: Int) -> CGFloat {
         let allRows = CGFloat((photos.count + 3) / 4)
         var total = allRows * (Self.tileSize + Self.gridSpacing) + 28
@@ -3354,7 +3365,8 @@ private struct TripCoverPicker: View {
             let suggestedRows = CGFloat((suggestedCount + 3) / 4)
             total += suggestedRows * (Self.tileSize + Self.gridSpacing) + 42
         }
-        return min(max(total, 110), 360)
+        let windowHeight = NSApp.mainWindow?.contentLayoutRect.height ?? NSApp.keyWindow?.contentLayoutRect.height
+        return min(max(total, 110), Self.maxScrollHeight(windowHeight: windowHeight))
     }
 
     var body: some View {
@@ -3746,7 +3758,7 @@ private struct TripDetailView: View {
     }
 
     private func openCoverPicker(scrollingWith proxy: ScrollViewProxy) {
-        if flight?.coverUnderTitleBar == trip.id {
+        if isRepositioningCover || flight?.coverUnderTitleBar == trip.id {
             isPickingCover = true
         } else {
             withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
@@ -4128,6 +4140,11 @@ private struct TripDetailView: View {
             }
         }
         .scrollDisabled(isRepositioningCover)
+        .onChange(of: isRepositioningCover) { _, active in
+            if active && isPickingCover {
+                isPickingCover = false
+            }
+        }
         .scrollIndicators(.automatic)
         // The cover starts at the window's top edge, under the title bar.
         .ignoresSafeArea(.container, edges: cover == nil ? [] : .top)

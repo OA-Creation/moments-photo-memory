@@ -256,7 +256,10 @@ actor OwnPreviewTransport {
         guard !mediaID.isEmpty else { return nil }
         let existingURL = previews.url(mediaID: mediaID)
         if FileManager.default.fileExists(atPath: existingURL.path) {
-            return existingURL
+            if SharedPreviewFiles.isNonEmptyFile(at: existingURL) {
+                return existingURL
+            }
+            previews.remove(mediaID: mediaID)
         }
         if let existingTask = inFlightFetches[mediaID] {
             return await existingTask.value
@@ -292,7 +295,8 @@ actor OwnPreviewTransport {
                         )
                     }
                 )
-                guard decoded != nil else { return nil }
+                guard decoded != nil, let writtenURL else { return nil }
+                await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
                 return writtenURL
             } catch {
                 MomentsLog.error(.sharing, "own-preview-fetch-failed", error: error)
@@ -393,7 +397,7 @@ actor OwnPreviewTransport {
                 if storageHold.holds(now: now()) || now() < retryNotBefore { break }
                 guard let mediaID = desiredByRecordName[name] else { continue }
                 let fileURL = previews.url(mediaID: mediaID)
-                guard FileManager.default.fileExists(atPath: fileURL.path),
+                guard SharedPreviewFiles.isNonEmptyFile(at: fileURL),
                       let data = try? Data(contentsOf: fileURL) else { continue }
                 let asset = SyncAssetRef(
                     sha256: SharedPreview.sha256(data),

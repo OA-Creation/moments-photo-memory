@@ -81,18 +81,25 @@ enum SharedPreviewProducer {
         return made
     }
 
-    /// Returns true if an existing on-disk preview JPEG is a degraded
-    /// micro-thumbnail for a higher-resolution photo.
+    /// Returns true if an existing on-disk preview JPEG is 0-byte, unreadable/
+    /// corrupt, or a degraded micro-thumbnail for a higher-resolution photo.
     static func isDegradedPreviewFile(at url: URL, originalWidth: Int, originalHeight: Int) -> Bool {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let byteSize = (attributes[.size] as? NSNumber)?.intValue,
-              byteSize < 24_000 else {
+        guard FileManager.default.fileExists(atPath: url.path) else {
             return false
         }
-        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil), // design-allow: image-decode 仅读取已有预览尺寸元数据，识别并替换过往写入的低清缩略图
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let byteSize = (attributes[.size] as? NSNumber)?.intValue,
+              byteSize > 0 else {
+            return true
+        }
+        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil), // design-allow: image-decode 仅读取已有预览尺寸元数据，识别并替换过往写入的低清或损坏缩略图
               let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int else {
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else {
+            return true
+        }
+        guard byteSize < 24_000 else {
             return false
         }
         return !isUsablePreview(

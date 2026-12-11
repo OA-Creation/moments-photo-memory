@@ -201,6 +201,38 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         return token
     }
 
+    /// Maximum long edge (in pixels) requested from PhotoKit for aspect-fill
+    /// thumbnails so extreme panoramas and tall screenshots decode sharply
+    /// without triggering out-of-memory spikes.
+    static let maxThumbnailLongEdge: CGFloat = 4096
+
+    /// Computes PhotoKit request parameters that preserve crisp short-edge
+    /// pixels for aspect-fill tiles while bounding the long edge at `maxLongEdge`.
+    static func clampedThumbnailRequest(
+        assetPixelWidth: Int,
+        assetPixelHeight: Int,
+        targetSize: CGSize,
+        maxLongEdge: CGFloat = maxThumbnailLongEdge
+    ) -> (targetSize: CGSize, contentMode: PHImageContentMode) {
+        let targetW = max(1, targetSize.width)
+        let targetH = max(1, targetSize.height)
+        let clampedBox = CGSize(width: min(targetW, maxLongEdge), height: min(targetH, maxLongEdge))
+        guard assetPixelWidth > 0, assetPixelHeight > 0 else {
+            return (clampedBox, .aspectFill)
+        }
+        let srcW = CGFloat(assetPixelWidth)
+        let srcH = CGFloat(assetPixelHeight)
+        let fillScale = min(1, max(clampedBox.width / srcW, clampedBox.height / srcH))
+        let resultingLongEdge = max(srcW, srcH) * fillScale
+        if resultingLongEdge > maxLongEdge {
+            // Aspect-fill would exceed the memory cap (e.g. 12000x800 panorama);
+            // bounding the long edge via .aspectFit yields ~4096x273 instead of
+            // a 44px-tall micro-strip or a 12000px full decode.
+            return (CGSize(width: maxLongEdge, height: maxLongEdge), .aspectFit)
+        }
+        return (clampedBox, .aspectFill)
+    }
+
     public func thumbnailData(
         forLocalIdentifier localIdentifier: String,
         targetSize: CGSize,
@@ -213,7 +245,12 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         #endif
         guard let asset = cachedAsset(for: localIdentifier)
             ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else { return nil }
-        let image = try await bestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, networkAccessAllowed: networkAccessAllowed)
+        let params = Self.clampedThumbnailRequest(
+            assetPixelWidth: asset.pixelWidth,
+            assetPixelHeight: asset.pixelHeight,
+            targetSize: targetSize
+        )
+        let image = try await bestImage(for: asset, targetSize: params.targetSize, contentMode: params.contentMode, networkAccessAllowed: networkAccessAllowed)
         #if os(macOS)
         return image?.tiffRepresentation.flatMap {
             NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
@@ -232,8 +269,13 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         if StressLibrary.isSynthetic(localIdentifier) { return nil }
         #endif
         guard let asset = cachedAsset(for: localIdentifier)
-            ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject,
-              let image = try? await bestImage(for: asset, targetSize: targetSize, contentMode: .aspectFit, networkAccessAllowed: networkAccessAllowed) else { return nil }
+            ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else { return nil }
+        let params = Self.clampedThumbnailRequest(
+            assetPixelWidth: asset.pixelWidth,
+            assetPixelHeight: asset.pixelHeight,
+            targetSize: targetSize
+        )
+        guard let image = try? await bestImage(for: asset, targetSize: params.targetSize, contentMode: params.contentMode, networkAccessAllowed: networkAccessAllowed) else { return nil }
         #if os(macOS)
         var proposedRect = CGRect(origin: .zero, size: image.size)
         return image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
