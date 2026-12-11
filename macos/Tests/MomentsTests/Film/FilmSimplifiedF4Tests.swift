@@ -9,7 +9,6 @@ import XCTest
 
 /// Headless unit tests for Item 111 Package P3 (Mac Approved F4):
 /// - Ultra-simple Chapter Films setup UI & default-collapsed `Advanced` disclosure
-/// - 1-click Claude self-host setup prompt copy + privacy cleanliness + 2.5s feedback
 /// - Single-line connection code input + conditional clipboard Paste pill
 /// - Paused relay warning surfaced above the fold
 /// - Automatic CloudKit shared-zone partner pairing with zero CloudKit schema drift
@@ -80,7 +79,7 @@ final class FilmSimplifiedF4Tests: XCTestCase {
         )
     }
 
-    func testClipboardPastePillAndSetupSessionCopyPromptFeedback() async throws {
+    func testClipboardPastePillAndSetupSessionConnect() async throws {
         let now = Date(timeIntervalSince1970: 1_796_000_000)
         let validCode = #"{"type":"moments-film-invite","relay":"https://film.example.org","code":"code-1","expires":"2026-12-12T00:00:00Z"}"#
         let expiredCode = #"{"type":"moments-film-invite","relay":"https://film.example.org","code":"code-1","expires":"2026-01-01T00:00:00Z"}"#
@@ -103,20 +102,6 @@ final class FilmSimplifiedF4Tests: XCTestCase {
         XCTAssertEqual(session.inviteText, relayInviteJSON)
         XCTAssertFalse(session.clipboardHasInvite)
         XCTAssertTrue(session.canConnect)
-
-        // Copying the Claude setup prompt writes the full prompt and auto-resets feedback.
-        var copiedText: String?
-        let returned = session.copySetupPrompt(
-            language: .zh,
-            writeToPasteboard: { copiedText = $0 },
-            resetAfter: .milliseconds(40)
-        )
-        XCTAssertEqual(copiedText, returned)
-        XCTAssertTrue(returned.contains("https://film.example.org"))
-        XCTAssertTrue(returned.contains("POST /v1/join"))
-        XCTAssertTrue(session.copiedPrompt)
-        try await Task.sleep(for: .milliseconds(90))
-        XCTAssertFalse(session.copiedPrompt)
 
         // Joining with the pasted invite connects immediately.
         let connected = await session.connectPastedInvite()

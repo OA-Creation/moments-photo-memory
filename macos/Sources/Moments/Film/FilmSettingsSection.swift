@@ -50,9 +50,9 @@ enum FilmSettingsPresentation {
 }
 
 /// "Chapter Films" in Settings → AI & Films: ultra-simple primary connection
-/// code input + 1-click Claude self-host setup prompt copy when unconnected,
-/// reassuring connected + iCloud partner sharing summary when connected, and
-/// default-collapsed `Advanced` disclosure holding all relay & device controls.
+/// code input when unconnected, reassuring connected + iCloud partner sharing
+/// summary when connected, and default-collapsed `Advanced` disclosure holding
+/// all relay & device controls.
 struct FilmSettingsSection: View {
     private let studio: FilmStudio
     private let director: FilmDirector
@@ -60,8 +60,6 @@ struct FilmSettingsSection: View {
 
     @State private var codeInput = ""
     @State private var clipboardHasInvite = false
-    @State private var copiedPrompt = false
-    @State private var copiedResetTask: Task<Void, Never>?
     @State private var isAdvancedExpanded: Bool
 
     @State private var importing = false
@@ -134,10 +132,6 @@ struct FilmSettingsSection: View {
                     .foregroundStyle(Paper.muted)
             }
         }
-        .onDisappear {
-            copiedResetTask?.cancel()
-            copiedResetTask = nil
-        }
     }
 
     // MARK: Primary — Not connected
@@ -187,23 +181,6 @@ struct FilmSettingsSection: View {
                     .disabled(!FilmSettingsPresentation.canConnectCode(codeInput, isBusy: studio.isBusy))
                     .accessibilityIdentifier("settings.film.connect-code")
                 }
-
-                HStack(spacing: 8) {
-                    Button {
-                        copyClaudeSetupPrompt()
-                    } label: {
-                        Label(
-                            copiedPrompt
-                                ? String(localized: "Copied — paste into Claude Code")
-                                : String(localized: "Copy Setup Prompt for Claude"),
-                            systemImage: copiedPrompt ? "checkmark" : "doc.on.doc"
-                        )
-                        .foregroundStyle(copiedPrompt ? Paper.positive : Paper.ink)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("settings.film.copy-claude-prompt")
-                    Spacer(minLength: 0)
-                }
             }
             .padding(.vertical, 2)
             .onAppear { refreshClipboardState() }
@@ -242,25 +219,6 @@ struct FilmSettingsSection: View {
         } else {
             codeInput = ""
             clipboardHasInvite = false
-        }
-    }
-
-    private func copyClaudeSetupPrompt() {
-        let prompt = FilmSetupPrompt.claudeSetupPrompt()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(prompt, forType: .string)
-
-        copiedResetTask?.cancel()
-        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-            copiedPrompt = true
-        }
-        copiedResetTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(2_500))
-            guard !Task.isCancelled else { return }
-            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                copiedPrompt = false
-            }
         }
     }
 
