@@ -63,10 +63,22 @@ struct LibraryFilterCriteria: Equatable, Sendable {
     var memoryFilter: LibraryMemoryFilter
     /// Optional tag identifier or normalized/display name.
     var tagID: String?
-    /// A local Person identifier. The relationship is intentionally resolved
-    /// by the caller from FaceObservation records so the media schema stays
-    /// independent from the private People data.
-    var personID: String?
+    /// Local Person identifiers; a photo matches when every selected person
+    /// appears in it (AND semantics, matching iPhone `ChapterFilter`). The
+    /// relationship is resolved by the caller from FaceObservation records so
+    /// the media schema stays independent from the private People data.
+    var personIDs: Set<String>
+    /// Single-person convenience bridge preserving existing call sites and tests.
+    var personID: String? {
+        get { personIDs.count == 1 ? personIDs.first : personIDs.sorted().first }
+        set {
+            if let id = newValue, !id.isEmpty {
+                personIDs = [id]
+            } else {
+                personIDs = []
+            }
+        }
+    }
     /// Words typed in the search field; matched against place, trip, memory
     /// and tags.
     var searchText: String
@@ -81,6 +93,7 @@ struct LibraryFilterCriteria: Equatable, Sendable {
         memoryFilter: LibraryMemoryFilter = .all,
         tagID: String? = nil,
         personID: String? = nil,
+        personIDs: Set<String> = [],
         searchText: String = ""
     ) {
         self.fromDate = fromDate
@@ -92,7 +105,11 @@ struct LibraryFilterCriteria: Equatable, Sendable {
         self.tripKey = tripKey
         self.memoryFilter = memoryFilter
         self.tagID = tagID
-        self.personID = personID
+        var resolvedPeople: Set<String> = Set(personIDs.filter { !$0.isEmpty })
+        if let personID, !personID.isEmpty {
+            resolvedPeople.insert(personID)
+        }
+        self.personIDs = resolvedPeople
         self.searchText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -328,8 +345,8 @@ enum LibraryFilterEngine {
            !item.tags.contains(where: { $0.id == tagID || $0.normalizedName == tagID || $0.displayName == tagID }) {
             return false
         }
-        if let personID = criteria.personID,
-           !personIDsByMediaID[item.id, default: []].contains(personID) {
+        if !criteria.personIDs.isEmpty,
+           !criteria.personIDs.isSubset(of: personIDsByMediaID[item.id, default: []]) {
             return false
         }
         if !criteria.searchText.isEmpty {

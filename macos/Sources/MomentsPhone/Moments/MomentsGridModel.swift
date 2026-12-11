@@ -70,7 +70,8 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
             places: placeNames,
             hasWrittenMemory: hasWrittenMemory,
             isFavorite: isFavorite,
-            personIDs: personIDs
+            personIDs: personIDs,
+            isVideo: isVideo
         )
     }
 }

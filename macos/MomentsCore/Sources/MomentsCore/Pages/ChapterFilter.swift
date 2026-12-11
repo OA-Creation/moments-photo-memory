@@ -8,6 +8,16 @@ public enum ChapterMemoryFilter: String, CaseIterable, Equatable, Hashable, Send
     case written
 }
 
+/// How the iPhone filter sheets narrow photos by media type (`All`, `Photos`,
+/// `Videos`), matching Mac's media-type filter parity (Item 85 A-19).
+public enum ChapterMediaTypeFilter: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case all
+    case photos
+    case videos
+
+    public var id: String { rawValue }
+}
+
 /// One calendar month chosen in the Chapters filter's Date row.
 public struct ChapterDateScope: Equatable, Hashable, Sendable, Identifiable {
     public let year: Int
@@ -49,6 +59,7 @@ public struct ChapterPhotoFilterFact: Equatable, Sendable {
     public let hasWrittenMemory: Bool
     public let isFavorite: Bool
     public let personIDs: Set<String>
+    public let isVideo: Bool
 
     public init(
         id: String,
@@ -56,7 +67,8 @@ public struct ChapterPhotoFilterFact: Equatable, Sendable {
         places: [String] = [],
         hasWrittenMemory: Bool = false,
         isFavorite: Bool = false,
-        personIDs: Set<String> = []
+        personIDs: Set<String> = [],
+        isVideo: Bool = false
     ) {
         self.id = id
         self.date = date
@@ -64,6 +76,7 @@ public struct ChapterPhotoFilterFact: Equatable, Sendable {
         self.hasWrittenMemory = hasWrittenMemory
         self.isFavorite = isFavorite
         self.personIDs = personIDs
+        self.isVideo = isVideo
     }
 }
 
@@ -109,9 +122,10 @@ public struct ChapterFilterResult: Equatable, Sendable {
 }
 
 /// The filter criteria for the Chapters and Moments pages: people
-/// (multi-select), memory state, favorites only, month and place (A6).
+/// (multi-select), memory state, media type, favorites only, month and place.
 public struct ChapterFilter: Equatable, Hashable, Sendable {
     public var memory: ChapterMemoryFilter
+    public var mediaType: ChapterMediaTypeFilter
     public var favoritesOnly: Bool
     public var date: ChapterDateScope?
     public var place: String?
@@ -122,12 +136,14 @@ public struct ChapterFilter: Equatable, Hashable, Sendable {
 
     public init(
         memory: ChapterMemoryFilter = .all,
+        mediaType: ChapterMediaTypeFilter = .all,
         favoritesOnly: Bool = false,
         date: ChapterDateScope? = nil,
         place: String? = nil,
         personIDs: Set<String> = []
     ) {
         self.memory = memory
+        self.mediaType = mediaType
         self.favoritesOnly = favoritesOnly
         self.date = date
         self.place = place
@@ -139,6 +155,7 @@ public struct ChapterFilter: Equatable, Hashable, Sendable {
         var count = 0
         if !personIDs.isEmpty { count += 1 }
         if memory != .all { count += 1 }
+        if mediaType != .all { count += 1 }
         if favoritesOnly { count += 1 }
         if date != nil { count += 1 }
         if normalizedPlace != nil { count += 1 }
@@ -166,6 +183,15 @@ public struct ChapterFilter: Equatable, Hashable, Sendable {
             if photo.hasWrittenMemory { return false }
         case .written:
             if !photo.hasWrittenMemory { return false }
+        }
+
+        switch mediaType {
+        case .all:
+            break
+        case .photos:
+            if photo.isVideo { return false }
+        case .videos:
+            if !photo.isVideo { return false }
         }
 
         if favoritesOnly && !photo.isFavorite {

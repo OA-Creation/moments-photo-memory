@@ -2,11 +2,17 @@ import MomentsCore
 import SwiftUI
 
 /// AI model setup sheet opened from Settings › Organize with AI › Model
-/// (package S5). Reads any custom setup synced from the person's Mac via
-/// iCloud Keychain, and lets someone without iCloud Keychain enter or update
-/// the address, model name and API key by hand. Preserves item 25: a key is
-/// tied to the host of the address it was typed for and never sent elsewhere.
+/// (package S5; instant-save Option 3B in Item 85 A-19). Reads any custom setup
+/// synced from the person's Mac via iCloud Keychain, and lets someone without
+/// iCloud Keychain enter or update the address, model name and API key by hand.
+/// Edits apply live via `@AppStorage` and commit cleanly on close, so only the
+/// leading `×` close button is shown. Preserves item 25: a key is tied to the
+/// host of the address it was typed for and never sent elsewhere.
 struct PhoneAIModelSheet: View {
+    /// Option 3B (Item 85 A-19): instant-save settings sheet with no redundant
+    /// trailing `Done` submit button.
+    static let showsTrailingDoneButton = false
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -59,15 +65,16 @@ struct PhoneAIModelSheet: View {
                     .padding(.horizontal, 4)
             }
         } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                commitAndDismiss()
+            ZStack {
+                PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                    commitAndDismiss()
+                }
+                .accessibilityIdentifier("settings.ai-model.close")
             }
-            .accessibilityIdentifier("settings.ai-model.close")
-        } trailing: {
-            PhoneGlassButton("Done", glass: .prominent) {
-                commitAndDismiss()
-            }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.ai-model.done")
+        } trailing: {
+            EmptyView()
         }
         .phoneSheetFillsScreen()
         .accessibilityElement(children: .contain)

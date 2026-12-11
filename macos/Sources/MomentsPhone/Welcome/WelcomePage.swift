@@ -2,22 +2,62 @@ import MomentsCore
 import SwiftUI
 import UIKit
 
+/// Adaptive spacing and illustration metrics for `WelcomePage` so standard
+/// Dynamic Type keeps the approved 168pt hero while AX1–AX5 Accessibility
+/// Dynamic Type scales the paper plane down to 84pt and tightens vertical
+/// rhythm to keep `"Open Settings"` above the fold (Item 85 A-23).
+enum WelcomeLayoutMetrics {
+    static let standardPaperPlaneSide: CGFloat = 168
+    static let accessibilityPaperPlaneSide: CGFloat = 84
+
+    static func paperPlaneSide(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? accessibilityPaperPlaneSide : standardPaperPlaneSide
+    }
+
+    static func sectionSpacing(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? 12 : 24
+    }
+
+    static func spacerMinLength(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? 8 : 24
+    }
+
+    static func heroSpacing(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? 8 : 12
+    }
+
+    static func planeBottomPadding(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? 2 : 8
+    }
+
+    static func bottomPadding(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? 12 : 24
+    }
+}
+
 /// The first screen while this phone is signed out of iCloud (mock-up C1).
 /// `PhoneStatus.entry` decides when it shows.
 struct WelcomePage: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var isAccessibilitySize: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
 
     var body: some View {
+        let accessibility: Bool = isAccessibilitySize
+        let spacerMin: CGFloat = WelcomeLayoutMetrics.spacerMinLength(isAccessibilitySize: accessibility)
         GeometryReader { (proxy: GeometryProxy) in
             ScrollView {
-                VStack(spacing: 24) {
-                    Spacer(minLength: 24)
+                VStack(spacing: WelcomeLayoutMetrics.sectionSpacing(isAccessibilitySize: accessibility)) {
+                    Spacer(minLength: spacerMin)
                     hero
-                    Spacer(minLength: 24)
+                    Spacer(minLength: spacerMin)
                     signInCard
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
-                .padding(.bottom, 24)
+                .padding(.bottom, WelcomeLayoutMetrics.bottomPadding(isAccessibilitySize: accessibility))
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -28,9 +68,13 @@ struct WelcomePage: View {
     }
 
     private var hero: some View {
-        VStack(spacing: 12) {
-            WelcomePaperPlane(animated: true, side: 168)
-                .padding(.bottom, 8)
+        let accessibility: Bool = isAccessibilitySize
+        return VStack(spacing: WelcomeLayoutMetrics.heroSpacing(isAccessibilitySize: accessibility)) {
+            WelcomePaperPlane(
+                animated: true,
+                side: WelcomeLayoutMetrics.paperPlaneSide(isAccessibilitySize: accessibility)
+            )
+            .padding(.bottom, WelcomeLayoutMetrics.planeBottomPadding(isAccessibilitySize: accessibility))
             Text("Moments")
                 .font(PaperType.hero)
                 .foregroundStyle(Paper.ink)
