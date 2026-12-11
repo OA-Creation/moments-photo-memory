@@ -212,24 +212,80 @@ extension SegmentEvidence {
         placeName: String? = nil,
         title: String? = nil
     ) -> SegmentEvidence? {
-        let dates = photos.map(\.date).sorted()
-        guard let first = dates.first, let last = dates.last else { return nil }
-        let firstDay = calendar.startOfDay(for: first)
-        let lastDay = calendar.startOfDay(for: last)
-        let span = (calendar.dateComponents([.day], from: firstDay, to: lastDay).day ?? 0) + 1
-        var weekendDays = 0
-        var day = firstDay
-        for _ in 0..<min(span, 3_660) {
-            if calendar.isDateInWeekend(day) { weekendDays += 1 }
-            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
-            day = next
+        let ordered = photos.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+        guard let firstStop = ordered.first, let lastStop = ordered.last else { return nil }
+        let first = firstStop.date
+        let last = lastStop.date
+
+        // When photos carry their own time zone offsets, evaluate each photo's
+        // local day and hour in its own capture zone (falling back to the
+        // stretch's mode offset rather than the first photo's offset).
+        let modeOffset: Int? = Self.modeTimeZoneOffset(of: ordered)
+        let hasPerPhotoZones = modeOffset != nil || ordered.contains { $0.localDayOrdinal != nil }
+        var calendarsByOffset: [Int: Calendar] = [:]
+        func calendarFor(offset: Int?) -> Calendar {
+            guard let offset else { return calendar }
+            if let cached = calendarsByOffset[offset] { return cached }
+            var local = calendar
+            if let zone = TimeZone(secondsFromGMT: offset * 60) {
+                local.timeZone = zone
+            }
+            calendarsByOffset[offset] = local
+            return local
         }
-        let photoDays = Set(dates.map { calendar.startOfDay(for: $0) }).count
-        let workHourPhotos = dates.filter { date in
-            guard !calendar.isDateInWeekend(date) else { return false }
-            let hour = calendar.component(.hour, from: date)
-            return (8..<18).contains(hour)
-        }.count
+
+        let spanCalendar = calendarFor(offset: modeOffset)
+        let firstCal = calendarFor(offset: firstStop.timeZoneOffsetMinutes ?? modeOffset)
+        let lastCal = calendarFor(offset: lastStop.timeZoneOffsetMinutes ?? modeOffset)
+
+        let span: Int
+        let weekendDays: Int
+        let photoDays: Int
+        let workHourPhotos: Int
+        if hasPerPhotoZones {
+            let dayOrdinals: [Int] = ordered.map { stop in
+                if let ordinal = stop.localDayOrdinal { return ordinal }
+                let offset = stop.timeZoneOffsetMinutes ?? modeOffset ?? (calendar.timeZone.secondsFromGMT(for: stop.date) / 60)
+                let shifted = stop.date.timeIntervalSince1970 + Double(offset * 60)
+                return Int((shifted / 86_400).rounded(.down))
+            }
+            let minOrdinal = dayOrdinals.min() ?? 0
+            let maxOrdinal = dayOrdinals.max() ?? minOrdinal
+            span = max(1, maxOrdinal - minOrdinal + 1)
+            photoDays = Set(dayOrdinals).count
+            var weekends = 0
+            for offset in 0..<min(span, 3_660) {
+                let dayDate = Date(timeIntervalSince1970: (Double(minOrdinal + offset) + 0.5) * 86_400)
+                var utcCal = calendar
+                utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+                if utcCal.isDateInWeekend(dayDate) { weekends += 1 }
+            }
+            weekendDays = weekends
+            workHourPhotos = ordered.filter { stop in
+                let localCal = calendarFor(offset: stop.timeZoneOffsetMinutes ?? modeOffset)
+                guard !localCal.isDateInWeekend(stop.date) else { return false }
+                let hour = localCal.component(.hour, from: stop.date)
+                return (8..<18).contains(hour)
+            }.count
+        } else {
+            let firstDay = spanCalendar.startOfDay(for: first)
+            let lastDay = spanCalendar.startOfDay(for: last)
+            span = (spanCalendar.dateComponents([.day], from: firstDay, to: lastDay).day ?? 0) + 1
+            var weekends = 0
+            var day = firstDay
+            for _ in 0..<min(span, 3_660) {
+                if spanCalendar.isDateInWeekend(day) { weekends += 1 }
+                guard let next = spanCalendar.date(byAdding: .day, value: 1, to: day) else { break }
+                day = next
+            }
+            weekendDays = weekends
+            photoDays = Set(ordered.map { spanCalendar.startOfDay(for: $0.date) }).count
+            workHourPhotos = ordered.filter { stop in
+                guard !spanCalendar.isDateInWeekend(stop.date) else { return false }
+                let hour = spanCalendar.component(.hour, from: stop.date)
+                return (8..<18).contains(hour)
+            }.count
+        }
 
         let located = photos.compactMap(\.coordinate)
         var kmFromBase: Double?
@@ -258,11 +314,11 @@ extension SegmentEvidence {
             end: last,
             dayCount: span,
             weekendDayCount: weekendDays,
-            firstWeekday: calendar.component(.weekday, from: first),
-            lastWeekday: calendar.component(.weekday, from: last),
-            photoCount: dates.count,
+            firstWeekday: firstCal.component(.weekday, from: first),
+            lastWeekday: lastCal.component(.weekday, from: last),
+            photoCount: ordered.count,
             photoDayCount: photoDays,
-            workHourShare: dates.isEmpty ? 0 : Double(workHourPhotos) / Double(dates.count),
+            workHourShare: ordered.isEmpty ? 0 : Double(workHourPhotos) / Double(ordered.count),
             kmFromBase: kmFromBase,
             baseRole: baseRole,
             baseName: baseName,
@@ -278,6 +334,19 @@ extension SegmentEvidence {
         )
     }
 
+    /// Most common time zone offset across photos (ties broken deterministically).
+    public static func modeTimeZoneOffset(of photos: [PhotoStop]) -> Int? {
+        var counts: [Int: Int] = [:]
+        for photo in photos {
+            if let offset = photo.timeZoneOffsetMinutes {
+                counts[offset, default: 0] += 1
+            }
+        }
+        return counts.max { lhs, rhs in
+            lhs.value == rhs.value ? lhs.key < rhs.key : lhs.value < rhs.value
+        }?.key
+    }
+
     /// The point in the middle of the photos, robust to a few stray ones.
     static func median(_ points: [GeoPoint]) -> GeoPoint? {
         guard !points.isEmpty else { return nil }
@@ -291,7 +360,7 @@ extension SegmentEvidence {
 /// leisure. The words are the classifier's own identifiers, such as
 /// "construction_vehicle" or "beach".
 public enum SceneVocabulary {
-    static let work: Set<String> = [
+    public static let work: Set<String> = [
         "construction", "crane", "excavator", "bulldozer", "scaffolding", "scaffold", "machinery", "machine",
         "tool", "tools", "document", "documents", "paper", "papers", "text", "whiteboard", "blackboard",
         "office", "conference", "meeting", "computer", "laptop", "monitor", "keyboard", "cable", "pipe",
@@ -299,7 +368,7 @@ public enum SceneVocabulary {
         "blueprint", "diagram", "chart", "receipt", "hardhat", "helmet", "forklift", "truck", "workshop",
         "drill", "plywood", "lumber", "cement", "site", "presentation", "projector", "printer",
     ]
-    static let leisure: Set<String> = [
+    public static let leisure: Set<String> = [
         "beach", "sea", "ocean", "shore", "coast", "seashore", "mountain", "mountains", "hill", "desert",
         "dune", "lake", "river", "waterfall", "forest", "park", "garden", "landmark", "monument", "castle",
         "temple", "mosque", "church", "cathedral", "museum", "ruins", "palace", "food", "meal", "dish",

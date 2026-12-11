@@ -154,12 +154,19 @@ enum ChapterEvidenceBuilder {
         return Array(words)
     }
 
-    /// The calendar the trip's hours are read in: the photos' own time zone.
+    /// The calendar the trip's hours are read in: the mode of the photos' own time zones.
     static func calendar(for items: [MediaItem]) -> Calendar {
-        calendar(timeZoneOffsetMinutes: items.lazy.compactMap(\.localTimeZoneOffsetMinutes).first)
+        calendar(timeZoneOffsetMinutes: modeTimeZoneOffset(of: items.compactMap(\.localTimeZoneOffsetMinutes)))
     }
 
-    /// The same from the first photo's offset that has one. Any thread.
+    /// Most common time zone offset across a stretch's photos.
+    nonisolated static func modeTimeZoneOffset(of offsets: [Int]) -> Int? {
+        var counts: [Int: Int] = [:]
+        for offset in offsets { counts[offset, default: 0] += 1 }
+        return counts.max { $0.value == $1.value ? $0.key < $1.key : $0.value < $1.value }?.key
+    }
+
+    /// The same from the given time zone offset. Any thread.
     nonisolated static func calendar(timeZoneOffsetMinutes offset: Int?) -> Calendar {
         var calendar = Calendar.autoupdatingCurrent
         if let offset, let zone = TimeZone(secondsFromGMT: offset * 60) {
@@ -191,9 +198,15 @@ enum ChapterEvidenceBuilder {
                 if let latitude = record.latitude, let longitude = record.longitude, latitude != 0 || longitude != 0 {
                     point = GeoPoint(latitude: latitude, longitude: longitude)
                 }
-                return PhotoStop(id: record.id, date: date, coordinate: point)
+                return PhotoStop(
+                    id: record.id,
+                    date: date,
+                    coordinate: point,
+                    localDayOrdinal: PhotoStop.dayOrdinal(from: record.localDayKey),
+                    timeZoneOffsetMinutes: record.localTimeZoneOffsetMinutes
+                )
             }
-            let offset: Int? = ordered.lazy.compactMap(\.localTimeZoneOffsetMinutes).first
+            let offset: Int? = modeTimeZoneOffset(of: ordered.compactMap(\.localTimeZoneOffsetMinutes))
             facts[trip] = TripPhotoFacts(stops: stops, timeZoneOffsetMinutes: offset)
         }
         return facts
@@ -217,7 +230,13 @@ enum ChapterEvidenceBuilder {
             if let latitude = item.latitude, let longitude = item.longitude, latitude != 0 || longitude != 0 {
                 point = GeoPoint(latitude: latitude, longitude: longitude)
             }
-            return PhotoStop(id: item.id, date: date, coordinate: point)
+            return PhotoStop(
+                id: item.id,
+                date: date,
+                coordinate: point,
+                localDayOrdinal: PhotoStop.dayOrdinal(from: item.localDayKey),
+                timeZoneOffsetMinutes: item.localTimeZoneOffsetMinutes
+            )
         }
     }
 }

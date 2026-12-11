@@ -111,6 +111,7 @@ enum MemoryBookPDF {
         _ pages: [MemoryBookPage],
         title: String,
         to url: URL,
+        coverFocus: CoverFocus? = nil,
         image: (_ id: String, _ frame: MemoryBookRect, _ fills: Bool) async -> CGImage?,
         page: (Int) async throws -> Void
     ) async throws {
@@ -133,7 +134,7 @@ enum MemoryBookPDF {
             // Top-left origin, as the layout measures.
             context.translateBy(x: 0, y: mediaBox.height)
             context.scaleBy(x: 1, y: -1)
-            draw(content, images: images, in: context)
+            draw(content, images: images, coverFocus: coverFocus, in: context)
             context.restoreGState()
             context.endPDFPage()
             try await page(index)
@@ -143,7 +144,7 @@ enum MemoryBookPDF {
     }
 
     /// One page into a context whose origin is the page's top left.
-    static func draw(_ content: MemoryBookPage, images: [Int: CGImage], in context: CGContext) {
+    static func draw(_ content: MemoryBookPage, images: [Int: CGImage], coverFocus: CoverFocus? = nil, in context: CGContext) {
         for (position, piece) in content.pieces.enumerated() {
             switch piece.content {
             case let .text(text):
@@ -151,7 +152,7 @@ enum MemoryBookPDF {
             case let .photo(_, fills):
                 let frame = cgRect(piece.frame)
                 if let image = images[position] {
-                    drawImage(image, in: frame, fills: fills, context: context)
+                    drawImage(image, in: frame, fills: fills, focus: fills ? coverFocus : nil, context: context)
                 } else {
                     context.setFillColor(placeholder)
                     context.fill(frame)
@@ -197,15 +198,23 @@ enum MemoryBookPDF {
         context.restoreGState()
     }
 
-    private static func drawImage(_ image: CGImage, in rect: CGRect, fills: Bool, context: CGContext) {
+    private static func drawImage(_ image: CGImage, in rect: CGRect, fills: Bool, focus: CoverFocus? = nil, context: CGContext) {
         context.saveGState()
         context.clip(to: rect)
         var target = rect
         if fills, image.width > 0, image.height > 0 {
-            // Fill the frame, cropping the middle of the photo.
-            let scale = max(rect.width / CGFloat(image.width), rect.height / CGFloat(image.height))
-            let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-            target = CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
+            let resolvedFocus = focus ?? CoverFocus(x: 0.5, y: 0.5)
+            let drawn = CoverCrop.drawnRect(
+                imageSize: CoverCrop.Size(width: Double(image.width), height: Double(image.height)),
+                boxSize: CoverCrop.Size(width: Double(rect.width), height: Double(rect.height)),
+                focus: resolvedFocus
+            )
+            target = CGRect(
+                x: rect.minX + drawn.x,
+                y: rect.minY + drawn.y,
+                width: drawn.width,
+                height: drawn.height
+            )
         }
         context.translateBy(x: target.minX, y: target.maxY)
         context.scaleBy(x: 1, y: -1)

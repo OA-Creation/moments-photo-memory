@@ -30,9 +30,10 @@ enum MemoryBookExporter {
 
     /// The book's words in the person's language, with the two names from
     /// Settings (the sheet asks for them first, so neither is empty).
-    static func strings(myName: String, partnerName: String) -> MemoryBookStrings {
+    static func strings(myName: String, partnerName: String, timeZone: TimeZone? = nil) -> MemoryBookStrings {
         let mine = AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         let theirs = AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName)
+        let defaultZone = timeZone ?? .autoupdatingCurrent
         return MemoryBookStrings(
             author: { $0 ? mine : theirs },
             memoriesOf: String(localized: "Memories of \(mine) and \(theirs)"),
@@ -50,12 +51,22 @@ enum MemoryBookExporter {
                 return ChapterDateRange.text(from: start, to: end ?? start, locale: .autoupdatingCurrent, calendar: .current)
             },
             photoCaption: { date, place in
-                let parts = [date?.formatted(date: .omitted, time: .shortened), place].compactMap { $0 }.filter { !$0.isEmpty }
-                return parts.isEmpty ? String(localized: "Photo") : parts.joined(separator: " · ")
+                Self.formattedPhotoCaption(date: date, timeZone: defaultZone, placeName: place)
             },
             comment: { String(localized: "Reply · \($0)") },
             picturesFolder: String(localized: "Pictures")
         )
+    }
+
+    /// Formats a photo's time and place caption in the given capture time zone.
+    static func formattedPhotoCaption(date: Date?, timeZone: TimeZone, placeName: String?) -> String {
+        let timeText: String? = date.map { value in
+            var style = Date.FormatStyle(date: .omitted, time: .shortened)
+            style.timeZone = timeZone
+            return value.formatted(style)
+        }
+        let parts = [timeText, placeName].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? String(localized: "Photo") : parts.joined(separator: " · ")
     }
 
     /// A name that is safe as a file or folder name.
@@ -77,6 +88,9 @@ enum MemoryBookExporter {
         format: MemoryBookFormat,
         strings: MemoryBookStrings,
         to destination: URL,
+        coverPhotoID: String? = nil,
+        coverFocus: CoverFocus? = nil,
+        photoTimeZoneOffsets: [String: Int] = [:],
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> Result {
         let fileManager = FileManager.default
@@ -98,20 +112,43 @@ enum MemoryBookExporter {
 
         switch format {
         case .pdf:
-            let coverID = book.photos.first?.id
+            let coverID: String? = {
+                if let preferred = coverPhotoID, sources[preferred] != nil {
+                    return preferred
+                }
+                return book.photos.first?.id
+            }()
             var ratios: [String: Double] = [:]
             for (id, source) in sources { if let ratio = source.aspectRatio { ratios[id] = ratio } }
+            let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
+            if photoTimeZoneOffsets.isEmpty {
+                captionInZone = nil
+            } else {
+                captionInZone = { (date: Date?, offsetMinutes: Int?, place: String?) -> String in
+                    let zone = offsetMinutes.flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .autoupdatingCurrent
+                    return Self.formattedPhotoCaption(date: date, timeZone: zone, placeName: place)
+                }
+            }
             let input = MemoryBookLayout.Input(
                 document: book,
                 strings: strings,
                 aspectRatios: ratios,
                 coverPhotoID: coverID,
                 coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide)),
-                madeWith: String(localized: "Made with Moments")
+                madeWith: String(localized: "Made with Moments"),
+                photoTimeZoneOffsets: photoTimeZoneOffsets,
+                photoCaptionInZone: captionInZone
             )
             let pages = MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure)
+            var resolvedCoverFocus = coverFocus
+            if resolvedCoverFocus == nil, let coverID, let source = sources[coverID] {
+                let loaded = await MemoryBookImages.load(source)
+                if let coverImage = loaded.image {
+                    resolvedCoverFocus = await VisionLane.run { ChapterCoverLooks.focus(of: coverImage) }
+                }
+            }
             var counted: Set<String> = []
-            try await MemoryBookPDF.write(pages, title: book.title, to: work, image: { id, frame, fills in
+            try await MemoryBookPDF.write(pages, title: book.title, to: work, coverFocus: resolvedCoverFocus, image: { id, frame, fills in
                 guard let source = sources[id] else { return nil }
                 let loaded = await MemoryBookImages.load(source)
                 if counted.insert(id).inserted {

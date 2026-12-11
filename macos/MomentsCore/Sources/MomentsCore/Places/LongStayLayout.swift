@@ -17,7 +17,7 @@ public enum LongStayLayout {
     /// and what was written about it stay with it while photos come and go.
     /// Places within about 10 km share the same rounded spot.
     public static func key(of stay: TripSegmenter.Stay) -> String {
-        let day: Int = Int((stay.firstDate.timeIntervalSince1970 / 86_400).rounded(.down))
+        let day: Int = stay.firstDayOrdinal ?? Int((stay.firstDate.timeIntervalSince1970 / 86_400).rounded(.down))
         let latitude: Int = Int((stay.centre.latitude * 10).rounded())
         let longitude: Int = Int((stay.centre.longitude * 10).rounded())
         return "\(day).\(latitude).\(longitude)"

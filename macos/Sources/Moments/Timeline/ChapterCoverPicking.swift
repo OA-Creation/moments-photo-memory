@@ -284,6 +284,7 @@ final class ChapterCoverRunner {
         itemByID: [String: MediaItem],
         memories: [CollectionMemory],
         ourPhotos: (mine: Set<String>, theirs: Set<String>) = ([], []),
+        stackIndex: PhotoStackIndex = .empty,
         context: ModelContext?,
         askAI: Bool,
         shelfIsComplete: Bool = false
@@ -298,7 +299,7 @@ final class ChapterCoverRunner {
         }
         defer { save(now: true) }
         let live: [TimelineTrip] = chapters.filter { (trip: TimelineTrip) -> Bool in !trip.isUnsorted && !trip.orderedItems.isEmpty }
-        let favorites: Set<String> = context.map(Self.favoriteIDs) ?? []
+        let splitFavorites: (mine: Set<String>, partner: Set<String>) = context.map(Self.splitFavoriteIDs) ?? ([], [])
         // After the AI could not be reached, the rest waits for a later pass.
         var asker: ChapterCoverAI.Asker? = askAI ? tools.asker() : nil
         let today: Int = tools.today()
@@ -309,13 +310,38 @@ final class ChapterCoverRunner {
             if MainThreadTurns.mustWait { await MainThreadTurns.waitForBudget() }
             guard !stopped(), var book else { break }
             let ids: [String] = trip.orderedItems.map(\.id)
+            let idSet = Set(ids)
             let handID: String? = chosen[trip.id].flatMap { (id: String) -> String? in ids.contains(id) ? id : nil }
+            let chapterFavs = splitFavorites.mine.intersection(idSet)
+            let chapterPartnerFavs = splitFavorites.partner.intersection(idSet)
+            let chapterMemIDs = Set(trip.orderedItems.compactMap { $0.memories.isEmpty ? nil : $0.id })
+            let chapterOurIDs = ourPhotos.mine.union(ourPhotos.theirs).intersection(idSet)
+            let signalDigest = ChapterCoverBook.signalDigest(
+                favoriteIDs: chapterFavs,
+                partnerFavoriteIDs: chapterPartnerFavs,
+                memoryPhotoIDs: chapterMemIDs,
+                ourPhotoIDs: chapterOurIDs
+            )
             var images: [String: CGImage] = [:]
-            if book.needsPick(trip.id, photoIDs: ids, chosenByHand: handID != nil),
+            if book.needsPick(
+                trip.id,
+                photoIDs: ids,
+                chosenByHand: handID != nil,
+                signalDigest: signalDigest,
+                currentRulesVersion: CoverRanking.rulesVersion
+            ),
                nothingToLook[trip.id] != ChapterCoverBook.digest(of: ids) {
-                let photos: [CoverPhoto] = await Self.photos(of: trip, itemByID: itemByID, mine: ourPhotos.mine, theirs: ourPhotos.theirs, favorites: favorites)
+                let photos: [CoverPhoto] = await Self.photos(
+                    of: trip,
+                    itemByID: itemByID,
+                    mine: ourPhotos.mine,
+                    theirs: ourPhotos.theirs,
+                    ownFavorites: splitFavorites.mine,
+                    partnerFavorites: splitFavorites.partner,
+                    stackIndex: stackIndex
+                )
                 guard !stopped() else { break }
-                let looked: [CoverPhoto] = CoverRanking.toLookAt(photos)
+                let looked: [CoverPhoto] = CoverRanking.toLookAt(photos, limit: CoverRanking.lookBudget(for: photos.count))
                 for photo in looked where !stopped() {
                     guard let item = itemByID[photo.id] else { continue }
                     if let image = await tools.thumbnail(item) { images[photo.id] = image }
@@ -330,7 +356,13 @@ final class ChapterCoverRunner {
                 }
                 guard !stopped(), var latest = self.book else { break }
                 let list: [String] = CoverRanking.shortlist(looked, looks: looks)
-                if latest.record(shortlist: list, for: trip.id, photoIDs: ids) == nil {
+                if latest.record(
+                    shortlist: list,
+                    for: trip.id,
+                    photoIDs: ids,
+                    signalDigest: signalDigest,
+                    rulesVersion: CoverRanking.rulesVersion
+                ) == nil {
                     // Nothing to look at (no stills, or no thumbnail could
                     // be read): an earlier pick and whether the AI was asked
                     // stay as they are; the chapter is looked at again on a
@@ -486,7 +518,9 @@ final class ChapterCoverRunner {
         itemByID: [String: MediaItem],
         mine: Set<String>,
         theirs: Set<String>,
-        favorites: Set<String>
+        ownFavorites: Set<String>,
+        partnerFavorites: Set<String>,
+        stackIndex: PhotoStackIndex
     ) async -> [CoverPhoto] {
         var photos: [CoverPhoto] = []
         for snapshot in trip.orderedItems {
@@ -496,15 +530,19 @@ final class ChapterCoverRunner {
             }
             guard let item = itemByID[snapshot.id] else { continue }
             let us: Int = (mine.contains(snapshot.id) ? 1 : 0) + (theirs.contains(snapshot.id) ? 1 : 0)
+            let stackID: String? = stackIndex.stack(containing: snapshot.id)?.id
             photos.append(CoverPhoto(
                 id: snapshot.id,
                 width: item.width,
                 height: item.height,
                 isVideo: snapshot.kindRaw == MediaKind.video.rawValue,
                 isScreenshot: item.isScreenshot,
-                isFavorite: favorites.contains(snapshot.id),
+                isFavorite: ownFavorites.contains(snapshot.id),
+                partnerFavorite: partnerFavorites.contains(snapshot.id),
                 hasMemory: !snapshot.memories.isEmpty,
-                ourPeople: us
+                ourPeople: us,
+                dayKey: snapshot.dayKey,
+                stackKey: stackID
             ))
         }
         return photos
@@ -531,11 +569,28 @@ final class ChapterCoverRunner {
         return words
     }
 
-    /// The photos this Mac's person gave a heart, in one fetch.
+    /// The photos either person gave a heart, in one fetch.
     static func favoriteIDs(_ context: ModelContext) -> Set<String> {
+        let split = splitFavoriteIDs(context)
+        return split.mine.union(split.partner)
+    }
+
+    /// Favorites split by local person vs partner so both people's hearts
+    /// boost cover ranking (and mutual hearts receive an extra bump).
+    static func splitFavoriteIDs(_ context: ModelContext) -> (mine: Set<String>, partner: Set<String>) {
         let local: String = MomentsAccount.localID
-        let descriptor = FetchDescriptor<Favorite>(predicate: #Predicate<Favorite> { $0.isFavorite && $0.accountID == local })
+        let descriptor = FetchDescriptor<Favorite>(predicate: #Predicate<Favorite> { $0.isFavorite })
         let rows: [Favorite] = (try? context.fetch(descriptor)) ?? []
-        return Set(rows.compactMap(\.mediaID))
+        var mine = Set<String>()
+        var partner = Set<String>()
+        for row in rows {
+            guard let mediaID = row.mediaID else { continue }
+            if row.accountID == local {
+                mine.insert(mediaID)
+            } else {
+                partner.insert(mediaID)
+            }
+        }
+        return (mine, partner)
     }
 }

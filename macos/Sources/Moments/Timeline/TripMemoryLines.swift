@@ -101,7 +101,7 @@ struct TripMemoryLines: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(verbatim: "— \(AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName))")
                 .font(.caption)
-                .foregroundStyle(Paper.accent)
+                .foregroundStyle(isOwn ? Paper.accent : Paper.partner)
             // Put here by AI from what a photo's memory said about the day or trip.
             if let noteID = memory.sourceNoteID, isOwn {
                 AIAddedMark {
