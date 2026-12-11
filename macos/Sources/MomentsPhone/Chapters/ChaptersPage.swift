@@ -7,6 +7,9 @@ import SwiftUI
 /// from the shared `ChapterShelf` and `PhoneActions`; iCloud state comes from
 /// `PhoneStatus`.
 struct ChaptersPage: View {
+    @Binding var filter: ChapterFilter
+    @Binding var isShowingFilter: Bool
+
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
@@ -14,10 +17,9 @@ struct ChaptersPage: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var filter: ChapterFilter = .none
-    @State private var isShowingFilter = false
     @State private var searchText = ""
     @State private var renamingTarget: ChapterRenameTarget?
+    @FocusState private var isSearchFocused: Bool
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,38 +39,6 @@ struct ChaptersPage: View {
                     .background(Paper.canvas.ignoresSafeArea())
             } else {
                 chaptersBody(state: state, displayedCards: displayedCards, filterResult: filterResult)
-                    .searchable(
-                        text: $searchText,
-                        placement: .navigationBarDrawer(displayMode: .automatic),
-                        prompt: Text("Search")
-                    )
-            }
-        }
-        .navigationTitle("Chapters")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Color.clear
-                    .frame(width: 1, height: 1)
-                    .accessibilityHidden(true)
-            }
-            if state != .noSharedChapters && (!shelf.cards.isEmpty || filter.isActive) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isShowingFilter = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "line.3.horizontal.decrease")
-                                .accessibilityHidden(true)
-                            Text(filterButtonTitle)
-                                .monospacedDigit()
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(filter.isActive ? Paper.accent : Paper.ink)
-                    }
-                    .accessibilityLabel(filterButtonTitle)
-                    .accessibilityIdentifier("chapters.filter.open")
-                }
             }
         }
         .sheet(isPresented: $isShowingFilter) {
@@ -106,6 +76,11 @@ struct ChaptersPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 pageHeader(count: displayedCards.count)
+
+                if !shelf.cards.isEmpty || !searchText.isEmpty {
+                    searchBar
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                }
 
                 if state == .joining {
                     JoiningBanner()
@@ -241,11 +216,41 @@ struct ChaptersPage: View {
         }
     }
 
-    private var filterButtonTitle: String {
-        if filter.isActive {
-            return String(localized: "Filter (\(filter.activeCount))")
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(Paper.muted)
+                .accessibilityHidden(true)
+
+            TextField("Search", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .submitLabel(.search)
+                .focused($isSearchFocused)
+                .accessibilityAddTraits(.isSearchField)
+                .accessibilityIdentifier("chapters.search")
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.body)
+                        .foregroundStyle(Paper.muted)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
+                .accessibilityIdentifier("chapters.search.clear")
+            }
         }
-        return String(localized: "Filter")
+        .padding(.leading, 14)
+        .padding(.trailing, searchText.isEmpty ? 14 : 4)
+        .frame(minHeight: PhoneMetrics.control)
+        .background(Paper.well, in: Capsule())
     }
 
     private func visibleCards(using result: ChapterFilterResult?, query: String) -> [ChapterCard] {

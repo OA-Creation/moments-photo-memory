@@ -401,6 +401,61 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         )
     }
 
+    // MARK: Approved 4A single outer stack & isolated 120Hz pager progress
+
+    func testSingleOuterRouterPathBridgesPerTabPathsAndPagerProgressFiltersJitter() {
+        let router = PhoneRouter()
+        XCTAssertTrue(router.isAtRoot)
+        XCTAssertEqual(router.rootPath, [])
+
+        // Pushing onto momentsPath writes through to the single outer rootPath.
+        router.tab = .moments
+        router.momentsPath.append(.chapter("ch-moments"))
+        XCTAssertFalse(router.isAtRoot)
+        XCTAssertEqual(router.rootPath, [.chapter("ch-moments")])
+        XCTAssertEqual(router.momentsPath, [.chapter("ch-moments")])
+        XCTAssertEqual(router.chaptersPath, [])
+        XCTAssertEqual(router.recentPath, [])
+        XCTAssertFalse(router.isAtRoot(of: .moments))
+        XCTAssertTrue(router.isAtRoot(of: .chapters))
+
+        // Clearing rootPath directly (e.g. SwiftUI interactive swipe-back) resets owner cleanly.
+        router.rootPath = []
+        XCTAssertTrue(router.isAtRoot)
+        XCTAssertNil(router.pathOwnerTab)
+        XCTAssertTrue(router.isAtRoot(of: .moments))
+
+        // Isolated progress store clamps overscroll, filters sub-epsilon noise, and snaps cleanly.
+        let pager = PhoneTabPagerProgress(initialTab: .recent)
+        XCTAssertEqual(pager.progress, 0.0, accuracy: 0.0001)
+        pager.update(-0.3)
+        XCTAssertEqual(pager.progress, 0.0, accuracy: 0.0001)
+        pager.update(0.5)
+        XCTAssertEqual(pager.progress, 0.5, accuracy: 0.0001)
+        pager.update(0.5001)
+        XCTAssertEqual(pager.progress, 0.5, accuracy: 0.00001)
+        pager.update(2.4)
+        XCTAssertEqual(pager.progress, 2.0, accuracy: 0.0001)
+        pager.snap(to: .chapters)
+        XCTAssertEqual(pager.progress, 1.0, accuracy: 0.0001)
+
+        // Scheme 1 directional vertical scroll collapse/expand on PhoneTabPagerProgress.
+        XCTAssertFalse(pager.isCollapsed)
+        pager.handleVerticalScroll(offsetY: 0)
+        pager.handleVerticalScroll(offsetY: 44)
+        XCTAssertTrue(pager.isCollapsed)
+        // Mid-list upward scroll > 16pt re-expands immediately without returning to top.
+        pager.handleVerticalScroll(offsetY: 220)
+        XCTAssertTrue(pager.isCollapsed)
+        pager.handleVerticalScroll(offsetY: 200)
+        XCTAssertFalse(pager.isCollapsed)
+        // Re-collapse, then orb tap / horizontal drag expand resets cleanly.
+        pager.handleVerticalScroll(offsetY: 230)
+        XCTAssertTrue(pager.isCollapsed)
+        pager.expandTabBar()
+        XCTAssertFalse(pager.isCollapsed)
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         condition: () async -> Bool
