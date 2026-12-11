@@ -375,6 +375,32 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         XCTAssertEqual(tracker.activeDay(in: [day1, day2], safeTop: 59, containerHeight: 852)?.id, "d2")
     }
 
+    // MARK: ChapterReadWindowMetrics physical window lock (Item 106 M2c)
+
+    func testChapterReadWindowMetricsLockCoverHeightAgainstSubPointJitterAndInvalidSizes() {
+        let initial = ChapterReadWindowMetrics(height: 852, safeTop: 59)
+        let initialCoverHeight: Double = ChapterReadCoverMetrics.height(forScreenHeight: initial.height)
+
+        // Sub-0.5pt jitter and invalid non-positive heights never mutate metrics.
+        let jittered = initial.updating(from: ChapterReadWindowMetrics(height: 852.3, safeTop: 59.2))
+        XCTAssertEqual(jittered, initial)
+        let invalid = initial.updating(from: ChapterReadWindowMetrics(height: 0, safeTop: -10))
+        XCTAssertEqual(invalid, initial)
+        XCTAssertEqual(
+            ChapterReadCoverMetrics.height(forScreenHeight: jittered.height),
+            initialCoverHeight,
+            accuracy: 0.001
+        )
+
+        // A real physical window bounds change (e.g. different device/orientation) updates cleanly.
+        let rotated = initial.updating(from: ChapterReadWindowMetrics(height: 932, safeTop: 62))
+        XCTAssertEqual(rotated, ChapterReadWindowMetrics(height: 932, safeTop: 62))
+        XCTAssertGreaterThan(
+            ChapterReadCoverMetrics.height(forScreenHeight: rotated.height),
+            initialCoverHeight
+        )
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         condition: () async -> Bool

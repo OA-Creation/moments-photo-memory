@@ -108,6 +108,99 @@ final class RecentUITests: PhoneUITestCase {
         expect("recent.photos.denied.openSettings", "Allow in Settings button missing from denied guidance")
     }
 
+    func testWritingPopBackToRecentHasZeroPostPopJump() {
+        launch()
+        let title: XCUIElement = expect("recent.title", "the Recent heading did not appear")
+        let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "no unwritten chapter card appeared")
+        settle(0.6)
+
+        let beforeTitleMinY: CGFloat = title.frame.minY
+        let beforeCardMinY: CGFloat = unwrittenCard.frame.minY
+
+        // 1. Push WritingPage from Recent and pop back via interactive left-edge swipe.
+        unwrittenCard.tap()
+        let writingBackSwipe: XCUIElement = expect("writing.back", "tapping Recent card did not open WritingPage")
+        settle(0.5)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        let edgeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: 0.35))
+        let edgeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
+        edgeStart.press(forDuration: 0.02, thenDragTo: edgeEnd, withVelocity: .default, thenHoldForDuration: 0)
+
+        XCTAssertTrue(
+            writingBackSwipe.waitForNonExistence(timeout: timeout),
+            "left-edge swipe did not dismiss WritingPage back to Recent"
+        )
+        let returnedTitleSwipe: XCUIElement = expect("recent.title", "Recent title did not reappear after swipe pop")
+        let returnedCardSwipe: XCUIElement = expect("recent.unwritten.card", "Recent card did not reappear after swipe pop")
+        let swipeImmediateTitleMinY: CGFloat = returnedTitleSwipe.frame.minY
+        let swipeImmediateCardMinY: CGFloat = returnedCardSwipe.frame.minY
+
+        settle(0.25)
+        let swipe250TitleMinY: CGFloat = returnedTitleSwipe.frame.minY
+        let swipe250CardMinY: CGFloat = returnedCardSwipe.frame.minY
+
+        settle(0.35)
+        let swipeSettledTitleMinY: CGFloat = returnedTitleSwipe.frame.minY
+        let swipeSettledCardMinY: CGFloat = returnedCardSwipe.frame.minY
+
+        XCTAssertEqual(
+            beforeTitleMinY, swipeImmediateTitleMinY, accuracy: 0.5,
+            "Recent title minY shifted immediately after swipe pop (before=\(beforeTitleMinY), immediate=\(swipeImmediateTitleMinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateTitleMinY, swipe250TitleMinY, accuracy: 0.5,
+            "Recent title minY jumped at +250ms after swipe pop (immediate=\(swipeImmediateTitleMinY), +250ms=\(swipe250TitleMinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateTitleMinY, swipeSettledTitleMinY, accuracy: 0.5,
+            "Recent title minY jumped at +600ms after swipe pop (immediate=\(swipeImmediateTitleMinY), settled=\(swipeSettledTitleMinY))"
+        )
+        XCTAssertEqual(
+            beforeCardMinY, swipeImmediateCardMinY, accuracy: 0.5,
+            "Recent card minY shifted immediately after swipe pop (before=\(beforeCardMinY), immediate=\(swipeImmediateCardMinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateCardMinY, swipe250CardMinY, accuracy: 0.5,
+            "Recent card minY jumped at +250ms after swipe pop"
+        )
+        XCTAssertEqual(
+            swipeImmediateCardMinY, swipeSettledCardMinY, accuracy: 0.5,
+            "Recent card minY jumped at +600ms after swipe pop"
+        )
+
+        // 2. Push WritingPage again and pop back via Back button tap.
+        returnedCardSwipe.tap()
+        let writingBackTap: XCUIElement = expect("writing.back", "tapping Recent card a second time did not open WritingPage")
+        settle(0.5)
+        writingBackTap.tap()
+
+        XCTAssertTrue(
+            writingBackTap.waitForNonExistence(timeout: timeout),
+            "tapping Back did not dismiss WritingPage back to Recent"
+        )
+        let returnedTitleTap: XCUIElement = expect("recent.title", "Recent title did not reappear after Back tap")
+        let tapImmediateTitleMinY: CGFloat = returnedTitleTap.frame.minY
+        settle(0.25)
+        let tap250TitleMinY: CGFloat = returnedTitleTap.frame.minY
+        settle(0.35)
+        let tapSettledTitleMinY: CGFloat = returnedTitleTap.frame.minY
+
+        XCTAssertEqual(
+            beforeTitleMinY, tapImmediateTitleMinY, accuracy: 0.5,
+            "Recent title minY shifted immediately after Back tap (before=\(beforeTitleMinY), immediate=\(tapImmediateTitleMinY))"
+        )
+        XCTAssertEqual(
+            tapImmediateTitleMinY, tap250TitleMinY, accuracy: 0.5,
+            "Recent title minY jumped at +250ms after Back tap"
+        )
+        XCTAssertEqual(
+            tapImmediateTitleMinY, tapSettledTitleMinY, accuracy: 0.5,
+            "Recent title minY jumped at +600ms after Back tap"
+        )
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {

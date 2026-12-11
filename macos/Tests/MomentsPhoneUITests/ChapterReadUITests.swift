@@ -124,4 +124,114 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("moments.title", "left-edge swipe over a photo did not pop back to Moments")
         XCTAssertNil(find("writing.back", timeout: 1), "left-edge swipe over a photo accidentally opened WritingPage")
     }
+
+    func testWritingPopBackToChapterReadHasZeroPostPopJump() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+
+        let firstCard: XCUIElement = expect("chapters.card", "Chapters did not show any chapter card")
+        firstCard.tap()
+
+        let cover: XCUIElement = expect("chapter.cover", "tapping a chapter card did not open ChapterReadPage")
+        let day: XCUIElement = expect("chapter.day", "no day section appeared in ChapterReadPage")
+        let photo: XCUIElement = expect("chapter.photo", "no photo appeared in ChapterReadPage")
+        // Wait for initial chapter entrance animation to finish completely.
+        settle(0.8)
+
+        let beforePhotoMinY: CGFloat = photo.frame.minY
+        let beforePhotoHeight: CGFloat = photo.frame.height
+        let beforeDayMinY: CGFloat = day.frame.minY
+        let beforeCoverHeight: CGFloat = cover.frame.height
+        XCTAssertGreaterThan(beforeCoverHeight, 100, "chapter cover height must be valid before push")
+        XCTAssertGreaterThan(beforePhotoHeight, 40, "chapter photo height must be valid before push")
+
+        // 1. Push WritingPage and pop back via interactive left-edge swipe.
+        photo.tap()
+        let writingBack: XCUIElement = expect("writing.back", "tapping chapter photo did not open WritingPage")
+        settle(0.5)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        let edgeStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: 0.35))
+        let edgeEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
+        edgeStart.press(forDuration: 0.02, thenDragTo: edgeEnd, withVelocity: .default, thenHoldForDuration: 0)
+
+        XCTAssertTrue(
+            writingBack.waitForNonExistence(timeout: timeout),
+            "left-edge swipe did not dismiss WritingPage"
+        )
+        let returnedPhotoSwipe: XCUIElement = expect("chapter.photo", "chapter photo did not reappear after swipe pop")
+        let swipeImmediateMinY: CGFloat = returnedPhotoSwipe.frame.minY
+        let swipeImmediateDayMinY: CGFloat = day.frame.minY
+
+        settle(0.25)
+        let swipe250MinY: CGFloat = returnedPhotoSwipe.frame.minY
+
+        settle(0.35)
+        let swipeSettledMinY: CGFloat = returnedPhotoSwipe.frame.minY
+        let swipeSettledDayMinY: CGFloat = day.frame.minY
+        let swipeSettledCoverHeight: CGFloat = cover.frame.height
+
+        XCTAssertEqual(
+            beforePhotoMinY, swipeImmediateMinY, accuracy: 0.5,
+            "ChapterRead photo minY shifted immediately after swipe pop (before=\(beforePhotoMinY), immediate=\(swipeImmediateMinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateMinY, swipe250MinY, accuracy: 0.5,
+            "ChapterRead photo minY jumped at +250ms after swipe pop (immediate=\(swipeImmediateMinY), +250ms=\(swipe250MinY))"
+        )
+        XCTAssertEqual(
+            swipeImmediateMinY, swipeSettledMinY, accuracy: 0.5,
+            "ChapterRead photo minY jumped at +600ms after swipe pop (immediate=\(swipeImmediateMinY), settled=\(swipeSettledMinY))"
+        )
+        XCTAssertEqual(
+            beforeDayMinY, swipeImmediateDayMinY, accuracy: 0.5,
+            "ChapterRead day minY shifted immediately after swipe pop"
+        )
+        XCTAssertEqual(
+            swipeImmediateDayMinY, swipeSettledDayMinY, accuracy: 0.5,
+            "ChapterRead day minY jumped after swipe pop settled"
+        )
+        XCTAssertEqual(
+            beforeCoverHeight, swipeSettledCoverHeight, accuracy: 0.5,
+            "ChapterRead cover height changed after swipe pop (before=\(beforeCoverHeight), after=\(swipeSettledCoverHeight))"
+        )
+
+        // 2. Push WritingPage again and pop back via Back button tap.
+        returnedPhotoSwipe.tap()
+        let writingBackTap: XCUIElement = expect("writing.back", "tapping chapter photo a second time did not open WritingPage")
+        settle(0.5)
+        writingBackTap.tap()
+
+        XCTAssertTrue(
+            writingBackTap.waitForNonExistence(timeout: timeout),
+            "tapping Back did not dismiss WritingPage"
+        )
+        let returnedPhotoTap: XCUIElement = expect("chapter.photo", "chapter photo did not reappear after Back tap")
+        let tapImmediateMinY: CGFloat = returnedPhotoTap.frame.minY
+
+        settle(0.25)
+        let tap250MinY: CGFloat = returnedPhotoTap.frame.minY
+
+        settle(0.35)
+        let tapSettledMinY: CGFloat = returnedPhotoTap.frame.minY
+        let tapSettledCoverHeight: CGFloat = cover.frame.height
+
+        XCTAssertEqual(
+            beforePhotoMinY, tapImmediateMinY, accuracy: 0.5,
+            "ChapterRead photo minY shifted immediately after Back tap (before=\(beforePhotoMinY), immediate=\(tapImmediateMinY))"
+        )
+        XCTAssertEqual(
+            tapImmediateMinY, tap250MinY, accuracy: 0.5,
+            "ChapterRead photo minY jumped at +250ms after Back tap (immediate=\(tapImmediateMinY), +250ms=\(tap250MinY))"
+        )
+        XCTAssertEqual(
+            tapImmediateMinY, tapSettledMinY, accuracy: 0.5,
+            "ChapterRead photo minY jumped at +600ms after Back tap (immediate=\(tapImmediateMinY), settled=\(tapSettledMinY))"
+        )
+        XCTAssertEqual(
+            beforeCoverHeight, tapSettledCoverHeight, accuracy: 0.5,
+            "ChapterRead cover height changed after Back tap (before=\(beforeCoverHeight), after=\(tapSettledCoverHeight))"
+        )
+    }
 }
