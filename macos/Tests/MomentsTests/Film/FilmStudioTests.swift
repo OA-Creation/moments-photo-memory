@@ -313,3 +313,100 @@ final class FilmScriptSheetTests: XCTestCase {
         XCTAssertEqual(Set(groups.map(\.id)).count, groups.count, "non-adjacent groups keep distinct IDs")
     }
 }
+
+/// Unlinked vs linked Film toolbar state, inline setup popover joining via
+/// pasted invite text or file, and immediate transition into the film panel.
+@MainActor
+final class FilmToolbarSetupTests: XCTestCase {
+    func testToolbarStateReflectsUnlinkedLinkedAndBusyStates() {
+        let unlinked = FilmToolbarState(isConnected: false, isBusy: false)
+        XCTAssertEqual(unlinked.contentOpacity, 0.62, accuracy: 0.001)
+        XCTAssertEqual(unlinked.symbolName, "play.rectangle")
+        XCTAssertEqual(unlinked.helpText, String(localized: "Chapter Films not connected — click to set up"))
+
+        // Even if local state were busy, an unlinked button keeps its setup guidance.
+        let unlinkedBusy = FilmToolbarState(isConnected: false, isBusy: true)
+        XCTAssertEqual(unlinkedBusy.contentOpacity, 0.62, accuracy: 0.001)
+        XCTAssertEqual(unlinkedBusy.symbolName, "play.rectangle")
+        XCTAssertEqual(unlinkedBusy.helpText, String(localized: "Chapter Films not connected — click to set up"))
+
+        let linked = FilmToolbarState(isConnected: true, isBusy: false)
+        XCTAssertEqual(linked.contentOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(linked.symbolName, "play.rectangle")
+        XCTAssertEqual(linked.helpText, String(localized: "Make this chapter into a short animated film"))
+
+        let linkedBusy = FilmToolbarState(isConnected: true, isBusy: true)
+        XCTAssertEqual(linkedBusy.contentOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(linkedBusy.symbolName, "hourglass")
+        XCTAssertEqual(linkedBusy.helpText, String(localized: "AI is working on it"))
+    }
+
+    func testSetupSessionParsesPastedCodeAndAdvancesToFilmPanelImmediately() async throws {
+        let relay = FilmRelayStandIn()
+        let studio = FilmStudio(store: FilmStandInStore(relay: relay))
+        let root = FileManager.default.temporaryDirectory.appending(path: "FilmSetup \(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = FilmFolder(root: root)
+        let director = FilmDirector(studio: studio, folder: folder, pollInterval: .milliseconds(10))
+        let session = FilmSetupSession(studio: studio)
+
+        XCTAssertNil(studio.link)
+        XCTAssertFalse(session.canConnect)
+
+        session.inviteText = "   \n  "
+        XCTAssertFalse(session.canConnect)
+
+        // Invalid pasted text shows an inline error and keeps the relay unlinked.
+        session.inviteText = "not valid json"
+        XCTAssertTrue(session.canConnect)
+        let badOK = await session.connectPastedInvite()
+        XCTAssertFalse(badOK)
+        XCTAssertEqual(session.problem, FilmStudio.message(for: FilmInvite.Problem.notAnInvite))
+        XCTAssertNil(studio.link)
+
+        // Valid invite JSON wrapped in Markdown code fences connects cleanly.
+        let inviteJSON = try XCTUnwrap(String(data: relay.invite(owner: true).fileData(), encoding: .utf8))
+        session.inviteText = "```json\n\(inviteJSON)\n```"
+        let ok = await session.connectPastedInvite()
+        XCTAssertTrue(ok)
+        XCTAssertNil(session.problem)
+        XCTAssertTrue(session.inviteText.isEmpty)
+        XCTAssertNotNil(studio.link)
+
+        // Right after linking, the toolbar flips to full opacity and advances
+        // straight into the next film panel (.cast before characters are approved).
+        let afterLinkState = FilmToolbarState(isConnected: studio.link != nil, isBusy: false)
+        XCTAssertEqual(afterLinkState.contentOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(FilmToolbarButton.nextPanel(stage: director.stage(for: "c-setup"), director: director), .cast)
+
+        // Once characters are approved, nextPanel advances straight to .start.
+        var approved = folder.characters
+        approved.approved = true
+        try folder.save(approved)
+        let approvedDirector = FilmDirector(studio: studio, folder: folder, pollInterval: .milliseconds(10))
+        XCTAssertEqual(FilmToolbarButton.nextPanel(stage: approvedDirector.stage(for: "c-setup"), director: approvedDirector), .start)
+    }
+
+    func testSetupSessionConnectsViaInviteFileAndReportsInvalidFile() async throws {
+        let relay = FilmRelayStandIn()
+        let studio = FilmStudio(store: FilmStandInStore(relay: relay))
+        let session = FilmSetupSession(studio: studio)
+        let folder = FileManager.default.temporaryDirectory.appending(path: "FilmInviteFile \(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let badFile = folder.appending(path: "bad.json")
+        try Data("{}".utf8).write(to: badFile)
+        let badOK = await session.connectInviteFile(badFile)
+        XCTAssertFalse(badOK)
+        XCTAssertEqual(session.problem, FilmStudio.message(for: FilmInvite.Problem.notAnInvite))
+        XCTAssertNil(studio.link)
+
+        let goodFile = folder.appending(path: "invite.json")
+        try relay.invite(owner: false).fileData().write(to: goodFile)
+        let goodOK = await session.connectInviteFile(goodFile)
+        XCTAssertTrue(goodOK)
+        XCTAssertNil(session.problem)
+        XCTAssertEqual(studio.link?.isOwner, false)
+    }
+}

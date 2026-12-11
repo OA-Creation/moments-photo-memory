@@ -102,6 +102,44 @@ final class FilmStudio {
         await refresh()
     }
 
+    /// Parses pasted invite text and joins the relay, returning a user-facing
+    /// error line on failure or `nil` on success.
+    func join(inviteText: String) async -> String? {
+        switch FilmInvite.parse(text: inviteText) {
+        case .failure(let problem):
+            return Self.message(for: problem)
+        case .success(let invite):
+            return await joinReturningProblem(invite)
+        }
+    }
+
+    /// Reads an invite JSON file and joins the relay, returning a user-facing
+    /// error line on failure or `nil` on success.
+    func join(inviteFile url: URL) async -> String? {
+        let reading = url.startAccessingSecurityScopedResource()
+        defer { if reading { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            return Self.message(for: FilmInvite.Problem.notAnInvite)
+        }
+        switch FilmInvite.parse(data) {
+        case .failure(let problem):
+            return Self.message(for: problem)
+        case .success(let invite):
+            return await joinReturningProblem(invite)
+        }
+    }
+
+    private func joinReturningProblem(_ invite: FilmInvite) async -> String? {
+        do {
+            try await join(invite)
+            return nil
+        } catch let error as FilmRelayError {
+            return Self.message(for: error)
+        } catch {
+            return Self.message(for: FilmRelayError.badAnswer)
+        }
+    }
+
     /// Reads the relay's state for this device: what is left today, and
     /// (for the owner) which devices it knows.
     func refresh() async {

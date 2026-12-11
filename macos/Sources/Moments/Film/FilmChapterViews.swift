@@ -24,38 +24,203 @@ enum FilmPanel: String, Identifiable {
     var id: String { rawValue }
 }
 
-/// The chapter's "Film" button, left of "Share": what it opens depends on
-/// where the film stands. While a run is on its way it shows that instead.
+/// Visual and tooltip presentation state of the chapter toolbar's Film button.
+struct FilmToolbarState: Equatable {
+    let isConnected: Bool
+    let isBusy: Bool
+
+    /// Soft muted appearance while unlinked (remains active and clickable);
+    /// full opacity once linked to a film relay.
+    var contentOpacity: Double { isConnected ? 1.0 : 0.62 }
+
+    var symbolName: String {
+        isConnected && isBusy ? "hourglass" : "play.rectangle"
+    }
+
+    var helpText: String {
+        if !isConnected {
+            return String(localized: "Chapter Films not connected — click to set up")
+        }
+        return isBusy
+            ? String(localized: "AI is working on it")
+            : String(localized: "Make this chapter into a short animated film")
+    }
+}
+
+/// Interactive state for the inline Chapter Film setup popover shown when the
+/// user clicks the toolbar Film button before linking a relay.
+@Observable
+@MainActor
+final class FilmSetupSession {
+    var inviteText = ""
+    var problem: String?
+    let studio: FilmStudio
+
+    init(studio: FilmStudio = .shared) {
+        self.studio = studio
+    }
+
+    var canConnect: Bool {
+        !inviteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !studio.isBusy
+    }
+
+    @discardableResult
+    func connectPastedInvite() async -> Bool {
+        problem = nil
+        if let error = await studio.join(inviteText: inviteText) {
+            problem = error
+            return false
+        }
+        inviteText = ""
+        problem = nil
+        return true
+    }
+
+    @discardableResult
+    func connectInviteFile(_ url: URL) async -> Bool {
+        problem = nil
+        if let error = await studio.join(inviteFile: url) {
+            problem = error
+            return false
+        }
+        inviteText = ""
+        problem = nil
+        return true
+    }
+
+    func clearProblem() {
+        problem = nil
+    }
+}
+
+/// Compact warm-paper setup popover anchored to the chapter's Film toolbar
+/// button when no film relay is connected yet.
+struct FilmSetupPopoverContent: View {
+    @Bindable var session: FilmSetupSession
+    var onConnectText: () -> Void
+    var onImportFile: () -> Void
+    var onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "Set Up Chapter Films"))
+                    .font(.headline)
+                    .foregroundStyle(Paper.ink)
+                Text(String(localized: "Connect your film relay to turn chapters into short animated films."))
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                TextField(
+                    String(localized: "Paste invite JSON or code"),
+                    text: $session.inviteText,
+                    axis: .vertical
+                )
+                .lineLimit(2...4)
+                .textFieldStyle(.paper(invalid: session.problem != nil))
+                .font(.callout)
+                .disabled(session.studio.isBusy)
+                .onChange(of: session.inviteText) { _, _ in
+                    if session.problem != nil { session.clearProblem() }
+                }
+                .accessibilityIdentifier("film.setup.code")
+
+                if let problem = session.problem {
+                    PaperStatus(.problem, problem)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("film.setup.problem")
+                }
+
+                HStack(spacing: 8) {
+                    Button(String(localized: "Import Invite File…"), action: onImportFile)
+                        .disabled(session.studio.isBusy)
+                        .accessibilityIdentifier("film.setup.import")
+                    Spacer(minLength: 4)
+                    if session.studio.isBusy {
+                        WaitingLine()
+                    }
+                    Button(String(localized: "Connect"), action: onConnectText)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!session.canConnect)
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("film.setup.connect")
+                }
+            }
+
+            Divider()
+
+            HStack(alignment: .top, spacing: 8) {
+                Text(String(localized: "Only memories, route, and smaller photo copies go through your relay, never originals."))
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button(String(localized: "Open Settings…"), action: onOpenSettings)
+                    .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
+                    .font(.caption)
+                    .fixedSize()
+                    .accessibilityIdentifier("film.setup.settings")
+            }
+        }
+        .padding(16)
+        .frame(width: 320, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("film.setup.popover")
+    }
+}
+
+/// The chapter's "Film" button, left of "Filter": always shown on eligible
+/// chapters. Before a relay is linked it stays softly muted and opens the
+/// inline setup popover; once linked what it opens depends on where the film
+/// stands.
 struct FilmToolbarButton: View {
     let chapterID: String
     @Binding var panel: FilmPanel?
-    private let director = FilmDirector.shared
+    let setupPopover: ClampedPopoverState
+    var director: FilmDirector = .shared
+    @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
 
     var body: some View {
         let stage: FilmStage? = director.stage(for: chapterID)
-        let busy: Bool = isBusy(stage) || director.characterStage != nil
+        let state = FilmToolbarState(
+            isConnected: director.studio.link != nil,
+            isBusy: Self.isBusy(stage) || director.characterStage != nil
+        )
         Button {
-            panel = next(stage)
+            if state.isConnected {
+                setupPopover.dismiss()
+                panel = Self.nextPanel(stage: stage, director: director)
+            } else {
+                filterPopover?.dismiss()
+                setupPopover.toggle(triggerIdentifier: "film.button")
+            }
         } label: {
             Label {
                 Text(String(localized: "Film"))
             } icon: {
-                Image(systemName: busy ? "hourglass" : "play.rectangle")
+                Image(systemName: state.symbolName)
             }
+            .opacity(state.contentOpacity)
         }
-        .help(busy ? String(localized: "AI is working on it") : String(localized: "Make this chapter into a short animated film"))
+        .help(state.helpText)
         .accessibilityIdentifier("film.button")
+        .accessibilityValue(state.isConnected ? String(localized: "Connected") : String(localized: "Not connected"))
     }
 
-    private func isBusy(_ stage: FilmStage?) -> Bool {
+    static func isBusy(_ stage: FilmStage?) -> Bool {
         switch stage {
         case .preparing, .writing, .drawing, .encoding, .sampling: return true
         default: return false
         }
     }
 
-    /// The panel the button opens now.
-    private func next(_ stage: FilmStage?) -> FilmPanel? {
+    /// The panel the button opens once this Mac is linked to a relay.
+    static func nextPanel(stage: FilmStage?, director: FilmDirector) -> FilmPanel? {
         if director.characters.waitingForYes { return .characters }
         if director.characterStage != nil { return nil }
         if !director.characters.approved { return .cast }

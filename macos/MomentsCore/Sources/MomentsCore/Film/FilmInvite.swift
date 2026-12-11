@@ -44,6 +44,30 @@ public struct FilmInvite: Equatable, Sendable {
         return .success(FilmInvite(relay: relay, code: code, expires: expires))
     }
 
+    /// Parses pasted invite text: JSON, optionally wrapped in surrounding
+    /// whitespace or Markdown code fences (such as ```json ... ```).
+    public static func parse(text: String, now: Date = Date()) -> Result<FilmInvite, Problem> {
+        let cleaned = stripFences(text)
+        return parse(Data(cleaned.utf8), now: now)
+    }
+
+    private static func stripFences(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```"), text.hasSuffix("```"), text.count >= 6 {
+            var inner = String(text.dropFirst(3).dropLast(3))
+            if let newline = inner.firstIndex(where: \.isNewline) {
+                let firstLine = inner[..<newline].trimmingCharacters(in: .whitespaces)
+                if !firstLine.contains("{") {
+                    inner = String(inner[inner.index(after: newline)...])
+                }
+            }
+            text = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if text.hasPrefix("`"), text.hasSuffix("`"), text.count >= 2 {
+            text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+
     /// The invite file, as written for the partner.
     public func fileData() -> Data {
         var object: [String: Any] = ["type": Self.type, "relay": relay.absoluteString, "code": code]
