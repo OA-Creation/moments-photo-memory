@@ -47,8 +47,16 @@ struct LibraryFilterChips: View {
             if hasActiveFilters {
                 HStack(spacing: 7) {
                     if selectedType != .all {
-                        filterChip(typeLabel(selectedType)) { typeRaw = LibraryMediaTypeFilter.all.rawValue }
-                            .accessibilityIdentifier("filter.type-chip")
+                        filterChip(typeLabel(selectedType)) {
+                            typeRaw = LibraryFilterKeys.encodeType(mediaType: .all, favoritesOnly: favoritesOnly)
+                        }
+                        .accessibilityIdentifier("filter.type-chip")
+                    }
+                    if favoritesOnly {
+                        filterChip(String(localized: "Favorites")) {
+                            typeRaw = LibraryFilterKeys.encodeType(mediaType: selectedType, favoritesOnly: false)
+                        }
+                        .accessibilityIdentifier("filter.favorites-chip")
                     }
                     if let selectedPlaceName {
                         filterChip("\(String(localized: "Place:")) \(selectedPlaceName)") { placeFilterID = "" }
@@ -66,8 +74,12 @@ struct LibraryFilterChips: View {
                     if selectedMemoryFilter != .all {
                         filterChip(memoryFilterLabel(selectedMemoryFilter)) { memoryFilterRaw = LibraryMemoryFilter.all.rawValue }
                     }
-                    if let selectedPersonName {
-                        filterChip("\(String(localized: "Person:")) \(selectedPersonName)") { personFilterID = "" }
+                    ForEach(selectedPeople, id: \.id) { (person: Person) in
+                        filterChip("\(String(localized: "Person:")) \(person.name ?? String(localized: "Unnamed person"))") {
+                            var remaining: Set<String> = selectedPersonIDs
+                            remaining.remove(person.id)
+                            personFilterID = LibraryFilterKeys.encodePersonIDs(remaining)
+                        }
                     }
                     Button(String(localized: "Clear filters")) { clearFilters() }
                         .buttonStyle(.link)
@@ -79,7 +91,12 @@ struct LibraryFilterChips: View {
         }
         .onChange(of: optionsKey, initial: true) { options = buildOptions() }
         .onChange(of: people.map(\.id), initial: true) { _, ids in
-            if !personFilterID.isEmpty && !ids.contains(personFilterID) { personFilterID = "" }
+            let validIDs = Set(ids)
+            let current = selectedPersonIDs
+            let filtered = current.intersection(validIDs)
+            if filtered != current {
+                personFilterID = LibraryFilterKeys.encodePersonIDs(filtered)
+            }
         }
         .onAppear {
             // A place filter saved by id before places were listed by name.
@@ -127,9 +144,14 @@ struct LibraryFilterChips: View {
         people.filter { !$0.hidden && ($0.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) }
     }
 
-    private var selectedPersonName: String? {
-        guard !personFilterID.isEmpty else { return nil }
-        return people.first(where: { $0.id == personFilterID })?.name
+    private var selectedPersonIDs: Set<String> {
+        LibraryFilterKeys.decodePersonIDs(personFilterID)
+    }
+
+    private var selectedPeople: [Person] {
+        let ids: Set<String> = selectedPersonIDs
+        guard !ids.isEmpty else { return [] }
+        return people.filter { ids.contains($0.id) }
     }
 
     private var dateFilterLabel: String? {
@@ -146,7 +168,13 @@ struct LibraryFilterChips: View {
     }
 
     private var hasActiveFilters: Bool {
-        selectedType != .all || !placeFilterID.isEmpty || !tripFilterKey.isEmpty || dateFilterLabel != nil || selectedMemoryFilter != .all || !personFilterID.isEmpty
+        selectedType != .all
+            || favoritesOnly
+            || !placeFilterID.isEmpty
+            || !tripFilterKey.isEmpty
+            || dateFilterLabel != nil
+            || selectedMemoryFilter != .all
+            || !selectedPersonIDs.isEmpty
     }
 
     private func memoryFilterLabel(_ filter: LibraryMemoryFilter) -> String {
@@ -168,13 +196,20 @@ struct LibraryFilterChips: View {
         personFilterID = ""
     }
 
-    /// The kinds the Library can show; screenshots stay out of it and
-    /// favorites are gone, so a saved choice of those counts as All.
+    /// The kinds the Library can show in the Type menu; screenshots stay out
+    /// of it, and Favorites has its own dedicated one-click toggle chip.
     static let typeChoices: [LibraryMediaTypeFilter] = [.all, .photo, .video, .live]
 
+    private var decodedType: (mediaType: LibraryMediaTypeFilter, favoritesOnly: Bool) {
+        LibraryFilterKeys.decodeType(typeRaw)
+    }
+
     private var selectedType: LibraryMediaTypeFilter {
-        let type = LibraryMediaTypeFilter(rawValue: typeRaw) ?? .all
-        return Self.typeChoices.contains(type) ? type : .all
+        decodedType.mediaType
+    }
+
+    private var favoritesOnly: Bool {
+        decodedType.favoritesOnly
     }
 
     private func typeLabel(_ type: LibraryMediaTypeFilter) -> String {
@@ -198,7 +233,7 @@ struct LibraryFilterChips: View {
                     title: typeLabel(type),
                     isSelected: type == selectedType
                 ) {
-                    typeRaw = type.rawValue
+                    typeRaw = LibraryFilterKeys.encodeType(mediaType: type, favoritesOnly: favoritesOnly)
                 }
             }
         } label: {
@@ -209,6 +244,25 @@ struct LibraryFilterChips: View {
             )
             .paperChip(selected: selected)
         }
+    }
+
+    private var favoritesFilterToggle: some View {
+        let selected = favoritesOnly
+        return Button {
+            typeRaw = LibraryFilterKeys.encodeType(mediaType: selectedType, favoritesOnly: !selected)
+        } label: {
+            filterMenuTitle(
+                String(localized: "Favorites"),
+                systemImage: selected ? "heart.fill" : "heart",
+                selected: selected,
+                showsChevron: false
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .paperChip(selected: selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("filter.favorites")
     }
 
     private var chipRow: some View {
@@ -254,6 +308,7 @@ struct LibraryFilterChips: View {
             dateFilterMenu
             memoryFilterMenu
             personFilterMenu
+            favoritesFilterToggle
 
             Spacer(minLength: 0)
         }
@@ -341,7 +396,16 @@ struct LibraryFilterChips: View {
     }
 
     private var personFilterMenu: some View {
-        let selected = !personFilterID.isEmpty
+        let currentIDs: Set<String> = selectedPersonIDs
+        let selected: Bool = !currentIDs.isEmpty
+        let chipLabel: String
+        if selectedPeople.count == 1, let name = selectedPeople.first?.name {
+            chipLabel = Self.chipTitle(name)
+        } else if currentIDs.count > 1 {
+            chipLabel = String(localized: "\(currentIDs.count) people")
+        } else {
+            chipLabel = String(localized: "Person")
+        }
         return TrailingMenuButton(
             identifier: "filter.person",
             alignment: .leadingClamped,
@@ -349,7 +413,7 @@ struct LibraryFilterChips: View {
         ) {
             TrailingMenuItem.action(
                 title: String(localized: "All people"),
-                isSelected: personFilterID.isEmpty
+                isSelected: currentIDs.isEmpty
             ) {
                 personFilterID = ""
             }
@@ -357,13 +421,13 @@ struct LibraryFilterChips: View {
             visiblePeople.map { person in
                 TrailingMenuItem.action(
                     title: person.name ?? String(localized: "Unnamed person"),
-                    isSelected: person.id == personFilterID
+                    isSelected: currentIDs.contains(person.id)
                 ) {
-                    personFilterID = person.id
+                    personFilterID = LibraryFilterKeys.togglingPerson(person.id, in: personFilterID)
                 }
             }
         } label: {
-            filterMenuTitle(String(localized: "Person"), systemImage: "person", selected: selected)
+            filterMenuTitle(chipLabel, systemImage: currentIDs.count > 1 ? "person.2" : "person", selected: selected)
                 .paperChip(selected: selected)
         }
     }
@@ -422,8 +486,86 @@ enum LibraryFilterKeys {
         }
     }
 
-    /// The criteria the stored choices stand for. A media type the chips no
-    /// longer offer (favorites, screenshots) counts as All.
+    private static let favoritesSuffix = "+favorites"
+    private static let personSeparator = "\n"
+
+    /// Decodes the stored media-type string into `(mediaType, favoritesOnly)`.
+    /// Retired bare values (`"favorite"`, `"screenshot"`) still count as All
+    /// without favorites so older defaults never unexpectedly hide photos.
+    static func decodeType(_ raw: String) -> (mediaType: LibraryMediaTypeFilter, favoritesOnly: Bool) {
+        if raw.hasSuffix(favoritesSuffix) {
+            let baseRaw = String(raw.dropLast(favoritesSuffix.count))
+            let parsed = LibraryMediaTypeFilter(rawValue: baseRaw) ?? .all
+            let type: LibraryMediaTypeFilter = LibraryFilterChips.typeChoices.contains(parsed) ? parsed : .all
+            return (type, true)
+        }
+        let storedType: LibraryMediaTypeFilter = LibraryMediaTypeFilter(rawValue: raw) ?? .all
+        let type: LibraryMediaTypeFilter = LibraryFilterChips.typeChoices.contains(storedType) ? storedType : .all
+        return (type, false)
+    }
+
+    /// Encodes `(mediaType, favoritesOnly)` into `LibraryFilterKeys.type` so
+    /// all screens observing `LibraryFilterKeys.type` react together.
+    static func encodeType(mediaType: LibraryMediaTypeFilter, favoritesOnly: Bool) -> String {
+        let normalized: LibraryMediaTypeFilter = LibraryFilterChips.typeChoices.contains(mediaType) ? mediaType : .all
+        return favoritesOnly ? normalized.rawValue + favoritesSuffix : normalized.rawValue
+    }
+
+    /// Decodes one or more newline-separated person IDs from `LibraryFilterKeys.person`.
+    static func decodePersonIDs(_ raw: String) -> Set<String> {
+        guard !raw.isEmpty else { return [] }
+        return Set(
+            raw.split(separator: "\n", omittingEmptySubsequences: true)
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    /// Encodes selected person IDs into `LibraryFilterKeys.person`; a single ID
+    /// encodes as itself for full backward compatibility.
+    static func encodePersonIDs(_ ids: Set<String>) -> String {
+        ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted()
+            .joined(separator: personSeparator)
+    }
+
+    /// Toggles `personID` in the stored multi-person string.
+    static func togglingPerson(_ personID: String, in raw: String) -> String {
+        var ids: Set<String> = decodePersonIDs(raw)
+        if ids.contains(personID) {
+            ids.remove(personID)
+        } else {
+            ids.insert(personID)
+        }
+        return encodePersonIDs(ids)
+    }
+
+    /// Counts active filter dimensions shown on the toolbar Filter badge.
+    static func activeFilterCount(
+        typeRaw: String,
+        fromDateInterval: Double,
+        toDateInterval: Double,
+        placeFilterID: String,
+        tripFilterKey: String,
+        memoryFilterRaw: String,
+        personFilterID: String
+    ) -> Int {
+        let decoded = decodeType(typeRaw)
+        let memory: LibraryMemoryFilter = LibraryMemoryFilter(rawValue: memoryFilterRaw) ?? .all
+        return [
+            decoded.mediaType != .all,
+            decoded.favoritesOnly,
+            fromDateInterval != 0 || toDateInterval != 0,
+            !placeFilterID.isEmpty,
+            !tripFilterKey.isEmpty,
+            memory != .all,
+            !decodePersonIDs(personFilterID).isEmpty,
+        ].filter { $0 }.count
+    }
+
+    /// The criteria the stored choices stand for. A retired bare media type
+    /// (`favorite`, `screenshot`) still counts as All.
     static func criteria(
         query: String,
         typeRaw: String,
@@ -434,16 +576,16 @@ enum LibraryFilterKeys {
         memoryFilterRaw: String,
         personFilterID: String
     ) -> LibraryFilterCriteria {
-        let storedType: LibraryMediaTypeFilter = LibraryMediaTypeFilter(rawValue: typeRaw) ?? .all
-        let type: LibraryMediaTypeFilter = LibraryFilterChips.typeChoices.contains(storedType) ? storedType : .all
+        let decoded = decodeType(typeRaw)
         return LibraryFilterCriteria(
             fromDate: fromDateInterval == 0 ? nil : Date(timeIntervalSince1970: fromDateInterval),
             toDate: toDateInterval == 0 ? nil : Date(timeIntervalSince1970: toDateInterval),
             placeID: placeFilterID.isEmpty ? nil : placeFilterID,
-            mediaType: type,
+            mediaType: decoded.mediaType,
+            favoritesOnly: decoded.favoritesOnly,
             tripKey: tripFilterKey.isEmpty ? nil : tripFilterKey,
             memoryFilter: LibraryMemoryFilter(rawValue: memoryFilterRaw) ?? .all,
-            personID: personFilterID.isEmpty ? nil : personFilterID,
+            personIDs: decodePersonIDs(personFilterID),
             searchText: query
         )
     }
@@ -627,14 +769,15 @@ struct LibraryFilterToolbarButton: View {
     @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
 
     private var activeCount: Int {
-        [
-            typeRaw != LibraryMediaTypeFilter.all.rawValue,
-            fromDateInterval != 0 || toDateInterval != 0,
-            !placeFilterID.isEmpty,
-            !tripFilterKey.isEmpty,
-            memoryFilterRaw != LibraryMemoryFilter.all.rawValue,
-            !personFilterID.isEmpty,
-        ].filter { $0 }.count
+        LibraryFilterKeys.activeFilterCount(
+            typeRaw: typeRaw,
+            fromDateInterval: fromDateInterval,
+            toDateInterval: toDateInterval,
+            placeFilterID: placeFilterID,
+            tripFilterKey: tripFilterKey,
+            memoryFilterRaw: memoryFilterRaw,
+            personFilterID: personFilterID
+        )
     }
 
     var body: some View {

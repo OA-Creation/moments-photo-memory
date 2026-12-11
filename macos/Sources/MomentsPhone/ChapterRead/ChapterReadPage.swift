@@ -325,7 +325,8 @@ struct ChapterReadPage: View {
                 isFavorite: actions.isFavorite(photoID: item.id),
                 hasOwnMemory: written.contains(where: \.isOwn),
                 hasPartnerMemory: written.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn },
-                personIDs: people?.personIDs(forPhoto: item.id) ?? []
+                personIDs: people?.personIDs(forPhoto: item.id) ?? [],
+                isVideo: item.kindRaw == MediaKind.video.rawValue
             )
         }
     }

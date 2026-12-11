@@ -84,6 +84,7 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
     public let hasOwnMemory: Bool
     public let hasPartnerMemory: Bool
     public let personIDs: Set<String>
+    public let isVideo: Bool
 
     public init(
         id: String,
@@ -92,7 +93,8 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
         isFavorite: Bool = false,
         hasOwnMemory: Bool = false,
         hasPartnerMemory: Bool = false,
-        personIDs: Set<String> = []
+        personIDs: Set<String> = [],
+        isVideo: Bool = false
     ) {
         self.id = id
         self.dayKey = dayKey
@@ -101,6 +103,7 @@ public struct ChapterReadPhotoInput: Identifiable, Equatable, Sendable {
         self.hasOwnMemory = hasOwnMemory
         self.hasPartnerMemory = hasPartnerMemory
         self.personIDs = personIDs
+        self.isVideo = isVideo
     }
 
     public var hasAnyMemory: Bool { hasOwnMemory || hasPartnerMemory }
@@ -122,20 +125,25 @@ public struct ChapterReadFilter: Equatable, Sendable {
     }
 
     public var memory: MemoryMode
+    public var mediaType: ChapterMediaTypeFilter
     public var favoritesOnly: Bool
     public var dayKey: String?
     public var placeName: String?
     /// Selected person IDs; a photo matches when all selected people appear in it.
     public var personIDs: Set<String>
 
+    public static let none = ChapterReadFilter()
+
     public init(
         memory: MemoryMode = .all,
+        mediaType: ChapterMediaTypeFilter = .all,
         favoritesOnly: Bool = false,
         dayKey: String? = nil,
         placeName: String? = nil,
         personIDs: Set<String> = []
     ) {
         self.memory = memory
+        self.mediaType = mediaType
         self.favoritesOnly = favoritesOnly
         self.dayKey = dayKey
         self.placeName = placeName
@@ -148,6 +156,7 @@ public struct ChapterReadFilter: Equatable, Sendable {
         var count: Int = 0
         if !personIDs.isEmpty { count += 1 }
         if memory != .all { count += 1 }
+        if mediaType != .all { count += 1 }
         if favoritesOnly { count += 1 }
         if dayKey != nil { count += 1 }
         if placeName != nil { count += 1 }
@@ -155,6 +164,10 @@ public struct ChapterReadFilter: Equatable, Sendable {
     }
 
     public var isEmpty: Bool { activeCount == 0 }
+
+    public mutating func clear() {
+        self = .none
+    }
 
     /// Whether `photo` passes every active criterion.
     public func matches(_ photo: ChapterReadPhotoInput) -> Bool {
@@ -165,6 +178,14 @@ public struct ChapterReadFilter: Equatable, Sendable {
             if photo.hasAnyMemory { return false }
         case .written:
             if !photo.hasAnyMemory { return false }
+        }
+        switch mediaType {
+        case .all:
+            break
+        case .photos:
+            if photo.isVideo { return false }
+        case .videos:
+            if !photo.isVideo { return false }
         }
         if favoritesOnly && !photo.isFavorite {
             return false

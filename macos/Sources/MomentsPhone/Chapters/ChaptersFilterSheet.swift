@@ -2,8 +2,9 @@ import MomentsCore
 import SwiftUI
 
 /// Liquid Glass filter sheet rising from the Chapters and Moments pages
-/// (approved mock-ups A6 and N7). Includes people multi-select (when synced
-/// people exist), memory state, favorites only, date and place.
+/// (approved mock-ups A6 and N7, consolidated in Item 85 B-07 / A-24 / A-19).
+/// Includes people multi-select (when synced people exist), memory state,
+/// media type, favorites only, date and place.
 struct ChaptersFilterSheet: View {
     let entries: [ChapterFilterEntry]
     let people: [PhonePeople.Entry]
@@ -18,17 +19,11 @@ struct ChaptersFilterSheet: View {
         case place
     }
 
-    /// Maximum total slots (avatars + optional "More") that fit comfortably
-    /// inside a 390pt iPhone sheet without horizontal overflow.
-    private static let maxInlineSlots = 5
-
     @State private var draft: ChapterFilter
     @State private var pane: Pane = .main
-    @Environment(PhonePeople.self) private var phonePeople: PhonePeople?
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .caption) private var avatarColumnWidth: CGFloat = 64
 
     init(
         entries: [ChapterFilterEntry],
@@ -89,10 +84,24 @@ struct ChaptersFilterSheet: View {
                 .accessibilityIdentifier("chapters.filter.back")
             }
         } trailing: {
-            PhoneGlassButton("Done", symbol: "checkmark", glass: .prominent, iconOnly: true) {
-                onApply(draft)
+            if PhoneFilterSheetMetrics.showsResetButton(isMainPane: pane == .main, hasActiveFilter: draft.isActive) {
+                PhoneFilterResetButton(identifier: "chapters.filter.reset") {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        draft.clear()
+                    }
+                }
             }
-            .accessibilityIdentifier("chapters.filter.apply")
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if PhoneFilterSheetMetrics.showsApplyFooter(isMainPane: pane == .main) {
+                PhoneFilterApplyFooter(
+                    matchingCount: previewResult.matchingPhotoCount,
+                    primaryIdentifier: "chapters.filter.show",
+                    containerIdentifier: "chapters.filter.apply"
+                ) {
+                    onApply(draft)
+                }
+            }
         }
     }
 
@@ -110,7 +119,17 @@ struct ChaptersFilterSheet: View {
     private var mainPane: some View {
         VStack(alignment: .leading, spacing: 16) {
             if !people.isEmpty {
-                peopleSection
+                PhoneFilterPeopleSection(
+                    people: people,
+                    selectedIDs: draft.personIDs,
+                    identifierPrefix: "chapters.filter",
+                    onToggle: togglePerson(_:),
+                    onOpenMore: {
+                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                            pane = .people
+                        }
+                    }
+                )
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -119,8 +138,20 @@ struct ChaptersFilterSheet: View {
                     .foregroundStyle(Paper.muted)
                     .padding(.horizontal, 4)
 
-                MemorySegmentBar(selection: $draft.memory)
+                PhoneFilterSegmentBar(
+                    options: ChapterMemoryFilter.allCases,
+                    selection: $draft.memory,
+                    label: Self.memoryLabel(for:),
+                    identifier: { (option: ChapterMemoryFilter) -> String in
+                        "chapters.filter.memory.\(option.rawValue)"
+                    }
+                )
             }
+
+            PhoneFilterMediaTypeSection(
+                selection: $draft.mediaType,
+                identifierPrefix: "chapters.filter"
+            )
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("Other")
@@ -139,7 +170,7 @@ struct ChaptersFilterSheet: View {
                     Divider()
                         .padding(.leading, 16)
 
-                    pickerRow(
+                    PhoneFilterPickerRow(
                         title: "Date",
                         value: dateDisplayText,
                         isSelected: draft.date != nil,
@@ -153,7 +184,7 @@ struct ChaptersFilterSheet: View {
                     Divider()
                         .padding(.leading, 16)
 
-                    pickerRow(
+                    PhoneFilterPickerRow(
                         title: "Place",
                         value: draft.place ?? String(localized: "All"),
                         isSelected: draft.place != nil,
@@ -166,179 +197,23 @@ struct ChaptersFilterSheet: View {
                 }
                 .phoneGroup()
             }
-
-            PhoneActionButton(String(localized: "Show \(previewResult.matchingPhotoCount) photos")) {
-                onApply(draft)
-            }
-            .accessibilityIdentifier("chapters.filter.show")
         }
     }
 
-    private func pickerRow(
-        title: LocalizedStringKey,
-        value: String,
-        isSelected: Bool,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.body)
-                    .foregroundStyle(Paper.ink)
-                Spacer(minLength: 8)
-                Text(value)
-                    .font(.body)
-                    .foregroundStyle(isSelected ? Paper.accent : Paper.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Paper.muted)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
-    }
-
-    // MARK: People row & picker pane (mock-up A6)
-
-    private var peopleSection: some View {
-        let hasMore: Bool = people.count > Self.maxInlineSlots
-        let visibleCount: Int = hasMore ? max(1, Self.maxInlineSlots - 1) : people.count
-        let visiblePeople: [PhonePeople.Entry] = Array(people.prefix(visibleCount))
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("People")
-                .font(.footnote)
-                .foregroundStyle(Paper.muted)
-                .padding(.horizontal, 4)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(visiblePeople) { (person: PhonePeople.Entry) in
-                        let selected: Bool = draft.personIDs.contains(person.id)
-                        Button {
-                            togglePerson(person.id)
-                        } label: {
-                            VStack(spacing: 6) {
-                                PhoneAvatar(
-                                    face: phonePeople?.avatarSwiftUIImage(for: person.id),
-                                    size: .row,
-                                    selected: selected
-                                )
-                                .overlay(alignment: .bottomTrailing) {
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Paper.accent)
-                                            .background(Circle().fill(Paper.raised))
-                                            .offset(x: 2, y: 2)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                                Text(person.name)
-                                    .font(.caption)
-                                    .foregroundStyle(selected ? Paper.accent : Paper.ink)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                                    .truncationMode(.tail)
-                            }
-                            .frame(width: min(avatarColumnWidth, 128))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(person.name)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("chapters.filter.person.\(person.id)")
-                    }
-
-                    if hasMore {
-                        Button {
-                            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                                pane = .people
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Paper.well)
-                                        .frame(width: PhoneAvatar.Size.row.side, height: PhoneAvatar.Size.row.side)
-                                    Image(systemName: "ellipsis")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Paper.muted)
-                                }
-                                Text("More")
-                                    .font(.caption)
-                                    .foregroundStyle(Paper.muted)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(width: min(avatarColumnWidth, 128))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("chapters.filter.people.more")
-                    }
-                }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 4)
-            }
-            .accessibilityIdentifier("chapters.filter.people")
-        }
-    }
+    // MARK: Subpages
 
     private var peoplePickerPane: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 0) {
-                choiceRow(
-                    label: String(localized: "All"),
-                    selected: draft.personIDs.isEmpty,
-                    identifier: "chapters.filter.choice.all"
-                ) {
+        PhoneFilterPeoplePickerPane(
+            people: people,
+            selectedIDs: draft.personIDs,
+            identifierPrefix: "chapters.filter",
+            onClearAll: {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                     draft.personIDs.removeAll()
                 }
-
-                ForEach(people) { (person: PhonePeople.Entry) in
-                    Divider()
-                        .padding(.leading, 16)
-                    let selected: Bool = draft.personIDs.contains(person.id)
-                    Button {
-                        togglePerson(person.id)
-                    } label: {
-                        HStack(spacing: 12) {
-                            PhoneAvatar(
-                                face: phonePeople?.avatarSwiftUIImage(for: person.id),
-                                size: .chip,
-                                selected: selected
-                            )
-                            Text(person.name)
-                                .font(.body)
-                                .foregroundStyle(Paper.ink)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Paper.accent)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("chapters.filter.choice.person.\(person.id)")
-                }
-            }
-            .phoneGroup()
-        }
+            },
+            onToggle: togglePerson(_:)
+        )
     }
 
     private func togglePerson(_ id: String) {
@@ -351,12 +226,10 @@ struct ChaptersFilterSheet: View {
         }
     }
 
-    // MARK: Date & place choice panes
-
     private var datePickerPane: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 0) {
-                choiceRow(
+                PhoneFilterChoiceRow(
                     label: String(localized: "All"),
                     selected: draft.date == nil,
                     identifier: "chapters.filter.choice.all"
@@ -370,7 +243,7 @@ struct ChaptersFilterSheet: View {
                 ForEach(availableDates) { (scope: ChapterDateScope) in
                     Divider()
                         .padding(.leading, 16)
-                    choiceRow(
+                    PhoneFilterChoiceRow(
                         label: format(scope),
                         selected: draft.date == scope,
                         identifier: "chapters.filter.choice.date.\(scope.id)"
@@ -389,7 +262,7 @@ struct ChaptersFilterSheet: View {
     private var placePickerPane: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 0) {
-                choiceRow(
+                PhoneFilterChoiceRow(
                     label: String(localized: "All"),
                     selected: draft.place == nil,
                     identifier: "chapters.filter.choice.all"
@@ -403,7 +276,7 @@ struct ChaptersFilterSheet: View {
                 ForEach(availablePlaces, id: \.self) { (place: String) in
                     Divider()
                         .padding(.leading, 16)
-                    choiceRow(
+                    PhoneFilterChoiceRow(
                         label: place,
                         selected: draft.place == place,
                         identifier: "chapters.filter.choice.place"
@@ -419,36 +292,6 @@ struct ChaptersFilterSheet: View {
         }
     }
 
-    private func choiceRow(
-        label: String,
-        selected: Bool,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(label)
-                    .font(.body)
-                    .foregroundStyle(Paper.ink)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Paper.accent)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
-    }
-
     private var dateDisplayText: String {
         guard let scope = draft.date else { return String(localized: "All") }
         return format(scope)
@@ -460,74 +303,8 @@ struct ChaptersFilterSheet: View {
         }
         return date.formatted(.dateTime.year().month(.wide).locale(locale))
     }
-}
 
-/// Warm-paper three-segment control for the Memory filter row (A6 / N7).
-private struct MemorySegmentBar: View {
-    @Binding var selection: ChapterMemoryFilter
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        let isAccessibility: Bool = dynamicTypeSize.isAccessibilitySize
-        Group {
-            if isAccessibility {
-                VStack(spacing: 4) {
-                    segmentButtons(isAccessibility: true)
-                }
-                .padding(4)
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-            } else {
-                HStack(spacing: 4) {
-                    segmentButtons(isAccessibility: false)
-                }
-                .padding(4)
-                .background(Paper.well, in: Capsule())
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func segmentButtons(isAccessibility: Bool) -> some View {
-        ForEach(ChapterMemoryFilter.allCases, id: \.self) { (option: ChapterMemoryFilter) in
-            let selected: Bool = selection == option
-            Button {
-                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                    selection = option
-                }
-            } label: {
-                Text(label(for: option))
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Paper.ink : Paper.muted)
-                    .lineLimit(isAccessibility ? nil : 2)
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.8)
-                    .fixedSize(horizontal: false, vertical: isAccessibility)
-                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background {
-                        if selected {
-                            if isAccessibility {
-                                RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
-                                    .fill(Paper.raised)
-                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
-                            } else {
-                                Capsule()
-                                    .fill(Paper.raised)
-                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
-                            }
-                        }
-                    }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("chapters.filter.memory.\(option.rawValue)")
-        }
-    }
-
-    private func label(for option: ChapterMemoryFilter) -> LocalizedStringKey {
+    private static func memoryLabel(for option: ChapterMemoryFilter) -> LocalizedStringKey {
         switch option {
         case .all: "All memories"
         case .unwritten: "Not written yet"

@@ -321,8 +321,8 @@ enum LibraryRegroupEngine {
         }
         if criteria.favoritesOnly && !facts.isFavorite { return false }
         if let tripKey = criteria.tripKey, facts.tripID != tripKey { return false }
-        if let personID = criteria.personID,
-           !input.personIDsByMediaID[facts.id, default: []].contains(personID) {
+        if !criteria.personIDs.isEmpty,
+           !criteria.personIDs.isSubset(of: input.personIDsByMediaID[facts.id, default: []]) {
             return false
         }
         if !criteria.searchText.isEmpty {

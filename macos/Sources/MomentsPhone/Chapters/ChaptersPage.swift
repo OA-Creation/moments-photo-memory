@@ -249,7 +249,8 @@ struct ChaptersPage: View {
                             places: photoPlaces,
                             hasWrittenMemory: hasWritten,
                             isFavorite: isFav,
-                            personIDs: itemPeople
+                            personIDs: itemPeople,
+                            isVideo: item.kindRaw == MediaKind.video.rawValue
                         ))
                     }
                 }
