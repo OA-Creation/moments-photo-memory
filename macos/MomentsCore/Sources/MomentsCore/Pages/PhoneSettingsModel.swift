@@ -310,6 +310,56 @@ public enum PhoneSettingsRule {
         )
     }
 
+    /// Resolves the active app language identifier (preferring
+    /// `Bundle.main.preferredLocalizations`, then a fallback locale code) into
+    /// its own autonym (`"简体中文"`, `"English"`, `"Deutsch"`, …).
+    public static func appLanguageDisplayName(
+        preferredLocalizations: [String],
+        fallbackIdentifier: String? = nil
+    ) -> String {
+        let candidate: String = preferredLocalizations
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty && $0.caseInsensitiveCompare("Base") != .orderedSame })
+            ?? fallbackIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? "en"
+        return languageAutonym(for: candidate)
+    }
+
+    /// Returns the localized autonym for a BCP-47 language identifier.
+    public static func languageAutonym(for identifier: String) -> String {
+        let trimmed: String = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "English" }
+        let normalized: String = trimmed.replacingOccurrences(of: "_", with: "-").lowercased()
+        if normalized == "zh"
+            || normalized == "zh-hans"
+            || normalized.hasPrefix("zh-hans-")
+            || normalized == "zh-cn"
+            || normalized == "zh-sg"
+        {
+            return "简体中文"
+        }
+        if normalized == "zh-hant"
+            || normalized.hasPrefix("zh-hant-")
+            || normalized == "zh-tw"
+            || normalized == "zh-hk"
+            || normalized == "zh-mo"
+        {
+            return "繁體中文"
+        }
+        if normalized == "en" || normalized.hasPrefix("en-") {
+            return "English"
+        }
+        if normalized == "de" || normalized.hasPrefix("de-") {
+            return "Deutsch"
+        }
+        let locale = Locale(identifier: trimmed)
+        let primaryCode: String = normalized.split(separator: "-").first.map(String.init) ?? normalized
+        if let localized = locale.localizedString(forLanguageCode: primaryCode), !localized.isEmpty {
+            return localized.prefix(1).uppercased(with: locale) + localized.dropFirst()
+        }
+        return "English"
+    }
+
     private static func resolveSyncStatus(_ inputs: Inputs, sharedChapterCount: Int) -> SyncStatus {
         if inputs.storageFull {
             return .storageFull
@@ -339,5 +389,64 @@ public enum PhoneSettingsRule {
             return .upToDate(nil)
         }
         return .waitingForFirstSync
+    }
+}
+
+/// Measures the local disk footprint of Moments' iCloud sync cache
+/// (`SharedPreviews/` and `Sync/` beside the library store) and formats it for
+/// the calm reassurance caption shown in Mac and iPhone Sharing Settings
+/// (Item 85 C-14).
+public enum CloudSyncFootprint {
+    public static let directoryNames: [String] = ["SharedPreviews", "Sync"]
+
+    /// Returns the `SharedPreviews` and `Sync` folders beside `storeFolder`.
+    public static func directories(in storeFolder: URL) -> [URL] {
+        directoryNames.map { name in
+            storeFolder.appendingPathComponent(name, isDirectory: true)
+        }
+    }
+
+    /// Sums regular file sizes across the given directories. Missing
+    /// directories contribute zero bytes.
+    public static func totalBytes(in directories: [URL], fileManager: FileManager = .default) -> Int64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let keySet = Set(keys)
+        var total: Int64 = 0
+        for directory in directories {
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue
+            else {
+                continue
+            }
+            guard let enumerator = fileManager.enumerator(
+                at: directory,
+                includingPropertiesForKeys: keys,
+                options: [.skipsPackageDescendants]
+            ) else {
+                continue
+            }
+            while let entry = enumerator.nextObject() as? URL {
+                guard let values = try? entry.resourceValues(forKeys: keySet),
+                      values.isRegularFile == true,
+                      let size = values.fileSize,
+                      size > 0
+                else {
+                    continue
+                }
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+
+    /// Measures `SharedPreviews` + `Sync` bytes under `storeFolder`.
+    public static func totalBytes(storeFolder: URL, fileManager: FileManager = .default) -> Int64 {
+        totalBytes(in: directories(in: storeFolder), fileManager: fileManager)
+    }
+
+    /// Formats a byte count using Apple's `.file` count style.
+    public static func formattedSize(bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
     }
 }

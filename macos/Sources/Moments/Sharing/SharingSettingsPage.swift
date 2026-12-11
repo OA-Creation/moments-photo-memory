@@ -174,6 +174,7 @@ private struct SharingLibrarySections: View {
     @State private var anchor = SharingPickerAnchor.Holder()
     @State private var syncProgress = SharingSyncBatchProgress()
     @State private var syncFadeTask: Task<Void, Never>?
+    @State private var cloudFootprintBytes: Int64?
 
     var body: some View {
         switch sharing.phase {
@@ -193,6 +194,11 @@ private struct SharingLibrarySections: View {
     private func withDialogs<Content: View>(_ content: Content) -> some View {
         content
             .onAppear { chosen.formUnion(sharing.preselectedTripIDs) }
+            .task(id: footprintRefreshKey) {
+                let bytes: Int64 = await SharingCloudFootprintNote.measureBytes()
+                guard !Task.isCancelled else { return }
+                cloudFootprintBytes = bytes
+            }
             .sheet(isPresented: $showingAddTrips) { addTripsSheet }
             .confirmationDialog(unshareTitle, isPresented: Binding(get: { tripToUnshare != nil }, set: { if !$0 { tripToUnshare = nil } })) {
                 Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
@@ -256,13 +262,16 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosen.count) chosen"))
             } footer: {
-                HStack {
-                    Text(String(localized: "You can add more from a chapter later."))
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                    Spacer()
-                    inviteButton(title: String(localized: "Invite your partner…"))
-                        .disabled(chosen.isEmpty || isInviting)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(String(localized: "You can add more from a chapter later."))
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                        Spacer()
+                        inviteButton(title: String(localized: "Invite your partner…"))
+                            .disabled(chosen.isEmpty || isInviting)
+                    }
+                    cloudFootprintFooter
                 }
             }
             errorSection
@@ -319,18 +328,21 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(sharedTrips.count)")
             } footer: {
-                HStack {
-                    if !SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
-                        Button(String(localized: "Add chapters…")) {
-                            chosen = sharing.sharedTripIDs
-                            showingAddTrips = true
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        if !SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
+                            Button(String(localized: "Add chapters…")) {
+                                chosen = sharing.sharedTripIDs
+                                showingAddTrips = true
+                            }
                         }
+                        Spacer()
+                        Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
+                            .buttonStyle(.link)
+                            .foregroundStyle(Paper.accent)
+                            .disabled(sharing.isExiting)
                     }
-                    Spacer()
-                    Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
-                        .buttonStyle(.link)
-                        .foregroundStyle(Paper.accent)
-                        .disabled(sharing.isExiting)
+                    cloudFootprintFooter
                 }
             }
             errorSection
@@ -370,19 +382,46 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Chapters you received"))
             } footer: {
-                HStack {
-                    Text(String(localized: "The originals are on your partner's Mac; here you see smaller previews."))
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                    Spacer()
-                    Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
-                        .buttonStyle(.link)
-                        .foregroundStyle(Paper.accent)
-                        .disabled(sharing.isExiting || countingUnsent)
-                        .accessibilityIdentifier("sharing.leave")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(String(localized: "The originals are on your partner's Mac; here you see smaller previews."))
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                        Spacer()
+                        Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
+                            .buttonStyle(.link)
+                            .foregroundStyle(Paper.accent)
+                            .disabled(sharing.isExiting || countingUnsent)
+                            .accessibilityIdentifier("sharing.leave")
+                    }
+                    cloudFootprintFooter
                 }
             }
             errorSection
+        }
+    }
+
+    private var footprintRefreshKey: String {
+        let phaseKey: String
+        switch sharing.phase {
+        case .notShared: phaseKey = "notShared"
+        case .invited: phaseKey = "invited"
+        case .shared(let isOwner): phaseKey = isOwner ? "owner" : "partner"
+        default: phaseKey = "other"
+        }
+        let syncStamp: TimeInterval = effectiveSyncStatus.lastSync?.timeIntervalSinceReferenceDate ?? 0
+        return "\(phaseKey)-\(syncStamp)"
+    }
+
+    @ViewBuilder
+    private var cloudFootprintFooter: some View {
+        if let bytes = cloudFootprintBytes {
+            Text(SharingCloudFootprintNote.caption(bytes: bytes))
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(SharingCloudFootprintNote.accessibilityIdentifier)
         }
     }
 
@@ -866,5 +905,34 @@ enum SharingSyncStatusCombiner {
             || own.trouble != nil
             || own.storageFull
             || own.needsUpdate
+    }
+}
+
+/// Formats and measures the calm C-14 iCloud sync cache caption shown at the
+/// bottom of Mac Sharing Settings without touching real user storage in tests.
+enum SharingCloudFootprintNote {
+    static let accessibilityIdentifier = "sharing.cloud-footprint"
+
+    static func caption(bytes: Int64) -> String {
+        let size: String = CloudSyncFootprint.formattedSize(bytes: bytes)
+        return String(
+            localized: "Moments iCloud sync cache: \(size) · Full-resolution originals stay in Apple iCloud Photos on demand and are never duplicated."
+        )
+    }
+
+    static func measureBytes(
+        storeFolder: URL? = nil,
+        isTestProcess: Bool = AppIdentityMigration.isTestProcess
+    ) async -> Int64 {
+        if let storeFolder {
+            return await Task.detached(priority: .utility) {
+                CloudSyncFootprint.totalBytes(storeFolder: storeFolder)
+            }.value
+        }
+        guard !isTestProcess else { return 0 }
+        let defaultFolder: URL = MomentsPersistence.defaultStoreFolder()
+        return await Task.detached(priority: .utility) {
+            CloudSyncFootprint.totalBytes(storeFolder: defaultFolder)
+        }.value
     }
 }
