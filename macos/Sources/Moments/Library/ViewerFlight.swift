@@ -296,15 +296,16 @@ struct ViewerFlightLayer: View {
     @State private var origin: CGPoint = .zero
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             if let shot = flight?.shot {
                 MacHeroCompositor(spec: makeSpec(for: shot)) { _, isClosing in
                     flight?.land(shot.id, closing: isClosing)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(shot.id)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .global)
         } action: { frame in

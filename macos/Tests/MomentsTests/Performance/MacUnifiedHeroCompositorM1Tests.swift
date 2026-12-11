@@ -4,6 +4,7 @@ import Foundation
 import MomentsCore
 import QuartzCore
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import Moments
 
@@ -306,5 +307,436 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
 
         view.reset()
         XCTAssertEqual(view.layer?.sublayers?.count ?? 0, 0)
+    }
+
+    // MARK: - Asymmetric pixel parity (FocusedFill vs CALayer contentsRect, rotation, shadow)
+
+    private func makeThreeBandImage(width: Int = 200, height: Int = 400) -> NSImage {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        // CGContext Y=0 is bottom: bottom 25% blue, middle 50% green, top 25% red.
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 4))
+        ctx.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: height / 4, width: width, height: height / 2))
+        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: (height * 3) / 4, width: width, height: height / 4))
+        let cg = ctx.makeImage()!
+        return NSImage(cgImage: cg, size: NSSize(width: width, height: height))
+    }
+
+    private func captureBitmap(of view: NSView) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    private func sampleRGB(_ rep: NSBitmapImageRep, normX: CGFloat, normY: CGFloat) throws -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let px = min(rep.pixelsWide - 1, max(0, Int(CGFloat(rep.pixelsWide) * normX)))
+        let py = min(rep.pixelsHigh - 1, max(0, Int(CGFloat(rep.pixelsHigh) * normY)))
+        let color = try XCTUnwrap(rep.colorAt(x: px, y: py)?.usingColorSpace(.deviceRGB))
+        return (color.redComponent, color.greenComponent, color.blueComponent)
+    }
+
+    func testAsymmetricBandPixelsRotationAndShadowMatchFocusedFill() throws {
+        let bandImage = makeThreeBandImage(width: 200, height: 400)
+        let boxSize = CGSize(width: 200, height: 100)
+        let win = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: boxSize.width, height: boxSize.height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.alphaValue = 0
+
+        for (label, focus, expectRed) in [
+            ("top-focus", CoverFocus(x: 0.5, y: 0.15), true),
+            ("bottom-focus", CoverFocus(x: 0.5, y: 0.85), false),
+        ] {
+            let swiftUIHost = NSHostingView(
+                rootView: FocusedFill(image: bandImage, focus: focus)
+                    .frame(width: boxSize.width, height: boxSize.height)
+            )
+            swiftUIHost.frame = NSRect(origin: .zero, size: boxSize)
+            win.contentView = swiftUIHost
+            win.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let suiRGB = try sampleRGB(captureBitmap(of: swiftUIHost), normX: 0.5, normY: 0.5)
+
+            let caView = MacHeroCompositorView(frame: NSRect(origin: .zero, size: boxSize))
+            caView.apply(
+                spec: MacHeroCardSpec(
+                    id: "pixel-\(label)",
+                    image: bandImage,
+                    solidFill: nil,
+                    fromRect: CGRect(origin: .zero, size: boxSize),
+                    fromRotation: 0,
+                    fromBorder: 0,
+                    fromCornerRadius: 0,
+                    fromFocus: focus,
+                    toRect: nil,
+                    toRotation: 0,
+                    toBorder: 0,
+                    toCornerRadius: 0,
+                    toFocus: focus,
+                    step: .open,
+                    showsShadow: false,
+                    shadowOpacity: 0,
+                    shadowRadius: 0,
+                    shadowOffset: .zero,
+                    backs: [],
+                    backsStepAsideOnStart: false,
+                    backsReturnDelay: 0,
+                    fadeOutOnArrival: false,
+                    isFadingOut: false
+                )
+            )
+            win.contentView = caView
+            win.layoutIfNeeded()
+            let caRGB = try sampleRGB(captureBitmap(of: caView), normX: 0.5, normY: 0.5)
+
+            if expectRed {
+                XCTAssertGreaterThan(suiRGB.r, 0.7, "\(label) SwiftUI FocusedFill must render top red band")
+                XCTAssertGreaterThan(caRGB.r, 0.7, "\(label) CALayer contentsRect must render top red band")
+                XCTAssertLessThan(caRGB.b, 0.3, "\(label) CALayer must not vertically flip contentsRect")
+            } else {
+                XCTAssertGreaterThan(suiRGB.b, 0.7, "\(label) SwiftUI FocusedFill must render bottom blue band")
+                XCTAssertGreaterThan(caRGB.b, 0.7, "\(label) CALayer contentsRect must render bottom blue band")
+                XCTAssertLessThan(caRGB.r, 0.3, "\(label) CALayer must not vertically flip contentsRect")
+            }
+            XCTAssertEqual(caRGB.r, suiRGB.r, accuracy: 0.12, "\(label) red channel parity")
+            XCTAssertEqual(caRGB.g, suiRGB.g, accuracy: 0.12, "\(label) green channel parity")
+            XCTAssertEqual(caRGB.b, suiRGB.b, accuracy: 0.12, "\(label) blue channel parity")
+        }
+
+        // Verify downward shadow direction (+height in MacHeroCardSpec casts shadow BELOW card).
+        let shadowWin = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 120, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        shadowWin.alphaValue = 0
+        let shadowView = MacHeroCompositorView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
+        shadowView.layer?.backgroundColor = NSColor.white.cgColor
+        shadowView.apply(
+            spec: MacHeroCardSpec(
+                id: "shadow-check",
+                image: makeTestImage(width: 40, height: 40),
+                solidFill: nil,
+                fromRect: CGRect(x: 40, y: 40, width: 40, height: 40),
+                fromRotation: 0,
+                fromBorder: 0,
+                fromCornerRadius: 0,
+                fromFocus: CoverFocus(x: 0.5, y: 0.5),
+                toRect: nil,
+                toRotation: 0,
+                toBorder: 0,
+                toCornerRadius: 0,
+                toFocus: CoverFocus(x: 0.5, y: 0.5),
+                step: .open,
+                showsShadow: true,
+                shadowOpacity: 0.9,
+                shadowRadius: 2,
+                shadowOffset: CGSize(width: 0, height: 8),
+                backs: [],
+                backsStepAsideOnStart: false,
+                backsReturnDelay: 0,
+                fadeOutOnArrival: false,
+                isFadingOut: false
+            )
+        )
+        shadowWin.contentView = shadowView
+        shadowWin.layoutIfNeeded()
+        let shadowRep = try captureBitmap(of: shadowView)
+        let above = try sampleRGB(shadowRep, normX: 0.5, normY: 0.28)
+        let below = try sampleRGB(shadowRep, normX: 0.5, normY: 0.72)
+        XCTAssertGreaterThan(above.r, 0.9, "Shadow must not cast above card")
+        XCTAssertLessThan(below.r, 0.7, "Positive SwiftUI shadowOffset.height must cast shadow below card")
+    }
+
+    // MARK: - Real NavigationSplitView + NSWindow Coordinate-Space Verification (M1b)
+
+    private final class SplitLayoutProbeState {
+        var coverGlobalRect: CGRect = .zero
+        var printsGlobalRect: CGRect = .zero
+        var cellGlobalRect: CGRect = .zero
+        var mapCardGlobalRect: CGRect = .zero
+        var mapFullGlobalRect: CGRect = .zero
+    }
+
+    private struct SplitHeroHarnessView: View {
+        @State var visibility: NavigationSplitViewVisibility
+        let sidebarWidth: CGFloat
+        let chapterFlight: ChapterFlight
+        let viewerFlight: ViewerFlight
+        let mapZoom: MapZoom
+        let probe: SplitLayoutProbeState
+
+        var body: some View {
+            NavigationSplitView(columnVisibility: $visibility) {
+                Color(nsColor: .windowBackgroundColor)
+                    .navigationSplitViewColumnWidth(min: sidebarWidth, ideal: sidebarWidth, max: sidebarWidth)
+            } detail: {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            probe.mapFullGlobalRect = $0
+                        }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Color.blue
+                                .frame(maxWidth: .infinity)
+                                .frame(height: chapterFlight.coverHeight)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                    probe.coverGlobalRect = $0
+                                }
+                            HStack(spacing: 24) {
+                                Color.green
+                                    .frame(width: 210, height: 149)
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                        probe.printsGlobalRect = $0
+                                    }
+                                Color.orange
+                                    .frame(width: 140, height: 110)
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                        probe.cellGlobalRect = $0
+                                    }
+                                Color.purple
+                                    .frame(width: 200, height: 140)
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                                        probe.mapCardGlobalRect = $0
+                                    }
+                            }
+                            .padding(.top, 36)
+                            .padding(.leading, 36)
+                            // Ensure ScrollView overflows like a real chapter page so
+                            // legacy scrollbar systems show the vertical scroller.
+                            Color.clear.frame(height: 1200)
+                        }
+                    }
+                    .ignoresSafeArea(.container, edges: .top)
+                }
+                .overlay { ChapterFlightLayer() }
+                .overlay { MapZoomLayer() }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Action") {}
+                    }
+                }
+            }
+            .overlay { ViewerFlightLayer() }
+            .environment(chapterFlight)
+            .environment(viewerFlight)
+            .environment(mapZoom)
+        }
+    }
+
+    private func findCompositorViews(in view: NSView) -> [MacHeroCompositorView] {
+        var result: [MacHeroCompositorView] = []
+        if let comp = view as? MacHeroCompositorView {
+            result.append(comp)
+        }
+        for subview in view.subviews {
+            result.append(contentsOf: findCompositorViews(in: subview))
+        }
+        return result
+    }
+
+    private func assertRectClose(
+        _ actual: CGRect,
+        _ expected: CGRect,
+        accuracy: CGFloat = 0.5,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual.minX, expected.minX, accuracy: accuracy, "\(message) (minX)", file: file, line: line)
+        XCTAssertEqual(actual.minY, expected.minY, accuracy: accuracy, "\(message) (minY)", file: file, line: line)
+        XCTAssertEqual(actual.width, expected.width, accuracy: accuracy, "\(message) (width)", file: file, line: line)
+        XCTAssertEqual(actual.height, expected.height, accuracy: accuracy, "\(message) (height)", file: file, line: line)
+    }
+
+    func testNavigationSplitViewHeroCompositorZeroOffsetSidebarExpandedAndCollapsed() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let photoID = "m1b-split-hero-\(UUID().uuidString)"
+        let item = MediaItem(id: photoID, kind: .photo, width: 800, height: 600)
+        context.insert(item)
+        try context.save()
+
+        let brightRed = makeThreeBandImage(width: 400, height: 320)
+        ThumbnailCache.shared.registerHotTexture(id: photoID, image: brightRed, pixelWidth: 400, pixelHeight: 320)
+
+        let sidebarWidth: CGFloat = 220
+        let windowSize = NSSize(width: 1000, height: 700)
+
+        for (modeLabel, visibility, expectedSidebarX) in [
+            ("sidebar-expanded", NavigationSplitViewVisibility.all, sidebarWidth),
+            ("sidebar-collapsed", NavigationSplitViewVisibility.detailOnly, CGFloat(0)),
+        ] {
+            let chapterFlight = ChapterFlight()
+            let viewerFlight = ViewerFlight()
+            let mapZoom = MapZoom()
+            let probe = SplitLayoutProbeState()
+
+            let win = NSWindow(
+                contentRect: NSRect(x: -5000, y: -5000, width: windowSize.width, height: windowSize.height),
+                styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            win.alphaValue = 0
+            win.titlebarAppearsTransparent = true
+            win.toolbar = NSToolbar(identifier: "m1b-\(modeLabel)")
+
+            let host = NSHostingView(
+                rootView: SplitHeroHarnessView(
+                    visibility: visibility,
+                    sidebarWidth: sidebarWidth,
+                    chapterFlight: chapterFlight,
+                    viewerFlight: viewerFlight,
+                    mapZoom: mapZoom,
+                    probe: probe
+                )
+            )
+            host.frame = NSRect(origin: .zero, size: windowSize)
+            win.contentView = host
+            win.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+
+            let contentView = try XCTUnwrap(win.contentView)
+
+            // 1. Verify ChapterFlightLayer page bounds, titleBarHeight & predictedCoverFrame match Cover to <0.5 pt.
+            XCTAssertEqual(chapterFlight.bounds.minX, expectedSidebarX, accuracy: 0.5, "\(modeLabel) ChapterFlight bounds.minX")
+            XCTAssertEqual(chapterFlight.bounds.minY, 0, accuracy: 0.5, "\(modeLabel) ChapterFlight bounds.minY must reach top under title bar")
+            XCTAssertGreaterThan(chapterFlight.titleBarHeight, 20, "\(modeLabel) titleBarHeight must reflect toolbar height")
+            let predictedCover = try XCTUnwrap(chapterFlight.predictedCoverFrame)
+            assertRectClose(predictedCover, probe.coverGlobalRect, "\(modeLabel) predictedCoverFrame vs actual ChapterCover")
+
+            // 2. ChapterFlight OPEN: verify takeoff origin & landing rect via live NSView.convert(_:to: nil).
+            let scale: CGFloat = 0.8
+            chapterFlight.record(prints: probe.printsGlobalRect, of: "trip-m1b", covers: [item], lifted: false, scale: scale)
+            chapterFlight.record(cover: probe.coverGlobalRect, of: "trip-m1b", item: item)
+
+            let frontPlacement = try XCTUnwrap(ChapterFlight.placements(count: 1, lifted: false, scale: scale).last)
+            let expectedPrintFrontRect = frontPlacement.rect.offsetBy(
+                dx: probe.printsGlobalRect.minX,
+                dy: probe.printsGlobalRect.minY
+            )
+
+            // Capture baseline split view bitmap before flight.
+            _ = try captureBitmap(of: contentView)
+
+            XCTAssertTrue(chapterFlight.beginOpen("trip-m1b", reduceMotion: false))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            win.layoutIfNeeded()
+
+            let chapterCompositors = findCompositorViews(in: contentView)
+            XCTAssertEqual(chapterCompositors.count, 1, "\(modeLabel) ChapterFlight must mount 1 MacHeroCompositorView")
+            let chapterComp = try XCTUnwrap(chapterCompositors.first)
+
+            // Verify MacHeroCompositorView's own AppKit window rect equals ChapterFlight.bounds (0 sidebar/titlebar shift).
+            let compAppKitWin = chapterComp.convert(chapterComp.bounds, to: nil)
+            let compTopDownWin = CGRect(
+                x: compAppKitWin.minX,
+                y: contentView.bounds.height - compAppKitWin.maxY,
+                width: compAppKitWin.width,
+                height: compAppKitWin.height
+            )
+            assertRectClose(compTopDownWin, chapterFlight.bounds, "\(modeLabel) Chapter MacHeroCompositorView AppKit window rect")
+
+            // Verify takeoff local->window mapping matches TripPrints front print to <0.5 pt.
+            let openShot = try XCTUnwrap(chapterFlight.shot)
+            assertRectClose(openShot.from, expectedPrintFrontRect, "\(modeLabel) Chapter open shot.from")
+            let localTakeoff = openShot.from.offsetBy(dx: -chapterFlight.bounds.minX, dy: -chapterFlight.bounds.minY)
+            let takeoffAppKitWin = chapterComp.convert(localTakeoff, to: nil)
+            let takeoffTopDown = CGRect(
+                x: takeoffAppKitWin.minX,
+                y: contentView.bounds.height - takeoffAppKitWin.maxY,
+                width: takeoffAppKitWin.width,
+                height: takeoffAppKitWin.height
+            )
+            assertRectClose(takeoffTopDown, expectedPrintFrontRect, "\(modeLabel) Chapter open takeoff in window coords")
+
+            // Verify landing model rect matches ChapterCover to <0.5 pt.
+            let openLandedWin = try XCTUnwrap(chapterComp.currentHeroWindowRectTopDown(usePresentation: false))
+            assertRectClose(openLandedWin, probe.coverGlobalRect, "\(modeLabel) Chapter open landing in window coords")
+
+            // Capture active flight bitmap without crashing or shifting off-column.
+            _ = try captureBitmap(of: contentView)
+            chapterFlight.finished(openShot.id, how: "landed")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            // 3. ChapterFlight CLOSE: verify takeoff matches ChapterCover and landing matches TripPrints front print.
+            XCTAssertTrue(chapterFlight.beginClose("trip-m1b", reduceMotion: false))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            win.layoutIfNeeded()
+
+            let closeComp = try XCTUnwrap(findCompositorViews(in: contentView).first)
+            let closeShot = try XCTUnwrap(chapterFlight.shot)
+            assertRectClose(closeShot.from, probe.coverGlobalRect, "\(modeLabel) Chapter close shot.from")
+            let closeLandedWin = try XCTUnwrap(closeComp.currentHeroWindowRectTopDown(usePresentation: false))
+            assertRectClose(closeLandedWin, expectedPrintFrontRect, "\(modeLabel) Chapter close landing in window coords")
+            _ = try captureBitmap(of: contentView)
+            chapterFlight.finished(closeShot.id, how: "landed")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            // 4. ViewerFlight OPEN: verify cell takeoff & predicted viewer target in window coords (<0.5 pt).
+            viewerFlight.setCell(photoID, frame: probe.cellGlobalRect)
+            viewerFlight.open(photoID, reduceMotion: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            win.layoutIfNeeded()
+
+            let viewerShot = try XCTUnwrap(viewerFlight.shot)
+            let viewerExpectedTarget = try XCTUnwrap(viewerShot.effectiveTarget)
+            let viewerComp = try XCTUnwrap(findCompositorViews(in: contentView).first)
+            let viewerTakeoffLocal = viewerShot.from.offsetBy(dx: -viewerFlight.bounds.minX, dy: -viewerFlight.bounds.minY)
+            let viewerTakeoffAppKit = viewerComp.convert(viewerTakeoffLocal, to: nil)
+            let viewerTakeoffTopDown = CGRect(
+                x: viewerTakeoffAppKit.minX,
+                y: contentView.bounds.height - viewerTakeoffAppKit.maxY,
+                width: viewerTakeoffAppKit.width,
+                height: viewerTakeoffAppKit.height
+            )
+            assertRectClose(viewerTakeoffTopDown, probe.cellGlobalRect, "\(modeLabel) Viewer open takeoff in window coords")
+            let viewerLandedWin = try XCTUnwrap(viewerComp.currentHeroWindowRectTopDown(usePresentation: false))
+            assertRectClose(viewerLandedWin, viewerExpectedTarget, "\(modeLabel) Viewer open landing in window coords")
+            viewerFlight.land(viewerShot.id, closing: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            // 5. MapZoom OPEN: verify small map card takeoff & full detail column landing (<0.5 pt).
+            var revealed = false
+            mapZoom.open(from: probe.mapCardGlobalRect, reduceMotion: false) {
+                revealed = true
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            win.layoutIfNeeded()
+
+            let mapShot = try XCTUnwrap(mapZoom.shot)
+            let mapComp = try XCTUnwrap(findCompositorViews(in: contentView).first)
+            let mapTakeoffLocal = mapShot.from.offsetBy(dx: -probe.mapFullGlobalRect.minX, dy: -probe.mapFullGlobalRect.minY)
+            let mapTakeoffAppKit = mapComp.convert(mapTakeoffLocal, to: nil)
+            let mapTakeoffTopDown = CGRect(
+                x: mapTakeoffAppKit.minX,
+                y: contentView.bounds.height - mapTakeoffAppKit.maxY,
+                width: mapTakeoffAppKit.width,
+                height: mapTakeoffAppKit.height
+            )
+            assertRectClose(mapTakeoffTopDown, probe.mapCardGlobalRect, "\(modeLabel) MapZoom takeoff in window coords")
+            let mapLandedWin = try XCTUnwrap(mapComp.currentHeroWindowRectTopDown(usePresentation: false))
+            assertRectClose(mapLandedWin, probe.mapFullGlobalRect, "\(modeLabel) MapZoom landing in window coords")
+            mapZoom.finished(mapShot.id)
+            XCTAssertTrue(revealed)
+        }
     }
 }

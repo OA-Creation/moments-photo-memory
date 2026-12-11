@@ -487,13 +487,12 @@ final class ChapterFlight {
 
 /// Over the chapters page: the prints and cover in flight on GPU `CALayer`s.
 struct ChapterFlightLayer: View {
-    private struct LaidOut: Equatable {
-        let frame: CGRect
-        let titleBar: CGFloat
-    }
-
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+    /// Exact `.global` frame of the `ZStack` hosting `MacHeroCompositor`
+    /// (extending under the title bar only, never across the sidebar).
     @State private var frame: CGRect = .zero
+    /// Title bar height reported by the safe-area container outside `.ignoresSafeArea`.
+    @State private var titleBarHeight: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -508,13 +507,26 @@ struct ChapterFlightLayer: View {
             #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // Up to the window's top edge: the cover reaches under the title bar.
-        .ignoresSafeArea()
-        .onGeometryChange(for: LaidOut.self) { proxy in
-            LaidOut(frame: proxy.frame(in: .global), titleBar: proxy.safeAreaInsets.top)
-        } action: { laidOut in
-            frame = laidOut.frame
-            flight?.record(page: laidOut.frame, titleBar: laidOut.titleBar)
+        // Measure inside `.ignoresSafeArea(.container, edges: .top)` so `frame`
+        // matches `MacHeroCompositorView`'s exact AppKit window rect (0.0 pt
+        // sidebar or titlebar drift) and `flight.predictedCoverFrame` starts at
+        // the true top of the cover under the title bar.
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { rect in
+            frame = rect
+            flight?.record(page: rect, titleBar: titleBarHeight)
+        }
+        // Up to the window's top edge only (matching `TripDetailView`): never
+        // ignore the `NavigationSplitView` leading sidebar safe area.
+        .ignoresSafeArea(.container, edges: .top)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.safeAreaInsets.top
+        } action: { top in
+            titleBarHeight = top
+            if frame.width >= 1, frame.height >= 1 {
+                flight?.record(page: frame, titleBar: top)
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(!ChapterFlight.forcesMotion)
@@ -591,6 +603,7 @@ private struct ChapterFlightGPUView: View {
             let how = shot.isFadingOut ? "faded" : "landed"
             flight?.finished(shot.id, how: how)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             if let to = shot.to {
                 noteFlight(to: to)

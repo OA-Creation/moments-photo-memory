@@ -151,6 +151,7 @@ struct MacHeroCardSpec: Equatable {
     let showsShadow: Bool
     let shadowOpacity: Float
     let shadowRadius: CGFloat
+    /// SwiftUI top-down shadow offset (`+height` casts downward).
     let shadowOffset: CGSize
     let backs: [MacHeroBackPrint]
     /// `false` on open (backs start at rest and step aside/fade out);
@@ -262,6 +263,75 @@ final class MacHeroCompositorView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateLayerScales()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateLayerScales()
+    }
+
+    /// Current unrotated hero container rect (`position` ± `bounds.size / 2`)
+    /// in this view's flipped local coordinates, matching `fromRect`/`toRect`.
+    var currentHeroLocalFrame: CGRect {
+        Self.unrotatedRect(of: heroContainer)
+    }
+
+    /// Current unrotated hero container presentation rect in flipped local coordinates.
+    var currentHeroPresentationFrame: CGRect {
+        Self.unrotatedRect(of: heroContainer.presentation() ?? heroContainer)
+    }
+
+    /// Current unrotated back-print frames in this view's flipped local coordinates.
+    var currentBackLocalFrames: [CGRect] {
+        backContainers.map(Self.unrotatedRect(of:))
+    }
+
+    private static func unrotatedRect(of layer: CALayer) -> CGRect {
+        CGRect(
+            x: layer.position.x - layer.bounds.width / 2,
+            y: layer.position.y - layer.bounds.height / 2,
+            width: layer.bounds.width,
+            height: layer.bounds.height
+        )
+    }
+
+    /// Converts the hero container rect into top-down window coordinates
+    /// (matching SwiftUI's `.global` coordinate space) using AppKit's live
+    /// `convert(_:to: nil)` transform.
+    func currentHeroWindowRectTopDown(usePresentation: Bool = false) -> CGRect? {
+        guard let contentHeight = window?.contentView?.bounds.height, contentHeight > 0 else { return nil }
+        let localRect = usePresentation ? currentHeroPresentationFrame : currentHeroLocalFrame
+        let appKitWinRect = convert(localRect, to: nil)
+        return CGRect(
+            x: appKitWinRect.minX,
+            y: contentHeight - appKitWinRect.maxY,
+            width: appKitWinRect.width,
+            height: appKitWinRect.height
+        )
+    }
+
+    private var currentBackingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    }
+
+    private func updateLayerScales() {
+        let scale = currentBackingScale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = scale
+        heroContainer.contentsScale = scale
+        heroPaperLayer.contentsScale = scale
+        heroPhotoLayer.contentsScale = scale
+        for back in backContainers {
+            back.contentsScale = scale
+            back.sublayers?.forEach { $0.contentsScale = scale }
+        }
+        CATransaction.commit()
     }
 
     func reset() {
@@ -392,13 +462,14 @@ final class MacHeroCompositorView: NSView {
                 heroPaperLayer.shadowColor = Paper.cgColor(Paper.shadow)
                 heroPaperLayer.shadowOpacity = 0.14
                 heroPaperLayer.shadowRadius = 6
-                heroPaperLayer.shadowOffset = CGSize(width: 0, height: 3)
+                // Core Animation shadowOffset uses Quartz bottom-up Y on macOS.
+                heroPaperLayer.shadowOffset = CGSize(width: 0, height: -3)
                 heroContainer.addSublayer(heroPaperLayer)
             } else if spec.showsShadow {
                 heroContainer.shadowColor = Paper.cgColor(Paper.shadow)
                 heroContainer.shadowOpacity = spec.shadowOpacity
                 heroContainer.shadowRadius = spec.shadowRadius
-                heroContainer.shadowOffset = spec.shadowOffset
+                heroContainer.shadowOffset = CGSize(width: spec.shadowOffset.width, height: -spec.shadowOffset.height)
             } else {
                 heroContainer.shadowOpacity = 0
             }
@@ -427,6 +498,7 @@ final class MacHeroCompositorView: NSView {
         }
 
         root.addSublayer(heroContainer)
+        updateLayerScales()
         CATransaction.commit()
     }
 
@@ -446,7 +518,8 @@ final class MacHeroCompositorView: NSView {
             container.shadowColor = Paper.cgColor(Paper.shadow)
             container.shadowOpacity = 0.14
             container.shadowRadius = 6
-            container.shadowOffset = CGSize(width: 0, height: 3)
+            // Core Animation shadowOffset uses Quartz bottom-up Y on macOS.
+            container.shadowOffset = CGSize(width: 0, height: -3)
             container.opacity = steppedAside ? 0 : 1
 
             let photoLayer = CALayer()
@@ -473,6 +546,7 @@ final class MacHeroCompositorView: NSView {
             backContainers.append(container)
         }
         backsMountedCount = backContainers.count
+        updateLayerScales()
         CATransaction.commit()
     }
 

@@ -140,6 +140,7 @@ struct MapZoomLayer: View {
                         zoom?.finished(shot.id)
                     }
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .id(shot.id)
             }
         }
