@@ -205,7 +205,7 @@ private struct SharingLibrarySections: View {
             .confirmationDialog(String(localized: "Stop sharing with your partner?"), isPresented: $confirmStop) {
                 Button(String(localized: "Stop sharing"), role: .destructive) { Task { await sharing.stopSharing() } }
             } message: {
-                Text(String(localized: "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."))
+                Text(String(localized: "Your partner is removed and every shared chapter disappears from their devices. What they wrote stays in your library, and your photos and memories are not deleted. To record together again, send a new invitation."))
             }
             // The title carries the count of changes not sent yet.
             .confirmationDialog(leaveTitle, isPresented: $confirmLeave, titleVisibility: .visible) {
@@ -234,8 +234,11 @@ private struct SharingLibrarySections: View {
 
     private var invitePage: some View {
         Group {
+            if SharingSyncStatusCombiner.showsOwnSyncSection(isOwnZoneActive: sharing.isOwnZoneActive, own: sharing.ownSync) {
+                syncSection(status: sharing.ownSync, includeShared: false, allowSyncNow: true)
+            }
             Section {
-                withDialogs(Text(String(localized: "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview."))
+                withDialogs(Text(String(localized: "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay private to your own devices. Originals are never uploaded, only a smaller preview."))
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
                     .fixedSize(horizontal: false, vertical: true))
@@ -243,7 +246,13 @@ private struct SharingLibrarySections: View {
                 Text(String(localized: "Record together"))
             }
             Section {
-                tripChecklist
+                if SharingChaptersCollapsePolicy.shouldCollapse(count: ownTrips.count) {
+                    collapsedChaptersRow(count: ownTrips.count) {
+                        showingAddTrips = true
+                    }
+                } else {
+                    tripChecklist
+                }
             } header: {
                 Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosen.count) chosen"))
             } footer: {
@@ -268,7 +277,7 @@ private struct SharingLibrarySections: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(waiting ? String(localized: "Invitation sent") : partnerName)
                         Text(waiting
-                             ? String(localized: "Your partner joins by opening the link on their Mac, in Moments.")
+                             ? String(localized: "Your partner joins by opening the link in Moments on their Mac or iPhone.")
                              : joinedDetail)
                             .font(.caption)
                             .foregroundStyle(Paper.muted)
@@ -286,27 +295,36 @@ private struct SharingLibrarySections: View {
                     }
                 }
             }
-            syncSection(allowSyncNow: true)
+            syncSection(status: effectiveSyncStatus, includeShared: true, allowSyncNow: true)
             Section {
-                ForEach(sharedTrips) { trip in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(trip.effectiveName)
-                            Text(tripDetail(trip)).font(.caption).foregroundStyle(Paper.muted)
+                if SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
+                    collapsedChaptersRow(count: sharedTrips.count) {
+                        chosen = sharing.sharedTripIDs
+                        showingAddTrips = true
+                    }
+                } else {
+                    ForEach(sharedTrips) { trip in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(trip.effectiveName)
+                                Text(tripDetail(trip)).font(.caption).foregroundStyle(Paper.muted)
+                            }
+                            Spacer()
+                            Button(String(localized: "Stop sharing…")) { tripToUnshare = trip }
+                                .buttonStyle(.link)
+                                .foregroundStyle(Paper.accent)
                         }
-                        Spacer()
-                        Button(String(localized: "Stop sharing…")) { tripToUnshare = trip }
-                            .buttonStyle(.link)
-                            .foregroundStyle(Paper.accent)
                     }
                 }
             } header: {
                 Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(sharedTrips.count)")
             } footer: {
                 HStack {
-                    Button(String(localized: "Add chapters…")) {
-                        chosen = sharing.sharedTripIDs
-                        showingAddTrips = true
+                    if !SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
+                        Button(String(localized: "Add chapters…")) {
+                            chosen = sharing.sharedTripIDs
+                            showingAddTrips = true
+                        }
                     }
                     Spacer()
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
@@ -335,12 +353,18 @@ private struct SharingLibrarySections: View {
                     pill(String(localized: "Joined"), positive: true)
                 })
             }
-            syncSection(allowSyncNow: false)
+            syncSection(status: effectiveSyncStatus, includeShared: true, allowSyncNow: true)
             Section {
-                ForEach(receivedTrips) { trip in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(trip.effectiveName)
-                        Text(TripText.counts(trip.shownMedia) + " · " + String(localized: "previews")).font(.caption).foregroundStyle(Paper.muted)
+                if SharingChaptersCollapsePolicy.shouldCollapse(count: receivedTrips.count) {
+                    collapsedChaptersRow(count: receivedTrips.count) {
+                        showingAddTrips = true
+                    }
+                } else {
+                    ForEach(receivedTrips) { trip in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(trip.effectiveName)
+                            Text(TripText.counts(trip.shownMedia) + " · " + String(localized: "previews")).font(.caption).foregroundStyle(Paper.muted)
+                        }
                     }
                 }
             } header: {
@@ -362,22 +386,73 @@ private struct SharingLibrarySections: View {
         }
     }
 
-    private var addTripsSheet: some View {
-        PaperSheet(String(localized: "Chapters to share")) {
-            ScrollView { tripChecklist.padding(.vertical, 4) }
-                .frame(minHeight: 240, maxHeight: 360)
-        } footer: {
-            Button(String(localized: "Cancel")) { showingAddTrips = false }
-                .keyboardShortcut(.cancelAction)
-            Button(String(localized: "Share")) {
-                for trip in trips where chosen.contains(trip.id) != sharing.isShared(tripID: trip.id) {
-                    sharing.setTrip(trip.id, shared: chosen.contains(trip.id))
-                }
-                showingAddTrips = false
-            }
-            .keyboardShortcut(.defaultAction)
+    private func collapsedChaptersRow(count: Int, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(String(localized: "\(count) chapters"))
+                .foregroundStyle(Paper.ink)
+                .monospacedDigit()
+            Spacer()
+            Button(String(localized: "Manage…"), action: action)
+                .accessibilityIdentifier("sharing.chapters.manage")
         }
-        .frame(width: 460)
+        .accessibilityIdentifier("sharing.chapters.summary")
+    }
+
+    @ViewBuilder
+    private var addTripsSheet: some View {
+        switch sharing.phase {
+        case .shared(false):
+            PaperSheet(String(localized: "Chapters you received")) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(receivedTrips) { trip in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(trip.effectiveName)
+                                    .foregroundStyle(Paper.ink)
+                                Text(TripText.counts(trip.shownMedia) + " · " + String(localized: "previews"))
+                                    .font(.caption)
+                                    .foregroundStyle(Paper.muted)
+                            }
+                            if trip.id != receivedTrips.last?.id {
+                                Divider()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                }
+                .frame(minHeight: 240, maxHeight: 360)
+            } footer: {
+                Button(String(localized: "Done")) { showingAddTrips = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .frame(width: 460)
+        case .notShared:
+            PaperSheet(String(localized: "Chapters to share")) {
+                ScrollView { tripChecklist.padding(.vertical, 4) }
+                    .frame(minHeight: 240, maxHeight: 360)
+            } footer: {
+                Button(String(localized: "Done")) { showingAddTrips = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .frame(width: 460)
+        default:
+            PaperSheet(String(localized: "Chapters to share")) {
+                ScrollView { tripChecklist.padding(.vertical, 4) }
+                    .frame(minHeight: 240, maxHeight: 360)
+            } footer: {
+                Button(String(localized: "Cancel")) { showingAddTrips = false }
+                    .keyboardShortcut(.cancelAction)
+                Button(String(localized: "Share")) {
+                    for trip in trips where chosen.contains(trip.id) != sharing.isShared(tripID: trip.id) {
+                        sharing.setTrip(trip.id, shared: chosen.contains(trip.id))
+                    }
+                    showingAddTrips = false
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .frame(width: 460)
+        }
     }
 
     // MARK: Pieces
@@ -400,9 +475,17 @@ private struct SharingLibrarySections: View {
         }
     }
 
-    private func syncSection(allowSyncNow: Bool) -> some View {
+    private var effectiveSyncStatus: CloudSyncEngine.Status {
+        SharingSyncStatusCombiner.combined(
+            shared: sharing.sync,
+            own: sharing.ownSync,
+            includeShared: sharing.phase != .notShared
+        )
+    }
+
+    private func syncSection(status: CloudSyncEngine.Status, includeShared: Bool, allowSyncNow: Bool) -> some View {
         Section(String(localized: "Sync")) {
-            if let trouble = sharing.sync.trouble, !sharing.sync.needsUpdate, !sharing.sync.storageFull {
+            if let trouble = status.trouble, !status.needsUpdate, !status.storageFull {
                 // What went wrong, in the app's own words: one that goes away
                 // by itself with a clock and nothing to press, anything else
                 // with "Send Diagnostics…" (docs/design/approved/sync-trouble.md).
@@ -419,18 +502,19 @@ private struct SharingLibrarySections: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(!sharing.sync.needsUpdate && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
+                            .fill(!status.needsUpdate && !status.storageFull ? Paper.positive : Paper.accent)
                             .frame(width: 7, height: 7)
-                        Text(syncLine)
+                        Text(syncLine(for: status, includeShared: includeShared))
                             .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier(sharing.sync.needsUpdate ? "sharing.needs-update" : "")
+                            .accessibilityIdentifier(status.needsUpdate ? "sharing.needs-update" : "")
                         Spacer()
-                        if sharing.sync.isSyncing {
+                        if status.isSyncing {
                             WaitingLine()
-                        } else if allowSyncNow, !sharing.sync.needsUpdate {
+                        } else if allowSyncNow, !status.needsUpdate {
                             Button(String(localized: "Sync now")) { sharing.syncNow() }
                                 .buttonStyle(.link)
                                 .foregroundStyle(Paper.accent)
+                                .accessibilityIdentifier("sharing.sync-now")
                         }
                     }
                     if let fraction = syncProgress.fraction {
@@ -444,8 +528,8 @@ private struct SharingLibrarySections: View {
                 }
             }
         }
-        .onAppear { updateSyncProgress(sharing.sync) }
-        .onChange(of: sharing.sync) { _, status in updateSyncProgress(status) }
+        .onAppear { updateSyncProgress(status) }
+        .onChange(of: status) { _, updated in updateSyncProgress(updated) }
         .onDisappear { syncFadeTask?.cancel() }
     }
 
@@ -588,22 +672,24 @@ private struct SharingLibrarySections: View {
         return String(localized: "Has written \(count) memories")
     }
 
-    private var syncLine: String {
-        if sharing.sync.needsUpdate {
+    private func syncLine(for status: CloudSyncEngine.Status, includeShared: Bool) -> String {
+        if status.needsUpdate {
             return String(localized: "Update Moments to keep syncing")
         }
-        if sharing.sync.storageFull {
+        if status.storageFull {
             return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
         }
-        // After a restore from a backup, until the whole shared zone has
+        // After a restore from a backup, until the whole zone has
         // been gone over again; the changes it queues meanwhile are part of it.
-        if sharing.sync.catchingUp {
-            return String(localized: "Syncing everything with your partner again")
+        if status.catchingUp {
+            return includeShared
+                ? String(localized: "Syncing everything with your partner again")
+                : String(localized: "Syncing your library with iCloud again")
         }
-        if sharing.sync.pendingCount > 0 {
-            return String(localized: "\(sharing.sync.pendingCount) changes waiting to be sent")
+        if status.pendingCount > 0 {
+            return String(localized: "\(status.pendingCount) changes waiting to be sent")
         }
-        if let last = sharing.sync.lastSync {
+        if let last = status.lastSync {
             return String(localized: "Up to date · \(last.formatted(.relative(presentation: .named)))")
         }
         return String(localized: "Waiting for the first sync")
@@ -727,5 +813,58 @@ struct SharingSyncBatchProgress: Equatable {
         batchTotal = 0
         remaining = 0
         showingCompletion = false
+    }
+}
+
+/// Bounds inline chapter lists in Mac Sharing Settings (`<= 3` shown inline,
+/// `> 3` collapsed into `"N chapters · Manage…"` opening the bounded sheet).
+enum SharingChaptersCollapsePolicy {
+    static let inlineLimit = 3
+
+    static func shouldCollapse(count: Int) -> Bool {
+        count > inlineLimit
+    }
+}
+
+/// Combines `moments-shared` and `moments-own` status for Mac Sharing Settings
+/// so own-library iCloud sync is visible even before partner sharing is set up,
+/// and severe own-zone problems are never masked while sharing is active.
+enum SharingSyncStatusCombiner {
+    static func combined(
+        shared: CloudSyncEngine.Status,
+        own: CloudSyncEngine.Status,
+        includeShared: Bool
+    ) -> CloudSyncEngine.Status {
+        guard includeShared else { return own }
+        var merged = CloudSyncEngine.Status()
+        merged.isSyncing = shared.isSyncing || own.isSyncing
+        merged.pendingCount = shared.pendingCount + own.pendingCount
+        merged.pendingMemoryIDs = shared.pendingMemoryIDs.union(own.pendingMemoryIDs)
+        merged.storageFull = shared.storageFull || own.storageFull
+        merged.needsUpdate = shared.needsUpdate || own.needsUpdate
+        merged.catchingUp = shared.catchingUp || own.catchingUp
+        switch (shared.lastSync, own.lastSync) {
+        case let (a?, b?): merged.lastSync = max(a, b)
+        case let (a?, nil): merged.lastSync = a
+        case let (nil, b?): merged.lastSync = b
+        case (nil, nil): merged.lastSync = nil
+        }
+        switch (shared.trouble, own.trouble) {
+        case let (a?, b?): merged.trouble = max(a, b)
+        case let (a?, nil): merged.trouble = a
+        case let (nil, b?): merged.trouble = b
+        case (nil, nil): merged.trouble = nil
+        }
+        return merged
+    }
+
+    static func showsOwnSyncSection(isOwnZoneActive: Bool, own: CloudSyncEngine.Status) -> Bool {
+        isOwnZoneActive
+            || own.isSyncing
+            || own.lastSync != nil
+            || own.pendingCount > 0
+            || own.trouble != nil
+            || own.storageFull
+            || own.needsUpdate
     }
 }

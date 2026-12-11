@@ -108,11 +108,9 @@ struct SendDiagnosticsSheet: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("diagnostics.done")
         case .preview, .sending, .failed:
-            Button(String(localized: "Save as File…")) {
-                saveProblem = !DiagnosticsExport.save(report)
-            }
-            .disabled(state == .sending)
-            .accessibilityIdentifier("diagnostics.save-file")
+            saveAsFileButton(isPrimary: Self.endpoint == nil)
+                .disabled(state == .sending)
+                .accessibilityIdentifier("diagnostics.save-file")
             Spacer()
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -123,6 +121,20 @@ struct SendDiagnosticsSheet: View {
                     .disabled(state == .sending)
                     .accessibilityIdentifier("diagnostics.send")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func saveAsFileButton(isPrimary: Bool) -> some View {
+        let button = Button(String(localized: "Save as File…")) {
+            saveProblem = !DiagnosticsExport.save(report)
+        }
+        if isPrimary {
+            button
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        } else {
+            button
         }
     }
 

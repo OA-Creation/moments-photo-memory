@@ -6802,6 +6802,28 @@
         }
       }
     },
+    "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay private to your own devices. Originals are never uploaded, only a smaller preview." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle die Kapitel zum Teilen aus und lade dann deinen Partner ein. Nach dem Beitritt sieht er Fotos und Erinnerungen dieser Kapitel und kann weiterschreiben. Nicht gewählte Kapitel bleiben privat auf deinen eigenen Geräten. Originale werden nie hochgeladen, nur kleinere Vorschauen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay private to your own devices. Originals are never uploaded, only a smaller preview."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先选好要结伴的篇章，再邀请对方。对方加入后，能看到这些篇章的照片和回忆，也可以接着写。没选的篇章只留在你自己的设备间。原图从不上传，只发缩小后的预览图。"
+          }
+        }
+      }
+    },
     "Choose the cover" : {
       "localizations" : {
         "de" : {
@@ -8666,6 +8688,28 @@
         }
       }
     },
+    "Deleting an entry leaves your chapters as they are; it is only no longer used." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du einen Eintrag löschst, bleiben deine Kapitel wie sie sind; er wird nur nicht mehr genutzt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleting an entry leaves your chapters as they are; it is only no longer used."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删掉一条不会改变现有篇章，只是以后不再参考它。"
+          }
+        }
+      }
+    },
     "Details" : {
       "localizations" : {
         "de" : {
@@ -10346,6 +10390,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "以后去%@（%lld 公里内）也不算旅行"
+          }
+        }
+      }
+    },
+    "From now on, visits to %@ are no trip" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Besuche in %@ sind ab jetzt keine Reise"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From now on, visits to %@ are no trip"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后去 %@ 不算旅行"
           }
         }
       }
@@ -12766,6 +12832,28 @@
         }
       }
     },
+    "Manage…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwalten …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manage…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理…"
+          }
+        }
+      }
+    },
     "Many photos each day" : {
       "localizations" : {
         "de" : {
@@ -13710,6 +13798,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Moments 用这些地方分辨日常和旅行。只存在这台 Mac 上。"
+          }
+        }
+      }
+    },
+    "Moments uses these places to tell daily life from trips. Synced across your devices with iCloud." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments unterscheidet anhand dieser Orte Alltag von Reisen. Wird über iCloud auf deinen Geräten synchronisiert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments uses these places to tell daily life from trips. Synced across your devices with iCloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 用这些地点区分日常和旅行，并通过 iCloud 在你的设备间同步。"
           }
         }
       }
@@ -22298,6 +22408,28 @@
         }
       }
     },
+    "Syncing your library with iCloud again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Mediathek wird wieder mit iCloud synchronisiert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncing your library with iCloud again"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在与 iCloud 重新同步你的资料库"
+          }
+        }
+      }
+    },
     "Syncing, %lld left" : {
       "localizations" : {
         "de" : {
@@ -22316,6 +22448,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在同步，还有 %lld 条"
+          }
+        }
+      }
+    },
+    "Syncing…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird synchronisiert …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncing…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在同步…"
           }
         }
       }
@@ -25488,6 +25642,28 @@
         }
       }
     },
+    "Update in App Store" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im App Store aktualisieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update in App Store"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 App Store 中更新"
+          }
+        }
+      }
+    },
     "Update in TestFlight" : {
       "localizations" : {
         "de" : {
@@ -27611,6 +27787,28 @@
         }
       }
     },
+    "Your library syncs across your own devices with iCloud. Shared chapters are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose chapters to share on your Mac." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Mediathek wird über iCloud auf deinen eigenen Geräten synchronisiert. Gemeinsame Kapitel liegen in deiner eigenen iCloud, und nur ihr beide könnt sie sehen. Lade deinen Partner auf deinem Mac ein und wähle die Kapitel zum Teilen aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your library syncs across your own devices with iCloud. Shared chapters are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose chapters to share on your Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的资料库会通过 iCloud 在你自己的设备间同步。结伴的篇章存在你自己的 iCloud 里，只有你们两个人看得到。在 Mac 上邀请对方并选择要共享的篇章。"
+          }
+        }
+      }
+    },
     "Your library was left as it was. %@" : {
       "localizations" : {
         "de" : {
@@ -27721,6 +27919,28 @@
         }
       }
     },
+    "Your partner is removed and every shared chapter disappears from their devices. What they wrote stays in your library, and your photos and memories are not deleted. To record together again, send a new invitation." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner wird entfernt und alle gemeinsamen Kapitel verschwinden von seinen Geräten. Was er geschrieben hat, bleibt in deiner Mediathek, und deine Fotos und Erinnerungen werden nicht gelöscht. Um wieder gemeinsam zu schreiben, sende eine neue Einladung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner is removed and every shared chapter disappears from their devices. What they wrote stays in your library, and your photos and memories are not deleted. To record together again, send a new invitation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方会被移出，所有结伴的篇章都会从对方设备上消失。对方写过的话会留在你的资料库里，你的照片和回忆不会被删。以后想再结伴，发一份新邀请就行。"
+          }
+        }
+      }
+    },
     "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation." : {
       "localizations" : {
         "de" : {
@@ -27739,6 +27959,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对方会从共享里移出，所有结伴的篇章在对方那边都会消失。对方写过的回忆会留在这台 Mac 上，你的照片和回忆不会被删。要再一起记录，需要重新邀请。"
+          }
+        }
+      }
+    },
+    "Your partner joins by opening the link in Moments on their Mac or iPhone." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner tritt bei, indem er den Link in Moments auf seinem Mac oder iPhone öffnet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner joins by opening the link in Moments on their Mac or iPhone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方在 Mac 或 iPhone 的 Moments 里打开这个链接就能加入。"
           }
         }
       }

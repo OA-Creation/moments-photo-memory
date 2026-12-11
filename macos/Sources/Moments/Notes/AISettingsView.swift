@@ -1,6 +1,35 @@
 import MomentsCore
 import SwiftUI
 
+/// Presentation rules for Mac AI Settings: when Apple Intelligence is
+/// unavailable on the host Mac hardware/OS, collapse the dead grayed-out
+/// on-device placeholder row and show the usable custom model fields directly.
+enum AISettingsPresentation {
+    struct Display: Equatable {
+        let showsModelPicker: Bool
+        let effectiveEngine: AIEngine
+        let showsOnDeviceUnavailablePlaceholder: Bool
+    }
+
+    static func display(
+        onDeviceUnavailableReason: String?,
+        storedEngine: AIEngine
+    ) -> Display {
+        guard onDeviceUnavailableReason == nil else {
+            return Display(
+                showsModelPicker: false,
+                effectiveEngine: .cloud,
+                showsOnDeviceUnavailablePlaceholder: false
+            )
+        }
+        return Display(
+            showsModelPicker: true,
+            effectiveEngine: storedEngine,
+            showsOnDeviceUnavailablePlaceholder: false
+        )
+    }
+}
+
 /// AI organizing, in a few rows: on or off, which model, and for a custom
 /// model its address, name and key. On by default with the on-device model;
 /// a custom model is whatever service the person points it at. Only
@@ -64,6 +93,13 @@ struct AISettingsSections: View {
         AIEngine(rawValue: engineRaw) ?? .onDevice
     }
 
+    private var presentation: AISettingsPresentation.Display {
+        AISettingsPresentation.display(
+            onDeviceUnavailableReason: AppleOnDeviceOrganizer.unavailableReason(),
+            storedEngine: engine
+        )
+    }
+
     var body: some View {
         Section {
             Toggle(String(localized: "Organize memories with AI after you write"), isOn: $enabled)
@@ -105,24 +141,22 @@ struct AISettingsSections: View {
                 // settles; a newer edit cancels the wait.
                 .task(id: "\(enabled)|\(engineRaw)|\(baseURL)|\(model)|\(apiKey)") { await checkConnection() }
             if enabled {
-                Picker(String(localized: "Model"), selection: $engineRaw) {
-                    Text(String(localized: "On this Mac")).tag(AIEngine.onDevice.rawValue)
-                    Text(String(localized: "Custom")).tag(AIEngine.cloud.rawValue)
+                if presentation.showsModelPicker {
+                    Picker(String(localized: "Model"), selection: $engineRaw) {
+                        Text(String(localized: "On this Mac")).tag(AIEngine.onDevice.rawValue)
+                        Text(String(localized: "Custom")).tag(AIEngine.cloud.rawValue)
+                    }
+                    .pickerStyle(.segmented)
+                    // Another model: a test of the custom one stops, even with
+                    // the first row out of sight.
+                    .onChange(of: engineRaw) { stopTest() }
+                    .accessibilityIdentifier("settings.ai-engine")
                 }
-                .pickerStyle(.segmented)
-                // Another model: a test of the custom one stops, even with
-                // the first row out of sight.
-                .onChange(of: engineRaw) { stopTest() }
-                .accessibilityIdentifier("settings.ai-engine")
-                switch engine {
+                switch presentation.effectiveEngine {
                 case .onDevice:
                     LabeledContent(String(localized: "Status")) {
                         VStack(alignment: .trailing, spacing: 2) {
-                            if let reason = AppleOnDeviceOrganizer.unavailableReason() {
-                                Text(reason).foregroundStyle(Paper.muted)
-                            } else {
-                                PaperStatus(.done, String(localized: "Ready"))
-                            }
+                            PaperStatus(.done, String(localized: "Ready"))
                             LastOrganizeFailureStatus()
                         }
                     }
@@ -227,7 +261,7 @@ struct AISettingsSections: View {
     private var footer: String {
         let words = String(localized: "Your words are never changed. What AI adds is marked AI and can be undone.")
         guard enabled else { return words }
-        switch engine {
+        switch presentation.effectiveEngine {
         case .onDevice:
             return String(localized: "Runs on this Mac when it can, and then your words never leave it. When it can't, a custom model is used if you set one up.") + " " + words
         case .cloud:
@@ -295,16 +329,17 @@ struct AISettingsSections: View {
     /// Once typing settles: saves the key, and asks the model by itself
     /// when the setup is whole and new enough (`AIKeyGuard.Edits`).
     private func checkConnection() async {
-        let setup = "\(enabled)|\(engineRaw)"
+        let activeEngine = presentation.effectiveEngine
+        let setup = "\(enabled)|\(activeEngine.rawValue)"
         let switched = seenSetup.map { $0 != setup } ?? false
         seenSetup = setup
-        guard enabled, engine == .cloud else {
+        guard enabled, activeEngine == .cloud else {
             edits.settleSwitch()
             stopTest()
             status = .idle
             // Switched to the on-device model, and it can run here: words
             // kept from failed tries go to it.
-            if switched, enabled, engine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
+            if switched, enabled, activeEngine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
                 AISettings.noteSetupWorks()
             }
             return

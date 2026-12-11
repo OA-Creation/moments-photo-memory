@@ -1300,7 +1300,9 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
         let value: String = String(describing: toggle.value ?? "nil")
         XCTAssertTrue(["1", "true"].contains(value), "AI does not start on: \(value)")
-        for identifier in ["settings.ai-engine", "settings.ai-address", "settings.ai-model", "settings.ai-key"] {
+        // On Macs without Apple Intelligence, the model switcher is hidden and
+        // Settings goes straight to the three custom-model fields (Item 85 B-06).
+        for identifier in ["settings.ai-address", "settings.ai-model", "settings.ai-key"] {
             XCTAssertTrue(element(in: app, identifier: identifier).exists, "\(identifier) is missing")
         }
         let window = app.windows.containing(.any, identifier: "settings.ai-enabled").firstMatch
@@ -1358,23 +1360,21 @@ final class MomentsUITests: XCTestCase {
         app.terminate()
     }
 
-    /// Settings › 我的地点: the line under "a stay this long is no trip" says
-    /// the shortest it goes, as the review's after-image for item 26 writes
-    /// it (`docs/design/approved/stay-length.md`).
+    /// Settings › 我的地点: Item 85 B-03 unified Your places into one compact
+    /// section and removed the exposed stay-length stepper from the Settings UI
+    /// while keeping the underlying smart default intact.
     func testStayLengthSaysItsShortestInChinese() {
         let app = launch(language: "zh-Hans")
         app.typeKey(",", modifierFlags: .command)
-        let days = element(in: app, identifier: "settings.places.days")
-        XCTAssertTrue(days.waitForExistence(timeout: launchTimeout), "Settings has no stay length")
-        let note = element(in: app, identifier: "settings.places.days.note")
-        XCTAssertTrue(note.waitForExistence(timeout: launchTimeout), "The stay length has no line under it")
-        let window = app.windows.containing(.any, identifier: "settings.places.days").firstMatch
+        let addPlace = element(in: app, identifier: "settings.places.add")
+        XCTAssertTrue(addPlace.waitForExistence(timeout: launchTimeout), "Settings has no Your places section")
+        XCTAssertFalse(element(in: app, identifier: "settings.places.days").exists, "Stay-length stepper should be removed from Settings UI")
+        XCTAssertFalse(element(in: app, identifier: "settings.places.days.note").exists, "Stay-length footnote should be removed from Settings UI")
+        let window = app.windows.containing(.any, identifier: "settings.places.add").firstMatch
         let attachment = XCTAttachment(screenshot: window.screenshot())
         attachment.name = "stay-length-01-settings-evidence"
         attachment.lifetime = .keepAlways
         add(attachment)
-        let words = "住满这么多天（最少 21 天）：回来了的算一段长住，一直住下去的（比如新的工作地）算日常。"
-        XCTAssertEqual(shownText(note), words, "The line under the stay length says something else")
         app.terminate()
     }
 

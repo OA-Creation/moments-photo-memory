@@ -9,7 +9,6 @@ import UniformTypeIdentifiers
 struct AboutSettingsSection: View {
     var hasStore: Bool
     @Environment(BackupController.self) private var backups
-    @State private var exportProblem = false
 
     var body: some View {
         Section {
@@ -29,19 +28,7 @@ struct AboutSettingsSection: View {
                 .accessibilityIdentifier("settings.about-show-library")
             }
             LabeledContent(String(localized: "Diagnostics")) {
-                HStack(spacing: 8) {
-                    if exportProblem {
-                        Text(String(localized: "Couldn't save the file."))
-                            .font(.callout)
-                            .foregroundStyle(Paper.accent)
-                    }
-                    if hasStore {
-                        LibraryDiagnosticsExportButton(exportProblem: $exportProblem)
-                    } else {
-                        DiagnosticsExportButton(exportProblem: $exportProblem, context: nil)
-                    }
-                    SendDiagnosticsButton(hasStore: hasStore)
-                }
+                SendDiagnosticsButton(hasStore: hasStore)
             }
         } header: {
             Text(String(localized: "About"))
@@ -50,30 +37,6 @@ struct AboutSettingsSection: View {
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
         }
-    }
-}
-
-/// The library's context, for its counts, exists only with a store.
-private struct LibraryDiagnosticsExportButton: View {
-    @Binding var exportProblem: Bool
-    @Environment(\.modelContext) private var modelContext
-
-    var body: some View {
-        DiagnosticsExportButton(exportProblem: $exportProblem, context: modelContext)
-    }
-}
-
-private struct DiagnosticsExportButton: View {
-    @Binding var exportProblem: Bool
-    let context: ModelContext?
-    @Environment(SharingController.self) private var sharing: SharingController?
-
-    var body: some View {
-        Button(String(localized: "Export Diagnostics…")) {
-            let report = DiagnosticsExport.report(context: context, sync: sharing?.diagnostics)
-            exportProblem = !DiagnosticsExport.save(report)
-        }
-        .accessibilityIdentifier("settings.about-export-diagnostics")
     }
 }
 

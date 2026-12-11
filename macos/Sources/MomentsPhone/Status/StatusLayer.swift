@@ -5,14 +5,40 @@ import SwiftUI
 /// Syncing (C7) and update needed (C11) scroll with the Chapters list instead
 /// (`StatusNoticeStack`). When nothing floats, nothing is drawn.
 struct StatusLayer: View {
-    var topPadding: CGFloat = PhoneMetrics.control + 12
+    /// Minimum top offset when overlaid on pushed pages with a floating top bar
+    /// (`ChapterReadPage`, `WritingPage`) so `OfflineNoticeBar` never overlaps
+    /// navigation titles or controls.
+    static let defaultOverlayTopPadding: CGFloat = PhoneMetrics.control + 20
+    /// Extra top clearance under accessibility Dynamic Type sizes where
+    /// collapsed navigation titles grow taller.
+    static let accessibilityOverlayTopPadding: CGFloat = PhoneMetrics.control + 32
+
+    var topPadding: CGFloat = StatusLayer.defaultOverlayTopPadding
     var bottomPadding: CGFloat = 0
 
     @Environment(PhoneStatus.self) private var status
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// Resolves safe top padding for `StatusLayer`:
+    /// - Inset placement (root tabs inside `.safeAreaInset(edge: .top)`, where
+    ///   `requested < PhoneMetrics.control`) keeps its compact padding because
+    ///   SwiftUI already pushes content below the navigation title.
+    /// - Overlay placement (pushed pages, where `requested >= PhoneMetrics.control`)
+    ///   enforces full clearance below the top bar across standard and
+    ///   accessibility Dynamic Type sizes.
+    static func resolvedTopPadding(requested: CGFloat, isAccessibilitySize: Bool) -> CGFloat {
+        guard requested >= PhoneMetrics.control else { return requested }
+        let minimum: CGFloat = isAccessibilitySize ? accessibilityOverlayTopPadding : defaultOverlayTopPadding
+        return max(requested, minimum)
+    }
 
     var body: some View {
         let notices: [StatusNotice] = StatusNoticePresentation.floatingNotices(for: status.facts)
+        let effectiveTopPadding: CGFloat = Self.resolvedTopPadding(
+            requested: topPadding,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
         Group {
             if !notices.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -25,7 +51,7 @@ struct StatusLayer: View {
                     }
                 }
                 .padding(.horizontal, PhoneMetrics.screenInset)
-                .padding(.top, topPadding)
+                .padding(.top, effectiveTopPadding)
                 .padding(.bottom, bottomPadding)
             }
         }
@@ -85,7 +111,8 @@ struct InlineStatusNoticeList: View {
     private func noticeView(for notice: StatusNotice) -> some View {
         switch notice {
         case .updateNeeded:
-            UpdateNeededNoticeCard { openTestFlight() }
+            let channel: PhoneUpdateChannel = .current()
+            UpdateNeededNoticeCard(buttonTitle: channel.buttonTitle) { openUpdate(channel) }
                 .accessibilityIdentifier(notice.statusIdentifier)
         case .syncing(let remaining):
             let fraction: Double = SyncProgressTracker.fraction(
@@ -99,13 +126,63 @@ struct InlineStatusNoticeList: View {
         }
     }
 
-    private func openTestFlight() {
+    private func openUpdate(_ channel: PhoneUpdateChannel) {
         let open = openURL
-        open(PhoneExternalLinks.testFlightURL) { (accepted: Bool) in
+        open(channel.primaryURL) { (accepted: Bool) in
             guard !accepted else { return }
             Task { @MainActor in
-                open(PhoneExternalLinks.testFlightAppStoreURL)
+                open(channel.fallbackURL)
             }
+        }
+    }
+}
+
+/// Distribution channel used by `UpdateNeededNoticeCard` so production App Store
+/// builds open the App Store with accurate copy instead of hardcoded TestFlight
+/// wording, while TestFlight release builds continue to open TestFlight.
+enum PhoneUpdateChannel: Equatable {
+    case appStore
+    case testFlight
+
+    static let appStoreUpdatesURL = URL(string: "itms-apps://apps.apple.com/updates")!
+    static let appStoreWebURL = URL(string: "https://apps.apple.com")!
+
+    static func current(
+        receiptLastPathComponent: String? = Bundle.main.appStoreReceiptURL?.lastPathComponent,
+        isDebugBuild: Bool = defaultIsDebugBuild
+    ) -> PhoneUpdateChannel {
+        if !isDebugBuild && receiptLastPathComponent == "sandboxReceipt" {
+            return .testFlight
+        }
+        return .appStore
+    }
+
+    private static var defaultIsDebugBuild: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    var buttonTitle: String {
+        switch self {
+        case .appStore: String(localized: "Update in App Store")
+        case .testFlight: String(localized: "Update in TestFlight")
+        }
+    }
+
+    var primaryURL: URL {
+        switch self {
+        case .appStore: Self.appStoreUpdatesURL
+        case .testFlight: PhoneExternalLinks.testFlightURL
+        }
+    }
+
+    var fallbackURL: URL {
+        switch self {
+        case .appStore: Self.appStoreWebURL
+        case .testFlight: PhoneExternalLinks.testFlightAppStoreURL
         }
     }
 }
@@ -214,6 +291,7 @@ private struct SyncingNoticeBar: View {
 /// Frosted-glass notice card when another device synced a newer format
 /// (mock-up C11). Reading and writing stay untouched underneath.
 private struct UpdateNeededNoticeCard: View {
+    let buttonTitle: String
     let action: () -> Void
 
     var body: some View {
@@ -222,7 +300,7 @@ private struct UpdateNeededNoticeCard: View {
             symbol: StatusNoticePresentation.symbolName(for: .updateNeeded),
             message: Text("A device is using a newer version of Moments. What you wrote is still on this iPhone and syncs after the update.")
         ) {
-            PhoneActionButton("Update in TestFlight", kind: .prominent, size: .small, action: action)
+            PhoneActionButton(buttonTitle, kind: .prominent, size: .small, action: action)
                 .accessibilityIdentifier("status.updateNeeded.action")
         }
     }

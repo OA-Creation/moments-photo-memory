@@ -88,6 +88,16 @@ final class PhoneStatus {
         return sharing.sync.isSyncing || sharing.ownSync.isSyncing
     }
 
+    /// True when manual sync can be requested from Settings.
+    var canSyncNow: Bool {
+        sharing != nil
+    }
+
+    /// Requests an immediate sync pass across active iCloud zones.
+    func syncNow() {
+        sharing?.syncNow()
+    }
+
     /// True when this account is the owner side of an active share.
     var isShareOwner: Bool {
         if case .shared(let isOwner) = sharing?.phase { return isOwner }

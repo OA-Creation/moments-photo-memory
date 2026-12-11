@@ -117,7 +117,8 @@ final class MomentsSaveProblemUITests: XCTestCase {
         XCTAssertTrue(version.waitForExistence(timeout: launchTimeout), "Settings has no version")
         let text = (version.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? version.label
         XCTAssertTrue(text.contains("Version"), "Unexpected version text: \(text)")
-        XCTAssertTrue(element(in: app, identifier: "settings.about-export-diagnostics").exists, "No Export Diagnostics button")
+        XCTAssertTrue(element(in: app, identifier: "settings.about-send-diagnostics").exists, "No Send Diagnostics button")
+        XCTAssertFalse(element(in: app, identifier: "settings.about-export-diagnostics").exists, "Redundant Export Diagnostics button should be removed")
         XCTAssertTrue(element(in: app, identifier: "settings.about-show-library").exists, "No Show in Finder button")
         capture(app, named: "save-problem-02-settings-about")
     }

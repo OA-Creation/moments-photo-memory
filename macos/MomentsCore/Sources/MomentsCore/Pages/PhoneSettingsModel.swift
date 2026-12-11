@@ -65,6 +65,8 @@ public enum PhoneSettingsRule {
         public var showsSyncRow: Bool
         public var syncStatus: SyncStatus
         public var syncIsProblem: Bool
+        public var canSyncNow: Bool
+        public var isSyncingNow: Bool
         public var versionText: String
 
         public init(
@@ -74,6 +76,8 @@ public enum PhoneSettingsRule {
             showsSyncRow: Bool,
             syncStatus: SyncStatus,
             syncIsProblem: Bool,
+            canSyncNow: Bool = false,
+            isSyncingNow: Bool = false,
             versionText: String
         ) {
             self.partnerHeading = partnerHeading
@@ -82,6 +86,8 @@ public enum PhoneSettingsRule {
             self.showsSyncRow = showsSyncRow
             self.syncStatus = syncStatus
             self.syncIsProblem = syncIsProblem
+            self.canSyncNow = canSyncNow
+            self.isSyncingNow = isSyncingNow
             self.versionText = versionText
         }
     }
@@ -187,6 +193,23 @@ public enum PhoneSettingsRule {
         case .syncing, .waitingToSend, .upToDate, .waitingForFirstSync:
             syncIsProblem = false
         }
+        let isSyncingNow: Bool
+        if case .syncing = syncStatus {
+            isSyncingNow = true
+        } else {
+            isSyncingNow = inputs.isSyncing
+        }
+        let canSyncNow: Bool
+        if !showsSyncRow || isSyncingNow || !inputs.facts.isOnline {
+            canSyncNow = false
+        } else {
+            switch syncStatus {
+            case .updateNeeded, .offline, .syncing:
+                canSyncNow = false
+            case .storageFull, .error, .waitingToSend, .upToDate, .waitingForFirstSync:
+                canSyncNow = true
+            }
+        }
 
         return Presentation(
             partnerHeading: heading,
@@ -195,6 +218,8 @@ public enum PhoneSettingsRule {
             showsSyncRow: showsSyncRow,
             syncStatus: syncStatus,
             syncIsProblem: syncIsProblem,
+            canSyncNow: canSyncNow,
+            isSyncingNow: isSyncingNow,
             versionText: versionDisplay(marketing: inputs.appVersion, build: inputs.buildNumber)
         )
     }
