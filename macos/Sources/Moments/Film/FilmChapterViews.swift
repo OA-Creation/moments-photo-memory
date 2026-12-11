@@ -54,14 +54,72 @@ struct FilmToolbarState: Equatable {
 final class FilmSetupSession {
     var inviteText = ""
     var problem: String?
+    var copiedPrompt = false
+    var clipboardHasInvite = false
     let studio: FilmStudio
+    private var copiedResetTask: Task<Void, Never>?
 
     init(studio: FilmStudio = .shared) {
         self.studio = studio
     }
 
     var canConnect: Bool {
-        !inviteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !studio.isBusy
+        FilmSettingsPresentation.canConnectCode(inviteText, isBusy: studio.isBusy)
+    }
+
+    func refreshClipboard(text: String? = nil, now: Date = Date()) {
+        let candidate = text ?? NSPasteboard.general.string(forType: .string)
+        clipboardHasInvite = FilmSettingsPresentation.showsPasteClipboardPill(
+            clipboardText: candidate,
+            currentInput: inviteText,
+            now: now
+        )
+    }
+
+    @discardableResult
+    func pasteInviteFromClipboard(text: String? = nil) -> Bool {
+        guard let raw = text ?? NSPasteboard.general.string(forType: .string) else {
+            clipboardHasInvite = false
+            return false
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clipboardHasInvite = false
+            return false
+        }
+        inviteText = trimmed
+        problem = nil
+        clipboardHasInvite = false
+        return true
+    }
+
+    @discardableResult
+    func copySetupPrompt(
+        language: FilmSetupPrompt.Language? = nil,
+        writeToPasteboard: ((String) -> Void)? = nil,
+        resetAfter: Duration = .milliseconds(2_500)
+    ) -> String {
+        let prompt = FilmSetupPrompt.claudeSetupPrompt(language: language)
+        if let writeToPasteboard {
+            writeToPasteboard(prompt)
+        } else {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(prompt, forType: .string)
+        }
+        copiedResetTask?.cancel()
+        copiedPrompt = true
+        copiedResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: resetAfter)
+            guard !Task.isCancelled else { return }
+            self?.copiedPrompt = false
+        }
+        return prompt
+    }
+
+    func cancelCopiedFeedback() {
+        copiedResetTask?.cancel()
+        copiedResetTask = nil
     }
 
     @discardableResult
@@ -72,6 +130,7 @@ final class FilmSetupSession {
             return false
         }
         inviteText = ""
+        clipboardHasInvite = false
         problem = nil
         return true
     }
@@ -84,6 +143,7 @@ final class FilmSetupSession {
             return false
         }
         inviteText = ""
+        clipboardHasInvite = false
         problem = nil
         return true
     }
@@ -100,6 +160,7 @@ struct FilmSetupPopoverContent: View {
     var onConnectText: () -> Void
     var onImportFile: () -> Void
     var onOpenSettings: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -107,44 +168,44 @@ struct FilmSetupPopoverContent: View {
                 Text(String(localized: "Set Up Chapter Films"))
                     .font(.headline)
                     .foregroundStyle(Paper.ink)
-                Text(String(localized: "Connect your film relay to turn chapters into short animated films."))
+                Text(String(localized: "Let Claude turn a chapter's photos and both of your memories into a 16:9 hand-drawn animated short film."))
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                TextField(
-                    String(localized: "Paste invite JSON or code"),
-                    text: $session.inviteText,
-                    axis: .vertical
-                )
-                .lineLimit(2...4)
-                .textFieldStyle(.paper(invalid: session.problem != nil))
-                .font(.callout)
-                .disabled(session.studio.isBusy)
-                .onChange(of: session.inviteText) { _, _ in
-                    if session.problem != nil { session.clearProblem() }
-                }
-                .accessibilityIdentifier("film.setup.code")
-
-                if let problem = session.problem {
-                    PaperStatus(.problem, problem)
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("film.setup.problem")
-                }
-
                 HStack(spacing: 8) {
-                    Button(String(localized: "Import Invite File…"), action: onImportFile)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                    TextField(
+                        String(localized: "Paste connection code…"),
+                        text: $session.inviteText
+                    )
+                    .lineLimit(1)
+                    .textFieldStyle(.paper(invalid: session.problem != nil))
+                    .font(.callout)
+                    .disabled(session.studio.isBusy)
+                    .onSubmit {
+                        if session.canConnect { onConnectText() }
+                    }
+                    .onChange(of: session.inviteText) { _, _ in
+                        if session.problem != nil { session.clearProblem() }
+                    }
+                    .accessibilityIdentifier("film.setup.code")
+
+                    if session.clipboardHasInvite && session.inviteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(String(localized: "Paste")) {
+                            session.pasteInviteFromClipboard()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .disabled(session.studio.isBusy)
-                        .accessibilityIdentifier("film.setup.import")
-                    Spacer(minLength: 4)
+                        .accessibilityIdentifier("film.setup.paste")
+                    }
+
                     if session.studio.isBusy {
                         WaitingLine()
                     }
+
                     Button(String(localized: "Connect"), action: onConnectText)
                         .buttonStyle(.borderedProminent)
                         .lineLimit(1)
@@ -153,26 +214,56 @@ struct FilmSetupPopoverContent: View {
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("film.setup.connect")
                 }
+
+                if let problem = session.problem {
+                    PaperStatus(.problem, problem)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("film.setup.problem")
+                }
+
+                Button {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        _ = session.copySetupPrompt()
+                    }
+                } label: {
+                    Label(
+                        session.copiedPrompt
+                            ? String(localized: "Copied — paste into Claude Code")
+                            : String(localized: "Copy Setup Prompt for Claude"),
+                        systemImage: session.copiedPrompt ? "checkmark" : "doc.on.doc"
+                    )
+                    .foregroundStyle(session.copiedPrompt ? Paper.positive : Paper.ink)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("film.setup.copy-claude-prompt")
             }
 
             Divider()
 
-            HStack(alignment: .top, spacing: 8) {
-                Text(String(localized: "Only memories, route, and smaller photo copies go through your relay, never originals."))
-                    .font(.caption)
+            HStack(spacing: 12) {
+                Button(String(localized: "Import Invite File…"), action: onImportFile)
+                    .buttonStyle(.link)
                     .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .disabled(session.studio.isBusy)
+                    .accessibilityIdentifier("film.setup.import")
+                Spacer(minLength: 8)
                 Button(String(localized: "Open Settings…"), action: onOpenSettings)
                     .buttonStyle(.link)
                     .foregroundStyle(Paper.accent)
                     .font(.caption)
+                    .lineLimit(1)
                     .fixedSize()
                     .accessibilityIdentifier("film.setup.settings")
             }
         }
         .padding(16)
-        .frame(width: 360, alignment: .leading)
+        .frame(width: 380, alignment: .leading)
+        .onAppear { session.refreshClipboard() }
+        .onDisappear { session.cancelCopiedFeedback() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("film.setup.popover")
     }

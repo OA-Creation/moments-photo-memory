@@ -1602,6 +1602,28 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 continue
             }
             guard isReadable(ckRecord, in: slot) else { continue }
+            // Partner film pairing invites ride on the deployed `PreviewAsset`
+            // record type inside `moments-shared` with zero schema changes;
+            // keep them out of `SyncCoordinator` (so reconcile never deletes
+            // them as unanchored previews) and forward arrival to the partner.
+            if ckRecord.recordType == SyncRecordType.previewAsset.rawValue,
+               CloudKitRecordCoding.stringField("mediaID", in: ckRecord, type: .previewAsset, space: slot.space) == OnDemandCloudMediaStore.partnerFilmInviteLogicalKey {
+                if slot.space == .shared,
+                   scope == .sharedDatabase,
+                   let asset = ckRecord["preview"] as? CKAsset,
+                   let url = asset.fileURL,
+                   let data = try? Data(contentsOf: url),
+                   !data.isEmpty {
+                    Task { @MainActor in
+                        NotificationCenter.default.post(
+                            name: .momentsPartnerFilmInviteArrived,
+                            object: nil,
+                            userInfo: ["data": data]
+                        )
+                    }
+                }
+                continue
+            }
             guard let record = CloudKitRecordCoding.syncRecord(
                 from: ckRecord,
                 expectedSpace: slot.space,

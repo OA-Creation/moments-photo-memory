@@ -511,6 +511,68 @@ actor OnDemandCloudMediaStore {
         }
     }
 
+    // MARK: - Partner Film Invite Auto-Sync (Zero Schema Drift)
+
+    /// Logical key stored in the already-deployed `PreviewAsset` record type inside
+    /// `moments-shared` (`film-*` prefix so `OnDemandCloudMediaKey.isOnDemandKey`
+    /// keeps it isolated from JPEG photo previews and SwiftData rows).
+    static let partnerFilmInviteLogicalKey = "film-partner-invite"
+
+    /// Uploads a short-lived one-time partner film invite JSON payload into
+    /// `moments-shared` using the already-deployed `PreviewAsset` record type
+    /// (zero CloudKit schema changes).
+    func uploadPartnerFilmInvite(_ data: Data) async throws {
+        guard !data.isEmpty else { throw OnDemandCloudMediaError.missingSourceFile }
+        guard let sharedBackend, let sharedZoneID else {
+            throw OnDemandCloudMediaError.backendUnavailable
+        }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appending(path: "moments-partner-film-invite-\(UUID().uuidString).json")
+        try data.write(to: tempURL, options: [.atomic])
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try await uploadAsset(
+            at: tempURL,
+            logicalKey: Self.partnerFilmInviteLogicalKey,
+            space: .shared,
+            backend: sharedBackend,
+            zoneID: sharedZoneID,
+            recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: Self.partnerFilmInviteLogicalKey)
+        )
+    }
+
+    /// Fetches the latest partner film invite JSON payload from `moments-shared`,
+    /// returning `nil` when none is present or the shared backend is unavailable.
+    func fetchPartnerFilmInvite() async -> Data? {
+        guard let sharedBackend, let sharedZoneID else { return nil }
+        let recordID = CKRecord.ID(
+            recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: Self.partnerFilmInviteLogicalKey),
+            zoneID: sharedZoneID
+        )
+        do {
+            guard let ckRecord = try await sharedBackend.fetchRecord(with: recordID) else {
+                return nil
+            }
+            guard CloudKitRecordCoding.stringField(
+                "mediaID",
+                in: ckRecord,
+                type: .previewAsset,
+                space: .shared
+            ) == Self.partnerFilmInviteLogicalKey else {
+                return nil
+            }
+            guard let ckAsset = ckRecord["preview"] as? CKAsset,
+                  let assetURL = ckAsset.fileURL,
+                  let data = try? Data(contentsOf: assetURL),
+                  !data.isEmpty else {
+                return nil
+            }
+            return data
+        } catch {
+            MomentsLog.error(.sharing, "ondemand-film-invite-fetch-failed", error: error)
+            return nil
+        }
+    }
+
     // MARK: - Budget Enforcement & Footprint Reporting
 
     /// Enforces the active (or specified) ``MediaCacheBudget`` across the
@@ -771,4 +833,13 @@ actor OnDemandCloudMediaStore {
         guard let size = fileByteSize(at: url) else { return false }
         return size > 0
     }
+}
+
+extension Notification.Name {
+    /// Posted on MainActor when `SharingController` updates `OnDemandCloudMediaStore.shared`
+    /// or enters an active `.shared` phase.
+    static let momentsSharedZoneBackendUpdated = Notification.Name("moments.sharedZoneBackendUpdated")
+    /// Posted on MainActor when a partner film invite arrives via `moments-shared`
+    /// (`userInfo["data"]` carries the raw JSON bytes).
+    static let momentsPartnerFilmInviteArrived = Notification.Name("moments.partnerFilmInviteArrived")
 }
