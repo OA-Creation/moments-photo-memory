@@ -1,42 +1,87 @@
 import MomentsCore
 import SwiftUI
+import UIKit
+
+/// Aspect-fill photo view anchored around a `CoverFocus` using the shared
+/// `CoverCrop.drawnRect` math so portraits never decapitate faces and custom
+/// Mac/iPhone framing applies consistently across cards, covers, and day tiles.
+struct PhoneFocusedFill: View {
+    let image: UIImage
+    let focus: CoverFocus?
+
+    var body: some View {
+        let resolvedFocus: CoverFocus = Self.effectiveFocus(for: image.size, explicit: focus)
+        GeometryReader { (proxy: GeometryProxy) in
+            let box: CGSize = proxy.size
+            let drawn = CoverCrop.drawnRect(
+                imageSize: CoverCrop.Size(width: Double(image.size.width), height: Double(image.size.height)),
+                boxSize: CoverCrop.Size(width: Double(box.width), height: Double(box.height)),
+                focus: resolvedFocus
+            )
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: CGFloat(drawn.width), height: CGFloat(drawn.height))
+                .offset(x: CGFloat(drawn.x), y: CGFloat(drawn.y))
+        }
+        .clipped()
+    }
+
+    /// Uses `explicit` when available; otherwise applies a gentle upper-third
+    /// vertical anchor (`y = 0.30`) for portrait photos so heads stay inside
+    /// horizontal or square frames even before async saliency completes.
+    static func effectiveFocus(for imageSize: CGSize, explicit: CoverFocus?) -> CoverFocus {
+        if let explicit { return explicit }
+        if imageSize.width > 0, imageSize.height > imageSize.width * 1.05 {
+            return CoverFocus(x: 0.5, y: 0.30)
+        }
+        return CoverFocus(x: 0.5, y: 0.5)
+    }
+}
 
 /// Full-bleed chapter cover reaching the top edge of the screen, matching the
 /// approved iPhone (A4, N3) and Mac (`chapter-open.md`) mock-ups: the photo is
 /// never dimmed in dark mode, carries warm `Paper.shadow` scrims at top and
 /// bottom for legibility, moves slightly slower than the page while scrolling,
-/// and shows the chapter title, dates/days/photos line and the "Shared" glass
-/// chip with overlapping avatars.
+/// and shows the chapter title, dates/days/photos line, optional on-demand
+/// Chapter Film trigger, and the "Shared" glass chip with overlapping avatars.
 struct ChapterReadCover: View {
     let coverPhotoID: String?
+    var coverFocus: CoverFocus? = nil
     let title: String
     let subtitle: String
     let isShared: Bool
+    var hasFilm: Bool = false
+    var isLoadingFilm: Bool = false
+    var onWatchFilm: (() -> Void)? = nil
     let height: CGFloat
     var topClearance: CGFloat = 0
     let scrollSpaceName: String
     let onBottomEdgeChange: (Double) -> Void
 
     @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sharpImage: ThumbnailImage?
+    @State private var fallbackFocus: CoverFocus?
     @State private var titleShown = false
 
     var body: some View {
         let space: String = scrollSpaceName
+        let showBadges: Bool = isShared || (hasFilm && onWatchFilm != nil)
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .bottom, spacing: 12) {
                 titleBlock
                 Spacer(minLength: 8)
-                if isShared {
-                    sharedChip
+                if showBadges {
+                    trailingBadges
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
                 titleBlock
-                if isShared {
-                    sharedChip
+                if showBadges {
+                    trailingBadges
                 }
             }
         }
@@ -78,6 +123,7 @@ struct ChapterReadCover: View {
             }
         }
         .task(id: coverTaskID) {
+            fallbackFocus = nil
             guard let coverPhotoID else {
                 sharpImage = nil
                 return
@@ -85,6 +131,7 @@ struct ChapterReadCover: View {
             let target = CGSize(width: 440, height: height)
             if let cached: ThumbnailImage = thumbnails.cachedImage(for: coverPhotoID, size: target, scale: displayScale) {
                 sharpImage = cached
+                await computeFallbackFocusIfNeeded(photoID: coverPhotoID, image: cached)
                 return
             }
             let started: Date = .now
@@ -98,9 +145,17 @@ struct ChapterReadCover: View {
             withAnimation(Motion.fadeIn) {
                 sharpImage = loaded
             }
+            await computeFallbackFocusIfNeeded(photoID: coverPhotoID, image: loaded)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapter.cover")
+    }
+
+    private func computeFallbackFocusIfNeeded(photoID: String, image: ThumbnailImage) async {
+        guard coverFocus == nil, let cgImage = image.cgImage, let shelf else { return }
+        let computed = await shelf.ensureFocus(for: photoID, image: cgImage)
+        guard !Task.isCancelled else { return }
+        fallbackFocus = computed
     }
 
     private var coverTaskID: String {
@@ -110,6 +165,7 @@ struct ChapterReadCover: View {
 
     private var coverPhoto: some View {
         let reduce: Bool = reduceMotion
+        let resolvedFocus: CoverFocus? = coverFocus ?? fallbackFocus
         let target = CGSize(width: 440, height: height)
         let cachedBase: ThumbnailImage? = coverPhotoID.flatMap { (id: String) in
             thumbnails.cachedImage(for: id, size: target, scale: displayScale)
@@ -118,14 +174,10 @@ struct ChapterReadCover: View {
         return ZStack {
             Paper.well
             if let cachedBase {
-                Image(uiImage: cachedBase)
-                    .resizable()
-                    .scaledToFill()
+                PhoneFocusedFill(image: cachedBase, focus: resolvedFocus)
             }
             if let sharpImage {
-                Image(uiImage: sharpImage)
-                    .resizable()
-                    .scaledToFill()
+                PhoneFocusedFill(image: sharpImage, focus: resolvedFocus)
                     .transition(.opacity)
             }
         }
@@ -160,23 +212,49 @@ struct ChapterReadCover: View {
         }
     }
 
+    @ViewBuilder
+    private var trailingBadges: some View {
+        HStack(spacing: 8) {
+            if hasFilm, let onWatchFilm {
+                PhoneGlassButton(
+                    "Film",
+                    symbol: isLoadingFilm ? "hourglass" : "play.fill",
+                    glass: .onPhoto,
+                    iconOnly: false,
+                    action: onWatchFilm
+                )
+                .disabled(isLoadingFilm)
+                .accessibilityIdentifier("chapter.film.play")
+            }
+            if isShared {
+                sharedChip
+            }
+        }
+    }
+
     private var sharedChip: some View {
-        PhoneGlassChip("Shared", glass: .onPhoto) {
+        let ownFace: Image? = people?.people
+            .first(where: { $0.relation?.role == .me })
+            .flatMap { people?.avatarSwiftUIImage(for: $0.id) }
+        let partnerFace: Image? = people?.partnerAvatarImage()
+        return PhoneGlassChip("Shared", glass: .onPhoto) {
             HStack(spacing: -6) {
-                sharedAvatar(tint: Paper.accent)
-                sharedAvatar(tint: Paper.partner)
+                sharedAvatar(face: ownFace, tint: Paper.accent)
+                sharedAvatar(face: partnerFace, tint: Paper.partner)
             }
         }
         .accessibilityIdentifier("chapter.cover.shared")
     }
 
-    private func sharedAvatar(tint: Color) -> some View {
-        PhoneAvatar(face: nil, size: .inline)
+    private func sharedAvatar(face: Image?, tint: Color) -> some View {
+        PhoneAvatar(face: face, size: .inline)
             .overlay {
-                Image(systemName: "person.fill")
-                    .font(.caption2)
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
+                if face == nil {
+                    Image(systemName: "person.fill")
+                        .font(.caption2)
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                }
             }
             .accessibilityHidden(true)
     }
@@ -184,7 +262,7 @@ struct ChapterReadCover: View {
 
 /// Floating top bar over the chapter reading page:
 /// - Over the cover photo (A4): `.onPhoto` round Back button on the left and
-///   `.onPhoto` Filter capsule on the right, no title text.
+///   `.onPhoto` Filter capsule (+ optional overflow `•••` menu) on the right, no title text.
 /// - Once scrolled past the cover (A4b): warm paper fade backdrop, centered
 ///   serif chapter title, `.regular` glass buttons (Filter collapses to a round
 ///   icon button when no filters are active).
@@ -194,11 +272,16 @@ struct ChapterReadTopBar: View {
     let activeFilterCount: Int
     let onBack: () -> Void
     let onFilter: () -> Void
+    var onRename: (() -> Void)? = nil
+    var onWriteTripMemory: (() -> Void)? = nil
+    var hasManualCover: Bool = false
+    var onUseAutomaticCover: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 10) {
+        let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil)
+        HStack(spacing: 8) {
             PhoneGlassButton(
                 "Back",
                 symbol: "chevron.backward",
@@ -228,6 +311,12 @@ struct ChapterReadTopBar: View {
             filterButton
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
+
+            if hasMoreMenu {
+                moreMenuButton
+                    .fixedSize()
+                    .layoutPriority(1)
+            }
         }
         .padding(.horizontal, PhoneMetrics.screenInset)
         .padding(.top, 6)
@@ -272,5 +361,43 @@ struct ChapterReadTopBar: View {
             )
             .accessibilityIdentifier("chapter.filter")
         }
+    }
+
+    private var moreMenuButton: some View {
+        let glass: PhoneGlass = isCollapsed ? .regular : .onPhoto
+        return Menu {
+            if let onRename {
+                Button {
+                    onRename()
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+            }
+            if let onWriteTripMemory {
+                Button {
+                    onWriteTripMemory()
+                } label: {
+                    Label("Write about these days…", systemImage: "square.and.pencil")
+                }
+            }
+            if hasManualCover, let onUseAutomaticCover {
+                Button {
+                    onUseAutomaticCover()
+                } label: {
+                    Label("Use automatic cover", systemImage: "sparkles")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .imageScale(.large)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(glass.foreground)
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                .contentShape(Capsule())
+        }
+        .glassEffect(glass.glass(interactive: true), in: Capsule())
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("chapter.more")
     }
 }
