@@ -443,6 +443,11 @@ struct MomentsApp: App {
                     .onReceive(NotificationCenter.default.publisher(for: .momentsShowPhotosImport)) { _ in
                         showingPhotosImport = true
                     }
+                    .onReceive(NotificationCenter.default.publisher(for: .momentsOwnZoneDidFetch)) { _ in
+                        if Self.checksApplePhotosAtLaunch {
+                            Task { await photosImportController.rebindSyncedPhotosIfNeeded() }
+                        }
+                    }
                     .onReceive(NotificationCenter.default.publisher(for: .momentsOpenPageLink)) { notification in
                         guard let link = (notification.object as? PageLink) ?? MacNotificationRouter.shared.consumePendingLink() else { return }
                         _ = MacNotificationRouter.shared.consumePendingLink()

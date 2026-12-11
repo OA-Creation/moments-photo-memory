@@ -454,14 +454,14 @@ struct PhotoInfoPanel: View {
                         Button {
                             PersonClue.showPhotos(ofPerson: personID, name: name(of: face), store: store, selection: selection)
                         } label: {
-                            FaceCropView(data: face.cropData, cacheKey: face.id, size: 30)
+                            FaceCropView(face: face, size: 30)
                         }
                         .buttonStyle(.plain)
                         .help(String(localized: "Show photos of \(name(of: face) ?? String(localized: "this person"))"))
                         .accessibilityLabel(String(localized: "Show photos of \(name(of: face) ?? String(localized: "this person"))"))
                         .accessibilityIdentifier("viewer.face.photos.\(face.id)")
                     } else {
-                        FaceCropView(data: face.cropData, cacheKey: face.id, size: 30)
+                        FaceCropView(face: face, size: 30)
                     }
                     if namingFaceID == face.id {
                         TextField("", text: $faceNameText, prompt: Text(String(localized: "Name")))
@@ -485,7 +485,7 @@ struct PhotoInfoPanel: View {
             }
             ForEach(ignoredFaces, id: \.id) { face in
                 HStack(spacing: 8) {
-                    FaceCropView(data: face.cropData, cacheKey: face.id, size: 30)
+                    FaceCropView(face: face, size: 30)
                         .opacity(0.55)
                     ignoredMenu(face)
                 }

@@ -774,6 +774,176 @@ enum PeopleImageLoader {
     }
 }
 
+/// Metadata used to render a face avatar when `FaceObservation.cropData` is
+/// empty (such as after an iCloud `moments-own` sync onto a fresh Mac).
+struct FaceCropFallbackSource: Sendable, Equatable {
+    let faceID: String
+    let mediaID: String
+    let personID: String?
+    /// Vision normalized bounding box (bottom-left origin, `[0, 1]`).
+    let rect: CGRect
+    /// True when representing the person as a whole (e.g. People strip),
+    /// allowing a synced `PersonAvatarFiles` image to satisfy the lookup first.
+    let usePersonAvatar: Bool
+
+    init(
+        faceID: String,
+        mediaID: String,
+        personID: String? = nil,
+        rect: CGRect = .zero,
+        usePersonAvatar: Bool = false
+    ) {
+        self.faceID = faceID
+        self.mediaID = mediaID
+        self.personID = personID
+        self.rect = rect
+        self.usePersonAvatar = usePersonAvatar
+    }
+
+    init(face: FaceObservation, usePersonAvatar: Bool = false) {
+        self.init(
+            faceID: face.id,
+            mediaID: face.mediaID,
+            personID: face.personID,
+            rect: CGRect(x: face.rectX, y: face.rectY, width: face.rectWidth, height: face.rectHeight),
+            usePersonAvatar: usePersonAvatar
+        )
+    }
+}
+
+/// Off-main fallback face cropper for synced `FaceObservation` rows whose
+/// `cropData` was not transferred over CloudKit. Uses synced `PersonAvatarFiles`
+/// when available for a named person, otherwise loads the key photo via
+/// `ThumbnailCache` (local original, PhotoKit + cloud-ID binding, `SharedPreviewFiles`,
+/// or on-demand `OwnPreviewTransport`) and crops the normalized face box.
+enum FaceCropFallback {
+    static let maxCropPixelSize = 256
+    private static let sourceDecodeLongEdge = 1_024
+
+    /// Converts a Vision normalized bounding box (bottom-left origin, `[0, 1]`)
+    /// into a square portrait-framed pixel rect in `CGImage` top-left coordinates.
+    /// Falls back to a centered square when `rect` is missing or non-positive.
+    nonisolated static func cropRect(in imageSize: CGSize, visionNormalizedRect rect: CGRect) -> CGRect {
+        let width = imageSize.width
+        let height = imageSize.height
+        guard width > 0, height > 0 else { return .zero }
+
+        let hasValidBox = rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.size.width > 0
+            && rect.size.height > 0
+
+        let rawRect: CGRect
+        if hasValidBox {
+            let faceLeft = rect.origin.x * width
+            let faceTop = (1.0 - (rect.origin.y + rect.size.height)) * height
+            let faceWidth = rect.size.width * width
+            let faceHeight = rect.size.height * height
+            let centerX = faceLeft + faceWidth * 0.5
+            // Shift slightly upward so circular crops keep forehead and hair framed.
+            let centerY = faceTop + faceHeight * 0.5 - faceHeight * 0.08
+            let side = min(min(width, height), max(faceWidth, faceHeight) * 1.65)
+            let originX = min(max(0, centerX - side * 0.5), width - side)
+            let originY = min(max(0, centerY - side * 0.5), height - side)
+            rawRect = CGRect(x: originX, y: originY, width: side, height: side)
+        } else {
+            let side = min(width, height)
+            rawRect = CGRect(x: (width - side) * 0.5, y: (height - side) * 0.5, width: side, height: side)
+        }
+
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let clamped = rawRect.integral.intersection(bounds)
+        guard !clamped.isNull, clamped.width >= 1, clamped.height >= 1 else {
+            return bounds
+        }
+        return clamped
+    }
+
+    /// Crops `image` around `visionNormalizedRect` (or center square if empty)
+    /// and downscales to at most `maxPixelSize` on the long edge.
+    nonisolated static func cropFace(
+        from image: CGImage,
+        visionNormalizedRect rect: CGRect,
+        maxPixelSize: Int = maxCropPixelSize
+    ) -> CGImage? {
+        let pixelRect = cropRect(
+            in: CGSize(width: CGFloat(image.width), height: CGFloat(image.height)),
+            visionNormalizedRect: rect
+        )
+        guard let cropped = image.cropping(to: pixelRect) else { return nil }
+        let longEdge = max(cropped.width, cropped.height)
+        guard longEdge > maxPixelSize, maxPixelSize > 0 else { return cropped }
+        let scale = Double(maxPixelSize) / Double(longEdge)
+        let targetWidth = max(1, Int((Double(cropped.width) * scale).rounded()))
+        let targetHeight = max(1, Int((Double(cropped.height) * scale).rounded()))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: targetWidth,
+                height: targetHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+              ) else {
+            return cropped
+        }
+        context.interpolationQuality = .high
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        return context.makeImage() ?? cropped
+    }
+
+    /// Loads a face crop for a synced `FaceObservation` whose `cropData` is empty.
+    @MainActor
+    static func loadImage(
+        for source: FaceCropFallbackSource,
+        thumbnailSource: ThumbnailSource? = nil,
+        thumbnailCache: ThumbnailCache = .shared,
+        avatars: PersonAvatarFiles? = PersonAvatarFiles.standard
+    ) async -> CGImage? {
+        if source.usePersonAvatar,
+           let personID = source.personID,
+           !personID.isEmpty,
+           let avatars {
+            let avatarURL = avatars.url(personID: personID)
+            let diskAvatar = await Task.detached(priority: .utility) { () -> CGImage? in
+                guard !Task.isCancelled, FileManager.default.fileExists(atPath: avatarURL.path) else { return nil }
+                return ImageDecoding.thumbnail(at: avatarURL, maxPixelSize: maxCropPixelSize)
+            }.value
+            if let diskAvatar {
+                return diskAvatar
+            }
+        }
+        guard !Task.isCancelled, !source.mediaID.isEmpty else { return nil }
+        let effectiveSource = thumbnailSource ?? ThumbnailSource(
+            id: source.mediaID,
+            sharedPreview: SharedPreviewFiles.presence.validatedURL(mediaID: source.mediaID, in: .standard),
+            isSyncedPhoto: true,
+            isOwnPhoto: true
+        )
+        guard let loaded = await thumbnailCache.image(
+            for: effectiveSource,
+            width: sourceDecodeLongEdge,
+            height: sourceDecodeLongEdge,
+            allowNetworkAccess: true
+        ) else {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        var proposedRect = CGRect(origin: .zero, size: loaded.size)
+        guard let cgImage = loaded.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
+            return nil
+        }
+        let rect = source.rect
+        return await Task.detached(priority: .utility) { () -> CGImage? in
+            guard !Task.isCancelled else { return nil }
+            return Self.cropFace(from: cgImage, visionNormalizedRect: rect)
+        }.value
+    }
+}
+
 struct FaceCropView: View {
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -786,14 +956,55 @@ struct FaceCropView: View {
     /// person's face in another person's slot.
     let cacheKey: String
     let size: CGFloat
+    /// Optional fallback metadata for synced `FaceObservation` rows with empty `cropData`.
+    var fallback: FaceCropFallbackSource? = nil
     /// The page probe phase this crop was built in (DEBUG only).
     var probeToken: UInt64? = nil
+    @Environment(LibraryStore.self) private var store: LibraryStore?
     @State private var image: NSImage?
 
+    init(
+        data: Data,
+        cacheKey: String,
+        size: CGFloat,
+        fallback: FaceCropFallbackSource? = nil,
+        probeToken: UInt64? = nil
+    ) {
+        self.data = data
+        self.cacheKey = cacheKey
+        self.size = size
+        self.fallback = fallback
+        self.probeToken = probeToken
+    }
+
+    init(
+        face: FaceObservation,
+        size: CGFloat,
+        usePersonAvatar: Bool = false,
+        probeToken: UInt64? = nil
+    ) {
+        self.init(
+            data: face.cropData,
+            cacheKey: face.id,
+            size: size,
+            fallback: FaceCropFallbackSource(face: face, usePersonAvatar: usePersonAvatar),
+            probeToken: probeToken
+        )
+    }
+
+    private var taskKey: String {
+        if data.isEmpty, let fallback {
+            let edition = fallback.mediaID.isEmpty ? 0 : ThumbnailCache.shared.editions.count(of: fallback.mediaID)
+            return "\(cacheKey)#\(edition)"
+        }
+        return cacheKey
+    }
+
     var body: some View {
+        let shown = image ?? Self.cache.object(forKey: cacheKey as NSString)
         Group {
-            if let image {
-                Image(nsImage: image).resizable().scaledToFill()
+            if let shown {
+                Image(nsImage: shown).resizable().scaledToFill()
             } else {
                 Paper.well
             }
@@ -801,7 +1012,7 @@ struct FaceCropView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1))
-        .task(id: cacheKey) {
+        .task(id: taskKey) {
             let key = cacheKey as NSString
             if let cached = Self.cache.object(forKey: key) {
                 image = cached
@@ -810,17 +1021,31 @@ struct FaceCropView: View {
                 #endif
                 return
             }
-            // Decoded once, off the main thread, straight into an image that
-            // draws without decoding again.
-            let decodeTask = Task.detached(priority: .utility) { () -> CGImage? in
-                guard !Task.isCancelled else { return nil }
-                return ImageDecoding.image(from: data)
+            let decodedImage: CGImage?
+            if !data.isEmpty {
+                // Decoded once, off the main thread, straight into an image that
+                // draws without decoding again.
+                let rawData = data
+                let decodeTask = Task.detached(priority: .utility) { () -> CGImage? in
+                    guard !Task.isCancelled else { return nil }
+                    return ImageDecoding.image(from: rawData)
+                }
+                decodedImage = await withTaskCancellationHandler(operation: {
+                    await decodeTask.value
+                }, onCancel: {
+                    decodeTask.cancel()
+                })
+            } else if let fallback {
+                let thumbnailSource: ThumbnailSource? = fallback.mediaID.isEmpty
+                    ? nil
+                    : store?.liveItem(id: fallback.mediaID).map(ThumbnailSource.init(item:))
+                decodedImage = await FaceCropFallback.loadImage(
+                    for: fallback,
+                    thumbnailSource: thumbnailSource
+                )
+            } else {
+                decodedImage = nil
             }
-            let decodedImage = await withTaskCancellationHandler(operation: {
-                await decodeTask.value
-            }, onCancel: {
-                decodeTask.cancel()
-            })
             guard !Task.isCancelled, let decodedImage else { return }
             let decoded = NSImage(cgImage: decodedImage, size: NSSize(width: decodedImage.width, height: decodedImage.height))
             Self.cache.setObject(decoded, forKey: key)

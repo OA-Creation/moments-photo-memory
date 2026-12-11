@@ -347,7 +347,10 @@ public final class PhotosImportController {
         let status = await importer.requestAccess()
         guard !Task.isCancelled else { return }
         authorizationStatus = status
-        if status.canRead { registerChangeObservationIfNeeded() }
+        if status.canRead {
+            registerChangeObservationIfNeeded()
+            Task { await self.rebindSyncedPhotosIfNeeded() }
+        }
     }
 
     /// The count for this selection, or `nil` when the last count was for
@@ -376,6 +379,7 @@ public final class PhotosImportController {
         if !couldRead {
             loadAlbums()
             scheduleAutomaticImport()
+            Task { await self.rebindSyncedPhotosIfNeeded() }
         }
     }
 
@@ -1021,6 +1025,39 @@ public final class PhotosImportController {
         relinkedCount = 0
     }
 
+    /// Rebinds synced own-zone `MediaItem`s (`photosLocalIdentifier == nil`,
+    /// `photosCloudIdentifier != nil`) to this Mac's local Apple Photos assets
+    /// whenever Photos access has already been granted. Safe to call at launch
+    /// and after own-zone sync batches; never prompts for permission.
+    @discardableResult
+    public func rebindSyncedPhotosIfNeeded() async -> Int {
+        guard let container else { return 0 }
+        let source = importer.source
+        guard source.authorizationStatus.canRead else { return 0 }
+        let entries = await Task.detached(priority: .utility) {
+            PhotosLibraryStore.syncedOwnCloudEntries(in: container)
+        }.value
+        guard !entries.isEmpty, !Task.isCancelled else { return 0 }
+        let uniqueCloudIDs = Array(Set(entries.map(\.cloudIdentifier))).sorted()
+        let mapping = await source.localIdentifiers(forCloudIdentifiers: uniqueCloudIDs)
+        guard !mapping.isEmpty, !Task.isCancelled else { return 0 }
+        var localByMediaID: [String: String] = [:]
+        localByMediaID.reserveCapacity(entries.count)
+        for entry in entries {
+            if let localID = mapping[entry.cloudIdentifier], !localID.isEmpty {
+                localByMediaID[entry.id] = localID
+            }
+        }
+        guard !localByMediaID.isEmpty else { return 0 }
+        let reboundIDs = await Task.detached(priority: .utility) {
+            (try? PhotosLibraryStore.rebindSyncedPhotos(localByMediaID, in: container)) ?? []
+        }.value
+        guard !reboundIDs.isEmpty else { return 0 }
+        relinkedCount += reboundIDs.count
+        ThumbnailCache.shared.editions.bump(reboundIDs)
+        return reboundIDs.count
+    }
+
     /// At launch: what happened in Apple Photos while Moments was closed.
     /// Photos added since the last time everything was imported are offered
     /// again, deleted ones are marked, and a library from another Mac is
@@ -1029,7 +1066,15 @@ public final class PhotosImportController {
     public func catchUpAtLaunch() async {
         guard let container else { return }
         let source = importer.source
-        guard lastImportSelection != nil, source.authorizationStatus.canRead else {
+        guard source.authorizationStatus.canRead else {
+            await refreshMissingCount()
+            return
+        }
+        authorizationStatus = source.authorizationStatus
+        // Even on a fresh Mac install with no prior local Photos import scope,
+        // rebind synced own-zone items that carry `photosCloudIdentifier`.
+        await rebindSyncedPhotosIfNeeded()
+        guard lastImportSelection != nil else {
             await refreshMissingCount()
             return
         }

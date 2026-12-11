@@ -1542,11 +1542,38 @@ final class PhotoViewerImageCache {
             cache.setObject(image, forKey: item.id as NSString)
             return image
         }
-        let descriptor = PeopleMediaDescriptor(item)
+        var descriptor = PeopleMediaDescriptor(item)
+        let isOwnPhoto = SyncModelCoding.isOwnPhoto(item)
+        if descriptor.photosLocalIdentifier == nil,
+           isOwnPhoto,
+           ThumbnailCache.shared.canReadPhotos,
+           let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cloudID.isEmpty,
+           let localID = await ThumbnailCache.shared.resolveLocalIdentifier(forCloudIdentifier: cloudID) {
+            descriptor = PeopleMediaDescriptor(
+                id: descriptor.id,
+                bookmarkData: descriptor.bookmarkData,
+                photosLocalIdentifier: localID
+            )
+        }
         let pixelSize = max(item.width, item.height)
-        let cgImage = await Task.detached(priority: .userInitiated) {
-            await PeopleImageLoader.load(descriptor, allowDownload: allowDownload)
+        let resolvedDescriptor = descriptor
+        var cgImage = await Task.detached(priority: .userInitiated) {
+            await PeopleImageLoader.load(resolvedDescriptor, allowDownload: allowDownload)
         }.value
+        if cgImage == nil,
+           isOwnPhoto,
+           SyncModelCoding.isFromZone(item) || (descriptor.photosLocalIdentifier == nil && descriptor.bookmarkData == nil) {
+            var previewURL = SharedPreviewFiles.presence.validatedURL(mediaID: item.id, in: .standard)
+            if previewURL == nil, allowDownload {
+                previewURL = await ThumbnailCache.shared.fetchOwnPreview?(item.id)
+            }
+            if let previewURL {
+                cgImage = await Task.detached(priority: .userInitiated) {
+                    ImageDecoding.image(at: previewURL)
+                }.value
+            }
+        }
         guard let cgImage else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         if allowDownload || Self.isFullSize(width: cgImage.width, height: cgImage.height, photoPixels: pixelSize) {
