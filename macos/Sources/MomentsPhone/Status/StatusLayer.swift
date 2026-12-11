@@ -26,6 +26,7 @@ struct StatusLayer: View {
             }
         }
         .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: notices)
+        .allowsHitTesting(false)
     }
 }
 

@@ -58,4 +58,70 @@ final class ChapterReadUITests: PhoneUITestCase {
         tappablePhoto.tap()
         expect("writing.memory", "tapping a photo did not open the photo page")
     }
+
+    func testLeftEdgeSwipeBackOverPhotoPopsChapterWithoutOpeningPhoto() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+
+        let firstCard: XCUIElement = expect("chapters.card", "Chapters did not show any chapter card")
+        firstCard.tap()
+
+        expect("chapter.cover", "tapping a chapter card did not open the chapter reading page")
+        let photo: XCUIElement = expect("chapter.photo", "no photo appeared in the chapter")
+
+        // Swipe right from the left edge directly across the photo's vertical band.
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        let photoFrame: CGRect = photo.frame
+        let normalizedY: CGFloat = min(0.82, max(0.25, (photoFrame.midY - windowFrame.minY) / max(windowFrame.height, 1)))
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: normalizedY))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: normalizedY))
+        start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
+
+        expect("chapters.card", "left-edge swipe right across a photo did not pop back to Chapters")
+        XCTAssertNil(find("writing.back", timeout: 1), "left-edge back-swipe accidentally opened the photo viewer")
+        XCTAssertNil(find("writing.editor", timeout: 0.5), "left-edge back-swipe accidentally opened the photo editor")
+
+        // Verify swiping from the left edge on the root Chapters page never freezes navigation.
+        let rootStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: 0.18))
+        let rootEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.18))
+        rootStart.press(forDuration: 0.02, thenDragTo: rootEnd, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.3)
+        expect("chapters.card", "Chapters card disappeared after root left-edge swipe").tap()
+        expect("chapter.cover", "navigation froze after swiping on root Chapters page")
+    }
+
+    func testLeftEdgeSwipeBackWorksOnStandardPushAndWritingPage() {
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+
+        let chapterHeader: XCUIElement = expect("moments.section.header", "Moments did not show a chapter section header")
+        chapterHeader.tap()
+
+        expect("chapter.cover", "tapping a Moments chapter header did not open ChapterReadPage")
+        let photo: XCUIElement = expect("chapter.photo", "no photo appeared in ChapterReadPage")
+        photo.tap()
+
+        expect("writing.back", "tapping a photo did not open WritingPage")
+        settle(0.4)
+
+        // Left-edge swipe right on WritingPage should pop back to ChapterReadPage.
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        let midStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: 0.32))
+        let midEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.32))
+        midStart.press(forDuration: 0.02, thenDragTo: midEnd, withVelocity: .default, thenHoldForDuration: 0)
+
+        let returnedPhoto: XCUIElement = expect("chapter.photo", "left-edge swipe on WritingPage did not pop back to ChapterReadPage")
+        settle(0.4)
+
+        // Left-edge swipe right over the photo on standard-pushed ChapterReadPage should pop back to Moments.
+        let photoY: CGFloat = min(0.82, max(0.25, (returnedPhoto.frame.midY - windowFrame.minY) / max(windowFrame.height, 1)))
+        let photoStart = window.coordinate(withNormalizedOffset: CGVector(dx: 8.0 / max(windowFrame.width, 1), dy: photoY))
+        let photoEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: photoY))
+        photoStart.press(forDuration: 0.02, thenDragTo: photoEnd, withVelocity: .default, thenHoldForDuration: 0)
+
+        expect("moments.title", "left-edge swipe over a photo did not pop back to Moments")
+        XCTAssertNil(find("writing.back", timeout: 1), "left-edge swipe over a photo accidentally opened WritingPage")
+    }
 }
