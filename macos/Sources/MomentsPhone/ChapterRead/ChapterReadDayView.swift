@@ -414,64 +414,17 @@ struct ChapterReadDaySection: View {
     ) -> some View {
         let slot: ChapterDaySlot? = slotsByPhotoID[photo.id]
         let collapseID: String? = collapseStackIDByLeaderPhotoID[photo.id]
-        return ZStack(alignment: .topTrailing) {
-            NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
-                ChapterReadPhotoTile(
-                    photoID: photo.id,
-                    aspectRatio: aspectRatio,
-                    targetWidth: targetWidth,
-                    writers: writers
-                )
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                photoContextMenu(photo: photo, slot: slot, collapseStackID: collapseID)
-            }
-            .accessibilityLabel(photoAccessibilityLabel(photo, placeName: placeName))
-            .accessibilityIdentifier("chapter.photo")
-
-            if let slot, slot.isCollapsedStack, let stackID = slot.stackID, let onToggleStack {
-                Button {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        onToggleStack(stackID)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.on.square")
-                            .accessibilityHidden(true)
-                        Text(verbatim: "\(slot.count)")
-                            .monospacedDigit()
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
-                .padding(8)
-                .accessibilityLabel(String(localized: "Stack of \(slot.count) photos"))
-                .accessibilityIdentifier("chapter.stack.badge")
-            } else if let collapseID, let onToggleStack {
-                Button {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        onToggleStack(collapseID)
-                    }
-                } label: {
-                    Image(systemName: "rectangle.compress.vertical")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
-                .padding(8)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("chapter.stack.collapse")
-            }
+        return ChapterReadInteractiveTile(
+            photo: photo,
+            aspectRatio: aspectRatio,
+            targetWidth: targetWidth,
+            writers: writers,
+            accessibilityLabel: photoAccessibilityLabel(photo, placeName: placeName),
+            slot: slot,
+            collapseStackID: collapseID,
+            onToggleStack: onToggleStack
+        ) {
+            photoContextMenu(photo: photo, slot: slot, collapseStackID: collapseID)
         }
     }
 
@@ -581,62 +534,264 @@ struct ChapterReadCollectionMemoryRow: View {
     }
 }
 
+/// Pure pre-warming plan for collapsed burst stacks in `ChapterReadDayView`,
+/// matching the exact 2-up tile target size used once a stack expands.
+enum ChapterReadBurstPrewarm {
+    /// Point size of each square tile in an expanded 2-up row (`pairPhotoButton`).
+    static let expandedPairTileSize = CGSize(width: 200, height: 200)
+
+    /// Returns the hidden non-representative photo IDs inside a collapsed burst
+    /// stack so `PhoneThumbnails.prefetch` can warm them before the reader taps
+    /// the stack badge.
+    static func hiddenMemberIDs(for slot: ChapterDaySlot?) -> [String] {
+        guard let slot, slot.isCollapsedStack else { return [] }
+        return slot.memberIDs.filter { $0 != slot.photoID }
+    }
+}
+
+/// Leaf wrapper around `ChapterReadPhotoTile` keeping per-tile retry tokens,
+/// load phase changes, burst-stack pre-warming, and overlay buttons isolated
+/// from `ChapterReadDaySection.body` for 120Hz scrolling.
+private struct ChapterReadInteractiveTile<ContextMenuContent: View>: View {
+    let photo: TimelineItemSnapshot
+    let aspectRatio: CGFloat
+    let targetWidth: CGFloat
+    let writers: PhoneWriters?
+    let accessibilityLabel: String
+    let slot: ChapterDaySlot?
+    let collapseStackID: String?
+    let onToggleStack: ((String) -> Void)?
+    @ViewBuilder let contextMenuContent: () -> ContextMenuContent
+
+    @Environment(PhoneThumbnails.self) private var thumbnails
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var retryToken = 0
+    @State private var tilePhase: PhoneTileLoadPhase?
+
+    var body: some View {
+        let hiddenMembers: [String] = ChapterReadBurstPrewarm.hiddenMemberIDs(for: slot)
+        let prewarmID: String = hiddenMembers.isEmpty ? "" : "\(slot?.stackID ?? photo.id):\(hiddenMembers.joined(separator: ","))"
+        ZStack(alignment: .topTrailing) {
+            NavigationLink(value: PhoneRoute.photo(photo.id, memoryID: nil)) {
+                ChapterReadPhotoTile(
+                    photoID: photo.id,
+                    aspectRatio: aspectRatio,
+                    targetWidth: targetWidth,
+                    writers: writers,
+                    retryToken: retryToken,
+                    onPhaseChange: { updated in
+                        if tilePhase != updated {
+                            tilePhase = updated
+                        }
+                    }
+                )
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                contextMenuContent()
+            }
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityIdentifier("chapter.photo")
+
+            if let slot, slot.isCollapsedStack, let stackID = slot.stackID, let onToggleStack {
+                Button {
+                    if !hiddenMembers.isEmpty {
+                        let scale = displayScale
+                        Task { @MainActor in
+                            await thumbnails.prefetch(
+                                photoIDs: hiddenMembers,
+                                size: ChapterReadBurstPrewarm.expandedPairTileSize,
+                                scale: scale
+                            )
+                        }
+                    }
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        onToggleStack(stackID)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.on.square")
+                            .accessibilityHidden(true)
+                        Text(verbatim: "\(slot.count)")
+                            .monospacedDigit()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+                .padding(8)
+                .accessibilityLabel(String(localized: "Stack of \(slot.count) photos"))
+                .accessibilityIdentifier("chapter.stack.badge")
+            } else if let collapseStackID, let onToggleStack {
+                Button {
+                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                        onToggleStack(collapseStackID)
+                    }
+                } label: {
+                    Image(systemName: "rectangle.compress.vertical")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(PhoneGlass.onPhoto.glass(interactive: true), in: Capsule())
+                .padding(8)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("chapter.stack.collapse")
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if tilePhase == .failed {
+                PhoneTileRetryButton {
+                    retryToken += 1
+                    thumbnails.retry(photoID: photo.id)
+                }
+                .padding(8)
+                .transition(.opacity)
+            }
+        }
+        .task(id: prewarmID) {
+            guard !hiddenMembers.isEmpty else { return }
+            await TransitionFreezeGate.shared.waitUntilSettled()
+            guard !Task.isCancelled else { return }
+            await thumbnails.prefetch(
+                photoIDs: hiddenMembers,
+                size: ChapterReadBurstPrewarm.expandedPairTileSize,
+                scale: displayScale
+            )
+        }
+    }
+}
+
 /// Async photo tile backed by `PhoneThumbnails`: draws a cached image on frame
-/// one when available, decodes off the main thread otherwise, frames around
-/// face/saliency focus (`PhoneFocusedFill`) so portraits never decapitate heads,
-/// and clips to `PhoneRadius.photo` with continuous corners.
+/// one when available, surfaces opportunistic local micro-previews while
+/// pulling sharp pixels from iCloud, shows a 3-state `PhoneTileLoadingView`
+/// (warm-paper shimmer + delayed iCloud pill -> retryable failed state) instead
+/// of dead dark-gray slabs, frames around face/saliency focus
+/// (`PhoneFocusedFill`), and clips to `PhoneRadius.photo` with continuous corners.
 struct ChapterReadPhotoTile: View {
     let photoID: String
     let aspectRatio: CGFloat
     let targetWidth: CGFloat
     let writers: PhoneWriters?
+    var retryToken: Int = 0
+    var showsInlineRetryButton: Bool = false
+    var onRetry: (() -> Void)? = nil
+    var onPhaseChange: ((PhoneTileLoadPhase?) -> Void)? = nil
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: ThumbnailImage?
+    @State private var loadedPhotoID: String?
+    @State private var opportunisticPreview: ThumbnailImage?
+    @State private var isUpgradingPreview = false
+    @State private var loadPhase: PhoneTileLoadPhase?
     @State private var fallbackFocus: CoverFocus?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
         let resolvedFocus: CoverFocus? = shelf?.photoFocus(for: photoID) ?? fallbackFocus
         let target = CGSize(width: targetWidth, height: targetWidth / max(aspectRatio, 0.25))
-        let picture: ThumbnailImage? = image
+        let currentImage: ThumbnailImage? = loadedPhotoID == photoID ? image : nil
+        let currentPreview: ThumbnailImage? = loadedPhotoID == photoID ? opportunisticPreview : nil
+        let picture: ThumbnailImage? = currentImage
+            ?? currentPreview
             ?? thumbnails.cachedImage(for: photoID, size: target, scale: displayScale)
             ?? thumbnails.bestCachedImage(for: photoID)
+        let resolvedPhase: PhoneTileLoadPhase = loadPhase ?? .loading(isFromCloud: thumbnails.mayLoadFromCloud(for: photoID))
+
         Color.clear
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay {
                 ZStack {
-                    Paper.well
                     if let picture {
+                        Paper.well
                         PhoneFocusedFill(image: picture, focus: resolvedFocus)
                             .transition(.opacity)
+                    } else {
+                        PhoneTileLoadingView(
+                            phase: resolvedPhase,
+                            showsRetryButton: showsInlineRetryButton,
+                            onRetry: onRetry
+                        )
                     }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    PhoneTileUpgradingOverlay(isUpgrading: picture != nil && isUpgradingPreview)
                 }
             }
             .clipShape(shape)
             .writerDot(writers)
             .contentShape(shape)
-            .task(id: "\(photoID)-\(thumbnails.edition(of: photoID))") {
+            .task(id: "\(photoID)-\(thumbnails.edition(of: photoID))-\(retryToken)") {
                 fallbackFocus = nil
+                if loadedPhotoID != photoID {
+                    image = nil
+                    opportunisticPreview = nil
+                    loadedPhotoID = photoID
+                }
                 if let cached: ThumbnailImage = thumbnails.cachedImage(for: photoID, size: target, scale: displayScale) {
                     image = cached
+                    opportunisticPreview = nil
+                    isUpgradingPreview = false
+                    setPhase(nil)
                     await TransitionFreezeGate.shared.waitUntilSettled()
                     guard !Task.isCancelled else { return }
                     await computeFocusIfNeeded(cached)
                     return
                 }
-                let loaded: ThumbnailImage? = await thumbnails.image(for: photoID, size: target, scale: displayScale)
-                guard !Task.isCancelled, let loaded else { return }
-                withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
-                    image = loaded
-                }
-                await TransitionFreezeGate.shared.waitUntilSettled()
+                let isCloud: Bool = thumbnails.mayLoadFromCloud(for: photoID)
+                let hasWarmPreview: Bool = image != nil
+                    || opportunisticPreview != nil
+                    || thumbnails.bestCachedImage(for: photoID) != nil
+                isUpgradingPreview = hasWarmPreview && isCloud
+                setPhase(hasWarmPreview ? nil : .loading(isFromCloud: isCloud))
+
+                let activePhotoID = photoID
+                let loaded: ThumbnailImage? = await thumbnails.image(
+                    for: photoID,
+                    size: target,
+                    scale: displayScale,
+                    onOpportunisticPreview: { preview in
+                        guard loadedPhotoID == activePhotoID, image == nil else { return }
+                        opportunisticPreview = preview
+                        isUpgradingPreview = true
+                        setPhase(nil)
+                    }
+                )
                 guard !Task.isCancelled else { return }
-                await computeFocusIfNeeded(loaded)
+                isUpgradingPreview = false
+                if let loaded {
+                    opportunisticPreview = nil
+                    setPhase(nil)
+                    withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                        image = loaded
+                    }
+                    await TransitionFreezeGate.shared.waitUntilSettled()
+                    guard !Task.isCancelled else { return }
+                    await computeFocusIfNeeded(loaded)
+                } else if image == nil && opportunisticPreview == nil && thumbnails.bestCachedImage(for: photoID) == nil {
+                    setPhase(.failed)
+                } else {
+                    setPhase(nil)
+                }
             }
+    }
+
+    private func setPhase(_ next: PhoneTileLoadPhase?) {
+        if loadPhase != next {
+            loadPhase = next
+            onPhaseChange?(next)
+        }
     }
 
     private func computeFocusIfNeeded(_ picture: ThumbnailImage) async {
