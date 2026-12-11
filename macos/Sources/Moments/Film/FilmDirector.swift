@@ -53,6 +53,8 @@ final class FilmDirector {
     private(set) var asks: [String: FilmJob] = [:]
     private var watching: Task<Void, Never>?
     private var foregroundObserver: NSObjectProtocol?
+    private var cloudSharingObserver: NSObjectProtocol?
+    private var cloudPartnerInviteObserver: NSObjectProtocol?
     private var consecutiveIdleChecks = 0
 
     static let charactersID = "characters"
@@ -93,9 +95,14 @@ final class FilmDirector {
         FilmVideoSaver.cleanUpStaleTemporaryCopies()
         FilmStudio.cleanUpStaleInviteFiles()
         pruneOrphanedChapters(container: container)
+        installForegroundObserverIfNeeded()
+        installCloudPartnerPairingObserversIfNeeded()
         follow()
         watchPartner()
         scheduleUnsyncedFilmUploads(container: container)
+        Task { @MainActor [weak self] in
+            await self?.studio.syncPartnerPairingIfNeeded()
+        }
     }
 
     /// Uploads any locally rendered Chapter Film `.mp4` files that have not yet
@@ -998,11 +1005,43 @@ final class FilmDirector {
     /// Foreground activation hook: checks once when the user brings Moments to
     /// the front and resets idle backoff.
     func checkOnForegroundActivation() {
+        Task { @MainActor [weak self] in
+            await self?.studio.syncPartnerPairingIfNeeded()
+        }
         guard studio.link != nil else { return }
         consecutiveIdleChecks = 0
         follow()
         Task { @MainActor [weak self] in
             await self?.lookForPartnersFilms()
+        }
+    }
+
+    private func installCloudPartnerPairingObserversIfNeeded() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
+        #endif
+        if cloudSharingObserver == nil {
+            cloudSharingObserver = NotificationCenter.default.addObserver(
+                forName: .momentsSharedZoneBackendUpdated,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.studio.syncPartnerPairingIfNeeded()
+                }
+            }
+        }
+        if cloudPartnerInviteObserver == nil {
+            cloudPartnerInviteObserver = NotificationCenter.default.addObserver(
+                forName: .momentsPartnerFilmInviteArrived,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let data = notification.userInfo?["data"] as? Data
+                Task { @MainActor [weak self] in
+                    await self?.studio.syncPartnerPairingIfNeeded(prefetchedInviteData: data)
+                }
+            }
         }
     }
 

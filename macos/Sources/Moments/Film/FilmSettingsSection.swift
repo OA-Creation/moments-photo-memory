@@ -3,15 +3,67 @@ import MomentsCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// "Chapter films" in Settings, apart from AI organizing: which relay this
-/// Mac draws films through and whether it is connected, inviting the
-/// partner's Mac (owner only), letting that Mac's films start without the
-/// owner's yes, and removing a device. Nothing here is set by hand: the
-/// relay's address comes from an invite file. No counts are shown; when the
-/// relay pauses itself only the owner sees why, with Resume.
+/// Pure presentation helpers for `FilmSettingsSection`, kept decoupled so
+/// headless unit tests can verify default-collapsed Advanced disclosure,
+/// clipboard invite detection, paused above-fold visibility, and CloudKit
+/// partner sharing copy without opening a window.
+enum FilmSettingsPresentation {
+    /// Power-user relay controls (`Advanced`) start collapsed by default (F4).
+    static let defaultAdvancedExpanded = false
+
+    static func canConnectCode(_ text: String, isBusy: Bool) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isBusy
+    }
+
+    static func showsPasteClipboardPill(clipboardText: String?, currentInput: String, now: Date = Date()) -> Bool {
+        guard currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let clipboardText,
+              !clipboardText.isEmpty else {
+            return false
+        }
+        return FilmInvite.containsInvitePayload(clipboardText, now: now)
+    }
+
+    /// Surfaces an active owner relay pause above the fold so an error or
+    /// circuit-breaker pause is never hidden inside collapsed `Advanced`.
+    static func shouldSurfacePauseAboveFold(status: FilmRelayStatus?) -> Bool {
+        guard let status else { return false }
+        return status.isOwner && status.pause != nil
+    }
+
+    /// Warm sharing summary line shown on the primary connected card when
+    /// Chapter Films is shared with the partner via iCloud or linked devices.
+    static func partnerSharingLine(
+        isOwner: Bool,
+        partnerName: String,
+        hasPartnerDevice: Bool,
+        isSharedViaCloudKit: Bool
+    ) -> String? {
+        if isSharedViaCloudKit {
+            return String(format: String(localized: "Shared with %@ via iCloud"), partnerName)
+        }
+        if isOwner && hasPartnerDevice {
+            return String(format: String(localized: "Shared with %@"), partnerName)
+        }
+        return nil
+    }
+}
+
+/// "Chapter Films" in Settings → AI & Films: ultra-simple primary connection
+/// code input + 1-click Claude self-host setup prompt copy when unconnected,
+/// reassuring connected + iCloud partner sharing summary when connected, and
+/// default-collapsed `Advanced` disclosure holding all relay & device controls.
 struct FilmSettingsSection: View {
-    private let studio = FilmStudio.shared
-    private let director = FilmDirector.shared
+    private let studio: FilmStudio
+    private let director: FilmDirector
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var codeInput = ""
+    @State private var clipboardHasInvite = false
+    @State private var copiedPrompt = false
+    @State private var copiedResetTask: Task<Void, Never>?
+    @State private var isAdvancedExpanded: Bool
+
     @State private var importing = false
     @State private var inviteProblem: String?
     @State private var inviteFile: URL?
@@ -23,6 +75,17 @@ struct FilmSettingsSection: View {
     @State private var showingCharactersRedraw = false
     @State private var showingRelayInfo = false
     @State private var anchor = SharingPickerAnchor.Holder()
+
+    @MainActor
+    init(
+        studio: FilmStudio = .shared,
+        director: FilmDirector = .shared,
+        initialAdvancedExpanded: Bool = FilmSettingsPresentation.defaultAdvancedExpanded
+    ) {
+        self.studio = studio
+        self.director = director
+        self._isAdvancedExpanded = State(initialValue: initialAdvancedExpanded)
+    }
 
     /// Unified auto-confirm toggle title used in both the partner device row
     /// and the invite setup popover.
@@ -51,9 +114,9 @@ struct FilmSettingsSection: View {
     var body: some View {
         Section {
             if let link = studio.link {
-                connected(link)
+                connectedPrimary(link)
             } else {
-                notConnected
+                notConnectedPrimary
             }
             if let inviteProblem {
                 PaperStatus(.problem, inviteProblem)
@@ -61,6 +124,7 @@ struct FilmSettingsSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("settings.film.problem")
             }
+            advancedDisclosure
         } header: {
             Text(String(localized: "Chapter Films"))
         } footer: {
@@ -70,83 +134,288 @@ struct FilmSettingsSection: View {
                     .foregroundStyle(Paper.muted)
             }
         }
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+        }
     }
 
-    // MARK: Not connected
+    // MARK: Primary — Not connected
 
-    private var notConnected: some View {
+    private var notConnectedPrimary: some View {
         withDialogs(
-            LabeledContent(String(localized: "Relay")) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(String(localized: "Let Claude turn a chapter's photos and both of your memories into a 16:9 hand-drawn animated short film."))
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.film.intro")
+
                 HStack(spacing: 8) {
-                    Text(String(localized: "Not connected")).foregroundStyle(Paper.muted)
+                    TextField(String(localized: "Paste connection code…"), text: $codeInput)
+                        .textFieldStyle(.paper(invalid: inviteProblem != nil))
+                        .lineLimit(1)
+                        .disabled(studio.isBusy)
+                        .onSubmit {
+                            if FilmSettingsPresentation.canConnectCode(codeInput, isBusy: studio.isBusy) {
+                                Task { await connectCode() }
+                            }
+                        }
+                        .onChange(of: codeInput) { _, _ in
+                            if inviteProblem != nil { inviteProblem = nil }
+                        }
+                        .accessibilityIdentifier("settings.film.code-input")
+
+                    if clipboardHasInvite && codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(String(localized: "Paste")) {
+                            pasteInviteFromClipboard()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(studio.isBusy)
+                        .accessibilityIdentifier("settings.film.paste-code")
+                    }
+
+                    if studio.isBusy {
+                        WaitingLine()
+                    }
+
+                    Button(String(localized: "Connect")) {
+                        Task { await connectCode() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!FilmSettingsPresentation.canConnectCode(codeInput, isBusy: studio.isBusy))
+                    .accessibilityIdentifier("settings.film.connect-code")
+                }
+
+                HStack(spacing: 8) {
                     Button {
-                        showingRelayInfo.toggle()
+                        copyClaudeSetupPrompt()
                     } label: {
-                        Image(systemName: "questionmark.circle")
-                            .foregroundStyle(Paper.muted)
-                            .inlineIcon()
+                        Label(
+                            copiedPrompt
+                                ? String(localized: "Copied — paste into Claude Code")
+                                : String(localized: "Copy Setup Prompt for Claude"),
+                            systemImage: copiedPrompt ? "checkmark" : "doc.on.doc"
+                        )
+                        .foregroundStyle(copiedPrompt ? Paper.positive : Paper.ink)
                     }
-                    .buttonStyle(.plain)
-                    .help(String(localized: "How Chapter Films relay works", defaultValue: "How Chapter Films relay works"))
-                    .accessibilityLabel(String(localized: "How Chapter Films relay works", defaultValue: "How Chapter Films relay works"))
-                    .accessibilityIdentifier("settings.film.relay.help")
-                    .popover(isPresented: $showingRelayInfo, arrowEdge: .bottom) {
-                        relayPrivacyPopover
-                    }
-                    if studio.isBusy { WaitingIndicator() }
-                    Button(String(localized: "Import Invite…")) {
-                        inviteProblem = nil
-                        importing = true
-                    }
-                    .disabled(studio.isBusy)
-                    .accessibilityIdentifier("settings.film.import")
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("settings.film.copy-claude-prompt")
+                    Spacer(minLength: 0)
                 }
             }
-            // A container, so the buttons in it keep their own identifiers.
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("settings.film.relay")
+            .padding(.vertical, 2)
+            .onAppear { refreshClipboardState() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refreshClipboardState()
+            }
+            .task {
+                await studio.syncPartnerPairingIfNeeded()
+            }
         )
     }
 
-    private var relayPrivacyPopover: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "Chapter Films"))
-                .font(.headline)
-                .foregroundStyle(Paper.ink)
-            Text(Self.relayPrivacyExplanation)
-                .font(.callout)
-                .foregroundStyle(Paper.muted)
-                .fixedSize(horizontal: false, vertical: true)
+    private func refreshClipboardState() {
+        let pasteboardText = NSPasteboard.general.string(forType: .string)
+        clipboardHasInvite = FilmSettingsPresentation.showsPasteClipboardPill(
+            clipboardText: pasteboardText,
+            currentInput: codeInput
+        )
+    }
+
+    private func pasteInviteFromClipboard() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else {
+            clipboardHasInvite = false
+            return
         }
-        .padding(16)
-        .frame(width: 320)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings.film.relay.help.popover")
+        codeInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        inviteProblem = nil
+        clipboardHasInvite = false
+    }
+
+    private func connectCode() async {
+        inviteProblem = nil
+        let error = await studio.join(inviteText: codeInput)
+        if let error {
+            inviteProblem = error
+        } else {
+            codeInput = ""
+            clipboardHasInvite = false
+        }
+    }
+
+    private func copyClaudeSetupPrompt() {
+        let prompt = FilmSetupPrompt.claudeSetupPrompt()
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(prompt, forType: .string)
+
+        copiedResetTask?.cancel()
+        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+            copiedPrompt = true
+        }
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2_500))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                copiedPrompt = false
+            }
+        }
     }
 
     private func importInvite(_ url: URL) async {
         inviteProblem = await studio.join(inviteFile: url)
     }
 
-    // MARK: Connected
+    // MARK: Primary — Connected
 
     @ViewBuilder
-    private func connected(_ link: FilmStudio.Link) -> some View {
+    private func connectedPrimary(_ link: FilmStudio.Link) -> some View {
         withDialogs(
-            LabeledContent(String(localized: "Relay")) {
-                Text(verbatim: link.relay.host ?? link.relay.absoluteString)
-                    .foregroundStyle(Paper.muted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+            LabeledContent(String(localized: "Status")) {
+                connectedStatusContent(link)
             }
-            // A container, so the buttons in it keep their own identifiers.
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("settings.film.relay")
-            .task { await studio.refresh() }
-        )
-        LabeledContent(String(localized: "Status")) { statusLine }
             .font(.callout)
+            .task {
+                await studio.refresh()
+                await studio.syncPartnerPairingIfNeeded()
+            }
+        )
+        if director.characters.approved || director.characters.waitingForYes || director.characterStage != nil {
+            charactersRow
+        }
+    }
+
+    @ViewBuilder
+    private func connectedStatusContent(_ link: FilmStudio.Link) -> some View {
+        if let problem = studio.problem {
+            PaperStatus(.problem, FilmStudio.message(for: problem))
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.film.status")
+        } else if let status = studio.status {
+            // Only the owner hears that the relay paused itself; when paused,
+            // surface the warning and Resume above the fold so errors are never hidden.
+            if let pause = status.pause, status.isOwner {
+                HStack(spacing: 8) {
+                    PaperStatus(.problem, FilmStudio.pauseLine(pause))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("settings.film.paused")
+                    if pause.reason != "admin" {
+                        Button(String(localized: "Resume")) { Task { await studio.resume() } }
+                            .fixedSize()
+                            .accessibilityIdentifier("settings.film.resume")
+                    }
+                }
+            } else {
+                VStack(alignment: .trailing, spacing: 2) {
+                    PaperStatus(.done, String(localized: "Connected"))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("settings.film.connected")
+                    if let partnerLine = FilmSettingsPresentation.partnerSharingLine(
+                        isOwner: link.isOwner,
+                        partnerName: FilmDirector.partnerName,
+                        hasPartnerDevice: !studio.partnerDevices.isEmpty,
+                        isSharedViaCloudKit: studio.isSharedWithPartnerViaCloudKit
+                    ) {
+                        Text(partnerLine)
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("settings.film.partner-cloud-status")
+                    }
+                }
+            }
+        } else {
+            WaitingLine()
+                .accessibilityIdentifier("settings.film.status")
+        }
+    }
+
+    // MARK: Default-Collapsed Advanced Disclosure
+
+    @ViewBuilder
+    private var advancedDisclosure: some View {
+        Button {
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                isAdvancedExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Paper.muted)
+                    .rotationEffect(.degrees(isAdvancedExpanded ? 90 : 0))
+                    .frame(width: 12)
+                Text(String(localized: "Advanced"))
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Advanced"))
+        .accessibilityValue(isAdvancedExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+        .accessibilityIdentifier("settings.film.advanced-toggle")
+
+        if isAdvancedExpanded {
+            if let link = studio.link {
+                advancedConnectedRows(link)
+            } else {
+                advancedNotConnectedRows
+            }
+        }
+    }
+
+    private var advancedNotConnectedRows: some View {
+        LabeledContent(String(localized: "Relay")) {
+            HStack(spacing: 8) {
+                Text(String(localized: "Not connected")).foregroundStyle(Paper.muted)
+                Button {
+                    showingRelayInfo.toggle()
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .foregroundStyle(Paper.muted)
+                        .inlineIcon()
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "How Chapter Films relay works", defaultValue: "How Chapter Films relay works"))
+                .accessibilityLabel(String(localized: "How Chapter Films relay works", defaultValue: "How Chapter Films relay works"))
+                .accessibilityIdentifier("settings.film.relay.help")
+                .popover(isPresented: $showingRelayInfo, arrowEdge: .bottom) {
+                    relayPrivacyPopover
+                }
+                if studio.isBusy { WaitingIndicator() }
+                Button(String(localized: "Import Invite…")) {
+                    inviteProblem = nil
+                    importing = true
+                }
+                .disabled(studio.isBusy)
+                .accessibilityIdentifier("settings.film.import")
+            }
+        }
+        // A container, so the buttons in it keep their own identifiers.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.film.relay")
+    }
+
+    @ViewBuilder
+    private func advancedConnectedRows(_ link: FilmStudio.Link) -> some View {
+        LabeledContent(String(localized: "Relay")) {
+            Text(verbatim: link.relay.host ?? link.relay.absoluteString)
+                .foregroundStyle(Paper.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        // A container, so the buttons in it keep their own identifiers.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.film.relay")
+
         if studio.hasMultipleModels {
             LabeledContent(String(localized: "Default model")) {
                 Picker(String(localized: "Default model"), selection: Binding(
@@ -163,9 +432,6 @@ struct FilmSettingsSection: View {
                 .accessibilityIdentifier("settings.film.model")
             }
         }
-        if director.characters.approved || director.characters.waitingForYes || director.characterStage != nil {
-            charactersRow
-        }
         if link.isOwner {
             partnerRows
         }
@@ -178,6 +444,22 @@ struct FilmSettingsSection: View {
                     .accessibilityIdentifier("settings.film.disconnect")
             }
         }
+    }
+
+    private var relayPrivacyPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Chapter Films"))
+                .font(.headline)
+                .foregroundStyle(Paper.ink)
+            Text(Self.relayPrivacyExplanation)
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 320)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.film.relay.help.popover")
     }
 
     private var charactersRow: some View {
@@ -224,44 +506,10 @@ struct FilmSettingsSection: View {
         .accessibilityIdentifier("settings.film.characters")
     }
 
-    @ViewBuilder
-    private var statusLine: some View {
-        if let problem = studio.problem {
-            PaperStatus(.problem, FilmStudio.message(for: problem))
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("settings.film.status")
-        } else if let status = studio.status {
-            // Only the owner hears that the relay paused itself; the
-            // partner's Mac just says it is connected (maple, 12-06).
-            if let pause = status.pause, status.isOwner {
-                HStack(spacing: 8) {
-                    PaperStatus(.problem, FilmStudio.pauseLine(pause))
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("settings.film.paused")
-                    if pause.reason != "admin" {
-                        Button(String(localized: "Resume")) { Task { await studio.resume() } }
-                            .fixedSize()
-                            .accessibilityIdentifier("settings.film.resume")
-                    }
-                }
-            } else {
-                PaperStatus(.done, String(localized: "Connected"))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("settings.film.connected")
-            }
-        } else {
-            WaitingIndicator()
-                .accessibilityIdentifier("settings.film.status")
-        }
-    }
-
-    /// The owner's rows: the partner's Mac (or Macs), and inviting one.
+    /// The owner's rows: the partner's Mac (or Macs), and inviting one manually.
     @ViewBuilder
     private var partnerRows: some View {
-        let others = studio.devices.filter { $0.id != studio.link?.deviceID && !$0.isOwner }
+        let others = studio.partnerDevices
         ForEach(others) { device in
             LabeledContent(String(localized: "Partner's Mac")) {
                 HStack(spacing: 8) {

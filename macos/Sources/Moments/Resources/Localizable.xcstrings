@@ -4079,6 +4079,28 @@
         }
       }
     },
+    "Advanced" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erweitert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高级"
+          }
+        }
+      }
+    },
     "Africa" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7558,6 +7580,28 @@
         }
       }
     },
+    "Collapsed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zugeklappt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapsed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已收起"
+          }
+        }
+      }
+    },
     "Colleague" : {
       "localizations" : {
         "de" : {
@@ -7808,6 +7852,28 @@
         }
       }
     },
+    "Copied — paste into Claude Code" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiert — in Claude Code einfügen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied — paste into Claude Code"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制，发给 Claude 即可自动部署并吐出连接码"
+          }
+        }
+      }
+    },
     "Copy Number" : {
       "localizations" : {
         "de" : {
@@ -7826,6 +7892,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制编号"
+          }
+        }
+      }
+    },
+    "Copy Setup Prompt for Claude" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einrichtungs-Prompt für Claude kopieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Setup Prompt for Claude"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一键复制 Claude 自建配置提示词"
           }
         }
       }
@@ -9708,6 +9796,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "展开编辑器"
+          }
+        }
+      }
+    },
+    "Expanded" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufgeklappt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expanded"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已展开"
           }
         }
       }
@@ -12506,6 +12616,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "退出共享？"
+          }
+        }
+      }
+    },
+    "Let Claude turn a chapter's photos and both of your memories into a 16:9 hand-drawn animated short film." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lass Claude aus den Fotos eines Kapitels und euren gemeinsamen Erinnerungen einen handgezeichneten 16:9-Kurzfilm machen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Let Claude turn a chapter's photos and both of your memories into a 16:9 hand-drawn animated short film."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让 Claude 把篇章照片和两人的回忆做成 16:9 手绘动画短片。"
           }
         }
       }
@@ -17347,6 +17479,50 @@
         }
       }
     },
+    "Paste" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einfügen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴"
+          }
+        }
+      }
+    },
+    "Paste connection code…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbindungscode einfügen…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste connection code…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴连接码…"
+          }
+        }
+      }
+    },
     "Paste invite JSON or code" : {
       "localizations" : {
         "de" : {
@@ -21208,6 +21384,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "共享的回忆存在你自己的 iCloud 里，只有你们两个人能看到。请在「系统设置 › Apple 账户」里登录，回到这里会自动刷新。"
+          }
+        }
+      }
+    },
+    "Shared with %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit %@ geteilt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared with %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已与%@共享"
+          }
+        }
+      }
+    },
+    "Shared with %@ via iCloud" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über iCloud automatisch mit %@ geteilt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared with %@ via iCloud"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已通过 iCloud 与%@自动共享"
           }
         }
       }

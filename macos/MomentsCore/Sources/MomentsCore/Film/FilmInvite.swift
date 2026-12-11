@@ -69,6 +69,14 @@ public struct FilmInvite: Equatable, Sendable {
         return .failure(bestFailure)
     }
 
+    /// Fast non-throwing check for whether `text` (such as the clipboard) holds
+    /// a valid, unexpired Moments film connection code payload.
+    public static func containsInvitePayload(_ text: String, now: Date = Date()) -> Bool {
+        guard text.contains(type) else { return false }
+        if case .success = parse(text: text, now: now) { return true }
+        return false
+    }
+
     /// Extracts balanced `{ ... }` JSON object substrings from mixed chat
     /// messages, respecting JSON string literals and backslash escapes even
     /// when earlier prose contains an unmatched `{`.

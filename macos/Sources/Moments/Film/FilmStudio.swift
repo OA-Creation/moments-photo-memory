@@ -14,12 +14,26 @@ import Security
 final class FilmStudio {
     static let shared = FilmStudio(store: FilmStudio.defaultStore())
     static let selectedModelKey = "moments.film.selectedModel"
+    static let partnerAutoConfirmDefaultKey = "moments.film.partnerAutoConfirmDefault"
+    private static let pairedViaCloudKitKey = "moments.film.pairedViaCloudKitDeviceID"
+    private static let ignoredCloudInviteCodeKey = "moments.film.ignoredCloudInviteCode"
+
+    enum PartnerSharingRole: Equatable, Sendable {
+        case none
+        case owner
+        case partner
+    }
 
     struct Link: Equatable, Sendable {
         var relay: URL
         var deviceID: String
         /// The relay's owner (the Mac that set the relay up), not a device it invited.
         var isOwner: Bool
+    }
+
+    private struct PublishedCloudInvite {
+        let relay: String
+        let refreshAfter: Date
     }
 
     private(set) var link: Link?
@@ -29,17 +43,72 @@ final class FilmStudio {
     private(set) var problem: FilmRelayError?
     private(set) var isBusy = false
     private(set) var selectedModelID: String?
+    /// True once the owner has synced a fresh partner invite through
+    /// `moments-shared` (or a partner Mac is already linked on the relay).
+    private(set) var partnerInviteSyncedViaCloudKit = false
+    /// True when this partner Mac auto-paired via a CloudKit shared-zone invite.
+    private(set) var pairedViaCloudKit = false
 
     private let store: FilmLinkStore
+    private let cloudMediaStore: OnDemandCloudMediaStore
+    private let partnerSharingRole: @MainActor () -> PartnerSharingRole
+    private let defaults: UserDefaults
     private let clock = FilmRelayClock()
+    private var isSyncingPartnerPairing = false
+    private var lastPublishedCloudInvite: PublishedCloudInvite?
+    private var lastJoinedCloudInviteCode: String?
     /// Notified when `join` connects or `disconnect` clears the relay link so
     /// directors start or stop polling cleanly.
     var onConnectionChanged: (@MainActor (Link?) -> Void)?
 
-    init(store: FilmLinkStore) {
+    init(
+        store: FilmLinkStore,
+        cloudMediaStore: OnDemandCloudMediaStore = .shared,
+        partnerSharingRole: @escaping @MainActor () -> PartnerSharingRole = FilmStudio.defaultPartnerSharingRole,
+        defaults: UserDefaults = .standard
+    ) {
         self.store = store
-        self.link = store.loadLink()
+        self.cloudMediaStore = cloudMediaStore
+        self.partnerSharingRole = partnerSharingRole
+        self.defaults = defaults
+        let loadedLink = store.loadLink()
+        self.link = loadedLink
         self.selectedModelID = store.loadSelectedModel()
+        if let loadedLink, !loadedLink.isOwner {
+            self.pairedViaCloudKit = defaults.string(forKey: Self.pairedViaCloudKitKey) == loadedLink.deviceID
+        }
+    }
+
+    static func defaultPartnerSharingRole() -> PartnerSharingRole {
+        guard let sharing = SharingController.current else { return .none }
+        switch sharing.phase {
+        case .shared(isOwner: true): return .owner
+        case .shared(isOwner: false): return .partner
+        default: return .none
+        }
+    }
+
+    /// Partner Macs currently linked to the owner's relay.
+    var partnerDevices: [FilmRelayDevice] {
+        devices.filter { $0.id != link?.deviceID && !$0.isOwner }
+    }
+
+    /// True when Chapter Films is actively shared with the partner via iCloud
+    /// (either owner with an active iCloud share + synced invite/connected
+    /// partner, or partner paired through iCloud).
+    var isSharedWithPartnerViaCloudKit: Bool {
+        guard let link else { return false }
+        if link.isOwner {
+            return partnerSharingRole() == .owner && (!partnerDevices.isEmpty || partnerInviteSyncedViaCloudKit)
+        }
+        return pairedViaCloudKit || partnerSharingRole() == .partner
+    }
+
+    /// Owner's remembered `autoConfirm` preference for partner invites
+    /// (respected by automatic CloudKit partner pairing).
+    var defaultPartnerAutoConfirm: Bool {
+        get { defaults.bool(forKey: Self.partnerAutoConfirmDefaultKey) }
+        set { defaults.set(newValue, forKey: Self.partnerAutoConfirmDefaultKey) }
     }
 
     var availableModels: [FilmRelayStatus.Model] {
@@ -163,6 +232,9 @@ final class FilmStudio {
             }
             devices = status.isOwner ? try await client.devices() : []
             problem = nil
+            if status.isOwner, partnerDevices.isEmpty {
+                await syncPartnerPairingIfNeeded()
+            }
         } catch let error as FilmRelayError {
             problem = error
         } catch {
@@ -216,11 +288,98 @@ final class FilmStudio {
         do {
             try await client.setAutoConfirm(device: device.id, on)
             if let index = devices.firstIndex(where: { $0.id == device.id }) { devices[index].autoConfirm = on }
+            defaultPartnerAutoConfirm = on
         } catch let error as FilmRelayError {
             problem = error
         } catch {
             problem = .badAnswer
         }
+    }
+
+    /// Synchronizes partner pairing over the existing `moments-shared` CloudKit
+    /// zone with zero schema changes:
+    /// - Owner Mac (connected, active partner share, no partner device yet):
+    ///   mints a fresh 24-hour single-use partner invite respecting
+    ///   `autoConfirm` and uploads it into `moments-shared`.
+    /// - Partner Mac (unconnected, active partner share): fetches (or accepts
+    ///   `prefetchedInviteData`) and joins automatically in the background.
+    /// Returns `true` when an invite was uploaded (owner) or joined (partner).
+    @discardableResult
+    func syncPartnerPairingIfNeeded(
+        autoConfirm: Bool? = nil,
+        prefetchedInviteData: Data? = nil,
+        now: Date = .now
+    ) async -> Bool {
+        guard !isSyncingPartnerPairing else { return false }
+        isSyncingPartnerPairing = true
+        defer { isSyncingPartnerPairing = false }
+
+        if let link, link.isOwner {
+            guard partnerSharingRole() == .owner else { return false }
+            guard await cloudMediaStore.isSharedBackendConfigured else { return false }
+            if !partnerDevices.isEmpty {
+                partnerInviteSyncedViaCloudKit = true
+                return false
+            }
+            let relayKey = link.relay.absoluteString
+            if let published = lastPublishedCloudInvite,
+               published.relay == relayKey,
+               now < published.refreshAfter {
+                partnerInviteSyncedViaCloudKit = true
+                return false
+            }
+            guard let client = client() else { return false }
+            do {
+                let effectiveAutoConfirm = autoConfirm ?? defaultPartnerAutoConfirm
+                let invite = try await client.makeInvite(autoConfirm: effectiveAutoConfirm)
+                try await cloudMediaStore.uploadPartnerFilmInvite(invite.fileData())
+                let expiry = invite.expires ?? now.addingTimeInterval(24 * 3_600)
+                let refreshAfter = expiry.addingTimeInterval(-4 * 3_600)
+                lastPublishedCloudInvite = PublishedCloudInvite(
+                    relay: relayKey,
+                    refreshAfter: now < refreshAfter ? refreshAfter : expiry
+                )
+                partnerInviteSyncedViaCloudKit = true
+                return true
+            } catch {
+                MomentsLog.error(.trips, "film.partner-cloud-invite-upload", error: error)
+                return false
+            }
+        }
+
+        if link == nil, !isBusy {
+            guard partnerSharingRole() == .partner else { return false }
+            let rawData: Data?
+            if let prefetchedInviteData, !prefetchedInviteData.isEmpty {
+                rawData = prefetchedInviteData
+            } else {
+                rawData = await cloudMediaStore.fetchPartnerFilmInvite()
+            }
+            guard let rawData,
+                  case .success(let invite) = FilmInvite.parse(rawData, now: now) else {
+                return false
+            }
+            if defaults.string(forKey: Self.ignoredCloudInviteCodeKey) == invite.code {
+                return false
+            }
+            do {
+                try await join(invite)
+                if let joinedDeviceID = link?.deviceID {
+                    defaults.set(joinedDeviceID, forKey: Self.pairedViaCloudKitKey)
+                }
+                pairedViaCloudKit = true
+                lastJoinedCloudInviteCode = invite.code
+                return true
+            } catch FilmRelayError.refused(_, "bad-invite") {
+                defaults.set(invite.code, forKey: Self.ignoredCloudInviteCodeKey)
+                return false
+            } catch {
+                MomentsLog.error(.trips, "film.partner-cloud-invite-join", error: error)
+                return false
+            }
+        }
+
+        return false
     }
 
     /// A one-time invite for the partner's Mac, written as a file to send
@@ -268,6 +427,11 @@ final class FilmStudio {
     /// Forgets the relay on this Mac and deletes its key. The relay keeps
     /// the device until its owner removes it; it can never sign again.
     func disconnect() {
+        if let code = lastJoinedCloudInviteCode {
+            defaults.set(code, forKey: Self.ignoredCloudInviteCodeKey)
+            lastJoinedCloudInviteCode = nil
+        }
+        defaults.removeObject(forKey: Self.pairedViaCloudKitKey)
         store.removeLink()
         store.setPrivateKey(nil)
         store.saveSelectedModel(nil)
@@ -276,6 +440,9 @@ final class FilmStudio {
         devices = []
         problem = nil
         selectedModelID = nil
+        partnerInviteSyncedViaCloudKit = false
+        pairedViaCloudKit = false
+        lastPublishedCloudInvite = nil
         onConnectionChanged?(nil)
     }
 

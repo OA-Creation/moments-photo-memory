@@ -42,7 +42,14 @@ final class SharingController {
     /// The controller the app delegate hands invitations to.
     static weak var current: SharingController?
 
-    private(set) var phase: Phase = .checking
+    private(set) var phase: Phase = .checking {
+        didSet {
+            guard phase != oldValue else { return }
+            if case .shared = phase {
+                NotificationCenter.default.post(name: .momentsSharedZoneBackendUpdated, object: nil)
+            }
+        }
+    }
     /// Why an iCloud account check could not confirm an account (offline,
     /// busy, other), or why iCloud is restricted on this Mac. Kept apart from
     /// `Phase` so iPhone's switches over `Phase` stay untouched.
@@ -984,6 +991,7 @@ final class SharingController {
         accounts = nil
         ownZoneKey = nil
         ownPreviewTransport = nil
+        await OnDemandCloudMediaStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
@@ -1311,6 +1319,8 @@ final class SharingController {
         phase = .notShared
         if let store = settingsStore, accounts != nil {
             try? await rebuildEngines(folder: store.folder)
+        } else {
+            await OnDemandCloudMediaStore.shared.configure()
         }
     }
 
@@ -2088,6 +2098,7 @@ final class SharingController {
         self.privateEngine = newPrivate
         self.sharedEngine = newShared
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
+        await syncOnDemandMediaStoreConfiguration(cloud: cloud)
 
         let enginesToStart = [newShared, newPrivate].compactMap { $0 }
         guard !enginesToStart.isEmpty else { return }
@@ -2185,6 +2196,33 @@ final class SharingController {
         observeActivation()
         observeNetwork()
         scheduleSync(after: 0)
+    }
+
+    /// Wires `OnDemandCloudMediaStore.shared` with the active private/shared
+    /// CloudKit databases and zones so on-demand clips, chapter films, and
+    /// automatic CloudKit partner film pairing all share one live configuration.
+    private func syncOnDemandMediaStoreConfiguration(cloud: CKContainer) async {
+        let sharedDatabase: CKDatabase?
+        let sharedZoneID: CKRecordZone.ID?
+        switch settings.role {
+        case .owner?:
+            sharedDatabase = cloud.privateCloudDatabase
+            sharedZoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+        case .participant?:
+            sharedDatabase = cloud.sharedCloudDatabase
+            sharedZoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: settings.zoneOwnerName ?? CKCurrentUserDefaultName)
+        case nil:
+            sharedDatabase = nil
+            sharedZoneID = nil
+        }
+        await OnDemandCloudMediaStore.shared.configure(
+            ownBackend: ownZoneKey != nil ? CloudKitOnDemandMediaBackend(database: cloud.privateCloudDatabase) : nil,
+            ownZoneID: ownZoneKey != nil ? ownPreviewsZoneID : nil,
+            ownNameKey: ownZoneKey,
+            sharedBackend: sharedDatabase.map { CloudKitOnDemandMediaBackend(database: $0) },
+            sharedZoneID: sharedZoneID
+        )
+        NotificationCenter.default.post(name: .momentsSharedZoneBackendUpdated, object: nil)
     }
 
     /// Any save in the app that touches a synced kind of record schedules
@@ -2666,6 +2704,7 @@ extension SharingController {
         accounts = nil
         ownZoneKey = nil
         ownPreviewTransport = nil
+        await OnDemandCloudMediaStore.shared.configure()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
