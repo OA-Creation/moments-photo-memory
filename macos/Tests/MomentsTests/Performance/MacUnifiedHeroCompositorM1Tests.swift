@@ -231,10 +231,29 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
 
     // MARK: - MacHeroCompositorView headless CALayer smoke & spring tempo check
 
-    func testMacHeroCompositorViewMountsRetargetsAndUsesMotionTempo() {
-        let openAnim = MacHeroCompositorView.spring(keyPath: "bounds", from: CGRect.zero, to: CGRect(x: 0, y: 0, width: 100, height: 100), step: .open)
-        let closeAnim = MacHeroCompositorView.spring(keyPath: "bounds", from: CGRect.zero, to: CGRect(x: 0, y: 0, width: 100, height: 100), step: .close)
+    func testMacHeroCompositorViewMountsRetargetsAndUsesMotionTempo() throws {
+        let fromRect = CGRect.zero
+        let toRect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let openAnim = MacHeroCompositorView.springRect(keyPath: "bounds", from: fromRect, to: toRect, step: .open)
+        let closeAnim = MacHeroCompositorView.springRect(keyPath: "bounds", from: fromRect, to: toRect, step: .close)
         XCTAssertGreaterThan(openAnim.duration, closeAnim.duration, "Mac open spring (0.38s) must settle slower than close spring (0.28s)")
+
+        let openFromValue = try XCTUnwrap(openAnim.fromValue as? NSValue, "springRect must box CGRect as NSValue, never _SwiftValue")
+        let openToValue = try XCTUnwrap(openAnim.toValue as? NSValue, "springRect must box CGRect as NSValue, never _SwiftValue")
+        XCTAssertEqual(openFromValue.rectValue, fromRect)
+        XCTAssertEqual(openToValue.rectValue, toRect)
+
+        let posAnim = MacHeroCompositorView.springPoint(keyPath: "position", from: CGPoint(x: 10, y: 20), to: CGPoint(x: 300, y: 400), step: .open)
+        let posFromValue = try XCTUnwrap(posAnim.fromValue as? NSValue, "springPoint must box CGPoint as NSValue, never _SwiftValue")
+        let posToValue = try XCTUnwrap(posAnim.toValue as? NSValue, "springPoint must box CGPoint as NSValue, never _SwiftValue")
+        XCTAssertEqual(posFromValue.pointValue, CGPoint(x: 10, y: 20))
+        XCTAssertEqual(posToValue.pointValue, CGPoint(x: 300, y: 400))
+
+        let scalarAnim = MacHeroCompositorView.springFloat(keyPath: "opacity", from: 1, to: 0, step: .quick)
+        let scalarFrom = try XCTUnwrap(scalarAnim.fromValue as? NSNumber, "springFloat must box scalar as NSNumber")
+        let scalarTo = try XCTUnwrap(scalarAnim.toValue as? NSNumber, "springFloat must box scalar as NSNumber")
+        XCTAssertEqual(scalarFrom.doubleValue, 1, accuracy: 1e-6)
+        XCTAssertEqual(scalarTo.doubleValue, 0, accuracy: 1e-6)
 
         let view = MacHeroCompositorView(frame: NSRect(x: 0, y: 0, width: 960, height: 800))
         let img = makeTestImage(width: 400, height: 320)
@@ -638,12 +657,18 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             _ = try captureBitmap(of: contentView)
 
             XCTAssertTrue(chapterFlight.beginOpen("trip-m1b", reduceMotion: false))
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
             win.layoutIfNeeded()
 
             let chapterCompositors = findCompositorViews(in: contentView)
             XCTAssertEqual(chapterCompositors.count, 1, "\(modeLabel) ChapterFlight must mount 1 MacHeroCompositorView")
             let chapterComp = try XCTUnwrap(chapterCompositors.first)
+
+            // Verify SwiftUI-hosted ChapterFlightLayer ACTUALLY interpolates mid-flight!
+            let splitMidPres = chapterComp.currentHeroPresentationBoundingFrame
+            XCTAssertTrue(chapterComp.hasActiveHeroPresentationLayer, "\(modeLabel) SwiftUI-hosted compositor must have live presentation layer")
+            XCTAssertGreaterThan(splitMidPres.width, expectedPrintFrontRect.width + 20, "\(modeLabel) SwiftUI-hosted mid-flight width (\(splitMidPres.width)) must grow from takeoff (\(expectedPrintFrontRect.width))")
+            XCTAssertLessThan(splitMidPres.width, probe.coverGlobalRect.width - 40, "\(modeLabel) SwiftUI-hosted mid-flight width (\(splitMidPres.width)) must NOT snap to cover (\(probe.coverGlobalRect.width))")
 
             // Verify MacHeroCompositorView's own AppKit window rect equals ChapterFlight.bounds (0 sidebar/titlebar shift).
             let compAppKitWin = chapterComp.convert(chapterComp.bounds, to: nil)
@@ -738,5 +763,248 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             mapZoom.finished(mapShot.id)
             XCTAssertTrue(revealed)
         }
+    }
+
+    // MARK: - Multi-Frame Mid-Flight Core Animation Interpolation Verification (M1c)
+
+    func testMacHeroCompositorMidFlightPresentationInterpolatesFrameAndContentsRect() throws {
+        // Portrait image (600x800) so card (160x120, centered focus) and wide cover
+        // (960x320, upper face focus y=0.22) have distinct normalized contentsRects.
+        let img = makeThreeBandImage(width: 600, height: 800)
+        let fromRect = CGRect(x: 80, y: 300, width: 160, height: 120)
+        let toRect = CGRect(x: 0, y: 0, width: 960, height: 320)
+        let fromBorder: CGFloat = 6
+        let fromFocus = CoverFocus(x: 0.5, y: 0.5)
+        let toFocus = CoverFocus(x: 0.5, y: 0.22)
+
+        let fromPhotoSize = CGSize(width: fromRect.width - 2 * fromBorder, height: fromRect.height - 2 * fromBorder)
+        let fromContentsRect = MacHeroLayout.contentsRect(
+            imageSize: CGSize(width: 600, height: 800),
+            boxSize: fromPhotoSize,
+            focus: fromFocus
+        )
+        let toContentsRect = MacHeroLayout.contentsRect(
+            imageSize: CGSize(width: 600, height: 800),
+            boxSize: toRect.size,
+            focus: toFocus
+        )
+        XCTAssertGreaterThan(abs(fromContentsRect.height - toContentsRect.height), 0.2)
+        XCTAssertGreaterThan(abs(fromContentsRect.origin.y - toContentsRect.origin.y), 0.1)
+
+        let back = MacHeroBackPrint(
+            id: "back-midflight",
+            image: img,
+            rect: CGRect(x: 68, y: 292, width: 152, height: 114),
+            rotation: -3,
+            side: -1,
+            stepAside: 20,
+            extraTurn: 7,
+            border: 6
+        )
+        let spec = MacHeroCardSpec(
+            id: "m1c-midflight-open",
+            image: img,
+            solidFill: nil,
+            fromRect: fromRect,
+            fromRotation: -2,
+            fromBorder: fromBorder,
+            fromCornerRadius: 0,
+            fromFocus: fromFocus,
+            toRect: toRect,
+            toRotation: 0,
+            toBorder: 0,
+            toCornerRadius: 0,
+            toFocus: toFocus,
+            step: .open,
+            showsShadow: false,
+            shadowOpacity: 0,
+            shadowRadius: 0,
+            shadowOffset: .zero,
+            backs: [back],
+            backsStepAsideOnStart: false,
+            backsReturnDelay: 0.08,
+            fadeOutOnArrival: false,
+            isFadingOut: false
+        )
+
+        var completed = false
+        let view = MacHeroCompositorView(frame: NSRect(x: 0, y: 0, width: 960, height: 800))
+        view.onComplete = { id, isClosing in
+            if id == spec.id, !isClosing {
+                completed = true
+            }
+        }
+
+        // 1. Pre-window apply (mirrors SwiftUI makeNSView): must hold cleanly at fromRect
+        //    and defer Core Animation ignition until viewDidMoveToWindow().
+        view.apply(spec: spec)
+        assertRectClose(view.currentHeroLocalFrame, fromRect, "Pre-window apply must hold hero at fromRect")
+
+        // 2. Attach to offscreen non-activating NSWindow (never steals foreground focus).
+        let win = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 960, height: 800),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.alphaValue = 0
+        win.contentView = view
+        win.layoutIfNeeded()
+        win.displayIfNeeded()
+        CATransaction.flush()
+
+        // 3. Pump main RunLoop across 3 sequential points of the 0.38s open spring
+        //    (t ≈ 60ms, 140ms, 240ms) and sample live Core Animation presentation layers.
+        let tStart = CACurrentMediaTime()
+        func pumpUntil(_ elapsed: TimeInterval) -> (frame: CGRect, contentsRect: CGRect, hasPresentation: Bool) {
+            let target = tStart + elapsed
+            while CACurrentMediaTime() < target {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.008))
+            }
+            return (
+                view.currentHeroPresentationBoundingFrame,
+                view.currentHeroPhotoPresentationContentsRect,
+                view.hasActiveHeroPresentationLayer
+            )
+        }
+
+        let sample60 = pumpUntil(0.06)
+        let sample140 = pumpUntil(0.14)
+        let sample240 = pumpUntil(0.24)
+
+        XCTAssertTrue(sample60.hasPresentation, "Hero must have active CA presentation layer at t ≈ 60ms")
+        XCTAssertTrue(sample140.hasPresentation, "Hero must have active CA presentation layer at t ≈ 140ms")
+        XCTAssertTrue(sample240.hasPresentation, "Hero must have active CA presentation layer at t ≈ 240ms")
+
+        // Mid-flight (t ≈ 140ms) MUST be strictly interpolated between fromRect and toRect
+        // (catches _SwiftValue snap-to-end and pre-window drop bugs!).
+        XCTAssertGreaterThan(
+            sample140.frame.width,
+            fromRect.width + 40,
+            "Mid-flight width at t ≈ 140ms (\(sample140.frame.width)) must be strictly > fromRect.width + 40"
+        )
+        XCTAssertLessThan(
+            sample140.frame.width,
+            toRect.width - 40,
+            "Mid-flight width at t ≈ 140ms (\(sample140.frame.width)) must be strictly < toRect.width - 40"
+        )
+        XCTAssertLessThan(
+            sample140.frame.minY,
+            fromRect.minY - 20,
+            "Mid-flight minY at t ≈ 140ms (\(sample140.frame.minY)) must be strictly < fromRect.minY - 20"
+        )
+        XCTAssertGreaterThan(
+            sample140.frame.minY,
+            toRect.minY + 10,
+            "Mid-flight minY at t ≈ 140ms (\(sample140.frame.minY)) must be strictly > toRect.minY + 10"
+        )
+
+        // Presentation contentsRect at mid-flight must strictly interpolate between fromContentsRect and toContentsRect.
+        let minContentH = min(fromContentsRect.height, toContentsRect.height)
+        let maxContentH = max(fromContentsRect.height, toContentsRect.height)
+        XCTAssertGreaterThan(
+            sample140.contentsRect.height,
+            minContentH + 0.02,
+            "Mid-flight contentsRect.height (\(sample140.contentsRect.height)) must not snap to end crop (\(minContentH))"
+        )
+        XCTAssertLessThan(
+            sample140.contentsRect.height,
+            maxContentH - 0.02,
+            "Mid-flight contentsRect.height (\(sample140.contentsRect.height)) must advance past start crop (\(maxContentH))"
+        )
+        let minContentY = min(fromContentsRect.origin.y, toContentsRect.origin.y)
+        let maxContentY = max(fromContentsRect.origin.y, toContentsRect.origin.y)
+        XCTAssertGreaterThan(
+            sample140.contentsRect.origin.y,
+            minContentY + 0.01,
+            "Mid-flight contentsRect.origin.y (\(sample140.contentsRect.origin.y)) must interpolate smoothly"
+        )
+        XCTAssertLessThan(
+            sample140.contentsRect.origin.y,
+            maxContentY - 0.01,
+            "Mid-flight contentsRect.origin.y (\(sample140.contentsRect.origin.y)) must interpolate smoothly"
+        )
+
+        // Monotonic progression across frames: 60ms -> 140ms -> 240ms.
+        XCTAssertGreaterThan(sample140.frame.width, sample60.frame.width + 20, "Width must visibly grow from 60ms to 140ms")
+        XCTAssertGreaterThan(sample240.frame.width, sample140.frame.width + 20, "Width must visibly grow from 140ms to 240ms")
+        XCTAssertLessThan(sample140.frame.minY, sample60.frame.minY - 10, "minY must visibly rise from 60ms to 140ms")
+        XCTAssertLessThan(sample240.frame.minY, sample140.frame.minY - 5, "minY must visibly rise from 140ms to 240ms")
+
+        // Pump until completion fires after settling.
+        let deadline = tStart + 1.5
+        while !completed, CACurrentMediaTime() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(completed, "onComplete must fire once the open spring settles")
+        assertRectClose(view.currentHeroLocalFrame, toRect, "Landed hero frame must match toRect")
+    }
+
+    /// Regression test for same-frame retargeting (e.g. `ChapterCover` reporting
+    /// 693 -> 710 -> 693 on Frame 0 as scrollbars lay out before the first
+    /// `CATransaction` commits and populates `presentation()`): must NEVER fall
+    /// back to the mutated model layer (`targetRect`) and erase the takeoff flight.
+    func testSameFrameRetargetBeforeFirstCommitStillInterpolatesFromOrigin() throws {
+        let img = makeThreeBandImage(width: 600, height: 800)
+        let fromRect = CGRect(x: 84, y: 469, width: 149, height: 118)
+        let predictedTo = CGRect(x: 0, y: 0, width: 693, height: 261)
+        let wideTo = CGRect(x: 0, y: 0, width: 710, height: 261)
+
+        func makeSpec(to target: CGRect) -> MacHeroCardSpec {
+            MacHeroCardSpec(
+                id: "m1c-same-frame-retarget",
+                image: img,
+                solidFill: nil,
+                fromRect: fromRect,
+                fromRotation: -2,
+                fromBorder: 6,
+                fromCornerRadius: 0,
+                fromFocus: CoverFocus(x: 0.5, y: 0.5),
+                toRect: target,
+                toRotation: 0,
+                toBorder: 0,
+                toCornerRadius: 0,
+                toFocus: CoverFocus(x: 0.5, y: 0.25),
+                step: .open,
+                showsShadow: false,
+                shadowOpacity: 0,
+                shadowRadius: 0,
+                shadowOffset: .zero,
+                backs: [],
+                backsStepAsideOnStart: false,
+                backsReturnDelay: 0.08,
+                fadeOutOnArrival: false,
+                isFadingOut: false
+            )
+        }
+
+        let view = MacHeroCompositorView(frame: NSRect(x: 0, y: 0, width: 710, height: 652))
+        view.apply(spec: makeSpec(to: predictedTo))
+
+        let win = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 710, height: 652),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.alphaValue = 0
+        win.contentView = view
+        // Immediately retarget 693 -> 710 -> 693 BEFORE any RunLoop commit (presentation() == nil).
+        view.apply(spec: makeSpec(to: wideTo))
+        view.apply(spec: makeSpec(to: predictedTo))
+        win.layoutIfNeeded()
+        win.displayIfNeeded()
+        CATransaction.flush()
+
+        let tStart = CACurrentMediaTime()
+        while CACurrentMediaTime() < tStart + 0.12 {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.008))
+        }
+        let midFrame = view.currentHeroPresentationBoundingFrame
+        XCTAssertTrue(view.hasActiveHeroPresentationLayer, "Presentation layer must be live after same-frame retarget")
+        XCTAssertGreaterThan(midFrame.width, fromRect.width + 40, "Must grow past origin after same-frame retarget")
+        XCTAssertLessThan(midFrame.width, predictedTo.width - 40, "Same-frame retarget must NOT snap to destination width")
+        XCTAssertLessThan(midFrame.minY, fromRect.minY - 20, "Must rise toward top cover after same-frame retarget")
+        XCTAssertGreaterThan(midFrame.minY, predictedTo.minY + 10, "Same-frame retarget must NOT snap to top edge")
     }
 }
