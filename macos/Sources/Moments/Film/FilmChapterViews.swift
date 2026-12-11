@@ -255,6 +255,21 @@ struct FilmProgressBanner: View {
                        detail: String(localized: "About 15 to 25 minutes. You'll both be told when they're ready."),
                        step: nil) { EmptyView() }
             }
+            if let characterAsk = director.asks[FilmDirector.charactersID] {
+                let askTitle: String = String(
+                    format: String(localized: "%1$@ wants to make “%2$@” into a film"),
+                    FilmDirector.partnerName,
+                    characterAsk.title ?? title
+                )
+                let askDetail: String = String(localized: "Draw the Characters")
+                banner(symbol: "person.2", title: askTitle, detail: askDetail, step: nil) {
+                    Button(String(localized: "Cancel")) { Task { await director.decline(job: characterAsk.id) } }
+                        .accessibilityIdentifier("film.banner.characters.decline")
+                    Button(String(localized: "Confirm")) { Task { await director.confirm(job: characterAsk.id) } }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("film.banner.characters.confirm")
+                }
+            }
             if let ask = director.asks[chapterID] {
                 let askStyle = FilmStyle.name(ask.style ?? FilmStyle.defaultID)
                 let askDetail: String = if director.studio.hasMultipleModels, let model = director.studio.modelLabel(for: ask.model) {

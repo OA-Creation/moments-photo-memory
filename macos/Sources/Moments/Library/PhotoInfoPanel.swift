@@ -144,7 +144,7 @@ struct PhotoInfoPanel: View {
         .onHover { isHoveringDate = $0 }
         .help(String(localized: "Adjust date and time"))
         .accessibilityIdentifier("viewer.date")
-        .popover(isPresented: $showingDatePicker, arrowEdge: .leading) { datePopover }
+        .popover(isPresented: $showingDatePicker, arrowEdge: .bottom) { datePopover }
     }
 
     private var editedMark: some View {

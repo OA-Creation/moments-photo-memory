@@ -30,12 +30,18 @@ struct PostcardSheet: View {
     private static let previewWidth: CGFloat = 420
 
     var body: some View {
+        let contentRoom = Self.roomForContent()
         PaperSheet(String(localized: "Make Postcard"), subtitle: subtitle) {
-            HStack(alignment: .top, spacing: 24) {
-                previewColumn
-                controls
-                    .frame(width: 246)
+            ScrollView {
+                HStack(alignment: .top, spacing: 24) {
+                    previewColumn(contentRoom: contentRoom)
+                    controls(contentRoom: contentRoom)
+                        .frame(width: 246)
+                }
+                .padding(.bottom, 2)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: contentRoom)
         } footer: {
             if let savedFolder {
                 Label(String(localized: "Saved to “\(savedFolder)”"), systemImage: "checkmark")
@@ -61,10 +67,31 @@ struct PostcardSheet: View {
         .onChange(of: showPlace) { _, _ in applyCaptions() }
     }
 
+    /// Height left by the host window for the sheet's middle area, keeping the
+    /// sheet strictly inside compact 652 pt Mac windows without bottom overflow.
+    static func roomForContent(windowHeight: CGFloat? = nil) -> CGFloat {
+        let height: CGFloat = windowHeight
+            ?? NSApp.mainWindow?.contentLayoutRect.height
+            ?? NSApp.keyWindow?.contentLayoutRect.height
+            ?? 800
+        return max(240, height - 190)
+    }
+
+    static func previewBoxHeight(orientation: PostcardOrientation, contentRoom: CGFloat) -> CGFloat {
+        let page = PostcardRenderer.spec.pageSize(orientation)
+        let cap: CGFloat = contentRoom < 500 ? 240 : 300
+        return min(Self.previewWidth * page.height / page.width, cap)
+    }
+
+    static func messageEditorHeight(contentRoom: CGFloat) -> CGFloat {
+        contentRoom < 500 ? 96 : 128
+    }
+
     // MARK: Preview
 
-    private var previewColumn: some View {
-        VStack(spacing: 10) {
+    private func previewColumn(contentRoom: CGFloat) -> some View {
+        let boxHeight = Self.previewBoxHeight(orientation: content.orientation, contentRoom: contentRoom)
+        return VStack(spacing: 10) {
             Picker(String(localized: "Side"), selection: $side) {
                 Text(String(localized: "Picture Side")).tag(PostcardSide.front)
                 Text(String(localized: "Message Side")).tag(PostcardSide.back)
@@ -86,7 +113,7 @@ struct PostcardSheet: View {
                     WaitingIndicator()
                 }
             }
-            .frame(width: Self.previewWidth, height: previewHeight)
+            .frame(width: Self.previewWidth, height: boxHeight)
 
             Text(hint)
                 .font(.caption)
@@ -104,8 +131,7 @@ struct PostcardSheet: View {
 
     /// Room for a portrait card too, so the sheet keeps its size.
     private var previewHeight: CGFloat {
-        let page = PostcardRenderer.spec.pageSize(content.orientation)
-        return min(Self.previewWidth * page.height / page.width, 300)
+        Self.previewBoxHeight(orientation: content.orientation, contentRoom: Self.roomForContent())
     }
 
     private var hint: String {
@@ -159,8 +185,9 @@ struct PostcardSheet: View {
 
     // MARK: Controls
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private func controls(contentRoom: CGFloat) -> some View {
+        let compact = contentRoom < 500
+        return VStack(alignment: .leading, spacing: compact ? 12 : 16) {
             VStack(alignment: .leading, spacing: 7) {
                 sectionLabel(String(localized: "Style"))
                 HStack(spacing: 8) {
@@ -196,7 +223,7 @@ struct PostcardSheet: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .frame(height: 128)
+                .frame(height: Self.messageEditorHeight(contentRoom: contentRoom))
                 .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .paperFocusRing(false)
                 if let fitNote {

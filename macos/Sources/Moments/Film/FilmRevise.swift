@@ -105,7 +105,7 @@ struct FilmReviseSheet: View {
 
     var body: some View {
         let film = director.latestFilm(trip.id)
-        let shots: [FilmScript.Shot] = director.folder.script(trip.id)?.shots ?? []
+        let shots: [FilmScript.Shot] = director.folder.script(trip.id, version: film?.version.id)?.shots ?? []
         PaperSheet(String(localized: "Change It"), subtitle: subtitle(film?.version)) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(String(localized: "What to change")).font(.headline)
@@ -159,7 +159,7 @@ struct FilmReviseSheet: View {
         }
         .frame(width: 820)
         .task(id: film?.version.id) {
-            guard let film, let script = director.folder.script(trip.id) else { return }
+            guard let film, let script = director.folder.script(trip.id, version: film.version.id) else { return }
             stills = await FilmShotStills.load(film.film, script: script)
         }
     }

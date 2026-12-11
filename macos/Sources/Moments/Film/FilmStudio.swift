@@ -32,6 +32,9 @@ final class FilmStudio {
 
     private let store: FilmLinkStore
     private let clock = FilmRelayClock()
+    /// Notified when `join` connects or `disconnect` clears the relay link so
+    /// directors start or stop polling cleanly.
+    var onConnectionChanged: (@MainActor (Link?) -> Void)?
 
     init(store: FilmLinkStore) {
         self.store = store
@@ -99,6 +102,7 @@ final class FilmStudio {
         status = nil
         devices = []
         problem = nil
+        onConnectionChanged?(link)
         await refresh()
     }
 
@@ -224,12 +228,29 @@ final class FilmStudio {
     /// asks for start without the owner's yes.
     func makeInviteFile(autoConfirm: Bool = false) async throws -> URL {
         guard let client = client() else { throw FilmRelayError.notJoined }
+        Self.cleanUpStaleInviteFiles()
         let invite = try await client.makeInvite(autoConfirm: autoConfirm)
         let folder = FileManager.default.temporaryDirectory.appending(path: "Moments Film Invite \(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: String(localized: "Moments Film Invite") + ".json")
         try invite.fileData().write(to: file, options: [.atomic])
         return file
+    }
+
+    static func cleanUpStaleInviteFiles(olderThan age: TimeInterval = 3_600, now: Date = .now) {
+        let root = FileManager.default.temporaryDirectory
+        let manager = FileManager.default
+        guard let entries = try? manager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries where entry.lastPathComponent.hasPrefix("Moments Film Invite ") {
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if now.timeIntervalSince(modified) >= age {
+                try? manager.removeItem(at: entry)
+            }
+        }
     }
 
     func remove(_ device: FilmRelayDevice) async {
@@ -255,6 +276,7 @@ final class FilmStudio {
         devices = []
         problem = nil
         selectedModelID = nil
+        onConnectionChanged?(nil)
     }
 
     /// What a problem means for the person, in a line.

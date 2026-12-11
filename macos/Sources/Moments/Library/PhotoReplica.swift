@@ -471,6 +471,22 @@ final class PhotoReplica {
         return store.deletingLastPathComponent().appending(path: store.lastPathComponent + ".replica")
     }
 
+    /// Marks the rebuildable replica snapshot (and any companion WAL/SHM files)
+    /// as excluded from Time Machine and device backups.
+    nonisolated static func excludeSnapshotFromBackup(at url: URL) {
+        let candidates: [URL] = [
+            url,
+            URL(fileURLWithPath: url.path + "-wal"),
+            URL(fileURLWithPath: url.path + "-shm")
+        ]
+        for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
+            var mutable = candidate
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? mutable.setResourceValues(values)
+        }
+    }
+
     /// Moves each time records are swapped in.
     private(set) var generation = 0
     /// True once the first full read is in.
@@ -798,6 +814,9 @@ final class PhotoReplica {
             // The full read waits until the snapshot is in, or runs at once
             // when it is dropped.
             if FileManager.default.fileExists(atPath: url.path) {
+                Task.detached(priority: .background) {
+                    Self.excludeSnapshotFromBackup(at: url)
+                }
                 readSnapshot(at: url, container: container)
                 return
             }
@@ -2140,7 +2159,9 @@ extension PhotoReplica {
         }
         let data: Data = made.data
         let written: Bool = await Task.detached(priority: .background) { () -> Bool in
-            (try? data.write(to: url, options: .atomic)) != nil
+            guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
+            Self.excludeSnapshotFromBackup(at: url)
+            return true
         }.value
         guard written else {
             #if DEBUG

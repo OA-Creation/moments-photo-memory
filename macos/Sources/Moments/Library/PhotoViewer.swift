@@ -44,6 +44,8 @@ struct PhotoViewer: View {
     @State private var reloads = 0
     /// The video request whose answer still counts; an older one's is dropped.
     @State private var videoRequest = UUID()
+    @State private var videoRequestID: PHImageRequestID?
+    @State private var isLoadingVideo = false
     @State private var player: AVPlayer?
     /// Follows the open video's player item, so a video that came but won't
     /// play says why.
@@ -207,8 +209,22 @@ struct PhotoViewer: View {
         #endif
         .onKeyPress(.space) {
             guard !isTyping else { return .ignored }
-            close()
-            return .handled
+            switch Self.spaceAction(isVideo: item?.kind == .video, player: player) {
+            case .togglePlayback:
+                if let player {
+                    if player.rate == 0 {
+                        player.play()
+                    } else {
+                        player.pause()
+                    }
+                }
+                return .handled
+            case .ignore:
+                return .handled
+            case .close:
+                close()
+                return .handled
+            }
         }
         // Delete asks first, ⌘⌫ deletes at once; the next photo opens.
         .onKeyPress(keys: [.delete, .deleteForward]) { press in
@@ -351,7 +367,8 @@ struct PhotoViewer: View {
         ZStack(alignment: .bottom) {
             ZStack {
                 media
-                if isLoadingSharp, image != nil, pageOffset == 0, item?.kind != .video {
+                if (isLoadingSharp && image != nil && pageOffset == 0 && item?.kind != .video)
+                    || (isLoadingVideo && player == nil && pageOffset == 0) {
                     WaitingIndicator(explanation: item?.photosLocalIdentifier == nil
                         ? nil : String(localized: "Getting the original from iCloud"))
                         .id(live.itemID)
@@ -819,9 +836,36 @@ struct PhotoViewer: View {
         .accessibilityIdentifier(identifier)
     }
 
+    enum SpaceAction: Equatable {
+        case togglePlayback
+        case ignore
+        case close
+    }
+
+    /// Spacebar toggles playback for videos (never closing the viewer while a
+    /// video is open or loading), and closes the viewer for still photos.
+    static func spaceAction(isVideo: Bool, player: AVPlayer?) -> SpaceAction {
+        if isVideo {
+            return player != nil ? .togglePlayback : .ignore
+        }
+        return .close
+    }
+
+    /// Formats the viewer header title in the photo's capture time zone so it
+    /// matches `PhotoInfoPanel` rather than the Mac's local system zone.
+    static func formattedTitle(date: Date?, timeZone: TimeZone, fallbackTitle: String) -> String {
+        guard let date else { return fallbackTitle }
+        var style = Date.FormatStyle(date: .long, time: .shortened)
+        style.timeZone = timeZone
+        return date.formatted(style)
+    }
+
     private var title: String {
-        guard let date = item?.effectiveCaptureDate else { return item?.title ?? "" }
-        return date.formatted(date: .long, time: .shortened)
+        Self.formattedTitle(
+            date: item?.effectiveCaptureDate,
+            timeZone: item?.captureTimeZone ?? .autoupdatingCurrent,
+            fallbackTitle: item?.title ?? ""
+        )
     }
 
     /// Moves to the neighbouring photo (see `neighbourID`); false at either end.
@@ -1017,9 +1061,12 @@ struct PhotoViewer: View {
         let requestedID = item.id
         let request = UUID()
         videoRequest = request
-        PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, _ in
+        isLoadingVideo = true
+        videoRequestID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, _ in
             DispatchQueue.main.async {
                 guard videoRequest == request, selection.viewerRequest?.itemID == requestedID else { return }
+                videoRequestID = nil
+                isLoadingVideo = false
                 if let playerItem {
                     let opened = AVPlayer(playerItem: playerItem)
                     player = opened
@@ -1056,6 +1103,11 @@ struct PhotoViewer: View {
 
     private func stopVideo() {
         videoRequest = UUID()
+        if let requestID = videoRequestID {
+            PHImageManager.default().cancelImageRequest(requestID)
+            videoRequestID = nil
+        }
+        isLoadingVideo = false
         playbackWatch?.cancel()
         playbackWatch = nil
         player?.pause()

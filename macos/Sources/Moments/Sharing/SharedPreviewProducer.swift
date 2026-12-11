@@ -116,6 +116,11 @@ enum SharedPreviewProducer {
         guard let bookmark = source.bookmark, let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return nil }
         let scoped = resolved.url.startAccessingSecurityScopedResource()
         defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
-        return ImageDecoding.thumbnail(at: resolved.url, maxPixelSize: size)
+        if let image = ImageDecoding.thumbnail(at: resolved.url, maxPixelSize: size) {
+            return image
+        }
+        // Folder-imported videos cannot be decoded by ImageIO; extract an
+        // orientation-corrected poster frame so synced devices show a crisp still.
+        return await ThumbnailCache.videoFrame(url: resolved.url, maxPixelSize: size)
     }
 }

@@ -197,14 +197,63 @@ public struct FilmFolder: Sendable {
         chapterFolder(chapterID).appendingPathComponent("script.json")
     }
 
+    public func scriptURL(_ chapterID: String, version: String) -> URL {
+        versionFolder(chapterID, version: version).appendingPathComponent("script.json")
+    }
+
     public func script(_ chapterID: String) -> FilmScript? {
         guard let data = try? Data(contentsOf: scriptURL(chapterID)) else { return nil }
         return try? FilmScript(data: data)
     }
 
+    /// Reads the script snapshot kept beside `version` when present, falling
+    /// back to the chapter's top-level `script.json` for older versions.
+    public func script(_ chapterID: String, version: String?) -> FilmScript? {
+        if let version,
+           let data = try? Data(contentsOf: scriptURL(chapterID, version: version)),
+           let parsed = try? FilmScript(data: data) {
+            return parsed
+        }
+        return script(chapterID)
+    }
+
     public func saveScript(_ script: FilmScript, for chapterID: String) throws {
         try FileManager.default.createDirectory(at: chapterFolder(chapterID), withIntermediateDirectories: true)
         try script.data().write(to: scriptURL(chapterID), options: .atomic)
+    }
+
+    /// Removes all kept film files and records for a permanently deleted chapter.
+    public func removeChapter(_ chapterID: String) {
+        try? FileManager.default.removeItem(at: chapterFolder(chapterID))
+    }
+
+    /// Removes chapter film folders whose chapter no longer exists, leaving
+    /// dynamic long-stay chapters (`stay.*`) and chapters with active runs intact.
+    @discardableResult
+    public func pruneOrphanedChapters(keeping validChapterIDs: Set<String>) -> [String] {
+        let chaptersRoot = root.appendingPathComponent("chapters", isDirectory: true)
+        let manager = FileManager.default
+        let names = (try? manager.contentsOfDirectory(atPath: chaptersRoot.path)) ?? []
+        let validSafeNames = Set(validChapterIDs.map(Self.safeName))
+        var removed: [String] = []
+        for name in names where !name.hasPrefix(".") {
+            let folder = chaptersRoot.appendingPathComponent(name, isDirectory: true)
+            let record = read(FilmChapterRecord.self, folder.appendingPathComponent("record.json"))
+            let chapterID = record?.chapterID ?? name
+            if chapterID.hasPrefix("stay.") || validChapterIDs.contains(chapterID) || validSafeNames.contains(name) {
+                continue
+            }
+            if record?.jobID != nil {
+                continue
+            }
+            do {
+                try manager.removeItem(at: folder)
+                removed.append(chapterID)
+            } catch {
+                continue
+            }
+        }
+        return removed
     }
 
     public func versionFolder(_ chapterID: String, version: String) -> URL {
@@ -229,10 +278,22 @@ public struct FilmFolder: Sendable {
     /// `keptVersions`. Answers the record as saved.
     @discardableResult
     public func addVersion(_ version: FilmChapterRecord.Version, files: [String: Data], to record: FilmChapterRecord) throws -> FilmChapterRecord {
+        let parent = chapterFolder(record.chapterID)
         let folder = versionFolder(record.chapterID, version: version.id)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for (name, data) in files where Self.filmFiles.contains(name) {
-            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            for (name, data) in files where Self.filmFiles.contains(name) {
+                try data.write(to: staging.appendingPathComponent(name), options: .atomic)
+            }
+            if let scriptData = files["script.json"] ?? (try? Data(contentsOf: scriptURL(record.chapterID))) {
+                try scriptData.write(to: staging.appendingPathComponent("script.json"), options: .atomic)
+            }
+            try replaceDirectory(at: folder, with: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
         var record = record
         var version = version
@@ -245,11 +306,12 @@ public struct FilmFolder: Sendable {
         record.versions.removeAll { $0.id == version.id }
         record.versions.insert(version, at: 0)
         record.shown = nil
-        for old in record.versions.dropFirst(keptVersions) {
-            try? FileManager.default.removeItem(at: versionFolder(record.chapterID, version: old.id))
-        }
+        let staleVersions = Array(record.versions.dropFirst(keptVersions))
         record.versions = Array(record.versions.prefix(keptVersions))
         try save(record)
+        for old in staleVersions {
+            try? FileManager.default.removeItem(at: versionFolder(record.chapterID, version: old.id))
+        }
         return record
     }
 
@@ -264,11 +326,19 @@ public struct FilmFolder: Sendable {
 
     /// Keeps a sample that came back, in place of the one before.
     public func keepSample(_ files: [String: Data], for chapterID: String) throws {
+        let parent = chapterFolder(chapterID)
         let folder = sampleFolder(chapterID)
-        try? FileManager.default.removeItem(at: folder)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for (name, data) in files where Self.sampleFiles.contains(name) {
-            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appendingPathComponent(".staging-sample-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            for (name, data) in files where Self.sampleFiles.contains(name) {
+                try data.write(to: staging.appendingPathComponent(name), options: .atomic)
+            }
+            try replaceDirectory(at: folder, with: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
     }
 
@@ -300,11 +370,19 @@ public struct FilmFolder: Sendable {
         guard FileManager.default.fileExists(atPath: sample.appendingPathComponent("style.js").path) else {
             throw CocoaError(.fileReadNoSuchFile)
         }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for name in ["style.js", "style.json", "poster.jpg"] {
-            let from = sample.appendingPathComponent(name)
-            guard FileManager.default.fileExists(atPath: from.path) else { continue }
-            try FileManager.default.copyItem(at: from, to: folder.appendingPathComponent(name))
+        try FileManager.default.createDirectory(at: stylesFolder, withIntermediateDirectories: true)
+        let staging = stylesFolder.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            for name in ["style.js", "style.json", "poster.jpg"] {
+                let from = sample.appendingPathComponent(name)
+                guard FileManager.default.fileExists(atPath: from.path) else { continue }
+                try FileManager.default.copyItem(at: from, to: staging.appendingPathComponent(name))
+            }
+            try replaceDirectory(at: folder, with: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
         return id
     }
@@ -356,9 +434,17 @@ public struct FilmFolder: Sendable {
 
     /// A card that came back, kept apart until someone says yes.
     public func keepNewCharacters(_ files: [String: Data]) throws {
-        try FileManager.default.createDirectory(at: newCharactersFolder, withIntermediateDirectories: true)
-        for (name, data) in files where Self.characterFiles.contains(name) {
-            try data.write(to: newCharactersFolder.appendingPathComponent(name), options: .atomic)
+        try FileManager.default.createDirectory(at: charactersFolder, withIntermediateDirectories: true)
+        let staging = charactersFolder.appendingPathComponent(".staging-new-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            for (name, data) in files where Self.characterFiles.contains(name) {
+                try data.write(to: staging.appendingPathComponent(name), options: .atomic)
+            }
+            try replaceDirectory(at: newCharactersFolder, with: staging)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
         var record = characters
         record.jobID = nil
@@ -370,23 +456,30 @@ public struct FilmFolder: Sendable {
     /// before it stays as `previous/` so it can be brought back.
     public func approveNewCharacters() throws {
         let manager = FileManager.default
+        try manager.createDirectory(at: charactersFolder, withIntermediateDirectories: true)
         let previous = charactersFolder.appendingPathComponent("previous", isDirectory: true)
         if characters.approved {
-            try? manager.removeItem(at: previous)
-            try manager.createDirectory(at: previous, withIntermediateDirectories: true)
-            for name in Self.characterFiles {
-                let file = charactersFolder.appendingPathComponent(name)
-                if manager.fileExists(atPath: file.path) {
-                    try manager.moveItem(at: file, to: previous.appendingPathComponent(name))
+            let previousStaging = charactersFolder.appendingPathComponent(".staging-previous-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try manager.createDirectory(at: previousStaging, withIntermediateDirectories: true)
+                for name in Self.characterFiles {
+                    let file = charactersFolder.appendingPathComponent(name)
+                    if manager.fileExists(atPath: file.path) {
+                        try manager.copyItem(at: file, to: previousStaging.appendingPathComponent(name))
+                    }
                 }
+                try replaceDirectory(at: previous, with: previousStaging)
+            } catch {
+                try? manager.removeItem(at: previousStaging)
+                throw error
             }
         }
         for name in Self.characterFiles {
             let source = newCharactersFolder.appendingPathComponent(name)
             let target = charactersFolder.appendingPathComponent(name)
             guard manager.fileExists(atPath: source.path) else { continue }
-            try? manager.removeItem(at: target)
-            try manager.moveItem(at: source, to: target)
+            let data = try Data(contentsOf: source)
+            try data.write(to: target, options: .atomic)
         }
         try? manager.removeItem(at: newCharactersFolder)
         var record = characters
@@ -396,6 +489,28 @@ public struct FilmFolder: Sendable {
     }
 
     // MARK: Plumbing
+
+    private func replaceDirectory(at destination: URL, with staging: URL) throws {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: destination.path) {
+            #if canImport(Darwin)
+            _ = try manager.replaceItemAt(destination, withItemAt: staging, backupItemName: nil, options: [])
+            #else
+            let backup = destination.deletingLastPathComponent()
+                .appendingPathComponent(".backup-\(UUID().uuidString)", isDirectory: true)
+            try manager.moveItem(at: destination, to: backup)
+            do {
+                try manager.moveItem(at: staging, to: destination)
+                try? manager.removeItem(at: backup)
+            } catch {
+                try? manager.moveItem(at: backup, to: destination)
+                throw error
+            }
+            #endif
+        } else {
+            try manager.moveItem(at: staging, to: destination)
+        }
+    }
 
     /// A file name for an id: letters, digits, `-` and `_` only.
     static func safeName(_ id: String) -> String {

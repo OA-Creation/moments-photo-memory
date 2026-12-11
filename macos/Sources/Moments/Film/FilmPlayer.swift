@@ -42,7 +42,7 @@ struct FilmPlayerSheet: View {
                 .disabled(film == nil || running)
                 .accessibilityIdentifier("film.player.revise")
             Button(String(localized: "Change Style")) { open(.restyle) }
-                .disabled(film == nil || running || director.folder.script(chapterID) == nil)
+                .disabled(film == nil || running || director.folder.script(chapterID, version: film?.version.id) == nil)
                 .accessibilityIdentifier("film.player.restyle")
             Button(String(localized: "Close"), action: onClose)
                 .keyboardShortcut(.cancelAction)
@@ -57,7 +57,12 @@ struct FilmPlayerSheet: View {
         .frame(width: 860)
         .onChange(of: director.latestFilm(chapterID)?.version.id) {
             player?.pause()
-            player = director.latestFilm(chapterID).map { AVPlayer(url: $0.film) }
+            let next = director.latestFilm(chapterID).map { AVPlayer(url: $0.film) }
+            player = next
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") { return }
+            #endif
+            next?.play()
         }
         .onAppear {
             guard let film else { return }
@@ -118,7 +123,10 @@ enum FilmVideoSaver {
     static func share(_ film: URL, title: String, from view: NSView?) {
         guard let view, let copy = namedCopy(of: film, title: title) else { return }
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") { return }
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
+            cleanUpTemporaryCopy(copy)
+            return
+        }
         #endif
         let picker = NSSharingServicePicker(items: [copy])
         let delegate = PickerDelegate(file: copy, title: title)
@@ -138,8 +146,35 @@ enum FilmVideoSaver {
             try FileManager.default.copyItem(at: film, to: copy)
             return copy
         } catch {
+            try? FileManager.default.removeItem(at: folder)
             MomentsLog.error(.trips, "film.share-copy", error: error)
             return nil
+        }
+    }
+
+    /// Removes the temporary `Moments Film <id>` folder holding a single share copy.
+    static func cleanUpTemporaryCopy(_ file: URL) {
+        let folder = file.deletingLastPathComponent()
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        let folderPath = folder.standardizedFileURL.path
+        guard folderPath.hasPrefix(tempRoot), folder.lastPathComponent.hasPrefix("Moments Film ") else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Sweeps abandoned temporary `Moments Film *` folders from earlier runs.
+    static func cleanUpStaleTemporaryCopies(olderThan age: TimeInterval = 3_600, now: Date = .now) {
+        let root = FileManager.default.temporaryDirectory
+        let manager = FileManager.default
+        guard let entries = try? manager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries where entry.lastPathComponent.hasPrefix("Moments Film ") && !entry.lastPathComponent.hasPrefix("Moments Film Invite ") {
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if now.timeIntervalSince(modified) >= age {
+                try? manager.removeItem(at: entry)
+            }
         }
     }
 
@@ -149,23 +184,44 @@ enum FilmVideoSaver {
         return (cleaned.isEmpty ? String(localized: "Film") : cleaned) + ".mp4"
     }
 
-    static func saveToFolder(_ file: URL, title: String) {
+    /// Atomically copies `file` to `target` without destroying an existing
+    /// destination file if disk space runs out or copying fails.
+    static func copyAtomically(from file: URL, to target: URL) throws {
+        let manager = FileManager.default
+        let destinationFolder = target.deletingLastPathComponent()
+        try manager.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
+        let staged = destinationFolder.appending(path: ".\(target.lastPathComponent).tmp-\(UUID().uuidString)")
+        do {
+            try manager.copyItem(at: file, to: staged)
+            if manager.fileExists(atPath: target.path) {
+                _ = try manager.replaceItemAt(target, withItemAt: staged, backupItemName: nil, options: [])
+            } else {
+                try manager.moveItem(at: staged, to: target)
+            }
+        } catch {
+            try? manager.removeItem(at: staged)
+            throw error
+        }
+    }
+
+    static func saveToFolder(_ file: URL, title: String, cleanUpTemporary: Bool = false) {
+        defer { if cleanUpTemporary { cleanUpTemporaryCopy(file) } }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = fileName(title)
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let target = panel.url else { return }
         do {
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
-            try FileManager.default.copyItem(at: file, to: target)
+            try copyAtomically(from: file, to: target)
         } catch {
             MomentsLog.error(.trips, "film.save-to-folder", error: error)
         }
     }
 
-    private final class PickerDelegate: NSObject, NSSharingServicePickerDelegate {
+    private final class PickerDelegate: NSObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
         let file: URL
         let title: String
+        private var handledBySaveToFolder = false
 
         init(file: URL, title: String) {
             self.file = file
@@ -178,10 +234,43 @@ enum FilmVideoSaver {
             let title = self.title
             let save = NSSharingService(title: String(localized: "Save to Folder…"),
                                         image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage(),
-                                        alternateImage: nil) {
-                Task { @MainActor in FilmVideoSaver.saveToFolder(file, title: title) }
+                                        alternateImage: nil) { [weak self] in
+                self?.handledBySaveToFolder = true
+                Task { @MainActor in
+                    FilmVideoSaver.saveToFolder(file, title: title, cleanUpTemporary: true)
+                    if FilmVideoSaver.delegate === self { FilmVideoSaver.delegate = nil }
+                }
             }
             return proposed + [save]
+        }
+
+        func sharingServicePicker(_ picker: NSSharingServicePicker, delegateFor sharingService: NSSharingService) -> (any NSSharingServiceDelegate)? {
+            self
+        }
+
+        func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+            if service == nil {
+                Task { @MainActor in
+                    FilmVideoSaver.cleanUpTemporaryCopy(self.file)
+                    if FilmVideoSaver.delegate === self { FilmVideoSaver.delegate = nil }
+                }
+            }
+        }
+
+        func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+            guard !handledBySaveToFolder else { return }
+            Task { @MainActor in
+                FilmVideoSaver.cleanUpTemporaryCopy(self.file)
+                if FilmVideoSaver.delegate === self { FilmVideoSaver.delegate = nil }
+            }
+        }
+
+        func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
+            guard !handledBySaveToFolder else { return }
+            Task { @MainActor in
+                FilmVideoSaver.cleanUpTemporaryCopy(self.file)
+                if FilmVideoSaver.delegate === self { FilmVideoSaver.delegate = nil }
+            }
         }
     }
 }

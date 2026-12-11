@@ -524,6 +524,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         default: type = .unknown
         }
         let location = asset.location.map { GeoPoint(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) }
+        let originalFilename = Self.originalFilename(for: asset)
         return PhotosAssetDescriptor(
             localIdentifier: asset.localIdentifier,
             cloudIdentifier: cloudIdentifier,
@@ -536,8 +537,21 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
             pixelWidth: asset.pixelWidth,
             pixelHeight: asset.pixelHeight,
             isFavorite: asset.isFavorite,
-            albumIdentifiers: albumIdentifiers
+            albumIdentifiers: albumIdentifiers,
+            originalFilename: originalFilename
         )
+    }
+
+    private static func originalFilename(for asset: PHAsset) -> String? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        let preferredTypes: [PHAssetResourceType] = asset.mediaType == .video
+            ? [.video, .fullSizeVideo]
+            : [.photo, .fullSizePhoto]
+        let chosen = preferredTypes.compactMap { wanted in
+            resources.first { $0.type == wanted }
+        }.first ?? resources.first
+        let trimmed = chosen?.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func cloudIdentifiers(for localIdentifiers: [String]) -> [String: String] {
