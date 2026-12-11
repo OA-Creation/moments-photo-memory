@@ -111,7 +111,8 @@ enum SameTripImport {
         let rules = SameTripJoin.Rules(
             maximumTimeGap: configuration.maximumTimeGap,
             maximumTripDistanceMeters: configuration.maximumTripDistanceMeters,
-            home: configuration.homeCoordinate
+            home: configuration.homeCoordinate,
+            awayRadiusMeters: TripSegmenter().awayRadiusMeters
         )
         // The worker reads the store: whatever the main context still holds
         // goes there first.
@@ -216,14 +217,15 @@ enum SameTripImport {
             }
             guard let start, let end else { continue }
             let isNear: Bool = spans.contains { (span: (start: Date, end: Date)) -> Bool in
-                !(rules.maximumTimeGap < SameTripJoin.timeBetween(span.start, span.end, start, end))
+                !(max(rules.maximumTimeGap, rules.farTimeGap) < SameTripJoin.timeBetween(span.start, span.end, start, end))
             }
             guard isNear else { continue }
             let theirItems: [MediaItem] = items ?? trip.items
             var daysByHand: ClosedRange<String>?
             if byHand.contains(trip.id), let first = trip.startDate, let last = trip.endDate {
-                let firstDay: String = TripEdits.dayKey(first, calendar: .current)
-                let lastDay: String = TripEdits.dayKey(last, calendar: .current)
+                let cal = Self.chapterCalendar(for: theirItems)
+                let firstDay: String = TripEdits.dayKey(first, calendar: cal)
+                let lastDay: String = TripEdits.dayKey(last, calendar: cal)
                 if !(lastDay < firstDay) { daysByHand = firstDay...lastDay }
             }
             candidates.append(SameTripJoin.Chapter(
@@ -621,9 +623,27 @@ enum SameTripImport {
     /// set (`TripEdits.changeDates`), as `joinNewChapters` judges it.
     private static func isInside(_ item: MediaItem, _ chapter: Trip) -> Bool {
         guard let day = TripEdits.dayKey(item) else { return false }
-        if let start = chapter.startDate, day < TripEdits.dayKey(start, calendar: .current) { return false }
-        if let end = chapter.endDate, TripEdits.dayKey(end, calendar: .current) < day { return false }
+        let cal = chapterCalendar(for: chapter.items)
+        if let start = chapter.startDate, day < TripEdits.dayKey(start, calendar: cal) { return false }
+        if let end = chapter.endDate, TripEdits.dayKey(end, calendar: cal) < day { return false }
         return true
+    }
+
+    /// Calendar in the chapter's mode photo time zone when available, else `.current`.
+    private static func chapterCalendar(for items: [MediaItem]) -> Calendar {
+        var counts: [Int: Int] = [:]
+        for item in items where item.deletedAt == nil {
+            if let offset = item.localTimeZoneOffsetMinutes {
+                counts[offset, default: 0] += 1
+            }
+        }
+        guard let modeOffset = counts.max(by: { $0.value == $1.value ? $0.key < $1.key : $0.value < $1.value })?.key,
+              let zone = TimeZone(secondsFromGMT: modeOffset * 60) else {
+            return .current
+        }
+        var cal = Calendar.current
+        cal.timeZone = zone
+        return cal
     }
 
     static func span(of dates: [Date]) -> (start: Date, end: Date)? {

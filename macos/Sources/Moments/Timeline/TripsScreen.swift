@@ -49,6 +49,7 @@ struct TripsScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+    @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     /// The card to scroll back to when leaving a trip.
     @State private var returnTripID: String?
     /// True while the shelf steps back (scales to 0.97) during chapter open;
@@ -871,8 +872,9 @@ struct TripsScreen: View {
         folderImport?.isRunning == true || photosImport?.isRunning == true
     }
 
-    /// Moves when a chapter's photos, a cover chosen by hand, or an import
-    /// starting or ending could change what the cover picker does.
+    /// Moves when a chapter's photos, favorites, memories, people relations,
+    /// a cover chosen by hand, or an import starting or ending could change
+    /// what the cover picker does.
     private var coverPickKey: Int {
         var hasher = Hasher()
         for chapter in allChapters {
@@ -883,6 +885,11 @@ struct TripsScreen: View {
         hasher.combine(isImporting)
         hasher.combine(documentKey != 0)
         hasher.combine(shelfIsComplete)
+        hasher.combine(store.favoriteRevision)
+        hasher.combine(store.relationRevision)
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(store.writtenTextRevision)
+        hasher.combine(memories.count)
         return hasher.finalize()
     }
 
@@ -909,6 +916,7 @@ struct TripsScreen: View {
             itemByID: itemByID,
             memories: memories,
             ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
+            stackIndex: stacks?.index ?? .empty,
             context: modelContext,
             askAI: !isImporting,
             shelfIsComplete: shelfIsComplete
@@ -1468,6 +1476,16 @@ struct TripsScreen: View {
 
     /// Reduce Motion, unless a UI test plays the chapter motion anyway.
     private var motionReduced: Bool { reduceMotion && !ChapterFlight.forcesMotion }
+
+    /// Exposed for headless unit tests verifying front cover + shortlist backing prints.
+    static func cardCoverItems(
+        for trip: TimelineTrip,
+        chosen: [String: String],
+        itemByID: [String: MediaItem],
+        shortlist: [String] = []
+    ) -> [MediaItem] {
+        TripShelfView.coverItems(for: trip, chosen: chosen, itemByID: itemByID, shortlist: shortlist)
+    }
 
     /// The chapter's cover, for its page: the card's print in front.
     private func coverItem(of trip: TimelineTrip, resolvedCovers: [String: String]? = nil) -> MediaItem? {
@@ -2951,10 +2969,15 @@ private struct TripShelfView: View, Equatable {
         }
     }
 
-    /// The chosen cover in front, if it is still in the trip, with the usual
-    /// picks behind it; the usual three otherwise.
+    /// The chosen cover in front, if it is still in the trip, with Vision
+    /// shortlist backing prints behind it (falling back to the usual picks).
     private func covers(for trip: TimelineTrip) -> [MediaItem] {
-        Self.coverItems(for: trip, chosen: covers, itemByID: itemByID)
+        Self.coverItems(
+            for: trip,
+            chosen: covers,
+            itemByID: itemByID,
+            shortlist: ChapterCoverStore.shortlist(for: trip.id)
+        )
     }
 
     /// The chosen cover of an outing on a long stay's card, falling back to
@@ -2969,13 +2992,33 @@ private struct TripShelfView: View, Equatable {
     }
 
     /// The card's prints, front first; the chapter's page opens with the
-    /// front one as its cover.
-    static func coverItems(for trip: TimelineTrip, chosen: [String: String], itemByID: [String: MediaItem]) -> [MediaItem] {
+    /// front one as its cover. Backing prints draw from the Vision-ranked
+    /// `shortlist` before falling back to `trip.covers`.
+    static func coverItems(
+        for trip: TimelineTrip,
+        chosen: [String: String],
+        itemByID: [String: MediaItem],
+        shortlist: [String] = []
+    ) -> [MediaItem] {
         let automatic = trip.covers.compactMap { itemByID[$0.id] }
+        let ranked = shortlist.compactMap { id -> MediaItem? in
+            guard trip.containsItem(id: id) else { return nil }
+            return itemByID[id]
+        }
+        let backingPool: [MediaItem] = {
+            var seen = Set<String>()
+            var combined: [MediaItem] = []
+            for item in ranked + automatic where seen.insert(item.id).inserted {
+                combined.append(item)
+            }
+            return combined
+        }()
         guard let chosenID = chosen[trip.id],
               trip.containsItem(id: chosenID),
-              let chosenItem = itemByID[chosenID] else { return automatic }
-        return [chosenItem] + automatic.filter { $0.id != chosenID }.prefix(2)
+              let chosenItem = itemByID[chosenID] else {
+            return Array(backingPool.prefix(3))
+        }
+        return [chosenItem] + backingPool.filter { $0.id != chosenID }.prefix(2)
     }
 }
 
@@ -3658,6 +3701,7 @@ private struct TripDetailView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
+    @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3667,6 +3711,9 @@ private struct TripDetailView: View {
     @State private var around: [TripNearbyDay] = []
     @State private var isPickingCover = false
     @State private var isRepositioningCover = false
+    /// True while `dateHeading` has scrolled into the transparent titlebar strip,
+    /// so `trips.dates` never steals clicks from `window.back`.
+    @State private var dateHeadingUnderTitleBar = false
 
     private var canChangeCover: Bool {
         !trip.isUnsorted && cover != nil
@@ -3872,6 +3919,7 @@ private struct TripDetailView: View {
             .shadow(color: onCover ? Paper.shadow.opacity(0.45) : .clear, radius: 3, y: 1)
             // The other person's trip keeps the dates they gave it.
             if let target, !isReceived {
+                let titleBarClearance: CGFloat = onCover ? max(52, flight?.titleBarHeight ?? 52) : 0
                 TripDatesControl(
                     startDate: target.startDate,
                     endDate: target.endDate,
@@ -3880,6 +3928,14 @@ private struct TripDetailView: View {
                     makePreview: { actions.makePreview(target) },
                     onApply: { actions.changeDates(target, $0, $1) }
                 ) { heading }
+                .allowsHitTesting(!dateHeadingUnderTitleBar)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.frame(in: .scrollView).minY < titleBarClearance
+                } action: { under in
+                    if dateHeadingUnderTitleBar != under {
+                        dateHeadingUnderTitleBar = under
+                    }
+                }
             } else {
                 heading
             }
@@ -4559,7 +4615,7 @@ struct TripPlaceBlock: View {
                             if showsNames {
                                 Text(verbatim: "— \(AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName))")
                                     .font(.caption)
-                                    .foregroundStyle(Paper.accent)
+                                    .foregroundStyle(memory.isOwn ? Paper.accent : Paper.partner)
                             }
                         }
                     }

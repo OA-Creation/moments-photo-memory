@@ -82,11 +82,28 @@ public enum SameTripJoin {
         public var maximumTripDistanceMeters: Double
         /// Home, when known: a photo near home and one away are not one trip.
         public var home: GeoPoint?
+        /// Radius around `home` considered "near home" (50 km for v2 imports).
+        /// When nil, falls back to `maximumTripDistanceMeters` for legacy callers.
+        public var awayRadiusMeters: Double?
+        /// Quiet gap tolerated when joining into a far-from-home chapter (> 1,500 km).
+        public var farTimeGap: TimeInterval
 
-        public init(maximumTimeGap: TimeInterval = 36 * 60 * 60, maximumTripDistanceMeters: Double = 300_000, home: GeoPoint? = nil) {
+        public init(
+            maximumTimeGap: TimeInterval = 36 * 60 * 60,
+            maximumTripDistanceMeters: Double = 300_000,
+            home: GeoPoint? = nil,
+            awayRadiusMeters: Double? = nil,
+            farTimeGap: TimeInterval = 7 * 24 * 60 * 60
+        ) {
             self.maximumTimeGap = maximumTimeGap
             self.maximumTripDistanceMeters = maximumTripDistanceMeters
             self.home = home
+            self.awayRadiusMeters = awayRadiusMeters
+            self.farTimeGap = farTimeGap
+        }
+
+        var effectiveAwayRadiusMeters: Double {
+            awayRadiusMeters ?? maximumTripDistanceMeters
         }
     }
 
@@ -172,7 +189,9 @@ public enum SameTripJoin {
         var placement = Placement()
         guard let span = span(of: photos) else { return placement }
         let candidates: [Chapter] = chapters.filter { (chapter: Chapter) -> Bool in
-            !(rules.maximumTimeGap < timeBetween(span.start, span.end, chapter.start, chapter.end))
+            let gap = timeBetween(span.start, span.end, chapter.start, chapter.end)
+            let allowedGap = effectiveTimeGap(for: chapter, rules: rules)
+            return !(allowedGap < gap)
         }
         guard candidates.contains(where: { (chapter: Chapter) -> Bool in !chapter.isTheOtherPersons }) else {
             placement.own = photos.map(\.id)
@@ -192,7 +211,10 @@ public enum SameTripJoin {
         var joined: Set<String> = []
         // The other person's chapter is theirs: its photos stay.
         for chapter in candidates where !chapter.isTheOtherPersons {
-            guard let part = parts[chapter.id], placesAgree(part, with: chapter.places, rules: rules) else { continue }
+            guard let part = parts[chapter.id] else { continue }
+            let overlaps = part.contains { isDuring($0.date, chapter) }
+                || (Self.span(of: part).map { timeBetween($0.start, $0.end, chapter.start, chapter.end) == 0 } ?? false)
+            guard placesAgree(part, with: chapter.places, overlaps: overlaps, rules: rules) else { continue }
             // A chapter without places (a camera's, imported first) has
             // nothing to check the photos' places against, and the trip next
             // to it is often another one: it takes them only when some were
@@ -223,11 +245,21 @@ public enum SameTripJoin {
     public static func placesCanJoin(_ lhs: GeoPoint, _ rhs: GeoPoint, rules: Rules) -> Bool {
         if rules.maximumTripDistanceMeters < lhs.distance(to: rhs) { return false }
         if let home = rules.home {
-            let lhsNearHome: Bool = !(rules.maximumTripDistanceMeters < lhs.distance(to: home))
-            let rhsNearHome: Bool = !(rules.maximumTripDistanceMeters < rhs.distance(to: home))
+            let awayRadius = rules.effectiveAwayRadiusMeters
+            let lhsNearHome: Bool = !(awayRadius < lhs.distance(to: home))
+            let rhsNearHome: Bool = !(awayRadius < rhs.distance(to: home))
             if lhsNearHome != rhsNearHome { return false }
         }
         return true
+    }
+
+    /// Time window allowed for joining into `chapter`: widened to `farTimeGap`
+    /// when `home` is known and the chapter has stops far (> 1,500 km) from home.
+    static func effectiveTimeGap(for chapter: Chapter, rules: Rules) -> TimeInterval {
+        guard let home = rules.home,
+              chapter.places.contains(where: { $0.distance(to: home) > 1_500_000 })
+        else { return rules.maximumTimeGap }
+        return max(rules.maximumTimeGap, rules.farTimeGap)
     }
 
     /// A chapter's places for `Chapter.places`: one per cell of about a
@@ -244,13 +276,25 @@ public enum SameTripJoin {
     }
 
     /// Every new photo with a place is near the chapter's nearest photo with
-    /// a place. Without places on either side nothing says otherwise.
-    static func placesAgree(_ photos: [PhotoStop], with places: [GeoPoint], rules: Rules) -> Bool {
+    /// a place. Without places on either side nothing says otherwise. When the
+    /// batch overlaps the chapter in time and `home` is known, multi-city away
+    /// imports (all stops on both sides strictly away from home) are also allowed
+    /// to join without a single-city 300 km veto.
+    static func placesAgree(_ photos: [PhotoStop], with places: [GeoPoint], overlaps: Bool = false, rules: Rules) -> Bool {
         guard !places.isEmpty else { return true }
+        let locatedPhotos = photos.compactMap(\.coordinate)
+        guard !locatedPhotos.isEmpty else { return true }
+        if overlaps, let home = rules.home {
+            let awayRadius = rules.effectiveAwayRadiusMeters
+            let allChapterAway = places.allSatisfy { $0.distance(to: home) > awayRadius }
+            let allPhotosAway = locatedPhotos.allSatisfy { $0.distance(to: home) > awayRadius }
+            if allChapterAway && allPhotosAway {
+                return true
+            }
+        }
         // Photos of one spot are looked at once.
         var checked: Set<Cell> = []
-        for photo in photos {
-            guard let coordinate = photo.coordinate, checked.insert(Cell(coordinate)).inserted else { continue }
+        for coordinate in locatedPhotos where checked.insert(Cell(coordinate)).inserted {
             var nearest: GeoPoint?
             var nearestDistance: Double = .infinity
             for place in places {

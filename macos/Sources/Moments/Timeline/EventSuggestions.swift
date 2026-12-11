@@ -17,6 +17,16 @@ enum EventSuggestions {
         let id: String
         let dayKey: String
         let date: Date
+        let coordinate: GeoPoint?
+        let placeName: String?
+
+        init(id: String, dayKey: String, date: Date, coordinate: GeoPoint? = nil, placeName: String? = nil) {
+            self.id = id
+            self.dayKey = dayKey
+            self.date = date
+            self.coordinate = coordinate
+            self.placeName = placeName
+        }
     }
 
     @discardableResult
@@ -28,13 +38,13 @@ enum EventSuggestions {
         now: Date = .now
     ) -> Int {
         var photos: [BigDayFinder.Photo] = []
-        var dailyKeys: [(id: String, dayKey: String)] = []
+        var dailyEntries: [(id: String, dayKey: String, placeName: String?)] = []
         if let dailyPhotos {
             photos.reserveCapacity(dailyPhotos.count)
-            dailyKeys.reserveCapacity(dailyPhotos.count)
+            dailyEntries.reserveCapacity(dailyPhotos.count)
             for entry in dailyPhotos {
-                photos.append(BigDayFinder.Photo(dayKey: entry.dayKey, date: entry.date))
-                dailyKeys.append((id: entry.id, dayKey: entry.dayKey))
+                photos.append(BigDayFinder.Photo(dayKey: entry.dayKey, date: entry.date, coordinate: entry.coordinate))
+                dailyEntries.append((id: entry.id, dayKey: entry.dayKey, placeName: entry.placeName))
             }
         } else {
             // Only daily life is read: photos in a trip are most of a big library.
@@ -43,14 +53,20 @@ enum EventSuggestions {
             }
             let daily: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: inNoTrip))) ?? []
             photos.reserveCapacity(daily.count)
-            dailyKeys.reserveCapacity(daily.count)
+            dailyEntries.reserveCapacity(daily.count)
             for item in daily {
                 guard let key = item.localDayKey, let date = item.effectiveCaptureDate else { continue }
-                photos.append(BigDayFinder.Photo(dayKey: key, date: date))
-                dailyKeys.append((id: item.id, dayKey: key))
+                let coord: GeoPoint? = (item.latitude != nil && item.longitude != nil)
+                    ? GeoPoint(latitude: item.latitude!, longitude: item.longitude!)
+                    : nil
+                photos.append(BigDayFinder.Photo(dayKey: key, date: date, coordinate: coord))
+                dailyEntries.append((id: item.id, dayKey: key, placeName: item.namedPlace))
             }
         }
-        let runs = BigDayFinder().bigDays(photos)
+        var finder = BigDayFinder()
+        let book = KnownPlaceStore.book(defaults: defaults)
+        finder.home = book.places.first(where: { $0.role == .home })?.centre
+        let runs = finder.bigDays(photos)
         guard !runs.isEmpty else { return 0 }
 
         var suggested = Set(defaults.stringArray(forKey: suggestedDaysKey) ?? [])
@@ -68,9 +84,13 @@ enum EventSuggestions {
 
         let wantedDays = Set(eligibleRuns.flatMap { $0 })
         var itemIDsByDay: [String: [String]] = [:]
+        var placesByDay: [String: [String]] = [:]
         itemIDsByDay.reserveCapacity(wantedDays.count)
-        for entry in dailyKeys where wantedDays.contains(entry.dayKey) {
+        for entry in dailyEntries where wantedDays.contains(entry.dayKey) {
             itemIDsByDay[entry.dayKey, default: []].append(entry.id)
+            if let place = entry.placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
+                placesByDay[entry.dayKey, default: []].append(place)
+            }
         }
         var created = 0
         for run in eligibleRuns {
@@ -78,7 +98,10 @@ enum EventSuggestions {
                   let start = dayStart(first, calendar: calendar),
                   let lastStart = dayStart(last, calendar: calendar),
                   let end = calendar.date(byAdding: DateComponents(day: 1, second: -1), to: lastStart) else { continue }
-            let group = UserGroup(name: name(start: start, calendar: calendar), kind: .chapter, createdAt: now, updatedAt: now)
+            let runPlaces = run.flatMap { placesByDay[$0] ?? [] }
+            let runPhotoCount = run.reduce(0) { $0 + (itemIDsByDay[$1]?.count ?? 0) }
+            let dominantPlace = Self.dominantPlaceName(from: runPlaces, totalPhotos: runPhotoCount)
+            let group = UserGroup(name: name(start: start, calendar: calendar, placeName: dominantPlace), kind: .chapter, createdAt: now, updatedAt: now)
             group.chapterInfo = ChapterInfo(type: ChapterType.event.raw, symbol: nil, startDate: start, endDate: end)
             context.insert(group)
             for day in run {
@@ -95,8 +118,25 @@ enum EventSuggestions {
         return created
     }
 
-    /// "Event 3 October 2026", in the person's language.
-    static func name(start: Date, calendar: Calendar) -> String {
+    /// Returns a dominant non-empty place name when at least 60% of the event's
+    /// photos share that place name.
+    static func dominantPlaceName(from places: [String], totalPhotos: Int) -> String? {
+        guard totalPhotos > 0, !places.isEmpty else { return nil }
+        var counts: [String: Int] = [:]
+        for place in places { counts[place, default: 0] += 1 }
+        guard let top = counts.max(by: { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }),
+              Double(top.value) >= 0.60 * Double(totalPhotos) else { return nil }
+        return top.key
+    }
+
+    /// "Place · Oct 3" when a dominant place is known, else "Event 3 October 2026".
+    static func name(start: Date, calendar: Calendar, placeName: String? = nil) -> String {
+        if let place = placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
+            var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+            style.calendar = calendar
+            style.timeZone = calendar.timeZone
+            return "\(place) · \(start.formatted(style))"
+        }
         var style = Date.FormatStyle.dateTime.year().month(.wide).day()
         style.calendar = calendar
         style.timeZone = calendar.timeZone

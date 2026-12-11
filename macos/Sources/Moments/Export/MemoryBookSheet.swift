@@ -23,6 +23,10 @@ final class MemoryBookExportModel {
     var phase = Phase.loading
     var book: MemoryBookCollector.Book?
     var pageEstimate: Int?
+    var resolvedCoverPhotoID: String?
+    var resolvedCoverFocus: CoverFocus?
+    var photoTimeZoneOffsets: [String: Int] = [:]
+    var modeTimeZone: TimeZone?
     private var exportTask: Task<Void, Never>?
     private var estimateTask: Task<Void, Never>?
 
@@ -33,11 +37,44 @@ final class MemoryBookExportModel {
 
     func load(_ trip: TimelineTrip, title: String, startDate: Date?, endDate: Date?, visits: [ChapterDays] = [], container: ModelContainer) async {
         guard book == nil else { return }
-        let result = await Task.detached(priority: .userInitiated) {
-            try? MemoryBookCollector.book(trip, title: title, startDate: startDate, endDate: endDate, visits: visits, container: container)
+        // Resolve preferred chapter cover: manual TripCoverChoice > Vision pick > fallback first photo.
+        let manualChoices = TripCoverChoice.decode(TripAssignmentLocks.store.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        let coverBook = ChapterCoverStore.book()
+        let preferredCoverID = manualChoices[trip.id] ?? coverBook.picks[trip.id]?.itemID
+        let preferredFocus = preferredCoverID.flatMap { id in
+            TripCoverFocusChoice.focus(for: trip.id, itemID: id) ?? coverBook.focus[id]
+        }
+        let itemIDs = trip.orderedItems.map(\.id)
+        let loaded = await Task.detached(priority: .userInitiated) { () -> (MemoryBookCollector.Book?, [String: Int]) in
+            let collected = try? MemoryBookCollector.book(trip, title: title, startDate: startDate, endDate: endDate, visits: visits, container: container)
+            let context = ModelContext(container)
+            var offsets: [String: Int] = [:]
+            var start = 0
+            while start < itemIDs.count {
+                let chunk = Array(itemIDs[start..<min(itemIDs.count, start + 400)])
+                start += 400
+                let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
+                for item in (try? context.fetch(descriptor)) ?? [] where item.deletedAt == nil {
+                    if let offset = item.localTimeZoneOffsetMinutes {
+                        offsets[item.id] = offset
+                    }
+                }
+            }
+            return (collected, offsets)
         }.value
-        book = result
-        if result == nil {
+        book = loaded.0
+        photoTimeZoneOffsets = loaded.1
+        if let modeOffset = ChapterEvidenceBuilder.modeTimeZoneOffset(of: Array(loaded.1.values)) {
+            modeTimeZone = TimeZone(secondsFromGMT: modeOffset * 60)
+        }
+        if let collected = loaded.0, let preferred = preferredCoverID, collected.sources[preferred] != nil {
+            resolvedCoverPhotoID = preferred
+            resolvedCoverFocus = preferredFocus
+        } else {
+            resolvedCoverPhotoID = nil
+            resolvedCoverFocus = nil
+        }
+        if loaded.0 == nil {
             phase = .failed(String(localized: "The chapter could not be read."))
         } else {
             phase = .ready
@@ -48,12 +85,22 @@ final class MemoryBookExportModel {
     func estimatePages(_ options: MemoryBookOptions, strings: MemoryBookStrings) {
         estimateTask?.cancel()
         guard let book else { return }
+        let preferredCover = resolvedCoverPhotoID
+        let tzOffsets = photoTimeZoneOffsets
         estimateTask = Task { [weak self] in
             let count = await Task.detached(priority: .utility) { () -> Int in
                 let prepared = MemoryBookPlan.prepared(book.document, options: options)
                 var ratios: [String: Double] = [:]
                 for (id, source) in book.sources { if let ratio = source.aspectRatio { ratios[id] = ratio } }
-                let input = MemoryBookLayout.Input(document: prepared, strings: strings, aspectRatios: ratios, coverPhotoID: prepared.photos.first?.id, madeWith: "")
+                let coverID = preferredCover.flatMap { book.sources[$0] != nil ? $0 : nil } ?? prepared.photos.first?.id
+                let input = MemoryBookLayout.Input(
+                    document: prepared,
+                    strings: strings,
+                    aspectRatios: ratios,
+                    coverPhotoID: coverID,
+                    madeWith: "",
+                    photoTimeZoneOffsets: tzOffsets
+                )
                 return MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure).count
             }.value
             guard !Task.isCancelled else { return }
@@ -65,6 +112,9 @@ final class MemoryBookExportModel {
         guard let book, !isExporting else { return }
         let prepared = MemoryBookPlan.prepared(book.document, options: options)
         let sources = book.sources
+        let coverPhotoID = resolvedCoverPhotoID
+        let coverFocus = resolvedCoverFocus
+        let tzOffsets = photoTimeZoneOffsets
         phase = .exporting(MemoryBookProgress(done: 0, total: prepared.photos.count, dayLabel: ""))
         let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] progress in
             let model = self
@@ -75,7 +125,17 @@ final class MemoryBookExportModel {
         }
         exportTask = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) {
-                try await MemoryBookExporter.export(prepared, sources: sources, format: format, strings: strings, to: url, progress: report)
+                try await MemoryBookExporter.export(
+                    prepared,
+                    sources: sources,
+                    format: format,
+                    strings: strings,
+                    to: url,
+                    coverPhotoID: coverPhotoID,
+                    coverFocus: coverFocus,
+                    photoTimeZoneOffsets: tzOffsets,
+                    progress: report
+                )
             }
             let outcome = await withTaskCancellationHandler {
                 await work.result
@@ -134,7 +194,7 @@ struct MemoryBookSheet: View {
     }
 
     private var strings: MemoryBookStrings {
-        MemoryBookExporter.strings(myName: myName, partnerName: partnerName)
+        MemoryBookExporter.strings(myName: myName, partnerName: partnerName, timeZone: model.modeTimeZone)
     }
 
     var body: some View {

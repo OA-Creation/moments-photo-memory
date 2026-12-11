@@ -812,14 +812,22 @@ struct ImportOrganizer {
         items.compactMap { item in
             guard item.deletedAt == nil, let date = item.captureDate,
                   let latitude = item.latitude, let longitude = item.longitude else { return nil }
-            return PhotoStop(id: item.id, date: date, coordinate: GeoPoint(latitude: latitude, longitude: longitude))
+            return PhotoStop(
+                id: item.id,
+                date: date,
+                coordinate: GeoPoint(latitude: latitude, longitude: longitude),
+                localDayOrdinal: PhotoStop.dayOrdinal(from: item.localDayKey),
+                timeZoneOffsetMinutes: item.localTimeZoneOffsetMinutes
+            )
         }
     }
 
     /// Trips are the stretches away from the usual places (see `TripSegmenter`); the
-    /// rest is daily life, in date order. Photos dated only by their file
-    /// say nothing about when they were taken, so they keep their own trips,
-    /// split where the file dates are far apart.
+    /// rest is daily life, in date order. In explicit folder imports, photos dated
+    /// only by their file keep their own trips split at long file-date gaps; in
+    /// mixed Apple Photos imports (e.g. WeChat/WhatsApp EXIF-stripped images),
+    /// file-dated fallbacks stay quietly in daily life instead of fabricating
+    /// ghost undated chapters.
     private func splitTrips(
         _ ordered: [ImportedMediaMetadata],
         library: [PhotoStop],
@@ -834,23 +842,41 @@ struct ImportOrganizer {
         // a pile of screenshots.
         segmenter.locationlessDefaultsToAway = isFolder
         let dated = ordered.filter { $0.captureDateSource != .fileDateFallback }
-        let stops = dated.map { PhotoStop(id: $0.id, date: $0.captureDate, coordinate: coordinate(for: $0)) }
+        let fileDated = ordered.filter { $0.captureDateSource == .fileDateFallback }
+        let stops = dated.map {
+            PhotoStop(
+                id: $0.id,
+                date: $0.captureDate,
+                coordinate: coordinate(for: $0),
+                timeZoneOffsetMinutes: $0.timeZoneOffsetMinutes
+            )
+        }
         let result = segmenter.segment(stops, context: library)
         let byID = Dictionary(dated.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var undated: [[ImportedMediaMetadata]] = []
-        for item in ordered where item.captureDateSource == .fileDateFallback {
-            if let previous = undated.last?.last,
-               item.captureDate.timeIntervalSince(previous.captureDate) <= configuration.maximumTimeGap {
-                undated[undated.count - 1].append(item)
-            } else {
-                undated.append([item])
+        var undatedDaily: [ImportedMediaMetadata] = []
+        if isFolder {
+            for item in fileDated {
+                if let previous = undated.last?.last,
+                   item.captureDate.timeIntervalSince(previous.captureDate) <= configuration.maximumTimeGap {
+                    undated[undated.count - 1].append(item)
+                } else {
+                    undated.append([item])
+                }
             }
+        } else {
+            undatedDaily = fileDated
         }
         let trips = (result.trips.map { $0.compactMap { byID[$0] } } + undated)
             .filter { !$0.isEmpty }
             .sorted { ($0[0].captureDate, $0[0].id) < ($1[0].captureDate, $1[0].id) }
-        return (trips, dated.filter { result.atUsualPlaceIDs.contains($0.id) })
+        var atUsual = dated.filter { result.atUsualPlaceIDs.contains($0.id) }
+        if !undatedDaily.isEmpty {
+            atUsual.append(contentsOf: undatedDaily)
+            atUsual.sort { ($0.captureDate, $0.id) < ($1.captureDate, $1.id) }
+        }
+        return (trips, atUsual)
     }
 
     /// Shared with incremental import matching so refreshed assets follow the
@@ -861,10 +887,11 @@ struct ImportOrganizer {
         configuration: ImportConfiguration
     ) -> Bool {
         if lhs.distance(to: rhs) > configuration.maximumTripDistanceMeters { return false }
-        if let home = configuration.homeCoordinate,
-           (lhs.distance(to: home) <= configuration.maximumTripDistanceMeters)
-                != (rhs.distance(to: home) <= configuration.maximumTripDistanceMeters) {
-            return false
+        if let home = configuration.homeCoordinate {
+            let awayRadius = TripSegmenter().awayRadiusMeters
+            if (lhs.distance(to: home) <= awayRadius) != (rhs.distance(to: home) <= awayRadius) {
+                return false
+            }
         }
         return true
     }

@@ -46,13 +46,23 @@ public struct TripSegmenter: Sendable {
         /// Photographed on most days with many photos a day, so it may as
         /// well have been one long trip: worth asking the person.
         public let looksLikeTravel: Bool
+        /// First day of the stay in the photos' local calendar (days since 1970-01-01).
+        public let firstDayOrdinal: Int?
 
-        public init(centre: GeoPoint, photoIDs: [String], firstDate: Date, lastDate: Date, looksLikeTravel: Bool) {
+        public init(
+            centre: GeoPoint,
+            photoIDs: [String],
+            firstDate: Date,
+            lastDate: Date,
+            looksLikeTravel: Bool,
+            firstDayOrdinal: Int? = nil
+        ) {
             self.centre = centre
             self.photoIDs = photoIDs
             self.firstDate = firstDate
             self.lastDate = lastDate
             self.looksLikeTravel = looksLikeTravel
+            self.firstDayOrdinal = firstDayOrdinal
         }
     }
 
@@ -104,6 +114,13 @@ public struct TripSegmenter: Sendable {
     public var nearHomeDetourMeters: Double = 300_000
     /// Away photos further apart than this always start a new trip.
     public var maximumQuietGap: TimeInterval = 4 * 24 * 60 * 60
+    /// Quiet gap tolerated while far from home (> `farQuietDistanceMeters`),
+    /// so intercontinental business trips survive quiet workdays without splitting.
+    public var farQuietGap: TimeInterval = 10 * 24 * 60 * 60
+    public var farQuietDistanceMeters: Double = 1_500_000
+    /// A single continuous daily-life stay that ended back home must span at
+    /// least this many days to become a permanent lifetime home.
+    public var minimumPermanentStayDays: Int = 120
     public var locationlessMatchWindow: TimeInterval = 12 * 60 * 60
     /// Photos without a location and no located photo nearby count as
     /// away: right for a folder from a camera without GPS. In a phone
@@ -174,7 +191,10 @@ public struct TripSegmenter: Sendable {
     /// 6: a place counts as usual only when it holds a fair share of the
     /// weeks, and far places that are only stays or separate visits are left
     /// out of the counts, so a frequent place or a stay never eats home.
-    public static let rulesVersion = 6
+    /// 7: per-photo local days, adaptive quiet gaps and detour-through-home
+    /// transit protection for long-haul trips, temporary stays decoupled from
+    /// lifetime homes, cold-start provisional home and weekday commute guard.
+    public static let rulesVersion = 7
 
     public init() {}
 
@@ -227,9 +247,10 @@ public struct TripSegmenter: Sendable {
         func distanceToNearestUsualPlace(_ coordinate: GeoPoint, at date: Date) -> Double? {
             usual.places(at: date).map { coordinate.distance(to: $0) }.min()
         }
-        /// A move between two away photos is far enough to end the trip only
-        /// when it is also long compared with the way home from both ends: a
-        /// short hop between two places far from home is not a trip home.
+        /// A move between two away photos ends a trip only when going home in
+        /// between is a plausible detour (rather than continuing further away
+        /// through a transit hub), or for short/medium-distance hops where the
+        /// move is long relative to the distance home.
         func isFarMove(from last: GeoPoint?, at lastDate: Date?, to next: (coordinate: GeoPoint, date: Date)?) -> Bool {
             guard let last, let next else { return false }
             let move = last.distance(to: next.coordinate)
@@ -238,7 +259,30 @@ public struct TripSegmenter: Sendable {
                   let homeFromLast = distanceToNearestUsualPlace(last, at: lastDate),
                   let homeFromNext = distanceToNearestUsualPlace(next.coordinate, at: next.date)
             else { return true }
-            return move > homeDetourRatio * min(homeFromLast, homeFromNext)
+            let dHome = min(homeFromLast, homeFromNext)
+            let detourThroughHome = homeFromLast + homeFromNext - move
+            if detourThroughHome <= min(600_000, 0.35 * move) {
+                return true
+            }
+            return dHome <= 1_000_000 && move > homeDetourRatio * dHome
+        }
+        /// Far from home (> `farQuietDistanceMeters`), an already-established
+        /// trip tolerates a quiet work stretch of up to `farQuietGap` days
+        /// without splitting (without gluing isolated sparse 1–3 photo days).
+        func effectiveQuietGap(
+            from last: GeoPoint?,
+            at lastDate: Date?,
+            to next: (coordinate: GeoPoint, date: Date)?,
+            currentRun: [PhotoStop]
+        ) -> TimeInterval {
+            guard currentRun.count >= max(minimumTripItems, 8) else {
+                return maximumQuietGap
+            }
+            guard let last, let lastDate, let next,
+                  let homeFromLast = distanceToNearestUsualPlace(last, at: lastDate),
+                  let homeFromNext = distanceToNearestUsualPlace(next.coordinate, at: next.date)
+            else { return maximumQuietGap }
+            return min(homeFromLast, homeFromNext) > farQuietDistanceMeters ? farQuietGap : maximumQuietGap
         }
         /// True when going home between two away photos costs little more
         /// than the move itself: home lies on the way of a far move, or a new
@@ -261,13 +305,39 @@ public struct TripSegmenter: Sendable {
         // The context holds the photos that already explain the stay, so its
         // photos take the stay's side too: otherwise an import next to a
         // daily-life stay finds the library's photos marked away.
-        let forcedSide: [String: Bool] = {
+        // Recurring weekday commutes in the 50–100 km ring also stay daily life
+        // before three months have passed.
+        var forcedSide: [String: Bool] = {
             guard !longStays.isEmpty else { return [:] }
+            // Locate days spent at home so a daily-life stay covers its whole
+            // away episode (e.g. a quiet 22-day tail at the same city before
+            // returning home) without ever reaching past a return home into
+            // future or past trips to that city.
+            var homeDaySet = Set<Int>()
+            for stop in allStops {
+                guard let coordinate = stop.coordinate else { continue }
+                if let home, coordinate.distance(to: home) <= awayRadiusMeters {
+                    homeDaySet.insert(Self.dayNumber(of: stop))
+                } else if !isAway(coordinate, at: stop.date) {
+                    homeDaySet.insert(Self.dayNumber(of: stop))
+                }
+            }
+            let sortedHomeDays = homeDaySet.sorted()
             var sides: [String: Bool] = [:]
             for stay in longStays {
+                let episodeRange: ClosedRange<Int>
+                if stay.dailyLife {
+                    let prevHome = sortedHomeDays.last { $0 < stay.days.lowerBound }
+                    let nextHome = sortedHomeDays.first { $0 > stay.days.upperBound }
+                    let lower = prevHome.map { $0 + 1 } ?? stay.days.lowerBound
+                    let upper = nextHome.map { $0 - 1 } ?? stay.days.upperBound
+                    episodeRange = min(lower, stay.days.lowerBound)...max(upper, stay.days.upperBound)
+                } else {
+                    episodeRange = stay.days
+                }
                 for stop in allStops {
                     guard let coordinate = stop.coordinate,
-                          stay.days.contains(Self.dayNumber(of: stop.date)),
+                          episodeRange.contains(Self.dayNumber(of: stop)),
                           coordinate.distance(to: stay.centre) <= longStayClusterRadiusMeters
                     else { continue }
                     sides[stop.id] = !stay.dailyLife
@@ -275,6 +345,9 @@ public struct TripSegmenter: Sendable {
             }
             return sides
         }()
+        for id in Self.weekdayCommuteIDs(segmenter: self, stops: allStops, home: home, usual: usual) where forcedSide[id] == nil {
+            forcedSide[id] = false
+        }
 
         let located = allStops
             .compactMap { stop in
@@ -318,7 +391,7 @@ public struct TripSegmenter: Sendable {
             if let nearest, abs(located[nearest].date.timeIntervalSince(stop.date)) <= locationlessMatchWindow {
                 return located[nearest].away
             }
-            return locationlessDefaultsToAway || !usualPlaceKnown(at: stop.date)
+            return locationlessDefaultsToAway || (located.isEmpty && !usualPlaceKnown(at: stop.date))
         }
 
         // Where each photo was: its own location, or for a photo without one
@@ -350,8 +423,9 @@ public struct TripSegmenter: Sendable {
                 let gap = stop.date.timeIntervalSince(previous.date)
                 let far = isFarMove(from: lastPosition?.coordinate, at: lastPosition?.date, to: positions[index])
                 let throughHome = homeIsOnTheWay(from: lastPosition?.coordinate, at: lastPosition?.date, to: positions[index], gap: gap)
+                let quietLimit = effectiveQuietGap(from: lastPosition?.coordinate, at: lastPosition?.date, to: positions[index], currentRun: current)
                 // Without a usual place, a quiet day and a half ends a trip as before.
-                if gap > maximumQuietGap || (gap > maximumTimeGap && (far || !usualPlaceKnown(at: stop.date))) || throughHome {
+                if gap > quietLimit || (gap > maximumTimeGap && (far || !usualPlaceKnown(at: stop.date))) || throughHome {
                     runs.append(current)
                     current = []
                 }
@@ -448,7 +522,7 @@ public struct TripSegmenter: Sendable {
             }
             guard cameBack else { continue }
             let photos: [PhotoStop] = ordered.filter { (stop: PhotoStop) -> Bool in
-                stay.days.contains(dayNumber(of: stop.date)) && !tripIDs.contains(stop.id)
+                stay.days.contains(dayNumber(of: stop)) && !tripIDs.contains(stop.id)
             }
             guard let first = photos.first, let last = photos.last else { continue }
             found.append(Stay(
@@ -456,7 +530,8 @@ public struct TripSegmenter: Sendable {
                 photoIDs: photos.map(\.id),
                 firstDate: first.date,
                 lastDate: last.date,
-                looksLikeTravel: stay.dense
+                looksLikeTravel: stay.dense,
+                firstDayOrdinal: stay.days.lowerBound
             ))
         }
         return found.sorted { (left: Stay, right: Stay) -> Bool in left.firstDate < right.firstDate }
@@ -508,7 +583,7 @@ public struct TripSegmenter: Sendable {
         var pointsByDay: [Int: [GeoPoint]] = [:]
         var idsByDay: [Int: [String]] = [:]
         for stop in stops {
-            let day = dayNumber(of: stop.date)
+            let day = dayNumber(of: stop)
             idsByDay[day, default: []].append(stop.id)
             if let coordinate = stop.coordinate {
                 pointsByDay[day, default: []].append(coordinate)
@@ -681,14 +756,37 @@ public struct TripSegmenter: Sendable {
     ) -> UsualPlaceFinder {
         guard !longStays.isEmpty || !excludedIDs.isEmpty || segmenter.minimumLifetimeHomeBuckets > 0
             || !segmenter.knownPlaces.isEmpty else { return initial }
+        // Only permanent residences enter `lifetimeHomes`: stays that did not
+        // return home (a move), single stays >= `minimumPermanentStayDays`, or
+        // places with >= 2 separate daily-life stays spanning >= 4 30-day buckets.
+        // A single temporary 30–90 day project deployment stays daily life only
+        // within its own `stay.days` (`forcedSide`) and never swallows future trips.
+        let dailyStays = longStays.filter(\.dailyLife)
+        var permanentStayCentres: [GeoPoint] = []
+        for stay in dailyStays {
+            if !stay.returnedToSameHome || stay.days.count >= segmenter.minimumPermanentStayDays {
+                permanentStayCentres.append(stay.centre)
+                continue
+            }
+            let matching = dailyStays.filter { $0.centre.distance(to: stay.centre) <= segmenter.longStayClusterRadiusMeters }
+            if matching.count >= 2 {
+                var buckets = Set<Int>()
+                for item in matching {
+                    let firstBucket = Int((Double(item.days.lowerBound) / 30).rounded(.down))
+                    let lastBucket = Int((Double(item.days.upperBound) / 30).rounded(.down))
+                    for bucket in firstBucket...lastBucket { buckets.insert(bucket) }
+                }
+                if buckets.count >= 4 {
+                    permanentStayCentres.append(stay.centre)
+                }
+            }
+        }
         return UsualPlaceFinder(
             segmenter: segmenter,
             stops: stops.filter { (stop: PhotoStop) -> Bool in !excludedIDs.contains(stop.id) },
             home: home,
             lifetimeHomes: true,
-            // A place someone lived at for a while, like a former work
-            // site, stays home: going back there for a few days is no trip.
-            livedAt: longStays.filter(\.dailyLife).map(\.centre) + segmenter.knownPlaces
+            livedAt: permanentStayCentres + segmenter.knownPlaces
         )
     }
 
@@ -702,7 +800,7 @@ public struct TripSegmenter: Sendable {
         var ids = Set<String>()
         for stop in stops {
             guard let coordinate = stop.coordinate else { continue }
-            let day = dayNumber(of: stop.date)
+            let day = dayNumber(of: stop)
             for stay in longStays where stay.days.contains(day) {
                 if coordinate.distance(to: stay.centre) <= segmenter.longStayClusterRadiusMeters {
                     ids.insert(stop.id)
@@ -719,7 +817,7 @@ public struct TripSegmenter: Sendable {
         var pointsByDay: [Int: [GeoPoint]] = [:]
         for stop in stops {
             guard let coordinate = stop.coordinate else { continue }
-            pointsByDay[dayNumber(of: stop.date), default: []].append(coordinate)
+            pointsByDay[dayNumber(of: stop), default: []].append(coordinate)
         }
         var centres: [GeoPoint] = []
         var daysByCluster: [Set<Int>] = []
@@ -778,14 +876,14 @@ public struct TripSegmenter: Sendable {
         where !centres.contains(where: { $0.distance(to: centre) <= usualPlaceClusterRadiusMeters }) {
             centres.append(centre)
         }
-        let lastDay = Self.dayNumber(of: lastStop.date)
+        let lastDay = Self.dayNumber(of: lastStop)
         var found: [HomeCandidate] = []
         for centre in centres {
             let near = ordered.filter { (stop: PhotoStop) -> Bool in
                 stop.coordinate.map { $0.distance(to: centre) <= usualPlaceClusterRadiusMeters } ?? false
             }
             guard let first = near.first, let last = near.last else { continue }
-            let days = Array(Set(near.map { Self.dayNumber(of: $0.date) })).sorted()
+            let days = Array(Set(near.map { Self.dayNumber(of: $0) })).sorted()
             // Separate stretches: back after two months or more away.
             var visits = 1
             for (previous, next) in zip(days, days.dropFirst()) where next - previous > 60 { visits += 1 }
@@ -797,7 +895,7 @@ public struct TripSegmenter: Sendable {
                 photoDays: days.count,
                 recentPhotoDays: recentDays,
                 visits: visits,
-                isCurrent: lastDay - Self.dayNumber(of: last.date) <= 60,
+                isCurrent: lastDay - Self.dayNumber(of: last) <= 60,
                 suggestedRole: .formerWork,
                 photoIDs: near.map(\.id)
             ))
@@ -829,6 +927,12 @@ public struct TripSegmenter: Sendable {
         let dailyLife: Bool
         /// Photographed like a trip: most days, many photos a day.
         let dense: Bool
+        /// True when a photo after the stay was taken back at a home before the stay.
+        let cameHome: Bool
+        /// True when the person lived at a prior home before the stay (>= 5 photo
+        /// days) and returned to live at that same home after the stay (>= 5 photo
+        /// days), marking a round-trip temporary deployment rather than a move.
+        let returnedToSameHome: Bool
     }
 
     /// Finds stays away from home that last `minimumLongStayDays` days or more
@@ -849,7 +953,7 @@ public struct TripSegmenter: Sendable {
         var photosByDay: [Int: Int] = [:]
         for stop in stops {
             guard let coordinate = stop.coordinate else { continue }
-            let day = dayNumber(of: stop.date)
+            let day = dayNumber(of: stop)
             pointsByDay[day, default: []].append(coordinate)
             photosByDay[day, default: 0] += 1
         }
@@ -909,6 +1013,30 @@ public struct TripSegmenter: Sendable {
             }
         }
 
+        /// True when a prior home has >= 5 photo days before `span` and >= 5
+        /// photo days after `span` (round-trip deployment A -> B -> A rather
+        /// than relocating across consecutive sites A -> B -> C).
+        func returnedToSameHome(for span: ClosedRange<Int>, centre: GeoPoint) -> Bool {
+            let homes: [GeoPoint] = homesBeforeStay(at: centre, firstDay: span.lowerBound, segmenter: segmenter, usual: usual, home: home)
+            for place in homes {
+                var daysBefore = 0
+                var daysAfter = 0
+                for day in allDays {
+                    if day < span.lowerBound {
+                        if (pointsByDay[day] ?? []).contains(where: { $0.distance(to: place) <= segmenter.awayRadiusMeters }) {
+                            daysBefore += 1
+                        }
+                    } else if day > span.upperBound {
+                        if (pointsByDay[day] ?? []).contains(where: { $0.distance(to: place) <= segmenter.awayRadiusMeters }) {
+                            daysAfter += 1
+                        }
+                    }
+                    if daysBefore >= 5 && daysAfter >= 5 { return true }
+                }
+            }
+            return false
+        }
+
         var stays: [LongStay] = []
         for (index, days) in daysByPlace.enumerated() {
             let centre = centres[index]
@@ -940,18 +1068,80 @@ public struct TripSegmenter: Sendable {
                     let medianPhotos = counts[counts.count / 2]
                     let dense: Bool = photoDayShare >= segmenter.longStayPhotoDayShare
                         && Double(medianPhotos) > segmenter.longStayMedianPhotosPerDay
+                    let didComeHome = cameHome(after: span, centre: centre)
+                    // Multi-city business trip protection: a sub-month leg
+                    // (< `livedThereDays`, i.e., 21–29 days) that returns home
+                    // and is directly contiguous (gap <= 4 days) with another
+                    // substantial destination city (> 300 km away, >= 4 photo
+                    // days) inside a <= 60-day continuous away episode stays
+                    // one intact multi-city trip instead of splitting this city
+                    // into a daily-life Stay.
+                    if didComeHome, span.count < segmenter.livedThereDays, !segmenter.isNearKnownPlace(centre) {
+                        let homes = homesBeforeStay(at: centre, firstDay: span.lowerBound, segmenter: segmenter, usual: usual, home: home)
+                        if !homes.isEmpty {
+                            let isHome: (Int) -> Bool = { day in
+                                (pointsByDay[day] ?? []).contains { point in
+                                    homes.contains { place in point.distance(to: place) <= segmenter.awayRadiusMeters }
+                                }
+                            }
+                            let prevHomeDay = allDays.last { $0 < span.lowerBound && isHome($0) }
+                            let nextHomeDay = allDays.first { $0 > span.upperBound && isHome($0) }
+                            if let prevHomeDay, let nextHomeDay {
+                                let episodeDays = allDays.filter { $0 > prevHomeDay && $0 < nextHomeDay }
+                                if let epFirst = episodeDays.first, let epLast = episodeDays.last,
+                                   epLast - epFirst + 1 <= 60 {
+                                    // Contiguous away days touching `span` with no > 4-day gap.
+                                    var beforeContiguous: [Int] = []
+                                    var anchorBefore = span.lowerBound
+                                    for day in episodeDays.filter({ $0 < span.lowerBound }).reversed() {
+                                        if anchorBefore - day <= 4 {
+                                            beforeContiguous.append(day)
+                                            anchorBefore = day
+                                        } else {
+                                            break
+                                        }
+                                    }
+                                    var afterContiguous: [Int] = []
+                                    var anchorAfter = span.upperBound
+                                    for day in episodeDays.filter({ $0 > span.upperBound }) {
+                                        if day - anchorAfter <= 4 {
+                                            afterContiguous.append(day)
+                                            anchorAfter = day
+                                        } else {
+                                            break
+                                        }
+                                    }
+                                    let legDays = (beforeContiguous + afterContiguous).filter { day in
+                                        let point = median(pointsByDay[day] ?? [])
+                                        let awayFromHomes = homes.allSatisfy { point.distance(to: $0) > segmenter.awayRadiusMeters }
+                                        return awayFromHomes && point.distance(to: centre) > segmenter.maximumTripDistanceMeters
+                                    }
+                                    if legDays.count >= 4 {
+                                        continue
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // A month or more at one place is living there, however
                     // many photos it holds: a new work site photographed
                     // every day is no trip. Unless the person said such a
                     // stay was one long trip, and this one ended with a day
                     // back home: a stay that goes on is still where they live.
                     let livedThere: Bool = span.count >= segmenter.livedThereDays
-                        && !(segmenter.denseLongStaysAreTrips && dense && cameHome(after: span, centre: centre))
+                        && !(segmenter.denseLongStaysAreTrips && dense && didComeHome)
                     let dailyLife = !dense
                         || livedThere
                         // A stay at a place the person named is never a trip.
                         || segmenter.isNearKnownPlace(centre)
-                    stays.append(LongStay(centre: centre, days: span, dailyLife: dailyLife, dense: dense))
+                    stays.append(LongStay(
+                        centre: centre,
+                        days: span,
+                        dailyLife: dailyLife,
+                        dense: dense,
+                        cameHome: didComeHome,
+                        returnedToSameHome: returnedToSameHome(for: span, centre: centre)
+                    ))
                 }
             }
         }
@@ -1044,6 +1234,141 @@ public struct TripSegmenter: Sendable {
         Int((date.timeIntervalSince1970 / 86_400).rounded(.down))
     }
 
+    /// Days since the epoch in the photo's own local calendar when known.
+    private static func dayNumber(of stop: PhotoStop) -> Int {
+        stop.effectiveDayOrdinal
+    }
+
+    /// Detects recurring weekday commutes in the 50–100 km ring around home
+    /// before a place has accumulated three months of history: >= 3 separate
+    /// Mon–Fri visits within 60 days, each <= 2 days, median < 12 photos/visit,
+    /// returning home between visits.
+    private static func weekdayCommuteIDs(
+        segmenter: TripSegmenter,
+        stops: [PhotoStop],
+        home: GeoPoint?,
+        usual: UsualPlaceFinder
+    ) -> Set<String> {
+        guard let home else { return [] }
+        let commuteOuterMeters = 100_000.0
+        var pointsByDay: [Int: [GeoPoint]] = [:]
+        var stopsByDay: [Int: [PhotoStop]] = [:]
+        for stop in stops {
+            guard let coordinate = stop.coordinate else { continue }
+            let day = dayNumber(of: stop)
+            pointsByDay[day, default: []].append(coordinate)
+            stopsByDay[day, default: []].append(stop)
+        }
+        let allDays = pointsByDay.keys.sorted()
+        guard !allDays.isEmpty else { return [] }
+        var medianByDay: [Int: GeoPoint] = [:]
+        var homeDays = Set<Int>()
+        for day in allDays {
+            let point = median(pointsByDay[day] ?? [])
+            medianByDay[day] = point
+            if point.distance(to: home) <= segmenter.awayRadiusMeters {
+                homeDays.insert(day)
+            }
+        }
+        guard !homeDays.isEmpty else { return [] }
+
+        // Cluster days in the 50–100 km ring around home.
+        var centres: [GeoPoint] = []
+        var daysByCluster: [[Int]] = []
+        for day in allDays {
+            guard let point = medianByDay[day] else { continue }
+            let dist = point.distance(to: home)
+            guard dist > segmenter.awayRadiusMeters, dist <= commuteOuterMeters else { continue }
+            if let existing = centres.firstIndex(where: { $0.distance(to: point) <= segmenter.usualPlaceClusterRadiusMeters }) {
+                daysByCluster[existing].append(day)
+            } else {
+                centres.append(point)
+                daysByCluster.append([day])
+            }
+        }
+        guard !centres.isEmpty else { return [] }
+
+        func isWorkday(_ dayOrdinal: Int) -> Bool {
+            // 1970-01-01 (0) was Thursday (4); Sun=0, Mon=1..Fri=5, Sat=6.
+            let weekday = ((dayOrdinal + 4) % 7 + 7) % 7
+            return (1...5).contains(weekday)
+        }
+        let sortedHomeDays = homeDays.sorted()
+        func hasHomeBetween(_ first: Int, _ last: Int) -> Bool {
+            guard last - first > 1 else { return false }
+            return sortedHomeDays.contains { $0 > first && $0 < last }
+        }
+
+        var commuteIDs = Set<String>()
+        for (index, clusterDays) in daysByCluster.enumerated() {
+            let centre = centres[index]
+            // Split into visits separated by home days or > 2-day gaps.
+            var visits: [[Int]] = []
+            var current: [Int] = []
+            for day in clusterDays.sorted() {
+                if let prev = current.last, day - prev > 2 || hasHomeBetween(prev, day) {
+                    visits.append(current)
+                    current = []
+                }
+                current.append(day)
+            }
+            if !current.isEmpty { visits.append(current) }
+            // Keep only short pure-workday visits (<= 2 calendar days, Mon–Fri).
+            let workdayVisits: [(days: [Int], photoCount: Int)] = visits.compactMap { visit in
+                guard let first = visit.first, let last = visit.last else { return nil }
+                guard last - first + 1 <= 2 else { return nil }
+                guard (first...last).allSatisfy(isWorkday) else { return nil }
+                let count = visit.reduce(0) { total, day in
+                    total + (stopsByDay[day]?.filter {
+                        ($0.coordinate?.distance(to: centre) ?? .infinity) <= segmenter.usualPlaceClusterRadiusMeters
+                    }.count ?? 0)
+                }
+                return (days: visit, photoCount: count)
+            }
+            guard workdayVisits.count >= 3 else { continue }
+            // Check sliding 60-day windows with >= 3 workday visits & median < 12 photos.
+            var qualifyingDays = Set<Int>()
+            for start in 0...(workdayVisits.count - 3) {
+                guard let startDay = workdayVisits[start].days.first else { continue }
+                let windowVisits = workdayVisits[start...].prefix { visit in
+                    (visit.days.last ?? startDay) - startDay <= 60
+                }
+                guard windowVisits.count >= 3 else { continue }
+                let counts = windowVisits.map(\.photoCount).sorted()
+                let medianCount = counts[counts.count / 2]
+                guard medianCount < 12 else { continue }
+                // Confirm returns to home and consecutive-week commute cadence
+                // (3+ consecutive calendar weeks, consecutive gap <= 9 days) so
+                // sporadic leisure visits to a frequent place near 50–100 km
+                // are never suppressed.
+                var returns = 0
+                var regularCadence = true
+                let list = Array(windowVisits)
+                for idx in 0..<(list.count - 1) {
+                    if let endA = list[idx].days.last, let startB = list[idx + 1].days.first {
+                        if startB - endA > 9 {
+                            regularCadence = false
+                            break
+                        }
+                        if hasHomeBetween(endA, startB) {
+                            returns += 1
+                        }
+                    }
+                }
+                guard regularCadence, returns >= list.count - 1 else { continue }
+                for visit in list { qualifyingDays.formUnion(visit.days) }
+            }
+            for day in qualifyingDays {
+                for stop in stopsByDay[day] ?? [] {
+                    if let coord = stop.coordinate, coord.distance(to: centre) <= segmenter.usualPlaceClusterRadiusMeters {
+                        commuteIDs.insert(stop.id)
+                    }
+                }
+            }
+        }
+        return commuteIDs
+    }
+
     /// The first index whose date is not before `date` (after it, when
     /// `inclusive`).
     private static func lowerBound(_ date: Date, in sorted: [Date], inclusive: Bool = false) -> Int {
@@ -1078,6 +1403,10 @@ private final class UsualPlaceFinder {
     /// their days as before.
     private let needsWeekShare: [Bool]
     private let segmenter: TripSegmenter
+    /// Provisional home for cold-start libraries (< 3 months) that have a clear
+    /// dominant home cluster, preventing indoor no-GPS photos from shattering
+    /// into fragment chapters. Never promoted to `lifetimeHomes`.
+    private var provisionalHome: GeoPoint?
     private var cache: [Int: [GeoPoint]] = [:]
 
     /// `lifetimeHomes` adds the homes of the whole library to every window.
@@ -1097,7 +1426,7 @@ private final class UsualPlaceFinder {
         var pointsByDay: [Int: [GeoPoint]] = [:]
         for stop in stops {
             guard let coordinate = stop.coordinate else { continue }
-            pointsByDay[Self.day(of: stop.date), default: []].append(coordinate)
+            pointsByDay[stop.effectiveDayOrdinal, default: []].append(coordinate)
         }
         var centres: [GeoPoint] = []
         var days: [[Int]] = []
@@ -1180,6 +1509,28 @@ private final class UsualPlaceFinder {
         }
         self.centres = centres
         daysByCluster = days
+        // Cold-start provisional home: ONLY when the entire library spans less
+        // than 90 days (3 months, too short to satisfy `minimumUsualPlaceMonths`)
+        // and is not a camera folder import, establish a dominant home cluster
+        // so indoor/daily photos stay out of trips.
+        if !segmenter.locationlessDefaultsToAway, !centres.isEmpty,
+           let libraryFirst = days.compactMap(\.first).min(),
+           let libraryLast = days.compactMap(\.last).max(),
+           libraryLast - libraryFirst + 1 < segmenter.minimumUsualPlaceMonths * 30 {
+            let totalLocatedDays = days.reduce(0) { $0 + $1.count }
+            if let bestIndex = days.indices.max(by: { days[$0].count < days[$1].count }),
+               let first = days[bestIndex].first, let last = days[bestIndex].last {
+                let clusterCount = days[bestIndex].count
+                let span = last - first + 1
+                let photoDayShare = Double(clusterCount) / Double(max(1, span))
+                if clusterCount >= 4,
+                   Double(clusterCount) >= 0.55 * Double(totalLocatedDays),
+                   span >= 21,
+                   (span >= 30 || photoDayShare < 0.85 || centres.count >= 2) {
+                    provisionalHome = centres[bestIndex]
+                }
+            }
+        }
         // Homes of the whole library: a place that is a usual place for long
         // enough at any time stays home at every other time, so going back to
         // the home town or a former work site is no trip.
@@ -1212,10 +1563,14 @@ private final class UsualPlaceFinder {
     func places(at date: Date) -> [GeoPoint] {
         if let fixed { return [fixed] }
         let bucket = Int((Double(Self.day(of: date)) / 30).rounded(.down))
-        if let cached = cache[bucket] { return cached }
+        if let cached = cache[bucket] {
+            if !cached.isEmpty { return cached }
+            return provisionalHome.map { [$0] } ?? []
+        }
         let found = Self.merge(windowPlaces(bucket: bucket).map { centres[$0] }, lifetimeHomes)
         cache[bucket] = found
-        return found
+        if !found.isEmpty { return found }
+        return provisionalHome.map { [$0] } ?? []
     }
 
     private static func merge(_ places: [GeoPoint], _ more: [GeoPoint]) -> [GeoPoint] {

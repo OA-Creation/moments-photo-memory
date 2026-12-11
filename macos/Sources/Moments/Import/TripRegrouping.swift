@@ -212,7 +212,13 @@ enum TripRegrouping {
             }
 
             if isFree, let tripID, let effectiveDate {
-                stops.append(PhotoStop(id: itemID, date: effectiveDate, coordinate: coord))
+                stops.append(PhotoStop(
+                    id: itemID,
+                    date: effectiveDate,
+                    coordinate: coord,
+                    localDayOrdinal: PhotoStop.dayOrdinal(from: item.localDayKey),
+                    timeZoneOffsetMinutes: item.localTimeZoneOffsetMinutes
+                ))
                 if byID[itemID] == nil {
                     byID[itemID] = item
                     oldTripIDs[itemID] = tripID
@@ -221,19 +227,63 @@ enum TripRegrouping {
                 freeDatesByID[itemID] = effectiveDate
             } else {
                 if let date = item.captureDate, let coord {
-                    library.append(PhotoStop(id: itemID, date: date, coordinate: coord))
+                    library.append(PhotoStop(
+                        id: itemID,
+                        date: date,
+                        coordinate: coord,
+                        localDayOrdinal: PhotoStop.dayOrdinal(from: item.localDayKey),
+                        timeZoneOffsetMinutes: item.localTimeZoneOffsetMinutes
+                    ))
                 }
                 if collectDaily, tripID == nil, !item.isScreenshot,
                    let key = item.localDayKey, let effectiveDate {
-                    dailyPhotos.append(EventSuggestions.DailyPhoto(id: itemID, dayKey: key, date: effectiveDate))
+                    dailyPhotos.append(EventSuggestions.DailyPhoto(
+                        id: itemID,
+                        dayKey: key,
+                        date: effectiveDate,
+                        coordinate: coord,
+                        placeName: item.namedPlace
+                    ))
                 }
             }
         }
 
+        // Clean up untouched micro ghost trips (< 5 live items, 100% file-dated
+        // fallback, none locked or received) left behind by older imports of
+        // EXIF-stripped messenger images.
+        var ghostReleased = 0
+        var ghostRemoved = 0
+        for trip in trips where !kept.contains(trip.id) {
+            let tripItems = itemsByTripID[trip.id] ?? []
+            let liveItems = tripItems.filter { $0.deletedAt == nil }
+            guard !liveItems.isEmpty, liveItems.count < 5,
+                  liveItems.allSatisfy({ $0.captureDateSourceRaw == undated && $0.sourceRaw != received && !locked.contains($0.id) })
+            else { continue }
+            TripEdits.relink(liveItems, to: nil)
+            for item in liveItems {
+                item.tripID = nil
+                item.updatedAt = Date.now
+                if collectDaily, !item.isScreenshot, let key = item.localDayKey, let date = item.effectiveCaptureDate {
+                    let coord: GeoPoint? = (item.latitude != nil && item.longitude != nil)
+                        ? GeoPoint(latitude: item.latitude!, longitude: item.longitude!)
+                        : nil
+                    dailyPhotos.append(EventSuggestions.DailyPhoto(id: item.id, dayKey: key, date: date, coordinate: coord, placeName: item.namedPlace))
+                }
+            }
+            ghostReleased += liveItems.count
+            liveCountByTripID[trip.id] = 0
+            for item in tripItems where item.deletedAt != nil {
+                item.trip = nil
+                item.tripID = nil
+            }
+            context.delete(trip)
+            ghostRemoved += 1
+        }
+
         guard !stops.isEmpty else {
             // Nothing moves, but a trip left without photos still goes away.
-            var outcome = Outcome()
-            outcome.removed = removeTripsWithoutPhotos(
+            var outcome = Outcome(trips: 0, removed: ghostRemoved, leftTrips: ghostReleased)
+            outcome.removed += removeTripsWithoutPhotos(
                 trips,
                 itemsByTripID: itemsByTripID,
                 liveCountByTripID: liveCountByTripID,
@@ -256,9 +306,9 @@ enum TripRegrouping {
             segmenter.segment(stops, context: library)
         }
 
-        let replaceable = Dictionary(trips.filter { !kept.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let replaceable = Dictionary(trips.filter { !kept.contains($0.id) && !$0.isDeleted }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var reused = Set<String>()
-        var outcome = Outcome()
+        var outcome = Outcome(trips: 0, removed: ghostRemoved, leftTrips: ghostReleased)
         let now = Date.now
 
         TripEditTimings.step("regroup: apply") {
@@ -349,7 +399,10 @@ enum TripRegrouping {
                 leaving.append(item)
                 if collectDaily, !item.isScreenshot,
                    let key = item.localDayKey, let date = freeDatesByID[id] {
-                    dailyPhotos.append(EventSuggestions.DailyPhoto(id: id, dayKey: key, date: date))
+                    let coord: GeoPoint? = (item.latitude != nil && item.longitude != nil)
+                        ? GeoPoint(latitude: item.latitude!, longitude: item.longitude!)
+                        : nil
+                    dailyPhotos.append(EventSuggestions.DailyPhoto(id: id, dayKey: key, date: date, coordinate: coord, placeName: item.namedPlace))
                 }
             }
             if !leaving.isEmpty {

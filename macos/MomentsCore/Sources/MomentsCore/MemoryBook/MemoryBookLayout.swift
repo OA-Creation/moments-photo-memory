@@ -151,6 +151,11 @@ public enum MemoryBookLayout {
         public var coverFooterRight: String
         /// "Made with Moments".
         public var madeWith: String
+        /// Per-photo capture time zone offsets (minutes from UTC), so captions
+        /// show the time where each photo was taken rather than the Mac's clock.
+        public var photoTimeZoneOffsets: [String: Int]
+        /// Optional zone-aware photo caption formatter.
+        public var photoCaptionInZone: (@Sendable (_ date: Date?, _ timeZoneOffsetMinutes: Int?, _ placeName: String?) -> String)?
 
         public init(
             document: MemoryBookDocument,
@@ -158,7 +163,9 @@ public enum MemoryBookLayout {
             aspectRatios: [String: Double] = [:],
             coverPhotoID: String? = nil,
             coverFooterRight: String = "",
-            madeWith: String
+            madeWith: String,
+            photoTimeZoneOffsets: [String: Int] = [:],
+            photoCaptionInZone: (@Sendable (_ date: Date?, _ timeZoneOffsetMinutes: Int?, _ placeName: String?) -> String)? = nil
         ) {
             self.document = document
             self.strings = strings
@@ -166,6 +173,8 @@ public enum MemoryBookLayout {
             self.coverPhotoID = coverPhotoID
             self.coverFooterRight = coverFooterRight
             self.madeWith = madeWith
+            self.photoTimeZoneOffsets = photoTimeZoneOffsets
+            self.photoCaptionInZone = photoCaptionInZone
         }
     }
 
@@ -263,7 +272,7 @@ public enum MemoryBookLayout {
         }
         var stack = Stack(x: x, width: width, spacing: metrics.innerSpacing)
         stack.photo(photo.id, width: photoWidth.rounded(.down), height: height.rounded(.down), fills: false)
-        stack.text(caption(photo, input.strings), measure)
+        stack.text(caption(photo, input), measure)
         var blocks = [stack.block(keepsWithNext: !photo.memories.isEmpty)]
         for memory in photo.memories {
             blocks.append(contentsOf: noteBlocks(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body, x: x, width: width, measure: measure))
@@ -293,7 +302,7 @@ public enum MemoryBookLayout {
             }
             var stack = Stack(x: x, width: columnWidth, spacing: metrics.innerSpacing)
             stack.photo(photo.id, width: photoWidth.rounded(.down), height: photoHeight.rounded(.down), fills: false)
-            stack.text(caption(photo, input.strings), measure)
+            stack.text(caption(photo, input), measure)
             for memory in photo.memories {
                 stack.text(authored(memory.text, author: input.strings.author(memory.isOwn), isOwn: memory.isOwn, style: .body), measure)
             }
@@ -327,6 +336,13 @@ public enum MemoryBookLayout {
 
     static func authored(_ text: String, author: String, isOwn: Bool, style: MemoryBookTextStyle) -> MemoryBookText {
         MemoryBookText([.plain(MemoryBookPlan.paragraphs(text).joined(separator: "\n")), .author(" — " + author, isOwn: isOwn)], style: style)
+    }
+
+    static func caption(_ photo: MemoryBookPhoto, _ input: Input) -> MemoryBookText {
+        if let formatter = input.photoCaptionInZone, let offset = input.photoTimeZoneOffsets[photo.id] {
+            return MemoryBookText([.plain(formatter(photo.date, offset, photo.placeName))], style: .caption)
+        }
+        return caption(photo, input.strings)
     }
 
     static func caption(_ photo: MemoryBookPhoto, _ strings: MemoryBookStrings) -> MemoryBookText {

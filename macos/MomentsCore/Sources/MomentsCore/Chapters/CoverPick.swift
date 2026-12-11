@@ -16,10 +16,16 @@ public struct CoverPhoto: Equatable, Sendable {
     public var isVideo: Bool
     public var isScreenshot: Bool
     public var isFavorite: Bool
+    /// The partner also gave this photo a heart.
+    public var partnerFavorite: Bool
     /// Someone wrote a memory on it.
     public var hasMemory: Bool
     /// How many of "me" and the sweetheart are in it: 0, 1 or 2.
     public var ourPeople: Int
+    /// Local calendar day (`yyyy-MM-dd`) for multi-day stratified sampling and shortlist diversity.
+    public var dayKey: String?
+    /// Burst/stack identifier when this photo belongs to a collapsed stack.
+    public var stackKey: String?
 
     public init(
         id: String,
@@ -28,8 +34,11 @@ public struct CoverPhoto: Equatable, Sendable {
         isVideo: Bool = false,
         isScreenshot: Bool = false,
         isFavorite: Bool = false,
+        partnerFavorite: Bool = false,
         hasMemory: Bool = false,
-        ourPeople: Int = 0
+        ourPeople: Int = 0,
+        dayKey: String? = nil,
+        stackKey: String? = nil
     ) {
         self.id = id
         self.width = width
@@ -37,8 +46,11 @@ public struct CoverPhoto: Equatable, Sendable {
         self.isVideo = isVideo
         self.isScreenshot = isScreenshot
         self.isFavorite = isFavorite
+        self.partnerFavorite = partnerFavorite
         self.hasMemory = hasMemory
         self.ourPeople = ourPeople
+        self.dayKey = dayKey
+        self.stackKey = stackKey
     }
 
     /// Clearly taller than wide. The cover is a wide strip, so a tall photo
@@ -47,8 +59,8 @@ public struct CoverPhoto: Equatable, Sendable {
         width > 0 && height * 100 > width * 105
     }
 
-    /// Something the person did with it that says it matters to them.
-    var isMarked: Bool { isFavorite || hasMemory || ourPeople > 0 }
+    /// Something either person did with it that says it matters to them.
+    public var isMarked: Bool { isFavorite || partnerFavorite || hasMemory || ourPeople > 0 }
 }
 
 /// What Vision saw in one photo's thumbnail.
@@ -61,11 +73,55 @@ public struct CoverLook: Equatable, Sendable {
     public var isUtility: Bool
     /// How sharp it is (the variance of the Laplacian); higher is sharper.
     public var sharpness: Double?
+    /// Max scene classifier confidence for document/receipt/whiteboard/text classes (0...1).
+    public var documentConfidence: Double
+    /// Max scene classifier confidence for industrial/construction/office clutter (0...1).
+    public var workConfidence: Double
+    /// Max scene classifier confidence for scenic/leisure/landmark/food classes (0...1).
+    public var scenicConfidence: Double
+    /// Normalized bounding-box area covered by OCR text regions (0...1).
+    public var textArea: Double
+    /// Number of distinct OCR text lines recognized.
+    public var textLineCount: Int
+    /// Share of grayscale pixels with luminance > 225 (bright paper/screen signal, 0...1).
+    public var brightRatio: Double
+    /// Number of prominent faces detected (width >= 0.05).
+    public var faceCount: Int
+    /// Mean Vision face capture quality across prominent faces (0...1).
+    public var faceQuality: Double
+    /// Share of prominent faces with open eyes (0...1), nil when unknown.
+    public var eyesOpen: Double?
+    /// Normalized vertical height of the union face box (0...1), nil when no faces.
+    public var faceBoxHeight: Double?
 
-    public init(aesthetics: Double? = nil, isUtility: Bool = false, sharpness: Double? = nil) {
+    public init(
+        aesthetics: Double? = nil,
+        isUtility: Bool = false,
+        sharpness: Double? = nil,
+        documentConfidence: Double = 0,
+        workConfidence: Double = 0,
+        scenicConfidence: Double = 0,
+        textArea: Double = 0,
+        textLineCount: Int = 0,
+        brightRatio: Double = 0,
+        faceCount: Int = 0,
+        faceQuality: Double = 0,
+        eyesOpen: Double? = nil,
+        faceBoxHeight: Double? = nil
+    ) {
         self.aesthetics = aesthetics
         self.isUtility = isUtility
         self.sharpness = sharpness
+        self.documentConfidence = documentConfidence
+        self.workConfidence = workConfidence
+        self.scenicConfidence = scenicConfidence
+        self.textArea = textArea
+        self.textLineCount = textLineCount
+        self.brightRatio = brightRatio
+        self.faceCount = faceCount
+        self.faceQuality = faceQuality
+        self.eyesOpen = eyesOpen
+        self.faceBoxHeight = faceBoxHeight
     }
 }
 
@@ -81,41 +137,228 @@ public struct CoverFocus: Codable, Equatable, Sendable {
     }
 }
 
+/// Shared pure-geometry cover framing math used across Mac, PDF export, and iOS.
+public enum CoverCrop {
+    public struct Size: Equatable, Sendable {
+        public var width: Double
+        public var height: Double
+
+        public init(width: Double, height: Double) {
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public struct Rect: Equatable, Sendable {
+        public var x: Double
+        public var y: Double
+        public var width: Double
+        public var height: Double
+
+        public init(x: Double, y: Double, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+
+        public var maxX: Double { x + width }
+        public var maxY: Double { y + height }
+    }
+
+    /// Where an aspect-filled image sits inside `boxSize` (top-left origin)
+    /// when anchored around `focus` without showing past any image edge.
+    public static func drawnRect(imageSize: Size, boxSize: Size, focus: CoverFocus) -> Rect {
+        guard imageSize.width > 0, imageSize.height > 0, boxSize.width > 0, boxSize.height > 0 else {
+            return Rect(x: 0, y: 0, width: boxSize.width, height: boxSize.height)
+        }
+        let scale = max(boxSize.width / imageSize.width, boxSize.height / imageSize.height)
+        let drawnW = imageSize.width * scale
+        let drawnH = imageSize.height * scale
+        let x = min(0, max(boxSize.width - drawnW, boxSize.width / 2 - focus.x * drawnW))
+        let y = min(0, max(boxSize.height - drawnH, boxSize.height / 2 - focus.y * drawnH))
+        return Rect(x: x, y: y, width: drawnW, height: drawnH)
+    }
+
+    /// Normalized visible crop rectangle (0...1, top-left origin) within the
+    /// source image when rendered in `boxSize` around `focus`.
+    public static func visibleNormalizedRect(imageSize: Size, boxSize: Size, focus: CoverFocus) -> Rect {
+        let drawn = drawnRect(imageSize: imageSize, boxSize: boxSize, focus: focus)
+        guard drawn.width > 0, drawn.height > 0 else {
+            return Rect(x: 0, y: 0, width: 1, height: 1)
+        }
+        return Rect(
+            x: max(0, -drawn.x / drawn.width),
+            y: max(0, -drawn.y / drawn.height),
+            width: min(1, boxSize.width / drawn.width),
+            height: min(1, boxSize.height / drawn.height)
+        )
+    }
+
+    /// Face-safe `CoverFocus` from a normalized top-left-origin face union box:
+    /// anchors toward the eye/forehead safe zone (`minY + 0.35 * height`,
+    /// floored at 0.18) so wide aspect-fill hero crops never decapitate heads.
+    public static func faceFocus(unionTopLeftBox box: Rect) -> CoverFocus {
+        let x = box.x + box.width * 0.5
+        let y = max(0.18, box.y + box.height * 0.35)
+        return CoverFocus(x: x, y: y)
+    }
+}
+
 public enum CoverRanking {
+    /// Rules version for Cover Aesthetics & Framing Engine 2.0.
+    public static let rulesVersion = 2
     /// How many photos make the short list the AI chooses from.
     public static let shortlistSize = 12
-    /// How many photos of one chapter the device looks at.
+    /// Base number of photos of one chapter the device looks at.
     public static let lookLimit = 40
+    /// Maximum adaptive look budget for very large chapters (e.g. 2,000+ photos).
+    public static let maximumLookLimit = 96
 
-    /// What the person did with a photo counts this much on top of how good
+    /// What either person did with a photo counts this much on top of how good
     /// it looks (Vision's score runs from -1 to 1, most photos between -0.3
     /// and 0.6).
     static let favoriteBonus = 0.30
+    static let bothFavoritesBonus = 0.10
     static let memoryBonus = 0.25
     static let onePersonBonus = 0.20
     static let bothBonus = 0.30
 
-    /// Sharper than this is never called blurry, whatever the rest of the
-    /// chapter looks like; below it, a photo is blurry when it is also far
-    /// below the chapter's typical sharpness.
-    static let blurFloor = 20.0
-    static let blurShareOfMedian = 0.25
+    /// Clamped blur threshold bounds: scales with chapter median sharpness
+    /// while staying within [25, 80] (soft bokeh portraits use 15).
+    static let blurMinimum = 25.0
+    static let blurMaximum = 80.0
+    static let blurShareOfMedian = 0.22
+    static let portraitBlurFloor = 15.0
+
+    /// Adaptive Vision look budget: 40 for small chapters, scaling up to 96 for
+    /// 2,000+ photo chapters (`clamp(40 + N / 40, 40, 96)`).
+    public static func lookBudget(for photoCount: Int) -> Int {
+        min(maximumLookLimit, max(lookLimit, lookLimit + photoCount / 40))
+    }
+
+    /// Enhanced on-device utility/document/industrial clutter predicate.
+    /// Fallback-safe inside `shortlist`: if 100% of photos match, all are kept.
+    public static func effectiveIsUtility(photo: CoverPhoto, look: CoverLook) -> Bool {
+        if look.isUtility { return true }
+        if look.documentConfidence >= 0.55 && look.scenicConfidence < 0.30 { return true }
+        if (look.textLineCount >= 6 && look.textArea >= 0.12)
+            || (look.textLineCount >= 4 && look.brightRatio >= 0.45) {
+            return true
+        }
+        if look.workConfidence >= 0.60
+            && photo.ourPeople == 0
+            && !photo.isFavorite
+            && !photo.partnerFavorite
+            && !photo.hasMemory {
+            return true
+        }
+        return false
+    }
 
     /// The photos worth looking at, in chapter order: stills that are not
-    /// screenshots, the wide ones (tall ones too when there are too few wide
-    /// ones); at most `limit`, the ones the person marked (a heart, a memory,
-    /// the two of them) first, then the rest spread over the chapter.
+    /// screenshots, burst-stack deduplicated, keeping marked portrait photos
+    /// even when plenty of landscape photos exist, with stratified multi-day
+    /// coverage for large chapters.
     public static func toLookAt(_ photos: [CoverPhoto], limit: Int = lookLimit) -> [CoverPhoto] {
         guard limit > 0 else { return [] }
-        let stills: [CoverPhoto] = photos.filter { (photo: CoverPhoto) -> Bool in !photo.isVideo && !photo.isScreenshot }
-        let wideCount: Int = stills.filter { (photo: CoverPhoto) -> Bool in !photo.isTall }.count
-        let pool: [CoverPhoto] = wideCount >= shortlistSize ? stills.filter { !$0.isTall } : stills
+        let stills: [CoverPhoto] = photos.filter { !$0.isVideo && !$0.isScreenshot }
+        let deduped: [CoverPhoto] = deduplicateStacks(stills)
+        let wideCount: Int = deduped.filter { !$0.isTall }.count
+        let pool: [CoverPhoto] = wideCount >= shortlistSize
+            ? deduped.filter { !$0.isTall || $0.isMarked }
+            : deduped
         guard pool.count > limit else { return pool }
+
         let marked: [CoverPhoto] = pool.filter(\.isMarked)
-        var chosen: Set<String> = Set(spread(marked, count: limit / 2).map(\.id))
+        var chosen: Set<String> = Set(sampleByDayOrSpread(marked, count: limit / 2).map(\.id))
         let rest: [CoverPhoto] = pool.filter { !chosen.contains($0.id) }
-        chosen.formUnion(spread(rest, count: limit - chosen.count).map(\.id))
+        chosen.formUnion(sampleByDayOrSpread(rest, count: limit - chosen.count).map(\.id))
         return pool.filter { chosen.contains($0.id) }
+    }
+
+    /// Keeps one best representative per non-nil `stackKey` (preferring marked
+    /// photos, then first in chapter order). Photos with `stackKey == nil` stay.
+    private static func deduplicateStacks(_ photos: [CoverPhoto]) -> [CoverPhoto] {
+        var bestByStack: [String: CoverPhoto] = [:]
+        var hasStacks = false
+        for photo in photos {
+            guard let key = photo.stackKey else { continue }
+            hasStacks = true
+            if let existing = bestByStack[key] {
+                if markPriority(photo) > markPriority(existing) {
+                    bestByStack[key] = photo
+                }
+            } else {
+                bestByStack[key] = photo
+            }
+        }
+        guard hasStacks else { return photos }
+        var emittedStacks = Set<String>()
+        return photos.compactMap { photo in
+            guard let key = photo.stackKey else { return photo }
+            guard emittedStacks.insert(key).inserted else { return nil }
+            return bestByStack[key]
+        }
+    }
+
+    private static func markPriority(_ photo: CoverPhoto) -> Int {
+        (photo.isFavorite ? 4 : 0) + (photo.partnerFavorite ? 4 : 0) + (photo.hasMemory ? 2 : 0) + photo.ourPeople
+    }
+
+    /// Stratified multi-day sampling when multiple `dayKey`s exist, falling
+    /// back to evenly spaced index spread when `dayKey` is absent.
+    private static func sampleByDayOrSpread(_ items: [CoverPhoto], count: Int) -> [CoverPhoto] {
+        guard count > 0 else { return [] }
+        guard items.count > count else { return items }
+        var dayOrder: [String] = []
+        var byDay: [String: [CoverPhoto]] = [:]
+        for item in items {
+            if let key = item.dayKey {
+                if byDay[key] == nil { dayOrder.append(key) }
+                byDay[key, default: []].append(item)
+            }
+        }
+        guard dayOrder.count >= 2 else { return spread(items, count: count) }
+
+        var chosen = Set<String>()
+        if dayOrder.count >= count {
+            for day in spread(dayOrder, count: count) {
+                if let bucket = byDay[day], let pick = bucket[safe: bucket.count / 2] {
+                    chosen.insert(pick.id)
+                }
+            }
+        } else {
+            // Guarantee at least 1 slot per day, then allocate remaining slots evenly.
+            var quota: [String: Int] = Dictionary(uniqueKeysWithValues: dayOrder.map { ($0, 1) })
+            var remaining = count - dayOrder.count
+            while remaining > 0 {
+                var addedAny = false
+                for day in dayOrder where remaining > 0 {
+                    let cap = byDay[day]?.count ?? 0
+                    if (quota[day] ?? 0) < cap {
+                        quota[day, default: 0] += 1
+                        remaining -= 1
+                        addedAny = true
+                    }
+                }
+                if !addedAny { break }
+            }
+            for day in dayOrder {
+                guard let bucket = byDay[day], let take = quota[day], take > 0 else { continue }
+                for pick in spread(bucket, count: take) {
+                    chosen.insert(pick.id)
+                }
+            }
+        }
+        // Top up from any remaining items (e.g. undated items) if under count.
+        if chosen.count < count {
+            let leftover = items.filter { !chosen.contains($0.id) }
+            for pick in spread(leftover, count: count - chosen.count) {
+                chosen.insert(pick.id)
+            }
+        }
+        return items.filter { chosen.contains($0.id) }
     }
 
     /// `count` of `items`, evenly spread from first to last.
@@ -128,12 +371,12 @@ public enum CoverRanking {
         }
     }
 
-    /// The short list, best first. Utility images and blurry photos are
-    /// left out, and tall ones while wide ones remain; each is left out only
-    /// while something else is left. Photos without a look (no thumbnail)
-    /// are not on it.
+    /// The short list, best first. Utility/document/industrial clutter and
+    /// blurry photos are left out while better options remain; marked or
+    /// face-containing portrait photos stay eligible with a soft crop penalty
+    /// instead of being wiped out by any single landscape photo.
     public static func shortlist(_ photos: [CoverPhoto], looks: [String: CoverLook], size: Int = shortlistSize) -> [String] {
-        var pool: [(photo: CoverPhoto, look: CoverLook)] = photos.compactMap { (photo: CoverPhoto) -> (photo: CoverPhoto, look: CoverLook)? in
+        var pool: [(photo: CoverPhoto, look: CoverLook)] = photos.compactMap { photo in
             looks[photo.id].map { (photo, $0) }
         }
         guard !pool.isEmpty, size > 0 else { return [] }
@@ -141,28 +384,105 @@ public enum CoverRanking {
             let kept = pool.filter(rule)
             if !kept.isEmpty { pool = kept }
         }
-        keep { !$0.look.isUtility }
+        keep { !effectiveIsUtility(photo: $0.photo, look: $0.look) }
         let sharpness: [Double] = pool.compactMap(\.look.sharpness).sorted()
         if !sharpness.isEmpty {
             let median: Double = sharpness[sharpness.count / 2]
-            let line: Double = min(blurFloor, median * blurShareOfMedian)
-            keep { ($0.look.sharpness ?? .infinity) >= line }
+            let line: Double = min(blurMaximum, max(blurMinimum, median * blurShareOfMedian))
+            keep { entry in
+                guard let value = entry.look.sharpness else { return true }
+                let isBokehPortrait = entry.look.faceCount > 0 && entry.look.faceQuality >= 0.45
+                return value >= (isBokehPortrait ? portraitBlurFloor : line)
+            }
         }
-        keep { !$0.photo.isTall }
-        let quality: [String: Double] = qualities(pool.map(\.look), ids: pool.map(\.photo.id))
-        let scored: [(id: String, score: Double, order: Int)] = pool.enumerated().map { (index: Int, entry: (photo: CoverPhoto, look: CoverLook)) in
-            (entry.photo.id, (quality[entry.photo.id] ?? 0) + bonus(entry.photo), index)
+        keep { !$0.photo.isTall || $0.photo.isMarked || $0.look.faceCount > 0 }
+
+        let scored: [(id: String, dayKey: String?, score: Double, order: Int)] = pool.enumerated().map { index, entry in
+            (entry.photo.id, entry.photo.dayKey, score(photo: entry.photo, look: entry.look), index)
         }
-        let sorted = scored.sorted { (left, right) -> Bool in
+        let sorted = scored.sorted { left, right in
             left.score != right.score ? left.score > right.score : left.order < right.order
         }
-        return sorted.prefix(size).map(\.id)
+
+        // Day diversity cap: when a chapter spans >= 4 distinct days, cap any
+        // single day at 3 slots in the shortlist before spilling over.
+        let distinctDays = Set(sorted.compactMap(\.dayKey))
+        guard distinctDays.count >= 4, sorted.count > size else {
+            return sorted.prefix(size).map(\.id)
+        }
+        var picked: [String] = []
+        var overflow: [String] = []
+        var perDay: [String: Int] = [:]
+        for entry in sorted {
+            if picked.count >= size { break }
+            if let day = entry.dayKey {
+                if (perDay[day] ?? 0) >= 3 {
+                    overflow.append(entry.id)
+                    continue
+                }
+                perDay[day, default: 0] += 1
+            }
+            picked.append(entry.id)
+        }
+        if picked.count < size {
+            picked.append(contentsOf: overflow.prefix(size - picked.count))
+        }
+        return picked
     }
 
-    /// What the person did with the photo, as a score.
+    /// Unified calibrated cover aesthetics score S(p).
+    public static func score(photo: CoverPhoto, look: CoverLook) -> Double {
+        let baseQuality: Double
+        if let aesthetics = look.aesthetics {
+            baseQuality = min(1.0, max(-1.0, aesthetics))
+        } else if let sharpness = look.sharpness {
+            // Log-compressed sharpness prevents high-frequency paper/scaffolding
+            // edges from dominating when Vision aesthetics is unavailable.
+            let clamped = min(max(0.0, sharpness), 600.0)
+            let normalized = log(1.0 + clamped) / log(601.0) * 0.3 - 0.15
+            baseQuality = min(0.15, max(-0.15, normalized))
+        } else {
+            baseQuality = 0.0
+        }
+
+        let personalBonus = bonus(photo)
+
+        var faceBonus = 0.0
+        if look.faceCount > 0 {
+            if let eyes = look.eyesOpen, eyes < 0.5 {
+                faceBonus = -0.35
+            } else if look.faceQuality > 0 {
+                faceBonus = 0.25 * (look.faceQuality - 0.40)
+            }
+        }
+
+        let scenicBonus = 0.15 * min(1.0, max(0.0, look.scenicConfidence))
+
+        let utilityPenalty =
+            0.45 * max(0.0, look.documentConfidence - 0.25)
+            + 0.45 * max(0.0, look.workConfidence - 0.30)
+            + 0.40 * min(1.0, max(0.0, look.textArea) / 0.15)
+
+        var cropPenalty = 0.0
+        if photo.isTall {
+            let aspect = Double(photo.height) / Double(max(1, photo.width))
+            if aspect >= 2.0 {
+                cropPenalty = 0.65
+            } else if (look.faceCount > 0 && (look.faceBoxHeight ?? 0.35) <= 0.42) || photo.ourPeople > 0 {
+                cropPenalty = 0.12
+            } else {
+                cropPenalty = 0.28
+            }
+        }
+
+        return baseQuality + personalBonus + faceBonus + scenicBonus - utilityPenalty - cropPenalty
+    }
+
+    /// What either person did with the photo, as a score.
     static func bonus(_ photo: CoverPhoto) -> Double {
         var bonus = 0.0
-        if photo.isFavorite { bonus += favoriteBonus }
+        if photo.isFavorite || photo.partnerFavorite { bonus += favoriteBonus }
+        if photo.isFavorite && photo.partnerFavorite { bonus += bothFavoritesBonus }
         if photo.hasMemory { bonus += memoryBonus }
         if photo.ourPeople >= 2 {
             bonus += bothBonus
@@ -171,24 +491,11 @@ public enum CoverRanking {
         }
         return bonus
     }
+}
 
-    /// How good each photo looks: Vision's aesthetics score where this
-    /// device gave one; otherwise its sharpness against the others', on
-    /// the same scale (-0.3 for the softest to 0.3 for the sharpest).
-    static func qualities(_ looks: [CoverLook], ids: [String]) -> [String: Double] {
-        var result: [String: Double] = [:]
-        let sharpOrder: [String] = zip(ids, looks)
-            .compactMap { (id: String, look: CoverLook) -> (String, Double)? in look.sharpness.map { (id, $0) } }
-            .sorted { $0.1 < $1.1 }
-            .map(\.0)
-        var rank: [String: Double] = [:]
-        for (index, id) in sharpOrder.enumerated() {
-            rank[id] = sharpOrder.count == 1 ? 0 : Double(index) / Double(sharpOrder.count - 1) * 0.6 - 0.3
-        }
-        for (id, look) in zip(ids, looks) {
-            result[id] = look.aesthetics ?? rank[id] ?? 0
-        }
-        return result
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }
 
@@ -214,8 +521,23 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
         /// the shelf: a chapter missing for a while is forgotten, one that
         /// is only missing while the shelf is still being built is not.
         public var seen: Int?
+        /// Cover ranking engine version used to build this pick (nil == v1).
+        public var rulesVersion: Int?
+        /// Digest of favorites (both people), memories, and people signals for
+        /// this chapter, so adding a heart or memory triggers reactive re-pick.
+        public var signalDigest: String?
 
-        public init(itemID: String, shortlist: [String], photoCount: Int, digest: String, byAI: Bool = false, askedAI: Bool = false, seen: Int? = nil) {
+        public init(
+            itemID: String,
+            shortlist: [String],
+            photoCount: Int,
+            digest: String,
+            byAI: Bool = false,
+            askedAI: Bool = false,
+            seen: Int? = nil,
+            rulesVersion: Int? = nil,
+            signalDigest: String? = nil
+        ) {
             self.itemID = itemID
             self.shortlist = shortlist
             self.photoCount = photoCount
@@ -223,6 +545,8 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
             self.byAI = byAI
             self.askedAI = askedAI
             self.seen = seen
+            self.rulesVersion = rulesVersion
+            self.signalDigest = signalDigest
         }
     }
 
@@ -276,14 +600,39 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
         return String(hash, radix: 16)
     }
 
+    /// Stable FNV-1a digest over a chapter's emotional/people signals
+    /// (own favorites, partner favorites, photos with memories, and our people).
+    public static func signalDigest(
+        favoriteIDs: Set<String>,
+        partnerFavoriteIDs: Set<String>,
+        memoryPhotoIDs: Set<String>,
+        ourPhotoIDs: Set<String>
+    ) -> String {
+        var tokens: [String] = []
+        tokens.reserveCapacity(favoriteIDs.count + partnerFavoriteIDs.count + memoryPhotoIDs.count + ourPhotoIDs.count)
+        for id in favoriteIDs { tokens.append("f:" + id) }
+        for id in partnerFavoriteIDs { tokens.append("p:" + id) }
+        for id in memoryPhotoIDs { tokens.append("m:" + id) }
+        for id in ourPhotoIDs { tokens.append("u:" + id) }
+        return digest(of: tokens)
+    }
+
     /// Whether the chapter needs the device to look (again): never while a
     /// cover was chosen by hand; when it has no pick yet, when its pick left
-    /// the chapter, or when photos came in since it looked. Photos only
-    /// taken out leave the cover as it is.
-    public func needsPick(_ chapterID: String, photoIDs: [String], chosenByHand: Bool) -> Bool {
+    /// the chapter, when the cover ranking engine upgraded, when favorites/
+    /// memories/people signals changed, or when new photos came in.
+    public func needsPick(
+        _ chapterID: String,
+        photoIDs: [String],
+        chosenByHand: Bool,
+        signalDigest: String? = nil,
+        currentRulesVersion: Int? = nil
+    ) -> Bool {
         guard !chosenByHand, !photoIDs.isEmpty else { return false }
         guard let pick = picks[chapterID] else { return true }
         guard photoIDs.contains(pick.itemID) else { return true }
+        if let currentRulesVersion, (pick.rulesVersion ?? 1) < currentRulesVersion { return true }
+        if let signalDigest, pick.signalDigest != signalDigest { return true }
         return photoIDs.count >= pick.photoCount && Self.digest(of: photoIDs) != pick.digest
     }
 
@@ -301,21 +650,36 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
 
     /// Records what the device found and returns the cover: its first
     /// choice, or the AI's earlier choice while that is still on the short
-    /// list (the AI is asked once per chapter, so it is not asked about the
-    /// new photos).
+    /// list and signals did not change.
     @discardableResult
-    public mutating func record(shortlist: [String], for chapterID: String, photoIDs: [String]) -> String? {
+    public mutating func record(
+        shortlist: [String],
+        for chapterID: String,
+        photoIDs: [String],
+        signalDigest: String? = nil,
+        rulesVersion: Int? = nil
+    ) -> String? {
         guard let first = shortlist.first else { return nil }
         let previous: Pick? = picks[chapterID]
+        let signalsChanged: Bool = {
+            guard let previous, let signalDigest, let prevSignal = previous.signalDigest else { return false }
+            return prevSignal != signalDigest
+        }()
+        let upgradedRules: Bool = {
+            guard let previous, let rulesVersion else { return false }
+            return (previous.rulesVersion ?? 1) < rulesVersion
+        }()
         var pick = Pick(
             itemID: first,
             shortlist: shortlist,
             photoCount: photoIDs.count,
             digest: Self.digest(of: photoIDs),
             askedAI: previous?.askedAI ?? false,
-            seen: previous?.seen
+            seen: previous?.seen,
+            rulesVersion: rulesVersion ?? previous?.rulesVersion,
+            signalDigest: signalDigest ?? previous?.signalDigest
         )
-        if let previous, previous.byAI, shortlist.contains(previous.itemID) {
+        if let previous, previous.byAI, !signalsChanged, !upgradedRules, shortlist.contains(previous.itemID) {
             pick.itemID = previous.itemID
             pick.byAI = true
         }
