@@ -26,33 +26,35 @@ struct RecentPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
 
-    @State private var knownPartnerMemoryIDs: Set<String>?
-    @State private var partnerArrival: RecentPartnerArrival?
     @State private var photosController = RecentPhotosController()
     @State private var dayMemoryStore = RecentDayMemoryStore.liveOrInMemory()
     @State private var selectedPersonID: String?
     @State private var writingDayGroup: RecentDayGroup?
     @State private var writingLocalPhoto: RecentLocalPhoto?
+    @State private var browsingDayGroup: RecentDayGroup?
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
         let inputs = buildInputs()
+        let mergedReadIDs: Set<String> = dayMemoryStore.readIDs.union(actions.syncedReadActivityIDs())
         let feed: RecentFeed = RecentFeed.build(
             activities: inputs.activities,
             chapters: inputs.chapters,
-            readIDs: dayMemoryStore.readIDs
+            readIDs: mergedReadIDs
         )
         let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
-        let currentPartnerIDs: Set<String> = RecentFeed.partnerMemoryIDs(in: inputs.activities)
         let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
             from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
         )
         let dayResult = buildDayGroups(
             chapterLookup: inputs.chapterByDayKey,
-            libraryPhotoByLocalID: inputs.libraryPhotoByLocalID
+            libraryPhotoByLocalID: inputs.libraryPhotoByLocalID,
+            libraryPhotoByCloudID: inputs.libraryPhotoByCloudID
         )
         let dayGroups: [RecentDayGroup] = dayResult.groups
         let videoPhotoIDs: Set<String> = dayResult.videoPhotoIDs
+        let videoDurationsByPhotoID: [String: Double] = dayResult.videoDurationsByPhotoID
+        let livePhotoIDs: Set<String> = dayResult.livePhotoIDs
 
         ZStack(alignment: .bottom) {
             Paper.canvas.ignoresSafeArea()
@@ -62,69 +64,84 @@ struct RecentPage: View {
                 partnerName: partnerName,
                 peopleModel: peopleModel,
                 dayGroups: dayGroups,
-                videoPhotoIDs: videoPhotoIDs
+                videoPhotoIDs: videoPhotoIDs,
+                videoDurationsByPhotoID: videoDurationsByPhotoID,
+                livePhotoIDs: livePhotoIDs
             )
-            if let arrival = partnerArrival {
-                RecentPartnerToastView(arrival: arrival, partnerName: partnerName) {
-                    openArrival(arrival)
-                }
-                .padding(.horizontal, PhoneMetrics.screenInset)
-                .padding(.bottom, 12)
-                .transition(toastTransition)
-            }
         }
         .foregroundStyle(Paper.ink)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if shelf.isBuilt, knownPartnerMemoryIDs == nil {
-                knownPartnerMemoryIDs = currentPartnerIDs
-            }
-        }
-        .onChange(of: shelf.isBuilt) { (_: Bool, built: Bool) in
-            if built {
-                recordOrDetectPartnerMemories(currentIDs: currentPartnerIDs, activities: inputs.activities)
-            }
-        }
-        .onChange(of: currentPartnerIDs) { (_: Set<String>, updated: Set<String>) in
-            guard shelf.isBuilt else { return }
-            recordOrDetectPartnerMemories(currentIDs: updated, activities: inputs.activities)
-        }
         .task {
             await photosController.startIfNeeded()
+        }
+        .task(id: "\(shelf.revision)|\(photosController.assets.count)") {
+            let graduated: [String] = actions.reconcilePendingRecentDrafts(
+                localToCloudID: photosController.localToCloudIdentifiers
+            )
+            if !graduated.isEmpty {
+                let graduatedSet = Set(graduated)
+                for asset in photosController.assets {
+                    if let matched = inputs.libraryPhotoByLocalID[asset.localIdentifier]
+                        ?? asset.cloudIdentifier.flatMap({ inputs.libraryPhotoByCloudID[$0] }),
+                       graduatedSet.contains(matched.photoID) {
+                        dayMemoryStore.saveLocalPhotoMemory("", for: asset.id)
+                    }
+                }
+            }
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active {
                 Task { await photosController.refreshFromForeground() }
             }
         }
-        .task(id: partnerArrival) {
-            guard partnerArrival != nil else { return }
-            try? await Task.sleep(for: .seconds(RecentFeed.toastLifetime))
-            guard !Task.isCancelled else { return }
-            withAnimation(Motion.fadeOut) {
-                partnerArrival = nil
-            }
-        }
         .sheet(item: $writingDayGroup) { (group: RecentDayGroup) in
+            let syncedDay: String = actions.recentDayMemories()[group.dayKey] ?? ""
+            let initialDayText: String = syncedDay.isEmpty
+                ? dayMemoryStore.dayMemory(for: group.dayKey)
+                : syncedDay
             RecentWriteDaySheet(
                 dayGroup: group,
                 dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
-                initialText: dayMemoryStore.dayMemory(for: group.dayKey),
+                initialText: initialDayText,
                 photosController: photosController,
                 videoPhotoIDs: videoPhotoIDs
             ) { (savedText: String) in
                 dayMemoryStore.saveDayMemory(savedText, for: group.dayKey)
+                actions.saveRecentDayMemory(savedText, for: group.dayKey)
             }
             .presentationDetents([.medium, .large])
         }
         .sheet(item: $writingLocalPhoto) { (photo: RecentLocalPhoto) in
+            let cachedCloudID: String? = photo.localAssetID.flatMap { localID in
+                photosController.assets.first(where: { $0.localIdentifier == localID })?.cloudIdentifier
+            }
+            let syncedPhotoDraft: String = actions.recentLocalPhotoDraft(forCloudIdentifier: cachedCloudID)
+            let initialPhotoText: String = syncedPhotoDraft.isEmpty
+                ? dayMemoryStore.localPhotoMemory(for: photo.id)
+                : syncedPhotoDraft
             RecentLocalPhotoSheet(
                 photo: photo,
-                initialText: dayMemoryStore.localPhotoMemory(for: photo.id),
+                initialText: initialPhotoText,
                 photosController: photosController,
                 isVideo: videoPhotoIDs.contains(photo.id)
             ) { (savedText: String) in
-                dayMemoryStore.saveLocalPhotoMemory(savedText, for: photo.id)
+                persistLocalPhotoDraft(savedText, for: photo)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $browsingDayGroup) { (group: RecentDayGroup) in
+            RecentDayAllPhotosSheet(
+                dayGroup: group,
+                dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
+                photosController: photosController,
+                videoPhotoIDs: videoPhotoIDs,
+                videoDurationsByPhotoID: videoDurationsByPhotoID,
+                livePhotoIDs: livePhotoIDs
+            ) { (selected: RecentLocalPhoto) in
+                Task { @MainActor in
+                    await Task.yield()
+                    openDayPhoto(selected)
+                }
             }
             .presentationDetents([.medium, .large])
         }
@@ -137,7 +154,9 @@ struct RecentPage: View {
         partnerName: String,
         peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup],
-        videoPhotoIDs: Set<String>
+        videoPhotoIDs: Set<String>,
+        videoDurationsByPhotoID: [String: Double],
+        livePhotoIDs: Set<String>
     ) -> some View {
         if photosController.isActive {
             stage2ScrollContent(
@@ -146,7 +165,9 @@ struct RecentPage: View {
                 partnerName: partnerName,
                 peopleModel: peopleModel,
                 dayGroups: dayGroups,
-                videoPhotoIDs: videoPhotoIDs
+                videoPhotoIDs: videoPhotoIDs,
+                videoDurationsByPhotoID: videoDurationsByPhotoID,
+                livePhotoIDs: livePhotoIDs
             )
         } else {
             stage1Content(
@@ -231,7 +252,9 @@ struct RecentPage: View {
         partnerName: String,
         peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup],
-        videoPhotoIDs: Set<String>
+        videoPhotoIDs: Set<String>,
+        videoDurationsByPhotoID: [String: Double],
+        livePhotoIDs: Set<String>
     ) -> some View {
         ScrollViewReader { (proxy: ScrollViewProxy) in
             VStack(spacing: 0) {
@@ -263,7 +286,13 @@ struct RecentPage: View {
                             unwrittenSection(chapters: feed.unwritten)
                         }
 
-                        localPhotosSection(feed: feed, dayGroups: dayGroups, videoPhotoIDs: videoPhotoIDs)
+                        localPhotosSection(
+                            feed: feed,
+                            dayGroups: dayGroups,
+                            videoPhotoIDs: videoPhotoIDs,
+                            videoDurationsByPhotoID: videoDurationsByPhotoID,
+                            livePhotoIDs: livePhotoIDs
+                        )
                     }
                     .padding(.top, 12)
                     .padding(.bottom, 32)
@@ -284,7 +313,9 @@ struct RecentPage: View {
     private func localPhotosSection(
         feed: RecentFeed,
         dayGroups: [RecentDayGroup],
-        videoPhotoIDs: Set<String>
+        videoPhotoIDs: Set<String>,
+        videoDurationsByPhotoID: [String: Double],
+        livePhotoIDs: Set<String>
     ) -> some View {
         if photosController.authorization.showsDeniedNotice {
             RecentPhotosDeniedView {
@@ -299,9 +330,12 @@ struct RecentPage: View {
                         dayTitle: RecentDayDateFormat.title(for: group.date, calendar: calendar, locale: locale),
                         photosController: photosController,
                         videoPhotoIDs: videoPhotoIDs,
+                        videoDurationsByPhotoID: videoDurationsByPhotoID,
+                        livePhotoIDs: livePhotoIDs,
                         onOpenPhoto: { openDayPhoto($0) },
                         onOpenChapter: { openChapter(id: $0) },
-                        onWriteDay: { writingDayGroup = $0 }
+                        onWriteDay: { writingDayGroup = $0 },
+                        onOpenDayGrid: { browsingDayGroup = $0 }
                     )
                 }
             }
@@ -410,29 +444,15 @@ struct RecentPage: View {
         }
     }
 
-    private var toastTransition: AnyTransition {
-        if reduceMotion {
-            return .opacity
-        }
-        return .scale(scale: MotionTiming.minimumEntryScale).combined(with: .opacity)
-    }
-
     private func openUpdate(_ row: RecentUpdateRow) {
         dayMemoryStore.markRead(row.itemIDs)
+        actions.markRecentActivitiesRead(row.itemIDs)
         switch row {
         case .single(let item):
             router.recentPath.append(.photo(item.photoID, memoryID: item.memoryID))
         case .chapterSummary(let summary):
             router.recentPath.append(.chapter(summary.chapterID))
         }
-    }
-
-    private func openArrival(_ arrival: RecentPartnerArrival) {
-        dayMemoryStore.markRead([arrival.memoryID])
-        withAnimation(Motion.fadeOut) {
-            partnerArrival = nil
-        }
-        router.recentPath.append(.photo(arrival.photoID, memoryID: arrival.memoryID))
     }
 
     private func openChapter(id chapterID: String) {
@@ -447,37 +467,51 @@ struct RecentPage: View {
         }
     }
 
-    private func recordOrDetectPartnerMemories(currentIDs: Set<String>, activities: [RecentActivityInput]) {
-        if knownPartnerMemoryIDs == nil {
-            knownPartnerMemoryIDs = currentIDs
-            return
-        }
-        let arrived: RecentPartnerArrival? = RecentFeed.detectNewPartnerMemories(
-            previousIDs: knownPartnerMemoryIDs,
-            current: activities
-        )
-        knownPartnerMemoryIDs = knownPartnerMemoryIDs?.union(currentIDs) ?? currentIDs
-        if let arrived {
-            let showAnimation: Animation = reduceMotion ? Motion.fadeIn : Animation.tempo(.glass)
-            withAnimation(showAnimation) {
-                partnerArrival = arrived
+    private func persistLocalPhotoDraft(_ text: String, for photo: RecentLocalPhoto) {
+        dayMemoryStore.saveLocalPhotoMemory(text, for: photo.id)
+        let localID: String = photo.localAssetID ?? photo.id
+        Task { @MainActor in
+            let cloudID: String? = await photosController.cloudIdentifier(forLocalIdentifier: localID)
+            let outcome: RecentDraftSaveOutcome = actions.saveRecentLocalPhotoDraft(
+                text,
+                localIdentifier: localID,
+                cloudIdentifier: cloudID
+            )
+            if case .attachedToMediaItem = outcome {
+                dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
             }
         }
     }
 
     private func buildDayGroups(
         chapterLookup: [String: (id: String, name: String)],
-        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink]
-    ) -> (groups: [RecentDayGroup], videoPhotoIDs: Set<String>) {
+        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink],
+        libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
+    ) -> (
+        groups: [RecentDayGroup],
+        videoPhotoIDs: Set<String>,
+        videoDurationsByPhotoID: [String: Double],
+        livePhotoIDs: Set<String>
+    ) {
         guard photosController.isActive, photosController.authorization.canShowPhotos else {
-            return ([], [])
+            return ([], [], [:], [])
         }
         _ = dayMemoryStore.revision
+        let syncedDayMemories: [String: String] = actions.recentDayMemories()
+        var mergedDayMemories: [String: String] = dayMemoryStore.dayMemories
+        for (dayKey, text) in syncedDayMemories where !text.isEmpty {
+            mergedDayMemories[dayKey] = text
+        }
+
         var videoPhotoIDs: Set<String> = []
+        var videoDurationsByPhotoID: [String: Double] = [:]
+        var livePhotoIDs: Set<String> = []
+
         let photos: [RecentLocalPhoto] = photosController.assets.map { (asset: RecentSystemAsset) -> RecentLocalPhoto in
             let dayKey: String? = asset.creationDate.map { RecentStage2Feed.dayKey(for: $0, calendar: calendar) }
             let shelfChapter: (id: String, name: String)? = dayKey.flatMap { chapterLookup[$0] }
             let matchedLibrary: RecentLibraryPhotoLink? = libraryPhotoByLocalID[asset.localIdentifier]
+                ?? asset.cloudIdentifier.flatMap { libraryPhotoByCloudID[$0] }
             let resolvedLibraryPhotoID: String? = asset.libraryPhotoID ?? matchedLibrary?.photoID
             let resolvedChapterID: String? = asset.chapterID ?? matchedLibrary?.chapterID ?? shelfChapter?.id
             let resolvedChapterName: String? = asset.chapterName ?? matchedLibrary?.chapterName ?? shelfChapter?.name
@@ -489,13 +523,21 @@ struct RecentPage: View {
             let hasLibraryOwn: Bool = libraryMemories.contains(where: \.isOwn)
             let hasLibraryPartner: Bool = libraryMemories.contains { !$0.isOwn }
             let hasLocalOwn: Bool = !dayMemoryStore.localPhotoMemory(for: asset.id).isEmpty
+                || !actions.recentLocalPhotoDraft(forCloudIdentifier: asset.cloudIdentifier).isEmpty
             let mergedWriters: RecentPhotoWriter = RecentPhotoWriter.resolve(
                 hasOwnMemory: hasLibraryOwn || hasLocalOwn || asset.writers == .me || asset.writers == .both,
                 hasPartnerMemory: hasLibraryPartner || asset.writers == .partner || asset.writers == .both
             )
             let syncedPeople: Set<String> = resolvedLibraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
-            if asset.isVideo || matchedLibrary?.isVideo == true || libraryPhoto?.kindRaw == MediaKind.video.rawValue {
+            let isVideo: Bool = asset.isVideo || matchedLibrary?.isVideo == true || libraryPhoto?.kindRaw == MediaKind.video.rawValue
+            if isVideo {
                 videoPhotoIDs.insert(asset.id)
+                if let duration = asset.duration ?? matchedLibrary?.duration, duration > 0 {
+                    videoDurationsByPhotoID[asset.id] = duration
+                }
+            }
+            if asset.isLivePhoto || matchedLibrary?.isLivePhoto == true || libraryPhoto?.kindRaw == MediaKind.live.rawValue {
+                livePhotoIDs.insert(asset.id)
             }
             return RecentLocalPhoto(
                 id: asset.id,
@@ -510,35 +552,43 @@ struct RecentPage: View {
         }
         let groups: [RecentDayGroup] = RecentStage2Feed.groupByDay(
             photos: photos,
-            dayMemories: dayMemoryStore.dayMemories,
+            dayMemories: mergedDayMemories,
             filterPersonID: selectedPersonID,
             calendar: calendar
         )
-        return (groups, videoPhotoIDs)
+        return (groups, videoPhotoIDs, videoDurationsByPhotoID, livePhotoIDs)
     }
 
     private func buildInputs() -> (
         activities: [RecentActivityInput],
         chapters: [RecentChapterInput],
         chapterByDayKey: [String: (id: String, name: String)],
-        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink]
+        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink],
+        libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
     ) {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
         var chapterByDayKey: [String: (id: String, name: String)] = [:]
         var libraryPhotoByLocalID: [String: RecentLibraryPhotoLink] = [:]
+        var libraryPhotoByCloudID: [String: RecentLibraryPhotoLink] = [:]
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
+        let mediaIndex: PhoneRecentMediaIndex = actions.recentMediaIndex()
 
+        var chapterByPhotoID: [String: (id: String, name: String)] = [:]
         for card in shelf.cards {
             guard let chapter = shelf.chapter(id: card.id) else { continue }
             var photoInputs: [RecentPhotoInput] = []
             photoInputs.reserveCapacity(chapter.orderedItems.count)
 
             for photo in chapter.orderedItems {
+                if chapterByPhotoID[photo.id] == nil {
+                    chapterByPhotoID[photo.id] = (id: chapter.id, name: chapter.name)
+                }
                 if let key = photo.dayKey, chapterByDayKey[key] == nil {
                     chapterByDayKey[key] = (id: chapter.id, name: chapter.name)
                 }
+                let badge: PhoneMediaBadge? = mediaIndex.badgesByMediaID[photo.id]
                 if let localID = thumbnails.source(for: photo.id)?.photosLocalIdentifier,
                    !localID.isEmpty,
                    libraryPhotoByLocalID[localID] == nil {
@@ -546,7 +596,9 @@ struct RecentPage: View {
                         photoID: photo.id,
                         chapterID: chapter.id,
                         chapterName: chapter.name,
-                        isVideo: photo.kindRaw == MediaKind.video.rawValue
+                        isVideo: photo.kindRaw == MediaKind.video.rawValue || badge?.isVideo == true,
+                        duration: badge?.duration,
+                        isLivePhoto: photo.kindRaw == MediaKind.live.rawValue || badge?.isLivePhoto == true
                     )
                 }
                 let hasWritten: Bool = photo.memories.contains { (memory: TimelineMemorySnippet) -> Bool in
@@ -591,18 +643,45 @@ struct RecentPage: View {
             ))
         }
 
-        return (activities, chapters, chapterByDayKey, libraryPhotoByLocalID)
+        for (localID, mediaID) in mediaIndex.mediaIDByLocalID where libraryPhotoByLocalID[localID] == nil {
+            let chapterInfo = chapterByPhotoID[mediaID]
+            let badge = mediaIndex.badgesByMediaID[mediaID]
+            libraryPhotoByLocalID[localID] = RecentLibraryPhotoLink(
+                photoID: mediaID,
+                chapterID: chapterInfo?.id,
+                chapterName: chapterInfo?.name,
+                isVideo: badge?.isVideo ?? false,
+                duration: badge?.duration,
+                isLivePhoto: badge?.isLivePhoto ?? false
+            )
+        }
+        for (cloudID, mediaID) in mediaIndex.mediaIDByCloudID where libraryPhotoByCloudID[cloudID] == nil {
+            let chapterInfo = chapterByPhotoID[mediaID]
+            let badge = mediaIndex.badgesByMediaID[mediaID]
+            libraryPhotoByCloudID[cloudID] = RecentLibraryPhotoLink(
+                photoID: mediaID,
+                chapterID: chapterInfo?.id,
+                chapterName: chapterInfo?.name,
+                isVideo: badge?.isVideo ?? false,
+                duration: badge?.duration,
+                isLivePhoto: badge?.isLivePhoto ?? false
+            )
+        }
+
+        return (activities, chapters, chapterByDayKey, libraryPhotoByLocalID, libraryPhotoByCloudID)
     }
 }
 
-/// Synced library photo metadata keyed by Apple Photos `localIdentifier`,
-/// linking local `Recent` assets to their `ChapterShelf` photo, chapter,
-/// writers, people, and video type.
+/// Synced library photo metadata keyed by Apple Photos `localIdentifier` or
+/// `cloudIdentifier`, linking local `Recent` assets to their `ChapterShelf`
+/// photo, chapter, writers, people, video duration, and Live Photo flag.
 struct RecentLibraryPhotoLink: Equatable, Sendable {
     let photoID: String
-    let chapterID: String
-    let chapterName: String
+    let chapterID: String?
+    let chapterName: String?
     let isVideo: Bool
+    var duration: Double? = nil
+    var isLivePhoto: Bool = false
 }
 
 /// Pure selection of partner comments and nested replies for `Recent` "What's

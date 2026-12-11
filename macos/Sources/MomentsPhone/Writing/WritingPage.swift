@@ -20,14 +20,16 @@ struct WritingPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     @Namespace private var aiBadgeNamespace
 
+    @State private var currentPhotoID: String?
     @State private var mode: WritingPageMode = .reading
-    @State private var didConfigureInitialMode = false
+    @State private var configuredPhotoID: String?
     @State private var draftHasUnsavedEdits = false
     @State private var hasSavedDraftInSitting = false
     @State private var lastFinishedCount = 0
@@ -44,88 +46,172 @@ struct WritingPage: View {
     @State private var panelShown = false
 
     @State private var dragTranslationY: CGFloat = 0
-    @State private var dismissDragAxis: PhoneInteractivePopPolicy.DismissDragAxis?
+    @State private var pagingDragOffsetX: CGFloat = 0
+    @State private var activeDragAxis: PhoneMediaViewerGesturePolicy.DragAxis?
     @State private var crossedCloseThreshold = false
     @State private var favoritePulse = false
     @State private var panelScrollContentHeight: CGFloat = 0
 
+    // Fullscreen viewing, pinch-to-zoom, and native media playback (A-12).
+    @State private var isChromeHidden = false
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var liveMagnification: CGFloat = 1.0
+    @State private var zoomOffset: CGSize = .zero
+    @State private var livePanOffset: CGSize = .zero
+    @State private var playbackInfo: PhoneMediaPlaybackInfo?
+    @State private var playbackMode: PhoneMediaPlaybackMode = .stillPhoto
+    @State private var videoController = PhoneVideoPlaybackController()
+    @State private var livePhotoLoader = PhoneLivePhotoLoader()
+    @State private var livePhotoPlayTrigger = 0
+    @State private var isLivePhotoPlaying = false
+
     @FocusState private var isEditorFocused: Bool
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
+    private var activePhotoID: String {
+        currentPhotoID ?? photoID
+    }
+
+    private var activeMemoryID: String? {
+        activePhotoID == photoID ? memoryID : nil
+    }
+
+    private var effectiveZoomScale: CGFloat {
+        PhoneMediaViewerGesturePolicy.clampedScale(zoomScale * liveMagnification)
+    }
+
+    private var isImmersiveFullscreen: Bool {
+        mode == .reading && (isChromeHidden || PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale))
+    }
+
+    private var chapterPhotoIDs: [String] {
+        guard let chapterID = shelf.chapterID(containingPhoto: activePhotoID),
+              let chapter = shelf.chapter(id: chapterID) else {
+            return [activePhotoID]
+        }
+        let ids: [String] = chapter.orderedItems.map(\.id)
+        return ids.isEmpty ? [activePhotoID] : ids
+    }
+
     var body: some View {
         let _ = shelf.cards
-        let photo: TimelineItemSnapshot? = shelf.photo(id: photoID)
+        let currentID: String = activePhotoID
+        let photo: TimelineItemSnapshot? = shelf.photo(id: currentID)
         let memories: [WritingMemoryItem] = orderedMemories(for: photo)
-        let isFavorite: Bool = actions.isFavorite(photoID: photoID)
+        let isFavorite: Bool = actions.isFavorite(photoID: currentID)
         let dragScale: CGFloat = reduceMotion ? 1 : CGFloat(PhotoDismissDrag.scale(for: Double(dragTranslationY)))
         let dragOpacity: Double = PhotoDismissDrag.backdropOpacity(for: Double(dragTranslationY))
+        let fullscreen: Bool = isImmersiveFullscreen
 
-        ZStack {
-            // Full-screen photo backdrop and sent paper plane: ignore safe area
-            // and keyboard so the photo never shifts or reloads when typing.
-            GeometryReader { (proxy: GeometryProxy) in
-                ZStack {
-                    Paper.canvas
-                        .opacity(1 - dragOpacity)
+        GeometryReader { (rootProxy: GeometryProxy) in
+            ZStack {
+                (fullscreen ? Paper.shadow : Paper.canvas)
+                    .opacity(dragOpacity)
+                    .ignoresSafeArea()
+                    .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: fullscreen)
 
-                    if photo != nil {
-                        WritingPhotoBackdrop(
-                            photoID: photoID,
-                            screenSize: proxy.size,
-                            onBrightnessChange: { (brightness: Double?) in
-                                photoBrightness = brightness
-                            }
+                if fullscreen, photo != nil {
+                    // Immersive fullscreen viewer (Item 90 Option 1): full-screen
+                    // uncropped `.scaledToFit()` photo/video with pinch-to-zoom,
+                    // zoomed panning, horizontal paging, and pull-down dismiss.
+                    GeometryReader { (proxy: GeometryProxy) in
+                        interactiveMediaStage(
+                            photoID: currentID,
+                            viewportSize: proxy.size,
+                            backgroundTone: Paper.shadow,
+                            dragScale: dragScale
                         )
-                        .scaleEffect(dragScale)
-                        .offset(y: dragTranslationY)
-                        .gesture(dismissDragGesture(containerWidth: proxy.size.width))
-                        .onTapGesture {
-                            if mode == .typing {
-                                isEditorFocused = false
+                        .overlay(alignment: .bottom) {
+                            if case .playableVideo = playbackMode {
+                                PhoneVideoControlsBar(
+                                    isPlaying: videoController.isPlaying,
+                                    isMuted: videoController.isMuted,
+                                    durationText: PhoneMediaDurationFormat.text(for: playbackInfo?.duration),
+                                    onTogglePlayPause: { videoController.togglePlayPause() },
+                                    onToggleMute: { videoController.toggleMute() }
+                                )
+                                .padding(.bottom, 32)
+                                .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
                             }
                         }
-
-                        PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
-                    } else if !shelf.isBuilt {
-                        Paper.canvas
-                        WaitingIndicator()
-                    } else {
-                        Paper.canvas
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                     }
+                    .ignoresSafeArea()
+                } else {
+                    // Default Option-1 layout: top bar + uncropped `.scaledToFit()`
+                    // upper media viewport + warm-paper memory & comments panel below.
+                    VStack(spacing: 10) {
+                        topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                            .padding(.top, 8)
+
+                        if let photo {
+                            if mode == .typing {
+                                let headerHeight: CGFloat = WritingMediaLayoutMetrics.typingHeaderHeight(
+                                    containerHeight: rootProxy.size.height,
+                                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                                )
+                                GeometryReader { (mediaProxy: GeometryProxy) in
+                                    interactiveMediaStage(
+                                        photoID: currentID,
+                                        viewportSize: mediaProxy.size,
+                                        backgroundTone: Paper.canvas,
+                                        dragScale: dragScale
+                                    )
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: headerHeight)
+                                .padding(.horizontal, PhoneMetrics.screenInset)
+                            } else {
+                                GeometryReader { (mediaProxy: GeometryProxy) in
+                                    interactiveMediaStage(
+                                        photoID: currentID,
+                                        viewportSize: mediaProxy.size,
+                                        backgroundTone: Paper.canvas,
+                                        dragScale: dragScale
+                                    )
+                                    .overlay(alignment: .bottom) {
+                                        if case .playableVideo = playbackMode {
+                                            PhoneVideoControlsBar(
+                                                isPlaying: videoController.isPlaying,
+                                                isMuted: videoController.isMuted,
+                                                durationText: PhoneMediaDurationFormat.text(for: playbackInfo?.duration),
+                                                onTogglePlayPause: { videoController.togglePlayPause() },
+                                                onToggleMute: { videoController.toggleMute() }
+                                            )
+                                            .padding(.bottom, 10)
+                                            .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
+                                            .transition(.opacity)
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+
+                            bottomPanel(
+                                photo: photo,
+                                memories: memories,
+                                containerHeight: rootProxy.size.height
+                            )
+                            .padding(.horizontal, PhoneMetrics.screenInset)
+                            .padding(.bottom, 10)
+                            .offset(y: panelShown || reduceMotion ? 0 : 48)
+                            .opacity(panelShown ? 1 : 0)
+                            .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
+                        } else if !shelf.isBuilt {
+                            Spacer(minLength: 0)
+                            WaitingIndicator()
+                            Spacer(minLength: 0)
+                        } else {
+                            unavailablePhotoState
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .frame(width: rootProxy.size.width, height: rootProxy.size.height)
                 }
-                .frame(width: proxy.size.width, height: proxy.size.height)
             }
-            .ignoresSafeArea()
-
-            // Foreground glass chrome: respects safe area and floats the typing
-            // panel cleanly above the system keyboard.
-            GeometryReader { (proxy: GeometryProxy) in
-                VStack(spacing: 0) {
-                    topBar(isFavorite: isFavorite, hasPhoto: photo != nil)
-                        .padding(.horizontal, PhoneMetrics.screenInset)
-                        .padding(.top, 8)
-
-                    if photo == nil && shelf.isBuilt {
-                        unavailablePhotoState
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-
-                    if let photo {
-                        bottomPanel(
-                            photo: photo,
-                            memories: memories,
-                            containerHeight: proxy.size.height
-                        )
-                        .padding(.horizontal, PhoneMetrics.screenInset)
-                        .padding(.bottom, 10)
-                        .offset(y: panelShown || reduceMotion ? 0 : 48)
-                        .opacity(panelShown ? 1 : 0)
-                        .opacity(dragTranslationY > 0 ? max(0, 1 - Double(dragTranslationY) / PhotoDismissDrag.dismissDistance) : 1)
-                    }
-                }
-                .frame(width: proxy.size.width, height: proxy.size.height)
+            .task(id: "\(currentID)|\(shelf.revision)") {
+                await resolveMediaPlayback(for: currentID, screenSize: rootProxy.size)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -135,20 +221,28 @@ struct WritingPage: View {
         .phoneFeedback(.memorySent, trigger: sentPlaneTrigger)
         .phoneFeedback(.closeThreshold, crossed: crossedCloseThreshold)
         .onAppear {
-            configureIfNeeded(photo: shelf.photo(id: photoID))
+            configureIfNeeded(photo: shelf.photo(id: activePhotoID))
         }
-        .onChange(of: shelf.photo(id: photoID)?.id) {
-            configureIfNeeded(photo: shelf.photo(id: photoID))
+        .onChange(of: photoID) { (_: String, updated: String) in
+            if currentPhotoID != nil, currentPhotoID != updated {
+                switchToPhoto(updated)
+            }
+        }
+        .onChange(of: shelf.photo(id: activePhotoID)?.id) {
+            configureIfNeeded(photo: shelf.photo(id: activePhotoID))
         }
         .onDisappear {
-            actions.leaveWriting(for: photoID)
+            videoController.stop()
+            livePhotoLoader.stop()
+            actions.leaveWriting(for: activePhotoID)
         }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase != .active {
-                actions.saveDraft(for: photoID)
+                videoController.pause()
+                actions.saveDraft(for: activePhotoID)
             }
         }
-        .onChange(of: actions.draftSavedCount[photoID] ?? 0) { (old: Int, new: Int) in
+        .onChange(of: actions.draftSavedCount[activePhotoID] ?? 0) { (old: Int, new: Int) in
             if new > old {
                 withAnimation(Motion.fadeIn) {
                     draftHasUnsavedEdits = false
@@ -164,18 +258,145 @@ struct WritingPage: View {
         }
     }
 
+    private func interactiveMediaStage(
+        photoID: String,
+        viewportSize: CGSize,
+        backgroundTone: Color,
+        dragScale: CGFloat
+    ) -> some View {
+        let totalZoomOffset = PhoneMediaViewerGesturePolicy.clampedPanOffset(
+            proposed: CGSize(
+                width: zoomOffset.width + livePanOffset.width,
+                height: zoomOffset.height + livePanOffset.height
+            ),
+            containerSize: viewportSize,
+            scale: effectiveZoomScale
+        )
+        return ZStack {
+            mediaBackdrop(photoID: photoID, screenSize: viewportSize, backgroundTone: backgroundTone)
+                .scaleEffect(effectiveZoomScale * dragScale)
+                .offset(
+                    x: totalZoomOffset.width + pagingDragOffsetX,
+                    y: totalZoomOffset.height + dragTranslationY
+                )
+                .contentShape(Rectangle())
+                .highPriorityGesture(doubleTapZoomGesture)
+                .simultaneousGesture(pinchZoomGesture)
+                .gesture(backdropDragGesture(containerSize: viewportSize))
+                .onTapGesture {
+                    handleBackdropSingleTap()
+                }
+
+            if videoController.isLoading {
+                WaitingIndicator(
+                    explanation: videoController.isDownloadingFromICloud
+                        ? String(localized: "Getting the original from iCloud")
+                        : nil
+                )
+                .allowsHitTesting(false)
+            }
+
+            PhonePaperPlaneSent(trigger: sentPlaneTrigger, brightness: photoBrightness)
+        }
+        .frame(width: viewportSize.width, height: viewportSize.height)
+    }
+
+    @ViewBuilder
+    private func mediaBackdrop(photoID: String, screenSize: CGSize, backgroundTone: Color) -> some View {
+        ZStack {
+            WritingPhotoBackdrop(
+                photoID: photoID,
+                screenSize: screenSize,
+                backgroundTone: backgroundTone,
+                onBrightnessChange: { (brightness: Double?) in
+                    photoBrightness = brightness
+                }
+            )
+
+            switch playbackMode {
+            case .playableVideo:
+                if let player = videoController.player {
+                    PhoneVideoPlayerLayerView(player: player)
+                        .frame(width: screenSize.width, height: screenSize.height)
+                        .clipped()
+                }
+            case .playableLivePhoto:
+                if let livePhoto = livePhotoLoader.livePhoto {
+                    PhoneLivePhotoPlayerView(
+                        livePhoto: livePhoto,
+                        isMuted: PhoneMediaAudioSessionController.defaultIsMuted,
+                        playTrigger: livePhotoPlayTrigger,
+                        onPlaybackChange: { (playing: Bool) in
+                            isLivePhotoPlaying = playing
+                        }
+                    )
+                    .frame(width: screenSize.width, height: screenSize.height)
+                    .clipped()
+                }
+            case .stillPhoto, .previewOnlyVideo:
+                EmptyView()
+            }
+        }
+    }
+
+    private func resolveMediaPlayback(for id: String, screenSize: CGSize) async {
+        videoController.stop()
+        livePhotoLoader.stop()
+        isLivePhotoPlaying = false
+
+        let info: PhoneMediaPlaybackInfo? = actions.mediaPlaybackInfo(for: id)
+        playbackInfo = info
+        let localID: String?
+        if let info, info.isVideo || info.isLivePhoto {
+            localID = await actions.resolveLocalPhotosAssetIdentifier(for: info)
+        } else {
+            localID = nil
+        }
+        guard !Task.isCancelled, activePhotoID == id else { return }
+
+        let resolved: PhoneMediaPlaybackMode = PhoneMediaPlaybackMode.resolve(
+            info: info,
+            resolvedLocalIdentifier: localID
+        )
+        playbackMode = resolved
+
+        switch resolved {
+        case .playableVideo(let assetLocalID):
+            if mode == .reading {
+                videoController.loadAndPlay(localIdentifier: assetLocalID)
+            }
+        case .playableLivePhoto(let assetLocalID):
+            let pixels = PhoneThumbnails.pixelSize(for: screenSize, scale: displayScale)
+            livePhotoLoader.load(
+                localIdentifier: assetLocalID,
+                targetSize: CGSize(width: max(1, pixels.width), height: max(1, pixels.height))
+            )
+        case .stillPhoto, .previewOnlyVideo:
+            break
+        }
+    }
+
     // MARK: Top glass controls
 
     private func topBar(isFavorite: Bool, hasPhoto: Bool) -> some View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
-            PhoneGlassButton("Back", symbol: "chevron.backward", glass: hasPhoto ? .onPhoto : .regular, iconOnly: true) {
-                actions.leaveWriting(for: photoID)
+            PhoneGlassButton("Back", symbol: "chevron.backward", glass: .regular, iconOnly: true) {
+                videoController.stop()
+                livePhotoLoader.stop()
+                actions.leaveWriting(for: activePhotoID)
                 dismiss()
             }
             .accessibilityIdentifier("writing.back")
             .scaleEffect(backShown || showBackImmediately || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
             .opacity(backShown || showBackImmediately ? 1 : 0)
+
+            Spacer(minLength: 0)
+
+            if hasPhoto, mode == .reading {
+                mediaStatusPill
+                    .opacity(backShown ? 1 : 0)
+            }
 
             Spacer(minLength: 0)
 
@@ -187,8 +408,22 @@ struct WritingPage: View {
         }
     }
 
+    @ViewBuilder
+    private var mediaStatusPill: some View {
+        switch playbackMode {
+        case .previewOnlyVideo:
+            PhoneVideoPreviewOnlyPill()
+        case .playableLivePhoto:
+            PhoneLivePhotoBadgeButton(isPlaying: isLivePhotoPlaying) {
+                livePhotoPlayTrigger += 1
+            }
+        case .playableVideo, .stillPhoto:
+            EmptyView()
+        }
+    }
+
     private var unavailablePhotoState: some View {
-        let recoverableDraft: String = actions.memoryText(for: photoID).trimmingCharacters(in: .whitespacesAndNewlines)
+        let recoverableDraft: String = actions.memoryText(for: activePhotoID).trimmingCharacters(in: .whitespacesAndNewlines)
         return ScrollView {
             VStack(spacing: 16) {
                 PaperEmptyState(
@@ -196,7 +431,7 @@ struct WritingPage: View {
                     title: String(localized: "The photo could not be loaded.")
                 ) {
                     PhoneActionButton("Back", kind: .plain, size: .small) {
-                        actions.leaveWriting(for: photoID)
+                        actions.leaveWriting(for: activePhotoID)
                         dismiss()
                     }
                     .accessibilityIdentifier("writing.unavailable.back")
@@ -252,7 +487,7 @@ struct WritingPage: View {
             PhoneGlassButton(
                 favoriteKey,
                 symbol: isFavorite ? "heart.fill" : "heart",
-                glass: .onPhoto,
+                glass: .regular,
                 iconOnly: true
             ) {
                 toggleFavorite()
@@ -270,10 +505,11 @@ struct WritingPage: View {
         memories: [WritingMemoryItem],
         containerHeight: CGFloat
     ) -> some View {
-        let supplementary: WritingSupplementaryData = writingSupplementary(photoID)
-        let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: photoID)
+        let currentID: String = activePhotoID
+        let supplementary: WritingSupplementaryData = writingSupplementary(currentID)
+        let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: currentID)
         let placeState: WritingPlaceBannerState = WritingAIStateLayout.placeState(
-            photoID: photoID,
+            photoID: currentID,
             basePlace: photo.placeHint,
             placeFixNoteID: fix?.noteID,
             placeFixWrittenName: fix?.writtenName,
@@ -282,12 +518,12 @@ struct WritingPage: View {
         )
         let aiBadge: WritingAIStatusBadge = WritingAIStateLayout.statusBadge(
             aiEnabled: aiEnabled,
-            isOrganizing: actions.isOrganizingMemory(for: photoID),
+            isOrganizing: actions.isOrganizingMemory(for: currentID),
             placeState: placeState
         )
         let aiReminder: WritingAIReminderPresentation? = WritingAIStateLayout.reminder(
             aiEnabled: aiEnabled,
-            failure: actions.organizeReminder(for: photoID)
+            failure: actions.organizeReminder(for: currentID)
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
         let maxPanelHeight: CGFloat = WritingPanelMetrics.maxPanelHeight(containerHeight: containerHeight)
@@ -300,7 +536,7 @@ struct WritingPage: View {
         let arrival: CommentsNotificationArrival? = mode == .reading
             ? CommentsArrivalResolver.notificationArrival(
                 photo: photo,
-                openedMemoryID: memoryID,
+                openedMemoryID: activeMemoryID,
                 router: router,
                 actions: actions
             )
@@ -359,7 +595,7 @@ struct WritingPage: View {
         .frame(maxHeight: maxScrollHeight, alignment: .top)
         .phoneGlassPanel(solid: mode == .reading)
         .frame(maxHeight: maxPanelHeight, alignment: .bottom)
-        .task(id: CommentsArrivalResolver.taskKey(photoID: photoID, arrival: arrival)) {
+        .task(id: CommentsArrivalResolver.taskKey(photoID: currentID, arrival: arrival)) {
             await focusNotificationArrivalIfNeeded(arrival)
         }
         .animation(skipNextPlaceAnimation ? nil : (reduceMotion ? Motion.fadeIn : Motion.move), value: aiBadge)
@@ -375,12 +611,13 @@ struct WritingPage: View {
     }
 
     private var draftBinding: Binding<String> {
-        Binding(
-            get: { actions.memoryText(for: photoID) },
+        let currentID: String = activePhotoID
+        return Binding(
+            get: { actions.memoryText(for: currentID) },
             set: { (newText: String) in
-                guard newText != actions.memoryText(for: photoID) else { return }
+                guard newText != actions.memoryText(for: currentID) else { return }
                 draftHasUnsavedEdits = true
-                actions.updateDraft(newText, for: photoID)
+                actions.updateDraft(newText, for: currentID)
             }
         )
     }
@@ -609,7 +846,7 @@ struct WritingPage: View {
     /// notification about a partner's new memory or reply (mock-up B6).
     private func focusNotificationArrivalIfNeeded(_ arrival: CommentsNotificationArrival?) async {
         guard mode == .reading, let arrival else { return }
-        let key: String = CommentsArrivalResolver.taskKey(photoID: photoID, arrival: arrival)
+        let key: String = CommentsArrivalResolver.taskKey(photoID: activePhotoID, arrival: arrival)
         guard focusedNotificationKey != key else { return }
         focusedNotificationKey = key
         activeCommentTarget = arrival.composerTarget
@@ -625,44 +862,73 @@ struct WritingPage: View {
     // MARK: Actions & lifecycle
 
     private func orderedMemories(for photo: TimelineItemSnapshot?) -> [WritingMemoryItem] {
+        let currentID: String = activePhotoID
         let stored: [WritingMemoryInput] = (photo?.memories ?? []).map { (snippet: TimelineMemorySnippet) in
             WritingMemoryInput(memoryID: snippet.memoryID, text: snippet.text, isOwn: snippet.isOwn)
         }
         return WritingPageLayout.orderedMemories(
             from: stored,
-            ownMemoryText: actions.memoryText(for: photoID),
+            ownMemoryText: actions.memoryText(for: currentID),
             unsentMemoryIDs: status.unsentMemoryIDs,
-            openedMemoryID: memoryID
+            openedMemoryID: activeMemoryID
         )
     }
 
     private func configureIfNeeded(photo: TimelineItemSnapshot?) {
-        guard !didConfigureInitialMode, let photo else { return }
-        didConfigureInitialMode = true
-        lastFinishedCount = actions.memoryFinishedCount[photoID] ?? 0
-        let hasActiveDraft: Bool = actions.isWriting(photoID: photoID) || actions.memoryDrafts[photoID] != nil
-        let hasOwnMemory: Bool = !actions.memoryText(for: photoID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let currentID: String = activePhotoID
+        guard configuredPhotoID != currentID, let photo else { return }
+        configuredPhotoID = currentID
+        lastFinishedCount = actions.memoryFinishedCount[currentID] ?? 0
+        let hasActiveDraft: Bool = actions.isWriting(photoID: currentID) || actions.memoryDrafts[currentID] != nil
+        let hasOwnMemory: Bool = !actions.memoryText(for: currentID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || photo.memories.contains { (snippet: TimelineMemorySnippet) in
                 snippet.isOwn && !snippet.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
         let initial: WritingPageMode = WritingPageLayout.initialMode(
-            openedMemoryID: memoryID,
+            openedMemoryID: activeMemoryID,
             hasActiveDraft: hasActiveDraft,
             hasOwnMemory: hasOwnMemory
         )
         mode = initial
         if initial == .typing {
-            actions.beginWriting(for: photoID)
-            hasSavedDraftInSitting = (actions.draftSavedCount[photoID] ?? 0) > 0
+            isChromeHidden = false
+            actions.beginWriting(for: currentID)
+            hasSavedDraftInSitting = (actions.draftSavedCount[currentID] ?? 0) > 0
             draftHasUnsavedEdits = false
             isEditorFocused = true
         }
     }
 
-    private func startEditing() {
+    private func switchToPhoto(_ nextPhotoID: String) {
+        let previousID: String = activePhotoID
+        guard nextPhotoID != previousID else { return }
+        videoController.stop()
+        livePhotoLoader.stop()
+        actions.leaveWriting(for: previousID)
+        isShowingPlaceDescription = false
         focusedCommentTarget = nil
-        actions.beginWriting(for: photoID)
-        hasSavedDraftInSitting = (actions.draftSavedCount[photoID] ?? 0) > 0
+        activeCommentTarget = nil
+        zoomScale = 1.0
+        liveMagnification = 1.0
+        zoomOffset = .zero
+        livePanOffset = .zero
+        pagingDragOffsetX = 0
+        currentPhotoID = nextPhotoID
+        configuredPhotoID = nil
+        configureIfNeeded(photo: shelf.photo(id: nextPhotoID))
+    }
+
+    private func startEditing() {
+        let currentID: String = activePhotoID
+        videoController.pause()
+        focusedCommentTarget = nil
+        isChromeHidden = false
+        zoomScale = 1.0
+        liveMagnification = 1.0
+        zoomOffset = .zero
+        livePanOffset = .zero
+        actions.beginWriting(for: currentID)
+        hasSavedDraftInSitting = (actions.draftSavedCount[currentID] ?? 0) > 0
         draftHasUnsavedEdits = false
         isShowingPlaceDescription = false
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
@@ -689,13 +955,14 @@ struct WritingPage: View {
     }
 
     private func finishWriting() {
-        let saved: Bool = actions.finishWriting(for: photoID)
+        let currentID: String = activePhotoID
+        let saved: Bool = actions.finishWriting(for: currentID)
         guard saved else { return }
         isEditorFocused = false
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             mode = .reading
         }
-        let finishedNow: Int = actions.memoryFinishedCount[photoID] ?? 0
+        let finishedNow: Int = actions.memoryFinishedCount[currentID] ?? 0
         if finishedNow > lastFinishedCount {
             lastFinishedCount = finishedNow
             sentPlaneTrigger += 1
@@ -703,7 +970,7 @@ struct WritingPage: View {
     }
 
     private func toggleFavorite() {
-        guard actions.toggleFavorite(for: photoID) != nil else { return }
+        guard actions.toggleFavorite(for: activePhotoID) != nil else { return }
         guard !reduceMotion else { return }
         withAnimation(Motion.pop) {
             favoritePulse = true
@@ -716,45 +983,160 @@ struct WritingPage: View {
         }
     }
 
-    // MARK: Pull-down dismiss & entrance motion (motion.md 6.1)
+    // MARK: Fullscreen toggle, pinch-zoom, paging & pull-down dismiss (A-12, motion.md 6.1)
 
-    private func dismissDragGesture(containerWidth: CGFloat) -> some Gesture {
+    private func handleBackdropSingleTap() {
+        if mode == .typing {
+            isEditorFocused = false
+            return
+        }
+        let willHide: Bool = !isChromeHidden
+        withAnimation(Motion.animation(willHide ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion)) {
+            isChromeHidden = willHide
+            if !willHide && PhoneMediaViewerGesturePolicy.isZoomed(zoomScale) {
+                zoomScale = PhoneMediaViewerGesturePolicy.minimumZoomScale
+                liveMagnification = 1.0
+                zoomOffset = .zero
+                livePanOffset = .zero
+            }
+        }
+    }
+
+    private var doubleTapZoomGesture: some Gesture {
+        TapGesture(count: 2)
+            .onEnded {
+                guard mode == .reading else { return }
+                let zoomingIn: Bool = !PhoneMediaViewerGesturePolicy.isZoomed(zoomScale)
+                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                    zoomScale = zoomingIn
+                        ? PhoneMediaViewerGesturePolicy.doubleTapZoomScale
+                        : PhoneMediaViewerGesturePolicy.minimumZoomScale
+                    liveMagnification = 1.0
+                    zoomOffset = .zero
+                    livePanOffset = .zero
+                    if zoomingIn {
+                        isChromeHidden = true
+                    }
+                }
+            }
+    }
+
+    private var pinchZoomGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { (value: MagnifyGesture.Value) in
+                guard mode == .reading else { return }
+                liveMagnification = value.magnification
+                if PhoneMediaViewerGesturePolicy.isZoomed(zoomScale * value.magnification), !isChromeHidden {
+                    withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                        isChromeHidden = true
+                    }
+                }
+            }
+            .onEnded { (value: MagnifyGesture.Value) in
+                guard mode == .reading else { return }
+                let settled: CGFloat = PhoneMediaViewerGesturePolicy.settledScale(zoomScale * value.magnification)
+                withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                    zoomScale = settled
+                    liveMagnification = 1.0
+                    if !PhoneMediaViewerGesturePolicy.isZoomed(settled) {
+                        zoomOffset = .zero
+                        livePanOffset = .zero
+                    }
+                }
+            }
+    }
+
+    private func backdropDragGesture(containerSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { (value: DragGesture.Value) in
-                if dismissDragAxis == nil {
+                if PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale) {
+                    livePanOffset = value.translation
+                    return
+                }
+                if activeDragAxis == nil {
                     let leadingDistance: CGFloat = layoutDirection == .rightToLeft
-                        ? max(0, containerWidth - value.startLocation.x)
+                        ? max(0, containerSize.width - value.startLocation.x)
                         : value.startLocation.x
-                    dismissDragAxis = PhoneInteractivePopPolicy.lockPhotoDismissDrag(
+                    let canPage: Bool = mode == .reading && chapterPhotoIDs.count > 1
+                    activeDragAxis = PhoneMediaViewerGesturePolicy.lockDragAxis(
                         leadingEdgeDistance: leadingDistance,
-                        translation: value.translation
+                        translation: value.translation,
+                        canPageHorizontally: canPage
                     )
                 }
-                guard dismissDragAxis == .verticalDismiss else { return }
-                let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
-                dragTranslationY = down
-                crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
+                switch activeDragAxis {
+                case .verticalDismiss:
+                    let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                    dragTranslationY = down
+                    crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
+                case .horizontalPage:
+                    pagingDragOffsetX = value.translation.width * 0.45
+                case .ignored, nil:
+                    break
+                }
             }
             .onEnded { (value: DragGesture.Value) in
-                let activeAxis: PhoneInteractivePopPolicy.DismissDragAxis? = dismissDragAxis
-                dismissDragAxis = nil
+                if PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale) {
+                    let proposed = CGSize(
+                        width: zoomOffset.width + value.translation.width,
+                        height: zoomOffset.height + value.translation.height
+                    )
+                    let clamped = PhoneMediaViewerGesturePolicy.clampedPanOffset(
+                        proposed: proposed,
+                        containerSize: containerSize,
+                        scale: effectiveZoomScale
+                    )
+                    withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                        zoomOffset = clamped
+                        livePanOffset = .zero
+                    }
+                    return
+                }
+
+                let axis: PhoneMediaViewerGesturePolicy.DragAxis? = activeDragAxis
+                activeDragAxis = nil
                 crossedCloseThreshold = false
-                guard activeAxis == .verticalDismiss else {
-                    if dragTranslationY != 0 {
+
+                switch axis {
+                case .verticalDismiss:
+                    let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                    let velocityY = Double(value.velocity.height)
+                    if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
+                        videoController.stop()
+                        livePhotoLoader.stop()
+                        actions.leaveWriting(for: activePhotoID)
+                        dismiss()
+                    } else {
                         withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
                             dragTranslationY = 0
                         }
                     }
-                    return
-                }
-                let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
-                let velocityY = Double(value.velocity.height)
-                if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
-                    actions.leaveWriting(for: photoID)
-                    dismiss()
-                } else {
-                    withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
-                        dragTranslationY = 0
+                case .horizontalPage:
+                    let step: Int = PhoneMediaViewerGesturePolicy.pageStep(
+                        translationX: value.translation.width,
+                        velocityX: value.velocity.width,
+                        containerWidth: containerSize.width,
+                        isRightToLeft: layoutDirection == .rightToLeft
+                    )
+                    let ids: [String] = chapterPhotoIDs
+                    if step != 0,
+                       let index = ids.firstIndex(of: activePhotoID),
+                       ids.indices.contains(index + step) {
+                        let nextID: String = ids[index + step]
+                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
+                            switchToPhoto(nextID)
+                        }
+                    } else {
+                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                            pagingDragOffsetX = 0
+                        }
+                    }
+                case .ignored, nil:
+                    if dragTranslationY != 0 || pagingDragOffsetX != 0 {
+                        withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
+                            dragTranslationY = 0
+                            pagingDragOffsetX = 0
+                        }
                     }
                 }
             }

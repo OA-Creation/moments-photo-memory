@@ -48,7 +48,12 @@ private struct PhoneSessionView: View {
     let session: PhoneSession
     @Bindable var router: PhoneRouter
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @Namespace private var chapterZoomNamespace
+
+    @State private var knownPartnerActivityIDs: Set<String>?
+    @State private var partnerToast: PhonePartnerToastPresentation?
 
     var body: some View {
         Group {
@@ -72,9 +77,16 @@ private struct PhoneSessionView: View {
                     await session.shelf.refresh()
                     session.noteChaptersLoaded()
                     router.retryPending(in: session.shelf)
+                    checkForNewPartnerActivity()
                 }
                 .task(id: session.people.buildKey) {
                     session.people.refresh()
+                }
+                .onChange(of: session.actions.commentsRevision) { (_: Int, _: Int) in
+                    checkForNewPartnerActivity()
+                }
+                .onChange(of: session.shelf.revision) { (_: Int, _: Int) in
+                    checkForNewPartnerActivity()
                 }
                 .onChange(of: session.sharing?.effectiveSharedTripIDs) { (_: Set<String>?, _: Set<String>?) in
                     session.syncSharedChapterIDs()
@@ -93,6 +105,14 @@ private struct PhoneSessionView: View {
                     }
                 }
         }
+        .task(id: partnerToast) {
+            guard partnerToast != nil else { return }
+            try? await Task.sleep(for: .seconds(RecentFeed.toastLifetime))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.fadeOut) {
+                partnerToast = nil
+            }
+        }
         .sheet(isPresented: $router.isShowingSettings) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
         }
@@ -110,8 +130,28 @@ private struct PhoneSessionView: View {
         scenePhase == .active && PhoneStatusRule.asksForNotifications(session.status.facts, hasChapters: !session.shelf.cards.isEmpty)
     }
 
+    private var toastTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        return .scale(scale: MotionTiming.minimumEntryScale).combined(with: .opacity)
+    }
+
+    private var isActiveRouteHidingTabBar: Bool {
+        let activePath: [PhoneRoute] = path(of: router.tab).wrappedValue
+        if case .photo = activePath.last {
+            return true
+        }
+        return false
+    }
+
     private var tabs: some View {
-        TabView(selection: $router.tab) {
+        let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
+        let _ = session.people.revision
+        let partnerFace: Image? = session.people.partnerAvatarImage()
+        let bottomInset: CGFloat = PhonePartnerToastLayout.bottomClearance(tabBarHidden: isActiveRouteHidingTabBar)
+
+        return TabView(selection: $router.tab) {
             ForEach(PhoneTab.allCases) { (entry: PhoneTab) in
                 Tab(entry.title, systemImage: entry.symbol, value: entry) {
                     NavigationStack(path: path(of: entry)) {
@@ -141,8 +181,55 @@ private struct PhoneSessionView: View {
             }
         }
         .phoneTabBar()
+        .overlay(alignment: .bottom) {
+            if let toast = partnerToast {
+                RecentPartnerToastView(
+                    arrival: toast.arrival,
+                    partnerName: partnerName,
+                    partnerFace: partnerFace,
+                    activityKind: toast.kind
+                ) {
+                    openPartnerToast(toast)
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.bottom, bottomInset)
+                .transition(toastTransition)
+            }
+        }
         .background(Paper.canvas.ignoresSafeArea())
         .foregroundStyle(Paper.ink)
+    }
+
+    private func checkForNewPartnerActivity() {
+        guard session.shelf.isBuilt else { return }
+        let activities: [RecentActivityInput] = PhonePartnerActivityTracker.partnerActivities(
+            shelf: session.shelf,
+            actions: session.actions
+        )
+        let currentIDs: Set<String> = PhonePartnerActivityTracker.partnerActivityIDs(in: activities)
+        if knownPartnerActivityIDs == nil {
+            knownPartnerActivityIDs = currentIDs
+            return
+        }
+        let detected: PhonePartnerToastPresentation? = PhonePartnerActivityTracker.detectNewPartnerActivity(
+            previousIDs: knownPartnerActivityIDs,
+            current: activities
+        )
+        knownPartnerActivityIDs = knownPartnerActivityIDs?.union(currentIDs) ?? currentIDs
+        guard let detected else { return }
+        guard !PhonePartnerActivityTracker.isViewingPhoto(detected.arrival.photoID, on: router) else { return }
+        let showAnimation: Animation = reduceMotion ? Motion.fadeIn : Animation.tempo(.glass)
+        withAnimation(showAnimation) {
+            partnerToast = detected
+        }
+    }
+
+    private func openPartnerToast(_ toast: PhonePartnerToastPresentation) {
+        session.actions.markRecentActivitiesRead(toast.activityIDs)
+        withAnimation(Motion.fadeOut) {
+            partnerToast = nil
+        }
+        PhonePartnerActivityTracker.navigate(to: toast, on: router)
     }
 
     private func path(of tab: PhoneTab) -> Binding<[PhoneRoute]> {
@@ -215,4 +302,142 @@ enum PhoneTab: String, CaseIterable, Identifiable, Hashable {
     }
 
     var identifier: String { "tab.\(rawValue)" }
+}
+
+/// Root-level presentation payload for the all-tab partner arrival toast (`A-15`).
+struct PhonePartnerToastPresentation: Equatable, Hashable, Sendable {
+    let arrival: RecentPartnerArrival
+    let kind: RecentActivityKind
+    let activityIDs: [String]
+}
+
+/// Bottom clearance keeping the root partner toast above the floating iOS 26
+/// tab bar across all tabs without obscuring page titles or buttons.
+enum PhonePartnerToastLayout {
+    static func bottomClearance(tabBarHidden: Bool) -> CGFloat {
+        tabBarHidden ? 16 : 68
+    }
+}
+
+/// Pure detection & routing helper for hoisting partner memory/reply arrival
+/// toasts to `PhoneRootView` across `Recent`, `Chapters`, and `Moments` (`A-15`).
+enum PhonePartnerActivityTracker {
+    @MainActor
+    static func partnerActivities(
+        shelf: ChapterShelf,
+        actions: PhoneActions
+    ) -> [RecentActivityInput] {
+        var activities: [RecentActivityInput] = []
+        let memoryDates: [String: Date] = actions.memoryUpdatedDates()
+        let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
+
+        for card in shelf.cards {
+            guard let chapter = shelf.chapter(id: card.id) else { continue }
+            for photo in chapter.orderedItems {
+                for memory in photo.memories {
+                    let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
+                    if !memory.isOwn {
+                        let writtenAt: Date? = memory.memoryID.isEmpty ? nil : memoryDates[memory.memoryID]
+                        activities.append(RecentActivityInput(
+                            id: resolvedMemoryID,
+                            kind: .memory,
+                            isOwn: false,
+                            chapterID: chapter.id,
+                            chapterName: chapter.name,
+                            photoID: photo.id,
+                            memoryID: resolvedMemoryID,
+                            text: memory.text,
+                            writtenAt: writtenAt,
+                            sortDate: photo.date ?? chapter.startDate
+                        ))
+                    }
+                    guard !memory.memoryID.isEmpty else { continue }
+                    let comments: [PhoneComment] = commentsByMemory[memory.memoryID] ?? []
+                    activities.append(contentsOf: RecentPartnerCommentActivity.activities(
+                        from: comments,
+                        memoryID: memory.memoryID,
+                        memoryIsOwn: memory.isOwn,
+                        chapterID: chapter.id,
+                        chapterName: chapter.name,
+                        photoID: photo.id
+                    ))
+                }
+            }
+        }
+        return activities
+    }
+
+    static func partnerActivityIDs(in activities: [RecentActivityInput]) -> Set<String> {
+        var ids: Set<String> = []
+        for item in activities where !item.isOwn {
+            if !RecentFeed.previewLine(item.text).isEmpty {
+                ids.insert(item.id)
+            }
+        }
+        return ids
+    }
+
+    /// Detects newly synced partner memories AND partner replies/comments after
+    /// launch baseline `previousIDs` is recorded.
+    static func detectNewPartnerActivity(
+        previousIDs: Set<String>?,
+        current activities: [RecentActivityInput]
+    ) -> PhonePartnerToastPresentation? {
+        guard let previousIDs else { return nil }
+        var seen: Set<String> = []
+        let fresh: [RecentActivityInput] = activities.filter { (item: RecentActivityInput) -> Bool in
+            guard !item.isOwn,
+                  !previousIDs.contains(item.id),
+                  !RecentFeed.previewLine(item.text).isEmpty else {
+                return false
+            }
+            return seen.insert(item.id).inserted
+        }
+        guard !fresh.isEmpty else { return nil }
+        let ordered: [RecentActivityInput] = fresh.sorted { (lhs: RecentActivityInput, rhs: RecentActivityInput) -> Bool in
+            let lDate: Date = lhs.writtenAt ?? lhs.sortDate ?? .distantPast
+            let rDate: Date = rhs.writtenAt ?? rhs.sortDate ?? .distantPast
+            if lDate != rDate { return lDate > rDate }
+            return lhs.id < rhs.id
+        }
+        guard let newest = ordered.first else { return nil }
+        let arrival = RecentPartnerArrival(
+            count: ordered.count,
+            photoID: newest.photoID,
+            memoryID: newest.memoryID,
+            chapterID: newest.chapterID
+        )
+        return PhonePartnerToastPresentation(
+            arrival: arrival,
+            kind: newest.kind,
+            activityIDs: ordered.map(\.id)
+        )
+    }
+
+    @MainActor
+    static func isViewingPhoto(_ photoID: String, on router: PhoneRouter) -> Bool {
+        let activePath: [PhoneRoute] = switch router.tab {
+        case .recent: router.recentPath
+        case .chapters: router.chaptersPath
+        case .moments: router.momentsPath
+        }
+        if case .photo(let currentID, _) = activePath.last {
+            return currentID == photoID
+        }
+        return false
+    }
+
+    @MainActor
+    static func navigate(to toast: PhonePartnerToastPresentation, on router: PhoneRouter) {
+        router.isShowingSettings = false
+        let route = PhoneRoute.photo(toast.arrival.photoID, memoryID: toast.arrival.memoryID)
+        switch router.tab {
+        case .recent:
+            if router.recentPath.last != route { router.recentPath.append(route) }
+        case .chapters:
+            if router.chaptersPath.last != route { router.chaptersPath.append(route) }
+        case .moments:
+            if router.momentsPath.last != route { router.momentsPath.append(route) }
+        }
+    }
 }
