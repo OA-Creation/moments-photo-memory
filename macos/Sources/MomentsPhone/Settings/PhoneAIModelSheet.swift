@@ -19,6 +19,7 @@ struct PhoneAIModelSheet: View {
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
     @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
+    @AppStorage(AISettings.reasoningEffortKey, store: AISettings.store) private var reasoningEffortRaw = ""
 
     @State private var apiKey = ""
     /// Only a key the person typed is ever written, so a failed keychain read
@@ -43,6 +44,10 @@ struct PhoneAIModelSheet: View {
 
     private var engine: AIEngine {
         AIEngine(rawValue: engineRaw) ?? AISettings.defaultEngine
+    }
+
+    private var reasoningCapability: AIReasoningCapability {
+        AIReasoning.capability(baseURL: baseURL, model: model)
     }
 
     var body: some View {
@@ -231,6 +236,11 @@ struct PhoneAIModelSheet: View {
                     .accessibilityIdentifier("settings.ai-model-name")
             }
 
+            if reasoningCapability.supported, !reasoningCapability.options.isEmpty {
+                rowDivider
+                reasoningEffortRow(capability: reasoningCapability)
+            }
+
             rowDivider
 
             fieldRow("API key") {
@@ -342,6 +352,42 @@ struct PhoneAIModelSheet: View {
         .padding(.vertical, 12)
     }
 
+    private func reasoningEffortRow(capability: AIReasoningCapability) -> some View {
+        fieldRow("Reasoning effort") {
+            Picker(
+                String(localized: "Reasoning effort"),
+                selection: reasoningEffortBinding(for: capability)
+            ) {
+                ForEach(capability.options, id: \.self) { effort in
+                    Text(AISettings.reasoningEffortLabel(for: effort, capability: capability))
+                        .tag(effort)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .tint(Paper.accent)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("settings.ai.reasoning-effort")
+        }
+    }
+
+    private func reasoningEffortBinding(for capability: AIReasoningCapability) -> Binding<AIReasoningEffort> {
+        Binding(
+            get: {
+                AIReasoning.effectiveEffort(baseURL: baseURL, model: model, stored: reasoningEffortRaw)
+                    ?? capability.recommended
+                    ?? capability.options[0]
+            },
+            set: { next in
+                let nextRaw = next == capability.recommended ? "" : next.rawValue
+                guard nextRaw != reasoningEffortRaw else { return }
+                reasoningEffortRaw = nextRaw
+                markEdited()
+                AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: nextRaw)
+            }
+        )
+    }
+
     private var rowDivider: some View {
         Rectangle()
             .fill(Paper.line)
@@ -395,7 +441,7 @@ struct PhoneAIModelSheet: View {
             keyEdited = false
             return
         }
-        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model) {
+        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model, reasoningEffort: reasoningEffortRaw) {
             let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             keptKey = trimmed.isEmpty ? nil : trimmed
             keptHost = AISettings.load().keyHost
@@ -407,7 +453,7 @@ struct PhoneAIModelSheet: View {
 
     private func commitEdits() {
         storeKey()
-        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
         if !throttleHeard { tellTheThrottle() }
     }
 
@@ -441,7 +487,7 @@ struct PhoneAIModelSheet: View {
 
     private func testClicked() {
         storeKey()
-        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
         guard setupFilledIn else {
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .incomplete

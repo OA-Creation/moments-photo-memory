@@ -54,6 +54,9 @@ public struct AISettings: Equatable, Sendable {
     public static let providerKey = "moments.ai.cloudProvider"
     public static let modelKey = "moments.ai.cloudModel"
     public static let baseURLKey = "moments.ai.cloudBaseURL"
+    /// Stored reasoning effort override (`""` for automatic recommended default,
+    /// or `none`, `enabled`, `low`, `medium`, `high`).
+    public static let reasoningEffortKey = "moments.ai.reasoningEffort"
     /// On unless the person turns it off. The words are the memory either
     /// way; AI only adds next to them, marked and undoable.
     public static let enabledKey = "moments.ai.enabled"
@@ -124,6 +127,8 @@ public struct AISettings: Equatable, Sendable {
     public var provider: CloudProvider = .claude
     public var model: String = ""
     public var baseURL: String = ""
+    /// Stored reasoning effort preference (`""` means automatic recommended tier).
+    public var reasoningEffort: String = ""
     /// The host the custom model's key was typed for, "" when it was typed
     /// before any address (`AIKeyGuard.fits`).
     public var keyHost: String?
@@ -204,6 +209,7 @@ public struct AISettings: Equatable, Sendable {
         _ key: String,
         forAddress address: String,
         model: String,
+        reasoningEffort: String? = nil,
         defaults: UserDefaults = AISettings.store,
         backend: (any AIKeychainBackend)? = nil
     ) -> Bool {
@@ -212,6 +218,8 @@ public struct AISettings: Equatable, Sendable {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveEffort = (reasoningEffort ?? defaults.string(forKey: reasoningEffortKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedKey.isEmpty {
             guard AIKeychain.deleteSyncedSetup(backend: backend) else {
                 restoreKeyHost(beforeHost, in: defaults)
@@ -222,7 +230,13 @@ public struct AISettings: Equatable, Sendable {
             return true
         }
         let tie = AIKeyGuard.tie(for: trimmedAddress)
-        let setup = SyncedAISetup(baseURL: trimmedAddress, model: trimmedModel, apiKey: trimmedKey, keyHost: tie)
+        let setup = SyncedAISetup(
+            baseURL: trimmedAddress,
+            model: trimmedModel,
+            apiKey: trimmedKey,
+            keyHost: tie,
+            reasoningEffort: effectiveEffort.isEmpty ? nil : effectiveEffort
+        )
         let saveOutcome = AIKeychain.saveSyncedSetup(setup, backend: backend)
         switch saveOutcome {
         case .failed:
@@ -243,19 +257,23 @@ public struct AISettings: Equatable, Sendable {
         }
     }
 
-    /// Updates the synced Keychain item's address and model name when the
-    /// person edited them on the *same* host the saved key belongs to. Never
-    /// pairs a saved key with a different host (item 25).
+    /// Updates the synced Keychain item's address, model name and reasoning effort
+    /// when the person edited them on the *same* host the saved key belongs to.
+    /// Never pairs a saved key with a different host (item 25).
     @discardableResult
     public static func syncMetadataToKeychain(
         address: String,
         model: String,
+        reasoningEffort: String? = nil,
         defaults: UserDefaults = AISettings.store,
         backend: (any AIKeychainBackend)? = nil
     ) -> Bool {
         let keptHost = defaults.string(forKey: keyHostKey)
         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEffort = (reasoningEffort ?? defaults.string(forKey: reasoningEffortKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedEffort: String? = trimmedEffort.isEmpty ? nil : trimmedEffort
         guard AIKeyGuard.fits(keyHost: keptHost, address: trimmedAddress) else { return false }
         let effectiveHost = keptHost ?? AIKeyGuard.tie(for: trimmedAddress)
         switch AIKeychain.lookupSyncedSetupWithOrigin(backend: backend) {
@@ -264,16 +282,29 @@ public struct AISettings: Equatable, Sendable {
         case .foundSynced(let existing):
             if existing.baseURL == trimmedAddress,
                existing.model == trimmedModel,
-               existing.keyHost == effectiveHost {
+               existing.keyHost == effectiveHost,
+               (existing.reasoningEffort ?? "") == trimmedEffort {
                 return true
             }
-            let updated = SyncedAISetup(baseURL: trimmedAddress, model: trimmedModel, apiKey: existing.apiKey, keyHost: effectiveHost)
+            let updated = SyncedAISetup(
+                baseURL: trimmedAddress,
+                model: trimmedModel,
+                apiKey: existing.apiKey,
+                keyHost: effectiveHost,
+                reasoningEffort: normalizedEffort
+            )
             let saved = AIKeychain.saveSyncedSetup(updated, backend: backend)
             guard saved != .failed else { return false }
             defaults.set(updated.revision, forKey: syncedRevisionKey)
             return true
         case .foundLocalFallback(let existing):
-            let updated = SyncedAISetup(baseURL: trimmedAddress, model: trimmedModel, apiKey: existing.apiKey, keyHost: effectiveHost)
+            let updated = SyncedAISetup(
+                baseURL: trimmedAddress,
+                model: trimmedModel,
+                apiKey: existing.apiKey,
+                keyHost: effectiveHost,
+                reasoningEffort: normalizedEffort
+            )
             let saved = AIKeychain.saveSyncedSetup(updated, backend: backend)
             guard saved != .failed else { return false }
             if saved == .savedSynced {
@@ -286,7 +317,13 @@ public struct AISettings: Equatable, Sendable {
             guard case .found(let legacyKey) = AIKeychain.lookupLegacyKey(for: .openAICompatible, backend: backend) else {
                 return false
             }
-            let migrated = SyncedAISetup(baseURL: trimmedAddress, model: trimmedModel, apiKey: legacyKey, keyHost: effectiveHost)
+            let migrated = SyncedAISetup(
+                baseURL: trimmedAddress,
+                model: trimmedModel,
+                apiKey: legacyKey,
+                keyHost: effectiveHost,
+                reasoningEffort: normalizedEffort
+            )
             let saved = AIKeychain.saveSyncedSetup(migrated, backend: backend)
             guard saved != .failed else { return false }
             if saved == .savedSynced {
@@ -361,11 +398,14 @@ public struct AISettings: Equatable, Sendable {
                 }
                 // Never pair a legacy key with an address on another host (item 25).
                 let matchesAddress = AIKeyGuard.isFor(keyHost: keyHost, address: baseURL)
+                let storedEffort = (defaults.string(forKey: reasoningEffortKey) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 let migrated = SyncedAISetup(
                     baseURL: matchesAddress ? baseURL : "",
                     model: matchesAddress ? model : "",
                     apiKey: legacyKey,
-                    keyHost: keyHost
+                    keyHost: keyHost,
+                    reasoningEffort: (matchesAddress && !storedEffort.isEmpty) ? storedEffort : nil
                 )
                 switch AIKeychain.saveSyncedSetup(migrated, allowLocalFallback: false, backend: backend) {
                 case .savedSynced:
@@ -386,6 +426,7 @@ public struct AISettings: Equatable, Sendable {
     private static func applySynced(_ synced: SyncedAISetup, to defaults: UserDefaults) {
         defaults.set(synced.baseURL, forKey: baseURLKey)
         defaults.set(synced.model, forKey: modelKey)
+        defaults.set(synced.reasoningEffort ?? "", forKey: reasoningEffortKey)
         defaults.set(synced.keyHost, forKey: keyHostKey)
         defaults.set(CloudProvider.openAICompatible.rawValue, forKey: providerKey)
         if defaults.object(forKey: engineKey) == nil, synced.keyFitsAddress, !synced.model.isEmpty {
@@ -426,8 +467,30 @@ public struct AISettings: Equatable, Sendable {
         settings.provider = defaults.string(forKey: providerKey).flatMap(CloudProvider.init(rawValue:)) ?? .claude
         settings.model = defaults.string(forKey: modelKey) ?? ""
         settings.baseURL = defaults.string(forKey: baseURLKey) ?? ""
+        settings.reasoningEffort = defaults.string(forKey: reasoningEffortKey) ?? ""
         settings.keyHost = defaults.string(forKey: keyHostKey)
         return settings
+    }
+
+    /// Localized display label for a reasoning effort option, appending
+    /// `(Recommended)` when it matches the capability's recommended default.
+    public static func reasoningEffortLabel(
+        for effort: AIReasoningEffort,
+        capability: AIReasoningCapability
+    ) -> String {
+        let isRecommended = capability.recommended == effort
+        switch effort {
+        case .none:
+            return isRecommended ? String(localized: "Off (Recommended)") : String(localized: "Off")
+        case .enabled:
+            return String(localized: "On")
+        case .low:
+            return isRecommended ? String(localized: "Low (Recommended)") : String(localized: "Low")
+        case .medium:
+            return String(localized: "Medium")
+        case .high:
+            return String(localized: "High")
+        }
     }
 }
 
@@ -444,13 +507,17 @@ public struct SyncedAISetup: Codable, Equatable, Sendable {
     public var apiKey: String
     /// The host `apiKey` was typed for (12-05 review, item 25).
     public var keyHost: String
+    /// Optional reasoning effort override (`nil` means automatic recommended tier).
+    /// Existing keychain payloads without this key decode cleanly as `nil`.
+    public var reasoningEffort: String?
 
     public init(
         baseURL: String,
         model: String,
         apiKey: String,
         keyHost: String? = nil,
-        revision: String = UUID().uuidString
+        revision: String = UUID().uuidString,
+        reasoningEffort: String? = nil
     ) {
         self.version = Self.currentVersion
         self.revision = revision
@@ -458,6 +525,8 @@ public struct SyncedAISetup: Codable, Equatable, Sendable {
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         self.keyHost = keyHost ?? AIKeyGuard.tie(for: self.baseURL)
+        let trimmedEffort = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.reasoningEffort = trimmedEffort.isEmpty ? nil : trimmedEffort
     }
 
     /// True only when the key is non-empty and tied to `baseURL`'s own host
@@ -882,11 +951,28 @@ public enum NoteOrganizerFactory {
             // another service then was never in use.
             let key = apiKey(.claude)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !key.isEmpty else { return .failure(AIFailure(.notSetUp, detail: "no key")) }
-            return .success(.anthropic(apiKey: key, model: settings.model))
+            let trimmedModel = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveModel = trimmedModel.isEmpty ? ClaudeModel.haiku.rawValue : trimmedModel
+            let effort = AIReasoning.wireEffort(
+                baseURL: AISettings.anthropicAddress,
+                model: effectiveModel,
+                stored: settings.reasoningEffort
+            )
+            return .success(.anthropic(apiKey: key, model: settings.model, reasoningEffort: effort))
         }
         // The key goes only where it was typed for (12-05 review, item 25).
         let fits: Bool = AIKeyGuard.fits(keyHost: settings.keyHost, address: settings.baseURL)
-        return AIEndpoint.custom(address: settings.baseURL, model: settings.model, apiKey: fits ? apiKey(.openAICompatible) : nil)
+        let effort = AIReasoning.wireEffort(
+            baseURL: settings.baseURL,
+            model: settings.model,
+            stored: settings.reasoningEffort
+        )
+        return AIEndpoint.custom(
+            address: settings.baseURL,
+            model: settings.model,
+            apiKey: fits ? apiKey(.openAICompatible) : nil,
+            reasoningEffort: effort
+        )
     }
 }
 

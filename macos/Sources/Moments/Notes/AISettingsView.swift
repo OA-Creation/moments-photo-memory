@@ -43,6 +43,7 @@ struct AISettingsSections: View {
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
     @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
+    @AppStorage(AISettings.reasoningEffortKey, store: AISettings.store) private var reasoningEffortRaw = ""
     @State private var apiKey = ""
     /// Only a key the person typed is ever written, so a failed keychain read
     /// can't erase the stored key.
@@ -100,6 +101,10 @@ struct AISettingsSections: View {
         )
     }
 
+    private var reasoningCapability: AIReasoningCapability {
+        AIReasoning.capability(baseURL: baseURL, model: model)
+    }
+
     var body: some View {
         Section {
             Toggle(String(localized: "Organize memories with AI after you write"), isOn: $enabled)
@@ -131,7 +136,7 @@ struct AISettingsSections: View {
                 }
                 .onDisappear {
                     storeKey()
-                    AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+                    AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
                     // Closed before the throttle heard of an edit: it
                     // hears of it now, or the key before would stay its
                     // service's.
@@ -166,6 +171,16 @@ struct AISettingsSections: View {
                         .accessibilityIdentifier("settings.ai-address")
                     TextField(String(localized: "Model name"), text: edited($model, as: .model), prompt: Text(verbatim: "model-name"))
                         .accessibilityIdentifier("settings.ai-model")
+                    if reasoningCapability.supported, !reasoningCapability.options.isEmpty {
+                        let capability = reasoningCapability
+                        Picker(String(localized: "Reasoning effort"), selection: reasoningEffortBinding(for: capability)) {
+                            ForEach(capability.options, id: \.self) { effort in
+                                Text(AISettings.reasoningEffortLabel(for: effort, capability: capability))
+                                    .tag(effort)
+                            }
+                        }
+                        .accessibilityIdentifier("settings.ai-reasoning-effort")
+                    }
                     SecureField(String(localized: "API key"), text: Binding(
                         get: { apiKey },
                         set: { (typed: String) in
@@ -181,7 +196,7 @@ struct AISettingsSections: View {
                     // first row may be gone already when Settings closes.
                     .onDisappear {
                         storeKey()
-                        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+                        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
                         if !throttleHeard { tellTheThrottle() }
                     }
                     .accessibilityIdentifier("settings.ai-key")
@@ -306,7 +321,7 @@ struct AISettingsSections: View {
         }
         // Tied to the host it was typed for (12-05 review, item 25), and
         // stored together with the address and model in iCloud Keychain.
-        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model) {
+        if AISettings.keepKey(apiKey, forAddress: baseURL, model: model, reasoningEffort: reasoningEffortRaw) {
             let trimmed: String = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             keptKey = trimmed.isEmpty ? nil : trimmed
             keptHost = AISettings.load().keyHost
@@ -357,7 +372,7 @@ struct AISettingsSections: View {
         // typed for. An edit before this settles it instead.
         if switched { edits.switched() }
         storeKey()
-        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
         guard setupFilledIn else {
             // Not tested (an address the test won't try, say), but a whole
             // setup all the same: the throttle hears of it now.
@@ -382,13 +397,31 @@ struct AISettingsSections: View {
     /// Test connection: asks the model now, with the setup as it is here.
     private func testClicked() {
         storeKey()
-        AISettings.syncMetadataToKeychain(address: baseURL, model: model)
+        AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: reasoningEffortRaw)
         guard setupFilledIn else {
             if !throttleHeard, customSetUp() != nil { tellTheThrottle() }
             status = .incomplete
             return
         }
         startTest()
+    }
+
+    private func reasoningEffortBinding(for capability: AIReasoningCapability) -> Binding<AIReasoningEffort> {
+        Binding(
+            get: {
+                AIReasoning.effectiveEffort(baseURL: baseURL, model: model, stored: reasoningEffortRaw)
+                    ?? capability.recommended
+                    ?? capability.options[0]
+            },
+            set: { next in
+                let nextRaw = next == capability.recommended ? "" : next.rawValue
+                guard nextRaw != reasoningEffortRaw else { return }
+                reasoningEffortRaw = nextRaw
+                throttleHeard = false
+                stopTest()
+                AISettings.syncMetadataToKeychain(address: baseURL, model: model, reasoningEffort: nextRaw)
+            }
+        )
     }
 
     /// The address, the model and the key all there, and an address the
