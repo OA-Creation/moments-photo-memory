@@ -97,6 +97,7 @@ targets:
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
       - path: Sources/Moments/Sharing/OwnZoneKeychain.swift
       - path: Sources/Moments/Sharing/PartnerNotifier.swift
+      - path: Sources/Moments/Sharing/PartnerPhotosAutoSaver.swift
       - path: Sources/Moments/Sharing/SharedPreview.swift
       - path: Sources/Moments/Sharing/SharedPreviewProducer.swift
       - path: Sources/Moments/Sharing/SharingController.swift

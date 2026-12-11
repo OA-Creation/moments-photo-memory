@@ -22,6 +22,12 @@ struct SettingsPage: View {
     @State private var requestedSync = false
     @State private var syncFeedbackTask: Task<Void, Never>?
     @State private var measuredFootprintBytes: Int64? = nil
+    @State private var mediaCacheBudget: MediaCacheBudget = MediaCacheBudget.current()
+    @State private var footprintRevision = 0
+
+    private var partnerAutoSave: PartnerPhotosAutoSaveController {
+        PartnerPhotosAutoSaveController.shared
+    }
 
     /// Optional partner face image; nil until the app wiring supplies it.
     var partnerFace: Image? = nil
@@ -44,6 +50,8 @@ struct SettingsPage: View {
 
     static let languageAccessibilityIdentifier = "settings.language"
     static let cloudFootprintAccessibilityIdentifier = "settings.cloud-footprint"
+    static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
+    static let cacheBudgetPickerAccessibilityIdentifier = PartnerPhotosAutoSaveController.cacheBudgetPickerAccessibilityIdentifier
     static let languageRowMinHeight: CGFloat = PhoneMetrics.control
     static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
 
@@ -116,8 +124,10 @@ struct SettingsPage: View {
         .onAppear {
             AISettings.tieKeptKey()
             AISettings.syncWithKeychain()
+            mediaCacheBudget = MediaCacheBudget.current()
+            partnerAutoSave.refreshFromStore()
         }
-        .task(id: effectiveLastSync) {
+        .task(id: "\(effectiveLastSync?.timeIntervalSinceReferenceDate ?? 0)-\(footprintRevision)") {
             guard syncFootprintBytes == nil else { return }
             let bytes: Int64 = await Self.measureLocalFootprintBytes()
             guard !Task.isCancelled else { return }
@@ -154,6 +164,10 @@ struct SettingsPage: View {
                     rowDivider
                     syncRow(model)
                 }
+                rowDivider
+                partnerPhotosAutoSaveRow
+                rowDivider
+                cacheBudgetRow
             }
             .phoneGroup()
 
@@ -424,6 +438,111 @@ struct SettingsPage: View {
                 .font(.body)
                 .foregroundStyle(Paper.ink)
         }
+    }
+
+    private var partnerPhotosAutoSaveRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(
+                String(localized: "Save partner’s shared photos to Apple Photos"),
+                isOn: Binding(
+                    get: { partnerAutoSave.isEnabled },
+                    set: { partnerAutoSave.setEnabled($0) }
+                )
+            )
+            .font(.body)
+            .foregroundStyle(Paper.ink)
+            .accessibilityIdentifier(Self.partnerAutoSaveAccessibilityIdentifier)
+
+            if partnerAutoSave.isEnabled {
+                switch partnerAutoSave.permissionState {
+                case .limited:
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(localized: "Limited Apple Photos access is active. Already-saved AirDrop originals outside your selection can’t be matched automatically; allow Full Access in System Settings to avoid duplicates."))
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(PartnerPhotosAutoSaveController.permissionNoteAccessibilityIdentifier)
+                        Button(String(localized: "Open System Settings")) {
+                            openAppLanguageSettings()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .buttonStyle(.plain)
+                    }
+                case .denied, .restricted:
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(localized: "Moments needs Apple Photos access to save your partner’s shared photos. They remain visible inside Moments."))
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(PartnerPhotosAutoSaveController.permissionNoteAccessibilityIdentifier)
+                        Button(String(localized: "Open System Settings")) {
+                            openAppLanguageSettings()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .buttonStyle(.plain)
+                    }
+                case .authorized, .notDetermined:
+                    if partnerAutoSave.unsavedCount > 0 {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(
+                                partnerAutoSave.backfillPausedForConditions
+                                    ? String(localized: "Waiting for Wi-Fi to save remaining photos.")
+                                    : String(localized: "\(partnerAutoSave.unsavedCount) shared photos waiting to save to Apple Photos.")
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button(String(localized: "Save All Now")) {
+                                partnerAutoSave.saveAllNow()
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Paper.accent)
+                            .buttonStyle(.plain)
+                            .disabled(partnerAutoSave.isRunningBackfill)
+                            .accessibilityIdentifier(PartnerPhotosAutoSaveController.saveAllAccessibilityIdentifier)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var cacheBudgetRow: some View {
+        HStack(spacing: 8) {
+            Text(String(localized: "iCloud media cache limit"))
+                .font(.body)
+                .foregroundStyle(Paper.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Picker(
+                String(localized: "iCloud media cache limit"),
+                selection: Binding(
+                    get: { mediaCacheBudget },
+                    set: { next in
+                        mediaCacheBudget = next
+                        PartnerPhotosAutoSaveController.applyCacheBudget(next)
+                        footprintRevision &+= 1
+                    }
+                )
+            ) {
+                ForEach(MediaCacheBudget.allCases) { tier in
+                    Text(PartnerPhotosAutoSaveController.cacheBudgetLabel(for: tier))
+                        .tag(tier)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .tint(Paper.accent)
+            .accessibilityIdentifier(Self.cacheBudgetPickerAccessibilityIdentifier)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
     /// AI organizing section (mock-up A7, package S5): green iOS 26 toggle,

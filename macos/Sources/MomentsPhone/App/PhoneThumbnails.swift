@@ -62,6 +62,17 @@ final class PhoneThumbnails {
             return decoded
         }
         var resolved = ThumbnailSource(item: item)
+        if resolved.photosLocalIdentifier == nil,
+           !SyncModelCoding.isOwnPhoto(item),
+           let boundLocalID = PartnerAssetBindingStore.shared.localIdentifier(for: photoID) {
+            resolved = ThumbnailSource(
+                id: resolved.id,
+                photosLocalIdentifier: boundLocalID,
+                bookmark: resolved.bookmark,
+                sharedPreview: resolved.sharedPreview,
+                isSyncedPhoto: resolved.isSyncedPhoto
+            )
+        }
         let isSyncedWithoutLocalOriginal: Bool = resolved.photosLocalIdentifier == nil
             && resolved.bookmark == nil
             && SyncModelCoding.isFromZone(item)

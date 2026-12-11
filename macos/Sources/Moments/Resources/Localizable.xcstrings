@@ -2295,6 +2295,58 @@
         }
       }
     },
+    "%lld shared photos waiting to save to Apple Photos." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 geteiltes Foto wartet darauf, in Apple Fotos gesichert zu werden."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld geteilte Fotos warten darauf, in Apple Fotos gesichert zu werden."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 shared photo waiting to save to Apple Photos."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld shared photos waiting to save to Apple Photos."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "还有 %lld 张共享照片等待存入「照片」App。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld shots" : {
       "localizations" : {
         "de" : {
@@ -2687,6 +2739,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "（没有字幕）"
+          }
+        }
+      }
+    },
+    "1 GB" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 GB"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 GB"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 GB"
+          }
+        }
+      }
+    },
+    "5 GB" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "5 GB"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "5 GB"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "5 GB"
+          }
+        }
+      }
+    },
+    "500 MB" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "500 MB"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "500 MB"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "500 MB"
           }
         }
       }
@@ -10988,6 +11106,28 @@
         }
       }
     },
+    "iCloud media cache limit" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud-Cache-Limit"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud media cache limit"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud 缓存上限"
+          }
+        }
+      }
+    },
     "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space." : {
       "localizations" : {
         "de" : {
@@ -11833,6 +11973,28 @@
         }
       }
     },
+    "Keep opened" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geöffnete behalten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep opened"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留已打开内容"
+          }
+        }
+      }
+    },
     "Keep separate" : {
       "localizations" : {
         "de" : {
@@ -12278,6 +12440,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "资料库位置"
+          }
+        }
+      }
+    },
+    "Limited Apple Photos access is active. Already-saved AirDrop originals outside your selection can’t be matched automatically; allow Full Access in System Settings to avoid duplicates." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Zugriff auf Apple Fotos ist eingeschränkt. Bereits per AirDrop gesicherte Originale außerhalb deiner Auswahl können nicht automatisch erkannt werden; erlaube in den Systemeinstellungen den vollen Zugriff, um Duplikate zu vermeiden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Limited Apple Photos access is active. Already-saved AirDrop originals outside your selection can’t be matched automatically; allow Full Access in System Settings to avoid duplicates."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前为受限照片访问，无法自动识别所选范围外已有的 AirDrop 原图；在系统设置中开启完全访问可避免重复。"
           }
         }
       }
@@ -13776,6 +13960,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「时刻」页还是空的，可以再选一个文件夹。"
+          }
+        }
+      }
+    },
+    "Moments needs Apple Photos access to save your partner’s shared photos. They remain visible inside Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments benötigt Zugriff auf Apple Fotos, um die geteilten Fotos deines Partners zu sichern. In Moments bleiben sie weiterhin sichtbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments needs Apple Photos access to save your partner’s shared photos. They remain visible inside Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 需要访问「照片」App 才能保存对方共享的照片，它们仍可在 Moments 中查看。"
           }
         }
       }
@@ -19596,6 +19802,28 @@
         }
       }
     },
+    "Save All Now" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jetzt alle sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save All Now"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即全部保存"
+          }
+        }
+      }
+    },
     "Save as File…" : {
       "localizations" : {
         "de" : {
@@ -19702,6 +19930,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "把回忆存成文字…"
+          }
+        }
+      }
+    },
+    "Save partner’s shared photos to Apple Photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geteilte Fotos automatisch in Apple Fotos sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save partner’s shared photos to Apple Photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动将对方共享照片存入「照片」App"
           }
         }
       }
@@ -26410,6 +26660,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待第一次同步"
+          }
+        }
+      }
+    },
+    "Waiting for Wi-Fi to save remaining photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wartet auf WLAN, um die übrigen Fotos zu sichern."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for Wi-Fi to save remaining photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待连接 Wi-Fi 后继续保存其余照片。"
           }
         }
       }

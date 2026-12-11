@@ -135,6 +135,7 @@ Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift
 Sharing/PartnerNotifier.swift
+Sharing/PartnerPhotosAutoSaver.swift
 Sharing/SharedPreview.swift
 Sharing/SharedPreviewProducer.swift
 Sharing/SharingController.swift

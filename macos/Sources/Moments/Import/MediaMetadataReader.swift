@@ -280,11 +280,21 @@ struct MediaMetadataReader {
         return Data(OriginalMediaBookmark.pathFallbackPrefix.utf8) + Data(url.path.utf8)
     }
 
-    private static func captureDate(from exif: [CFString: Any]?) -> (date: Date, offsetMinutes: Int?, wallClockDate: Date?)? {
-        guard let exif,
-              let value = (exif[kCGImagePropertyExifDateTimeOriginal] as? String)
-                ?? (exif[kCGImagePropertyExifDateTimeDigitized] as? String) else { return nil }
-        guard let parsed = parseEXIFUTCDate(value) else { return nil }
+    static func captureDate(from exif: [CFString: Any]?) -> (date: Date, offsetMinutes: Int?, wallClockDate: Date?)? {
+        guard let exif else { return nil }
+        let value: String
+        let subsecRaw: Any?
+        if let original = exif[kCGImagePropertyExifDateTimeOriginal] as? String {
+            value = original
+            subsecRaw = exif[kCGImagePropertyExifSubsecTimeOriginal] ?? exif[kCGImagePropertyExifSubsecTimeDigitized]
+        } else if let digitized = exif[kCGImagePropertyExifDateTimeDigitized] as? String {
+            value = digitized
+            subsecRaw = exif[kCGImagePropertyExifSubsecTimeDigitized] ?? exif[kCGImagePropertyExifSubsecTimeOriginal]
+        } else {
+            return nil
+        }
+        guard let baseParsed = parseEXIFUTCDate(value) else { return nil }
+        let parsed = baseParsed.addingTimeInterval(parseEXIFSubsecond(subsecRaw))
 
         let offsetString = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String
             ?? exif[kCGImagePropertyExifOffsetTimeDigitized] as? String
@@ -295,6 +305,25 @@ struct MediaMetadataReader {
         // The EXIF wall-clock value is interpreted in the declared offset.
         let utcDate = parsed.addingTimeInterval(TimeInterval(-offsetMinutes * 60))
         return (utcDate, offsetMinutes, nil)
+    }
+
+    /// Parses EXIF `SubsecTimeOriginal` / `SubsecTimeDigitized` fractional
+    /// second digits (for example `"123"` -> `0.123`, `"05"` -> `0.05`) into
+    /// a non-negative `TimeInterval` strictly below `1.0`.
+    static func parseEXIFSubsecond(_ raw: Any?) -> TimeInterval {
+        if let text = raw as? String {
+            var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix(".") { trimmed.removeFirst() }
+            let digits = String(trimmed.prefix { $0 >= "0" && $0 <= "9" }.prefix(9))
+            guard !digits.isEmpty, let value = Double(digits), value > 0 else { return 0 }
+            let fraction = value / pow(10.0, Double(digits.count))
+            return (fraction > 0 && fraction < 1) ? fraction : 0
+        }
+        if let number = raw as? NSNumber {
+            let value = number.doubleValue
+            if value > 0 && value < 1 { return value }
+        }
+        return 0
     }
 
     /// Parses standard EXIF `"yyyy:MM:dd HH:mm:ss"` into a UTC `Date` without

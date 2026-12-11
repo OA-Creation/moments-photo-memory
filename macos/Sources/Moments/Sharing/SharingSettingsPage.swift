@@ -175,6 +175,12 @@ private struct SharingLibrarySections: View {
     @State private var syncProgress = SharingSyncBatchProgress()
     @State private var syncFadeTask: Task<Void, Never>?
     @State private var cloudFootprintBytes: Int64?
+    @State private var mediaCacheBudget: MediaCacheBudget = MediaCacheBudget.current()
+    @State private var footprintRevision = 0
+
+    private var partnerAutoSave: PartnerPhotosAutoSaveController {
+        PartnerPhotosAutoSaveController.shared
+    }
 
     var body: some View {
         switch sharing.phase {
@@ -193,7 +199,11 @@ private struct SharingLibrarySections: View {
     /// once however the sections are laid out.
     private func withDialogs<Content: View>(_ content: Content) -> some View {
         content
-            .onAppear { chosen.formUnion(sharing.preselectedTripIDs) }
+            .onAppear {
+                chosen.formUnion(sharing.preselectedTripIDs)
+                mediaCacheBudget = MediaCacheBudget.current()
+                partnerAutoSave.refreshFromStore()
+            }
             .task(id: footprintRefreshKey) {
                 let bytes: Int64 = await SharingCloudFootprintNote.measureBytes()
                 guard !Task.isCancelled else { return }
@@ -262,18 +272,16 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosen.count) chosen"))
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(String(localized: "You can add more from a chapter later."))
-                            .font(.caption)
-                            .foregroundStyle(Paper.muted)
-                        Spacer()
-                        inviteButton(title: String(localized: "Invite your partner…"))
-                            .disabled(chosen.isEmpty || isInviting)
-                    }
-                    cloudFootprintFooter
+                HStack {
+                    Text(String(localized: "You can add more from a chapter later."))
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                    Spacer()
+                    inviteButton(title: String(localized: "Invite your partner…"))
+                        .disabled(chosen.isEmpty || isInviting)
                 }
             }
+            cacheBudgetSection
             errorSection
         }
     }
@@ -305,6 +313,7 @@ private struct SharingLibrarySections: View {
                 }
             }
             syncSection(status: effectiveSyncStatus, includeShared: true, allowSyncNow: true)
+            partnerPhotosAutoSaveSection
             Section {
                 if SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
                     collapsedChaptersRow(count: sharedTrips.count) {
@@ -328,23 +337,21 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(sharedTrips.count)")
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        if !SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
-                            Button(String(localized: "Add chapters…")) {
-                                chosen = sharing.sharedTripIDs
-                                showingAddTrips = true
-                            }
+                HStack {
+                    if !SharingChaptersCollapsePolicy.shouldCollapse(count: sharedTrips.count) {
+                        Button(String(localized: "Add chapters…")) {
+                            chosen = sharing.sharedTripIDs
+                            showingAddTrips = true
                         }
-                        Spacer()
-                        Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
-                            .buttonStyle(.link)
-                            .foregroundStyle(Paper.accent)
-                            .disabled(sharing.isExiting)
                     }
-                    cloudFootprintFooter
+                    Spacer()
+                    Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
+                        .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
+                        .disabled(sharing.isExiting)
                 }
             }
+            cacheBudgetSection
             errorSection
         }
     }
@@ -366,6 +373,7 @@ private struct SharingLibrarySections: View {
                 })
             }
             syncSection(status: effectiveSyncStatus, includeShared: true, allowSyncNow: true)
+            partnerPhotosAutoSaveSection
             Section {
                 if SharingChaptersCollapsePolicy.shouldCollapse(count: receivedTrips.count) {
                     collapsedChaptersRow(count: receivedTrips.count) {
@@ -382,21 +390,19 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Chapters you received"))
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(String(localized: "The originals are on your partner's Mac; here you see smaller previews."))
-                            .font(.caption)
-                            .foregroundStyle(Paper.muted)
-                        Spacer()
-                        Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
-                            .buttonStyle(.link)
-                            .foregroundStyle(Paper.accent)
-                            .disabled(sharing.isExiting || countingUnsent)
-                            .accessibilityIdentifier("sharing.leave")
-                    }
-                    cloudFootprintFooter
+                HStack {
+                    Text(String(localized: "The originals are on your partner's Mac; here you see smaller previews."))
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                    Spacer()
+                    Button(String(localized: "Leave"), role: .destructive) { askToLeave() }
+                        .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
+                        .disabled(sharing.isExiting || countingUnsent)
+                        .accessibilityIdentifier("sharing.leave")
                 }
             }
+            cacheBudgetSection
             errorSection
         }
     }
@@ -410,7 +416,109 @@ private struct SharingLibrarySections: View {
         default: phaseKey = "other"
         }
         let syncStamp: TimeInterval = effectiveSyncStatus.lastSync?.timeIntervalSinceReferenceDate ?? 0
-        return "\(phaseKey)-\(syncStamp)"
+        return "\(phaseKey)-\(syncStamp)-\(footprintRevision)"
+    }
+
+    private var partnerPhotosAutoSaveSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(
+                    String(localized: "Save partner’s shared photos to Apple Photos"),
+                    isOn: Binding(
+                        get: { partnerAutoSave.isEnabled },
+                        set: { partnerAutoSave.setEnabled($0) }
+                    )
+                )
+                .accessibilityIdentifier(PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier)
+
+                if partnerAutoSave.isEnabled {
+                    partnerPhotosStatusRow
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var partnerPhotosStatusRow: some View {
+        switch partnerAutoSave.permissionState {
+        case .limited:
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(String(localized: "Limited Apple Photos access is active. Already-saved AirDrop originals outside your selection can’t be matched automatically; allow Full Access in System Settings to avoid duplicates."))
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(PartnerPhotosAutoSaveController.permissionNoteAccessibilityIdentifier)
+                Spacer(minLength: 8)
+                Button(String(localized: "Open System Settings")) {
+                    partnerAutoSave.openSystemPhotosSettings()
+                }
+                .buttonStyle(.link)
+                .foregroundStyle(Paper.accent)
+                .font(.caption)
+            }
+        case .denied, .restricted:
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(String(localized: "Moments needs Apple Photos access to save your partner’s shared photos. They remain visible inside Moments."))
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(PartnerPhotosAutoSaveController.permissionNoteAccessibilityIdentifier)
+                Spacer(minLength: 8)
+                Button(String(localized: "Open System Settings")) {
+                    partnerAutoSave.openSystemPhotosSettings()
+                }
+                .buttonStyle(.link)
+                .foregroundStyle(Paper.accent)
+                .font(.caption)
+            }
+        case .authorized, .notDetermined:
+            if partnerAutoSave.unsavedCount > 0 {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(
+                        partnerAutoSave.backfillPausedForConditions
+                            ? String(localized: "Waiting for Wi-Fi to save remaining photos.")
+                            : String(localized: "\(partnerAutoSave.unsavedCount) shared photos waiting to save to Apple Photos.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button(String(localized: "Save All Now")) {
+                        partnerAutoSave.saveAllNow()
+                    }
+                    .buttonStyle(.link)
+                    .foregroundStyle(Paper.accent)
+                    .font(.caption)
+                    .disabled(partnerAutoSave.isRunningBackfill)
+                    .accessibilityIdentifier(PartnerPhotosAutoSaveController.saveAllAccessibilityIdentifier)
+                }
+            }
+        }
+    }
+
+    private var cacheBudgetSection: some View {
+        Section {
+            Picker(
+                String(localized: "iCloud media cache limit"),
+                selection: Binding(
+                    get: { mediaCacheBudget },
+                    set: { next in
+                        mediaCacheBudget = next
+                        PartnerPhotosAutoSaveController.applyCacheBudget(next)
+                        footprintRevision &+= 1
+                    }
+                )
+            ) {
+                ForEach(MediaCacheBudget.allCases) { tier in
+                    Text(PartnerPhotosAutoSaveController.cacheBudgetLabel(for: tier))
+                        .tag(tier)
+                }
+            }
+            .accessibilityIdentifier(PartnerPhotosAutoSaveController.cacheBudgetPickerAccessibilityIdentifier)
+        } footer: {
+            cloudFootprintFooter
+        }
     }
 
     @ViewBuilder
