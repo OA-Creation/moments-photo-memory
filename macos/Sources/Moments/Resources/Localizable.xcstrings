@@ -11988,6 +11988,28 @@
         }
       }
     },
+    "Language" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprache"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Language"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语言"
+          }
+        }
+      }
+    },
     "Larger thumbnails (⌘+)" : {
       "localizations" : {
         "de" : {
@@ -13710,6 +13732,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这些看起来像截图、订单页或文件，Moments 自动把它们藏了起来。如果哪张其实是照片，点「这不是截图」，它会回到原来的位置。"
+          }
+        }
+      }
+    },
+    "Moments iCloud sync cache: %@ · Full-resolution originals stay in Apple iCloud Photos on demand and are never duplicated." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments iCloud-Sync-Cache: %@ · Originale bleiben bei Bedarf in Apple iCloud-Fotos und werden nie doppelt gespeichert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments iCloud sync cache: %@ · Full-resolution originals stay in Apple iCloud Photos on demand and are never duplicated."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 云同步缓存：%@ · 高清原图由系统「iCloud 照片」按需托管，绝不重复占空间。"
           }
         }
       }

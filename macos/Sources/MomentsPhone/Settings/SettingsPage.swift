@@ -1,5 +1,6 @@
 import MomentsCore
 import SwiftUI
+import UIKit
 
 /// Settings, opened from the avatar at the top right of every tab (mock-up A7,
 /// packages U7 and S5). Three sections: recording together & sync status, AI
@@ -20,6 +21,7 @@ struct SettingsPage: View {
     @State private var shownDiagnostics: ShownDiagnosticsReport?
     @State private var requestedSync = false
     @State private var syncFeedbackTask: Task<Void, Never>?
+    @State private var measuredFootprintBytes: Int64? = nil
 
     /// Optional partner face image; nil until the app wiring supplies it.
     var partnerFace: Image? = nil
@@ -32,6 +34,18 @@ struct SettingsPage: View {
     /// Optional override for triggering manual sync (used by tests); defaults
     /// to `status.syncNow()`.
     var onSyncNow: (() -> Void)? = nil
+    /// Optional override for active app language display name (used by tests/previews).
+    var activeLanguageName: String? = nil
+    /// Optional override for opening iOS App Settings (used by tests); defaults
+    /// to opening `UIApplication.openSettingsURLString`.
+    var onOpenAppSettings: (() -> Void)? = nil
+    /// Optional override for local iCloud sync cache bytes (used by tests/previews).
+    var syncFootprintBytes: Int64? = nil
+
+    static let languageAccessibilityIdentifier = "settings.language"
+    static let cloudFootprintAccessibilityIdentifier = "settings.cloud-footprint"
+    static let languageRowMinHeight: CGFloat = PhoneMetrics.control
+    static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
 
     private var sharedChapterCount: Int {
         shelf.cards.filter(\.isShared).count
@@ -85,6 +99,7 @@ struct SettingsPage: View {
             VStack(alignment: .leading, spacing: 24) {
                 sharingSection(model)
                 aiSection
+                languageSection
                 aboutSection(model)
             }
         } leading: {
@@ -101,6 +116,12 @@ struct SettingsPage: View {
         .onAppear {
             AISettings.tieKeptKey()
             AISettings.syncWithKeychain()
+        }
+        .task(id: effectiveLastSync) {
+            guard syncFootprintBytes == nil else { return }
+            let bytes: Int64 = await Self.measureLocalFootprintBytes()
+            guard !Task.isCancelled else { return }
+            measuredFootprintBytes = bytes
         }
         .onChange(of: effectiveIsSyncing) { (_: Bool, syncing: Bool) in
             if !syncing {
@@ -137,6 +158,16 @@ struct SettingsPage: View {
             .phoneGroup()
 
             sectionFooter("Your library syncs across your own devices with iCloud. Shared chapters are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose chapters to share on your Mac.")
+
+            if let bytes = effectiveFootprintBytes {
+                Text(Self.cloudFootprintCaption(bytes: bytes))
+                    .font(.footnote)
+                    .foregroundStyle(Paper.muted)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier(Self.cloudFootprintAccessibilityIdentifier)
+            }
         }
     }
 
@@ -470,6 +501,101 @@ struct SettingsPage: View {
         case .cloud:
             return String(localized: "Custom")
         }
+    }
+
+    private var resolvedLanguageName: String {
+        if let activeLanguageName {
+            return activeLanguageName
+        }
+        return PhoneSettingsRule.appLanguageDisplayName(
+            preferredLocalizations: Bundle.main.preferredLocalizations,
+            fallbackIdentifier: Locale.current.language.languageCode?.identifier
+        )
+    }
+
+    private var effectiveFootprintBytes: Int64? {
+        syncFootprintBytes ?? measuredFootprintBytes
+    }
+
+    private var languageSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                openAppLanguageSettings()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("Language")
+                            .font(.body)
+                            .foregroundStyle(Paper.ink)
+                        Spacer(minLength: 8)
+                        Text(verbatim: resolvedLanguageName)
+                            .font(.subheadline)
+                            .foregroundStyle(Paper.muted)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityHidden(true)
+                    }
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Language")
+                                .font(.body)
+                                .foregroundStyle(Paper.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: resolvedLanguageName)
+                                .font(.subheadline)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(minHeight: Self.languageRowMinHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(Self.languageAccessibilityIdentifier)
+        }
+        .phoneGroup()
+    }
+
+    func openAppLanguageSettings() {
+        if let onOpenAppSettings {
+            onOpenAppSettings()
+            return
+        }
+        guard let url = Self.appSettingsURL else { return }
+        UIApplication.shared.open(url)
+    }
+
+    static func cloudFootprintCaption(bytes: Int64) -> String {
+        let size: String = CloudSyncFootprint.formattedSize(bytes: bytes)
+        return String(
+            localized: "Moments iCloud sync cache: \(size) · Full-resolution originals stay in Apple iCloud Photos on demand and are never duplicated."
+        )
+    }
+
+    static func measureLocalFootprintBytes(
+        storeFolder: URL? = nil,
+        isTestProcess: Bool = AppIdentityMigration.isTestProcess
+    ) async -> Int64 {
+        if let storeFolder {
+            return await Task.detached(priority: .utility) {
+                CloudSyncFootprint.totalBytes(storeFolder: storeFolder)
+            }.value
+        }
+        guard !isTestProcess else { return 0 }
+        let defaultFolder: URL = MomentsPersistence.defaultStoreFolder()
+        return await Task.detached(priority: .utility) {
+            CloudSyncFootprint.totalBytes(storeFolder: defaultFolder)
+        }.value
     }
 
     private func aboutSection(_ model: PhoneSettingsRule.Presentation) -> some View {
