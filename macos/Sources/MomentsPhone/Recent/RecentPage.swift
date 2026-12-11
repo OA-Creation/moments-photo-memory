@@ -194,52 +194,46 @@ struct RecentPage: View {
         } else if !shelf.isBuilt {
             WaitingIndicator()
         } else if shelf.cards.isEmpty {
-            VStack(spacing: 0) {
-                Color.clear.frame(height: 0)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if shelfState == .joining {
+                        JoiningBanner()
+                    }
+                    pageHeader
+                    PaperEmptyState(
+                        symbol: "clock",
+                        title: String(localized: "No chapters yet")
+                    )
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                    .accessibilityIdentifier("recent.empty")
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Paper.canvas.ignoresSafeArea())
+        } else {
+            ScrollViewReader { (proxy: ScrollViewProxy) in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         if shelfState == .joining {
                             JoiningBanner()
                         }
                         pageHeader
-                        PaperEmptyState(
-                            symbol: "clock",
-                            title: String(localized: "No chapters yet")
-                        )
-                        .padding(.horizontal, PhoneMetrics.screenInset)
-                        .accessibilityIdentifier("recent.empty")
+                        peopleStrip(model: peopleModel)
+                        if !feed.updates.isEmpty {
+                            whatsNewSection(updates: feed.updates, partnerName: partnerName)
+                        }
+                        if !feed.unwritten.isEmpty {
+                            unwrittenSection(chapters: feed.unwritten)
+                        }
                     }
                     .padding(.top, 12)
                     .padding(.bottom, 32)
+                    .id("recent.top")
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .clipped()
-            }
-        } else {
-            ScrollViewReader { (proxy: ScrollViewProxy) in
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 0)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 24) {
-                            if shelfState == .joining {
-                                JoiningBanner()
-                            }
-                            pageHeader
-                            peopleStrip(model: peopleModel)
-                            if !feed.updates.isEmpty {
-                                whatsNewSection(updates: feed.updates, partnerName: partnerName)
-                            }
-                            if !feed.unwritten.isEmpty {
-                                unwrittenSection(chapters: feed.unwritten)
-                            }
-                        }
-                        .padding(.top, 12)
-                        .padding(.bottom, 32)
-                        .id("recent.top")
-                    }
-                    .scrollDismissesKeyboard(.interactively)
-                    .clipped()
-                }
+                .background(Paper.canvas.ignoresSafeArea())
                 .onChange(of: selectedPersonID) {
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                         proxy.scrollTo("recent.top", anchor: .top)
@@ -260,50 +254,47 @@ struct RecentPage: View {
         livePhotoIDs: Set<String>
     ) -> some View {
         ScrollViewReader { (proxy: ScrollViewProxy) in
-            VStack(spacing: 0) {
-                Color.clear.frame(height: 0)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if shelfState == .joining {
-                            JoiningBanner()
-                        }
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            pageHeader
-                            peopleStrip(model: peopleModel)
-                        }
-
-                        if photosController.authorization.showsLimitedNotice {
-                            RecentPhotosLimitedBanner(
-                                photoCount: photosController.assets.count,
-                                onAllowAll: { photosController.openAppSettings() },
-                                onChooseMore: { photosController.presentLimitedLibraryPicker() }
-                            )
-                            .padding(.horizontal, PhoneMetrics.screenInset)
-                        }
-
-                        if !feed.updates.isEmpty {
-                            whatsNewSection(updates: feed.updates, partnerName: partnerName)
-                        }
-                        if !feed.unwritten.isEmpty {
-                            unwrittenSection(chapters: feed.unwritten)
-                        }
-
-                        localPhotosSection(
-                            feed: feed,
-                            dayGroups: dayGroups,
-                            videoPhotoIDs: videoPhotoIDs,
-                            videoDurationsByPhotoID: videoDurationsByPhotoID,
-                            livePhotoIDs: livePhotoIDs
-                        )
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if shelfState == .joining {
+                        JoiningBanner()
                     }
-                    .padding(.top, 12)
-                    .padding(.bottom, 32)
-                    .id("recent.top")
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        pageHeader
+                        peopleStrip(model: peopleModel)
+                    }
+
+                    if photosController.authorization.showsLimitedNotice {
+                        RecentPhotosLimitedBanner(
+                            photoCount: photosController.assets.count,
+                            onAllowAll: { photosController.openAppSettings() },
+                            onChooseMore: { photosController.presentLimitedLibraryPicker() }
+                        )
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                    }
+
+                    if !feed.updates.isEmpty {
+                        whatsNewSection(updates: feed.updates, partnerName: partnerName)
+                    }
+                    if !feed.unwritten.isEmpty {
+                        unwrittenSection(chapters: feed.unwritten)
+                    }
+
+                    localPhotosSection(
+                        feed: feed,
+                        dayGroups: dayGroups,
+                        videoPhotoIDs: videoPhotoIDs,
+                        videoDurationsByPhotoID: videoDurationsByPhotoID,
+                        livePhotoIDs: livePhotoIDs
+                    )
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .clipped()
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+                .id("recent.top")
             }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Paper.canvas.ignoresSafeArea())
             .onChange(of: selectedPersonID) {
                 withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                     proxy.scrollTo("recent.top", anchor: .top)

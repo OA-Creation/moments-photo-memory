@@ -11,24 +11,56 @@ enum PhoneRoute: Hashable {
     case photo(String, memoryID: String?)
 }
 
-/// Which tab shows, what each tab has pushed, and the settings sheet. Links
-/// from notifications and launch arguments go through `open(_:in:)`, which
-/// finds the chapter around a photo or a memory; a link the library cannot
-/// place yet waits for the next builds of the chapters, for a minute at
-/// most, so it never takes over a page the person has moved on to.
+/// Which tab shows, the single outer navigation path (`4A`), and the settings
+/// sheet. Links from notifications and launch arguments go through
+/// `open(_:in:)`, which finds the chapter around a photo or a memory; a link
+/// the library cannot place yet waits for the next builds of the chapters, for
+/// a minute at most, so it never takes over a page the person has moved on to.
 @MainActor
 @Observable
 final class PhoneRouter {
     var tab: PhoneTab = .recent
-    var recentPath: [PhoneRoute] = []
-    var chaptersPath: [PhoneRoute] = []
-    var momentsPath: [PhoneRoute] = []
+    /// Single outer `NavigationStack` path shared across the 3-page root pager
+    /// (`Recent ↔ Chapters ↔ Moments`, Item 111 · Approved `4A`).
+    var rootPath: [PhoneRoute] = [] {
+        didSet {
+            if rootPath.isEmpty {
+                pathOwnerTab = nil
+            }
+        }
+    }
+    /// Tracks which root tab owns the currently pushed `rootPath` (so zoom
+    /// transitions and per-tab compatibility bridges stay exact).
+    private(set) var pathOwnerTab: PhoneTab?
     var isShowingSettings = false
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
     /// How long a link waits for the chapters to hold it.
     static let pendingLife: TimeInterval = 60
+
+    /// True when no destination is pushed onto the outer `NavigationStack`.
+    var isAtRoot: Bool {
+        rootPath.isEmpty
+    }
+
+    /// Backward-compatible per-tab path bridge backed by `rootPath`.
+    var recentPath: [PhoneRoute] {
+        get { path(for: .recent) }
+        set { setPath(newValue, for: .recent) }
+    }
+
+    /// Backward-compatible per-tab path bridge backed by `rootPath`.
+    var chaptersPath: [PhoneRoute] {
+        get { path(for: .chapters) }
+        set { setPath(newValue, for: .chapters) }
+    }
+
+    /// Backward-compatible per-tab path bridge backed by `rootPath`.
+    var momentsPath: [PhoneRoute] {
+        get { path(for: .moments) }
+        set { setPath(newValue, for: .moments) }
+    }
 
     /// Opens a link on the Chapters tab: the chapter, then the photo when
     /// the link names one. Returns false and keeps the link when the
@@ -69,13 +101,9 @@ final class PhoneRouter {
         isShowingSettings = true
     }
 
-    /// True when `tab` has no pushed destinations on its `NavigationStack`.
+    /// True when `tab` has no pushed destinations on the outer `NavigationStack`.
     func isAtRoot(of tab: PhoneTab) -> Bool {
-        switch tab {
-        case .recent: recentPath.isEmpty
-        case .chapters: chaptersPath.isEmpty
-        case .moments: momentsPath.isEmpty
-        }
+        path(for: tab).isEmpty
     }
 
     /// Moves to the root of the Chapters tab so the joining banner and
@@ -84,6 +112,25 @@ final class PhoneRouter {
         isShowingSettings = false
         tab = .chapters
         chaptersPath = []
+    }
+
+    private func path(for targetTab: PhoneTab) -> [PhoneRoute] {
+        guard !rootPath.isEmpty else { return [] }
+        let effectiveOwner: PhoneTab = pathOwnerTab ?? tab
+        return effectiveOwner == targetTab ? rootPath : []
+    }
+
+    private func setPath(_ newValue: [PhoneRoute], for targetTab: PhoneTab) {
+        if newValue.isEmpty {
+            let effectiveOwner: PhoneTab = pathOwnerTab ?? tab
+            if effectiveOwner == targetTab {
+                rootPath = []
+                pathOwnerTab = nil
+            }
+        } else {
+            pathOwnerTab = targetTab
+            rootPath = newValue
+        }
     }
 
     static func path(to link: PageLink, in shelf: ChapterShelf) -> [PhoneRoute]? {
