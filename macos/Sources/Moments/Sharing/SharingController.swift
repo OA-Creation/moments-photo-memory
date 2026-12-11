@@ -109,6 +109,8 @@ final class SharingController {
     /// Only the sharing lab sets this (debug builds): every account check
     /// sees iCloud as signed out until set back to real.
     @ObservationIgnored private var pretendsAccountSignedOut = false
+    /// Unit-test hook to simulate a storage failure in `removeReceivedRecords()`.
+    @ObservationIgnored var testRemoveReceivedOverride: (() throws -> Void)?
     #endif
 
     enum Joining: Equatable {
@@ -322,11 +324,9 @@ final class SharingController {
             return
         }
         cloud = CKContainer(identifier: identifier)
-        #if os(macOS)
         observeActivation()
         observeAccountChanges()
         observeNetwork()
-        #endif
         Task {
             await refresh()
             if let invitation = Self.pendingInvitation {
@@ -566,8 +566,15 @@ final class SharingController {
         case .switchAccount(let accountID):
             #if !os(macOS)
             // On iPhone, PhoneSession owns account switches and moves the
-            // library aside first; never switch accounts inside SharingController.
+            // library aside first; never switch accounts inside SharingController,
+            // but stop active engines immediately so nothing syncs into the
+            // previous account's library.
             if liveAccount != nil, liveAccount != accountID {
+                ownPreviewSyncTask?.cancel()
+                ownPreviewSyncTask = nil
+                ownZoneKey = nil
+                ownPreviewTransport = nil
+                await stopEnginesPreservingDiskState()
                 return false
             }
             #endif
@@ -1138,6 +1145,8 @@ final class SharingController {
         defer { resumeAccountChecks() }
         if exitProblem != nil { clearExitProblem() }
         let previousRole = settings.role
+        ownPreviewSyncTask?.cancel()
+        ownPreviewSyncTask = nil
         let oldShared = sharedEngine
         let oldPrivate = privateEngine
         sharedEngine = nil
@@ -1156,9 +1165,15 @@ final class SharingController {
             try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
         }
         sync = CloudSyncEngine.Status()
+        if removingReceived {
+            do {
+                try removeReceivedRecords()
+            } catch {
+                noteFailure(error)
+            }
+        }
+        settings = SyncStateStore.Settings()
         do {
-            if removingReceived { try removeReceivedRecords() }
-            settings = SyncStateStore.Settings()
             try settingsStore?.saveSettings(settings)
         } catch {
             noteFailure(error)
@@ -1353,9 +1368,17 @@ final class SharingController {
                 joining = .failed(lastError)
                 return
             }
+            let newZoneOwner = metadata.share.recordID.zoneID.ownerName
+            let newSharingSince = metadata.share.creationDate
+            await resetStaleParticipantStateIfNeeded(
+                store: store,
+                newZoneOwnerName: newZoneOwner,
+                newSharingSince: newSharingSince
+            )
             settings.role = .participant
-            settings.zoneOwnerName = metadata.share.recordID.zoneID.ownerName
+            settings.zoneOwnerName = newZoneOwner
             settings.partnerAccountID = metadata.ownerIdentity.userRecordID?.recordName
+            settings.sharingSince = newSharingSince
             try store.saveSettings(settings)
             self.accounts = SyncAccountMap(currentAccountID: accounts.currentAccountID, partnerAccountID: settings.partnerAccountID)
             phase = .shared(isOwner: false)
@@ -1476,26 +1499,219 @@ final class SharingController {
         await forgetSyncing(removingReceived: settings.role == .participant)
     }
 
-    /// Photos that came from the other person's share, and the trips that held
-    /// only them. Own-zone synced photos (`isOwnPhoto == true`) are preserved.
+    /// Tears down and clears any stale participant sync state and previously
+    /// received partner records when accepting a new share (for example, after
+    /// the owner ended and recreated a share while this device was offline).
+    /// Re-opening the same active share invitation is a no-op.
+    func resetStaleParticipantStateIfNeeded(
+        store: SyncStateStore,
+        newZoneOwnerName: String,
+        newSharingSince: Date?
+    ) async {
+        let sameActiveShare: Bool = {
+            guard settings.role == .participant,
+                  settings.zoneOwnerName == newZoneOwnerName,
+                  let existingSince = settings.sharingSince,
+                  let incomingSince = newSharingSince else {
+                return false
+            }
+            return abs(existingSince.timeIntervalSince(incomingSince)) < 1
+        }()
+        guard !sameActiveShare else { return }
+
+        if let oldShared = sharedEngine {
+            sharedEngine = nil
+            engineContextIDs.remove(oldShared.contextID)
+            zoneMembership.withLock { $0.removeValue(forKey: .shared) }
+            await oldShared.stop()
+            await settleReconcile()
+            await oldShared.forget()
+        }
+        if settings.role == .owner, let oldPrivate = privateEngine {
+            try? await oldPrivate.forget(space: .shared)
+        }
+        try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: .participant)).reset()
+        sync = CloudSyncEngine.Status()
+        syncedSharedTripIDs = []
+        partnerJoinedAt = nil
+        do {
+            try removeReceivedRecords()
+        } catch {
+            MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
+        }
+    }
+
+    /// Photos that came from the other person's share, the trips that held
+    /// only them, and any orphaned partner/shared notes, comments, group
+    /// memberships, and face rows belonging solely to the removed records.
+    /// Own-zone synced photos (`isOwnPhoto == true`) are preserved.
     private func removeReceivedRecords() throws {
+        #if DEBUG
+        if let override = testRemoveReceivedOverride {
+            try override()
+            return
+        }
+        #endif
         guard let modelContainer else { return }
+        try Self.removeReceivedRecords(in: modelContainer)
+    }
+
+    static func removeReceivedRecords(
+        in modelContainer: ModelContainer,
+        previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        removeThumbnails: Bool = true
+    ) throws {
         let context = ModelContext(modelContainer)
         let shared = SyncModelCoding.sharedSourceRaw
-        let items = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == shared }))
-            .filter { !SyncModelCoding.isOwnPhoto($0) }
-        var tripIDs = Set<String>()
-        let previews = SharedPreviewFiles.standard
-        for item in items {
-            if let trip = item.trip?.id { tripIDs.insert(trip) }
-            previews?.remove(mediaID: item.id)
-            context.delete(item)
+        let allItems = try context.fetch(FetchDescriptor<MediaItem>())
+        var removedItems: [MediaItem] = []
+        var survivingItems: [MediaItem] = []
+        for item in allItems {
+            if item.sourceRaw == shared && !SyncModelCoding.isOwnPhoto(item) {
+                removedItems.append(item)
+            } else {
+                survivingItems.append(item)
+            }
         }
-        for trip in try context.fetch(FetchDescriptor<Trip>())
-        where tripIDs.contains(trip.id) && trip.items.allSatisfy({ $0.sourceRaw == shared && !SyncModelCoding.isOwnPhoto($0) }) {
+
+        let removedMediaIDs = Set(removedItems.map(\.id))
+        let survivingMediaIDs = Set(survivingItems.map(\.id))
+        let removedTripCandidateIDs = Set(removedItems.compactMap { $0.trip?.id ?? $0.tripID })
+        let survivingItemTripIDs = Set(survivingItems.compactMap { $0.trip?.id ?? $0.tripID })
+        let survivingDayKeys = Set(survivingItems.compactMap { $0.localDayKey ?? TripEdits.dayKey($0) })
+        var survivingPlaceKeys = Set<String>()
+        for item in survivingItems {
+            let names: [String?] = [
+                item.effectivePlaceName,
+                item.placeOverrideName,
+                item.place?.name,
+                item.place?.parent?.name,
+                item.place?.parent?.parent?.name
+            ]
+            for name in names {
+                if let name {
+                    let key = PlaceNote.key(for: name)
+                    if !key.isEmpty { survivingPlaceKeys.insert(key) }
+                }
+            }
+        }
+
+        var removedMemoryIDs = Set<String>()
+        for item in removedItems {
+            for memory in item.memories { removedMemoryIDs.insert(memory.id) }
+        }
+        let allMemories = try context.fetch(FetchDescriptor<Memory>())
+        for memory in allMemories {
+            if let mediaID = memory.mediaID, removedMediaIDs.contains(mediaID) {
+                removedMemoryIDs.insert(memory.id)
+                if memory.mediaItem == nil { context.delete(memory) }
+            }
+        }
+        let survivingMemoryIDs = Set(allMemories.map(\.id)).subtracting(removedMemoryIDs)
+
+        let allTrips = try context.fetch(FetchDescriptor<Trip>())
+        var removedTripIDs = Set<String>()
+        for trip in allTrips where removedTripCandidateIDs.contains(trip.id) && !survivingItemTripIDs.contains(trip.id) {
+            removedTripIDs.insert(trip.id)
             context.delete(trip)
         }
+        let survivingTripIDs = Set(allTrips.map(\.id)).subtracting(removedTripIDs)
+
+        for item in removedItems {
+            context.delete(item)
+        }
+
+        if !removedMediaIDs.isEmpty {
+            for join in try context.fetch(FetchDescriptor<MediaTag>())
+            where join.mediaID.map(removedMediaIDs.contains) == true {
+                context.delete(join)
+            }
+            for favorite in try context.fetch(FetchDescriptor<Favorite>())
+            where favorite.mediaID.map(removedMediaIDs.contains) == true {
+                context.delete(favorite)
+            }
+            for override in try context.fetch(FetchDescriptor<PlaceOverride>())
+            where override.mediaID.map(removedMediaIDs.contains) == true {
+                context.delete(override)
+            }
+        }
+
+        for comment in try context.fetch(FetchDescriptor<Comment>()) {
+            let orphanForRemoved = removedMemoryIDs.contains(comment.memoryID)
+            let orphanPartner = !AuthorNames.isLocal(comment.authorAccountID) && !survivingMemoryIDs.contains(comment.memoryID)
+            if orphanForRemoved || orphanPartner {
+                context.delete(comment)
+            }
+        }
+
+        var removedPhotoNoteIDs = Set<String>()
+        for note in try context.fetch(FetchDescriptor<PhotoNote>()) {
+            let orphanForRemoved = removedMediaIDs.contains(note.mediaID)
+            let orphanPartner = !AuthorNames.isLocal(note.authorAccountID) && !survivingMediaIDs.contains(note.mediaID)
+            if orphanForRemoved || orphanPartner {
+                removedPhotoNoteIDs.insert(note.id)
+                context.delete(note)
+            }
+        }
+
+        for memory in try context.fetch(FetchDescriptor<CollectionMemory>()) {
+            let fromRemovedNote = memory.sourceNoteID.map(removedPhotoNoteIDs.contains) == true
+            let isPartner = !AuthorNames.isLocal(memory.authorAccountID)
+            let shouldRemove: Bool
+            if fromRemovedNote {
+                shouldRemove = true
+            } else {
+                switch memory.scope {
+                case .trip:
+                    shouldRemove = removedTripIDs.contains(memory.scopeKey)
+                        || (isPartner && !survivingTripIDs.contains(memory.scopeKey))
+                case .day:
+                    shouldRemove = isPartner && !survivingDayKeys.contains(memory.scopeKey)
+                case .photo:
+                    shouldRemove = removedMediaIDs.contains(memory.scopeKey)
+                        || (isPartner && !survivingMediaIDs.contains(memory.scopeKey))
+                }
+            }
+            if shouldRemove {
+                context.delete(memory)
+            }
+        }
+
+        for note in try context.fetch(FetchDescriptor<PlaceNote>()) {
+            let fromRemovedNote = note.sourceNoteID.map(removedPhotoNoteIDs.contains) == true
+            let orphanPartner = !AuthorNames.isLocal(note.authorAccountID) && !survivingPlaceKeys.contains(note.placeKey)
+            if fromRemovedNote || orphanPartner {
+                context.delete(note)
+            }
+        }
+
+        for groupItem in try context.fetch(FetchDescriptor<UserGroupItem>()) {
+            let orphanForRemoved = removedMediaIDs.contains(groupItem.mediaID)
+            let orphanPartner = !AuthorNames.isLocal(groupItem.addedBy) && !survivingMediaIDs.contains(groupItem.mediaID)
+            if orphanForRemoved || orphanPartner {
+                context.delete(groupItem)
+            }
+        }
+
+        if !removedMediaIDs.isEmpty {
+            for face in try context.fetch(FetchDescriptor<FaceObservation>())
+            where removedMediaIDs.contains(face.mediaID) {
+                context.delete(face)
+            }
+            for scan in try context.fetch(FetchDescriptor<FaceScanRecord>())
+            where removedMediaIDs.contains(scan.id) {
+                context.delete(scan)
+            }
+        }
+
         try context.save()
+
+        for mediaID in removedMediaIDs {
+            previews?.remove(mediaID: mediaID)
+        }
+        if removeThumbnails, !removedMediaIDs.isEmpty {
+            ThumbnailCache.shared.removeFiles(for: removedMediaIDs)
+        }
     }
 
     // MARK: Syncing
@@ -1786,10 +2002,8 @@ final class SharingController {
                 }
                 let accountChanged: @Sendable (Bool) -> Void = { [weak self, weak eng] forgotten in
                     Task { @MainActor in
-                        #if os(macOS)
                         guard let self, let eng else { return }
                         self.engineAccountChanged(from: eng, forgotten: forgotten)
-                        #endif
                     }
                 }
                 await eng.setSpaceStatusHandler(spaceStatusHandler)
@@ -1893,9 +2107,8 @@ final class SharingController {
         #endif
     }
 
-    /// CloudKit noticed the Mac's iCloud account changed: check in full.
+    /// CloudKit noticed the device's iCloud account changed: check in full.
     private func observeAccountChanges() {
-        #if os(macOS)
         guard accountObserver == nil else { return }
         accountObserver = NotificationCenter.default.addObserver(
             forName: .CKAccountChanged, object: nil, queue: .main
@@ -1904,10 +2117,8 @@ final class SharingController {
                 self?.requestAccountCheck(.fetchUserID)
             }
         }
-        #endif
     }
 
-    #if os(macOS)
     private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
         guard privateEngine === source || sharedEngine === source else { return }
         if forgotten {
@@ -1929,23 +2140,19 @@ final class SharingController {
         }
         requestAccountCheck(.fetchUserID)
     }
-    #endif
 
-    /// Back online while the page says there is no connection: a pass a
-    /// moment later that reads the zone, so the line goes as soon as iCloud
-    /// answers. CloudKit sends again by itself once online, but with nothing
-    /// to send no pass would run, and the engine's own fetch asks the server
-    /// nothing without a push. Also retries an account check that failed
-    /// because this Mac was offline.
+    /// Back online while the page says there is no connection or while sync
+    /// engines are active: a pass a moment later that reads the zone, so
+    /// changes made while offline arrive as soon as iCloud answers. CloudKit
+    /// sends again by itself once online, but with nothing to send no pass
+    /// would run, and the engine's own fetch asks the server nothing without a
+    /// push. Also retries an account check that failed while offline.
     private func observeNetwork() {
-        #if os(macOS)
         guard !watchesNetwork else { return }
         watchesNetwork = true
         watchNetwork()
-        #endif
     }
 
-    #if os(macOS)
     private func watchNetwork() {
         withObservationTracking {
             _ = NetworkStatus.shared.isOnline
@@ -1953,7 +2160,7 @@ final class SharingController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if NetworkStatus.shared.isOnline {
-                    if self.sync.trouble == .offline || self.ownSync.trouble == .offline {
+                    if self.sync.trouble == .offline || self.ownSync.trouble == .offline || !self.activeEngines.isEmpty {
                         self.scheduleSync(after: 2, readZone: true)
                     }
                     if self.phase == .checking, self.accountProblem == .offline {
@@ -1964,7 +2171,6 @@ final class SharingController {
             }
         }
     }
-    #endif
 
     /// Reconciles and syncs at once, and waits until it is done. A save
     /// meanwhile replaces the pass with a later one: that one is waited for
@@ -2226,9 +2432,7 @@ extension SharingController {
         if signedOut {
             if let current = activeShareEngine ?? privateEngine {
                 await current.labPretendAccountSignedOut()
-                #if os(macOS)
                 engineAccountChanged(from: current, forgotten: true)
-                #endif
             } else {
                 requestAccountCheck(.fetchUserID)
             }
@@ -2347,5 +2551,26 @@ extension SharingController {
             }
         }
     }
+
+    func testConfigureLifecycleState(
+        container: ModelContainer,
+        settingsStore: SyncStateStore,
+        settings: SyncStateStore.Settings,
+        phase: Phase,
+        ownPreviewSyncTask: Task<Void, Never>? = nil
+    ) {
+        self.modelContainer = container
+        self.settingsStore = settingsStore
+        self.settings = settings
+        self.phase = phase
+        self.ownPreviewSyncTask = ownPreviewSyncTask
+    }
+
+    func testForgetSyncing(removingReceived: Bool) async {
+        await forgetSyncing(removingReceived: removingReceived)
+    }
+
+    var testSettingsSnapshot: SyncStateStore.Settings { settings }
+    var testHasOwnPreviewSyncTask: Bool { ownPreviewSyncTask != nil }
 }
 #endif
