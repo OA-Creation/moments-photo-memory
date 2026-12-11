@@ -342,11 +342,27 @@ final class ThumbnailCache {
         }
     }
 
+    /// True when PhotoKit access is available for reading local or iCloud Photos assets.
+    var canReadPhotos: Bool {
+        photos?.authorizationStatus.canRead == true
+    }
+
+    /// Minimum long edge (in pixels) for a local PhotoKit thumbnail to count as
+    /// sharp enough without requesting an iCloud Photos network derivative when
+    /// `allowNetworkAccess` is enabled on iPhone.
+    nonisolated static let minimumSharpPhotoKitLongEdge = 300
+
     func image(for item: MediaItem, width: Int, height: Int) async -> ThumbnailImage? {
         await image(for: ThumbnailSource(item: item), width: width, height: height)
     }
 
-    func image(for source: ThumbnailSource, width: Int, height: Int) async -> ThumbnailImage? {
+    func image(
+        for source: ThumbnailSource,
+        width: Int,
+        height: Int,
+        allowNetworkAccess: Bool = false,
+        onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
+    ) async -> ThumbnailImage? {
         let edition = editions.count(of: source.id)
         let cacheKey = Self.cacheKey(id: source.id, edition: edition, width: width, height: height)
         #if DEBUG
@@ -363,8 +379,40 @@ final class ThumbnailCache {
         // Asking PhotoKit before access was granted could raise the system prompt.
         let photoKit = source.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
         let diskURL = directory?.appending(path: "\(Self.fileName(for: source.id))-\(width)x\(height).jpg")
+        let deliverPreview: (@Sendable (CGImage) -> Void)? = onOpportunisticPreview.map { handler in
+            let sourceID = source.id
+            let targetLongEdge = max(width, height)
+            return { @Sendable [weak self] cgImage in
+                Task { @MainActor in
+                    #if os(macOS)
+                    let preview = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    #else
+                    let preview = UIImage(cgImage: cgImage)
+                    #endif
+                    if let self,
+                       self.editions.count(of: sourceID) == edition,
+                       max(cgImage.width, cgImage.height) < targetLongEdge {
+                        self.registerHotTexture(
+                            id: sourceID,
+                            image: preview,
+                            pixelWidth: cgImage.width,
+                            pixelHeight: cgImage.height
+                        )
+                    }
+                    handler(preview)
+                }
+            }
+        }
         let work = Task.detached(priority: .userInitiated) { () async -> (image: CGImage, isFinal: Bool)? in
-            await Self.load(source: source, photos: photoKit, diskURL: diskURL, width: width, height: height)
+            await Self.load(
+                source: source,
+                photos: photoKit,
+                diskURL: diskURL,
+                width: width,
+                height: height,
+                allowNetworkAccess: allowNetworkAccess,
+                onOpportunisticPreview: deliverPreview
+            )
         }
         let result = await withTaskCancellationHandler {
             await work.value
@@ -465,7 +513,9 @@ final class ThumbnailCache {
         diskURL: URL?,
         width: Int,
         height: Int,
-        writes: Bool = true
+        writes: Bool = true,
+        allowNetworkAccess: Bool = false,
+        onOpportunisticPreview: (@Sendable (CGImage) -> Void)? = nil
     ) async -> (image: CGImage, isFinal: Bool)? {
         if let diskURL,
            !isDiskCacheStale(diskURL: diskURL, sharedPreview: source.sharedPreview),
@@ -475,15 +525,45 @@ final class ThumbnailCache {
         // A cell that scrolled away before the work started needs nothing.
         guard !Task.isCancelled else { return nil }
         var made: CGImage?
-        // Thumbnails never download from iCloud: Photos keeps small copies
-        // on this Mac even when the originals are only in iCloud.
-        if let identifier = source.photosLocalIdentifier, let photos,
-           let data = try? await photos.thumbnailData(
-            forLocalIdentifier: identifier,
-            targetSize: CGSize(width: width, height: height),
-            networkAccessAllowed: false
-           ) {
-            made = decodedImage(data: data, targetWidth: width, targetHeight: height)
+        var opportunisticLocal: CGImage?
+        // Always try local PhotoKit first (never hits network for locally stored
+        // photos). When `allowNetworkAccess` is enabled (iPhone Optimize Storage
+        // tiles), a small degraded local micro-thumbnail surfaces immediately
+        // while a network request fetches the sharp grid derivative from iCloud,
+        // and cloud-offloaded assets with no local copy fall through to network.
+        if let identifier = source.photosLocalIdentifier, let photos {
+            let localImage: CGImage?
+            if let data = try? await photos.thumbnailData(
+                forLocalIdentifier: identifier,
+                targetSize: CGSize(width: width, height: height),
+                networkAccessAllowed: false
+            ) {
+                localImage = decodedImage(data: data, targetWidth: width, targetHeight: height)
+            } else {
+                localImage = nil
+            }
+            if allowNetworkAccess {
+                let sharpThreshold = min(max(width, height), minimumSharpPhotoKitLongEdge)
+                if let localImage, max(localImage.width, localImage.height) >= sharpThreshold {
+                    made = localImage
+                } else {
+                    if let localImage {
+                        opportunisticLocal = localImage
+                        onOpportunisticPreview?(localImage)
+                    }
+                    if !Task.isCancelled,
+                       let cloudData = try? await photos.thumbnailData(
+                        forLocalIdentifier: identifier,
+                        targetSize: CGSize(width: width, height: height),
+                        networkAccessAllowed: true
+                       ),
+                       let cloudImage = decodedImage(data: cloudData, targetWidth: width, targetHeight: height) {
+                        made = cloudImage
+                    }
+                }
+            } else {
+                made = localImage
+            }
         }
         if made == nil, let bookmark = source.bookmark {
             made = await fileThumbnail(bookmark: bookmark, targetWidth: width, targetHeight: height)
@@ -502,6 +582,12 @@ final class ThumbnailCache {
         if let made {
             if writes, let diskURL { writeJPEG(made, to: diskURL) }
             return (made, true)
+        }
+        // If iCloud Photos timed out or is offline, keep showing the local
+        // micro-preview without freezing it to disk so a later appear or retry
+        // can upgrade it to crisp pixels.
+        if let opportunisticLocal {
+            return (opportunisticLocal, false)
         }
         // Real photos (local or synced) whose source cannot be read yet never fall
         // back to the synthetic demo stand-in and never write a placeholder to disk.

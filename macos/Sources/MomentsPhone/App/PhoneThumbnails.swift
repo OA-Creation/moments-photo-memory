@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import MomentsCore
 import Observation
+@preconcurrency import Photos
 import SwiftData
 
 /// Read-only thumbnail loader for iPhone pages, backed by the shared
@@ -16,21 +17,29 @@ final class PhoneThumbnails {
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let cache: ThumbnailCache
     @ObservationIgnored private let fetchOwnPreview: (@Sendable (String) async -> URL?)?
-    /// Synced photos whose preview was unavailable when requested (for example
-    /// before `ownPreviewTransport` finished starting at launch), retried once
-    /// sync connects or completes a pass.
+    @ObservationIgnored private let resolveCloudIdentifier: (@Sendable (String) async -> String?)?
+    /// Positive `photosCloudIdentifier -> photosLocalIdentifier` mappings
+    /// resolved on this iPhone. Negative misses are never cached so newly
+    /// synced iCloud Photos assets resolve cleanly on retry.
+    @ObservationIgnored private var resolvedLocalIDByCloudID: [String: String] = [:]
+    /// Photos whose thumbnail was unavailable when requested (for example
+    /// before `ownPreviewTransport` finished starting at launch, or while
+    /// offline on an Optimize Storage iPhone), retried once sync connects,
+    /// finishes a pass, or network returns.
     @ObservationIgnored private var missingSyncedPreviewIDs: Set<String> = []
 
     init(
         store: LibraryStore,
         context: ModelContext,
         cache: ThumbnailCache,
-        fetchOwnPreview: (@Sendable (String) async -> URL?)? = nil
+        fetchOwnPreview: (@Sendable (String) async -> URL?)? = nil,
+        resolveCloudIdentifier: (@Sendable (String) async -> String?)? = nil
     ) {
         self.store = store
         self.context = context
         self.cache = cache
         self.fetchOwnPreview = fetchOwnPreview
+        self.resolveCloudIdentifier = resolveCloudIdentifier
     }
 
     /// How many times `photoID` was updated in Apple Photos, for `.task(id:)`.
@@ -89,11 +98,38 @@ final class PhoneThumbnails {
         )
     }
 
+    /// True when loading `photoID` may fetch over iCloud (either via CloudKit
+    /// preview transport or iCloud Photos on an Optimize Storage iPhone).
+    func mayLoadFromCloud(for photoID: String) -> Bool {
+        guard let item: MediaItem = liveItem(id: photoID) else { return false }
+        if SyncModelCoding.isFromZone(item) {
+            return SharedPreviewFiles.previewURL(for: item) == nil
+        }
+        return item.photosLocalIdentifier != nil || item.photosCloudIdentifier != nil
+    }
+
     /// Loads or decodes a thumbnail off the main thread for `photoID` at
-    /// `width` × `height` pixels. When an own-zone photo has no local original
-    /// and no cached preview yet, fetches its single preview on demand through
-    /// `fetchOwnPreview` (`OwnPreviewTransport.fetchPreview(mediaID:)`).
-    func image(for photoID: String, width: Int, height: Int) async -> ThumbnailImage? {
+    /// `width` × `height` pixels.
+    ///
+    /// Resolution order on iPhone:
+    /// 1. In-memory / disk cache hit.
+    /// 2. Local Apple Photos asset (direct `photosLocalIdentifier`, partner
+    ///    binding, or own-photo `photosCloudIdentifier -> localIdentifier`
+    ///    mapping on this device), surfacing any fast local micro-thumbnail via
+    ///    `onOpportunisticPreview` while upgrading with iCloud Photos
+    ///    (`allowNetworkAccess: true`) when Optimize Storage offloaded it.
+    /// 3. On-demand CloudKit own-zone preview (`OwnPreviewTransport`) or
+    ///    synced partner preview file, bumping `edition(of:)` on arrival so
+    ///    sibling views at other dimensions refresh immediately.
+    ///
+    /// Transient failures never poison the cache and are queued for automatic
+    /// retry once sync connects, completes a pass, or network returns.
+    func image(
+        for photoID: String,
+        width: Int,
+        height: Int,
+        onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
+    ) async -> ThumbnailImage? {
         guard width > 0, height > 0, let item: MediaItem = liveItem(id: photoID) else { return nil }
         if let decoded = cache.cachedImage(for: photoID, width: width, height: height) {
             if missingSyncedPreviewIDs.remove(photoID) != nil {
@@ -102,8 +138,9 @@ final class PhoneThumbnails {
             return decoded
         }
         var resolved = ThumbnailSource(item: item)
+        let isOwnPhoto: Bool = SyncModelCoding.isOwnPhoto(item)
         if resolved.photosLocalIdentifier == nil,
-           !SyncModelCoding.isOwnPhoto(item),
+           !isOwnPhoto,
            let boundLocalID = PartnerAssetBindingStore.shared.localIdentifier(for: photoID) {
             resolved = ThumbnailSource(
                 id: resolved.id,
@@ -113,12 +150,44 @@ final class PhoneThumbnails {
                 isSyncedPhoto: resolved.isSyncedPhoto
             )
         }
+        var resolvedCloudKey: String?
+        if resolved.photosLocalIdentifier == nil,
+           resolved.sharedPreview == nil,
+           isOwnPhoto,
+           cache.canReadPhotos,
+           let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cloudID.isEmpty {
+            let mappedLocalID: String?
+            if let cachedLocalID = resolvedLocalIDByCloudID[cloudID] {
+                mappedLocalID = cachedLocalID
+            } else {
+                let lookup = resolveCloudIdentifier ?? Self.defaultResolveCloudIdentifier
+                let resolvedID = await lookup(cloudID)
+                if let resolvedID, !resolvedID.isEmpty {
+                    resolvedLocalIDByCloudID[cloudID] = resolvedID
+                    mappedLocalID = resolvedID
+                } else {
+                    mappedLocalID = nil
+                }
+            }
+            if let mappedLocalID {
+                resolvedCloudKey = cloudID
+                resolved = ThumbnailSource(
+                    id: resolved.id,
+                    photosLocalIdentifier: mappedLocalID,
+                    bookmark: resolved.bookmark,
+                    sharedPreview: resolved.sharedPreview,
+                    isSyncedPhoto: resolved.isSyncedPhoto
+                )
+            }
+        }
+        let isSyncedPhoto: Bool = SyncModelCoding.isFromZone(item)
         let isSyncedWithoutLocalOriginal: Bool = resolved.photosLocalIdentifier == nil
             && resolved.bookmark == nil
-            && SyncModelCoding.isFromZone(item)
+            && isSyncedPhoto
         var fetchedOwnPreviewNow = false
         if resolved.sharedPreview == nil, isSyncedWithoutLocalOriginal {
-            if SyncModelCoding.isOwnPhoto(item),
+            if isOwnPhoto,
                let fetchedURL = await fetchOwnPreview?(photoID) {
                 fetchedOwnPreviewNow = true
                 resolved = ThumbnailSource(
@@ -129,9 +198,9 @@ final class PhoneThumbnails {
                     isSyncedPhoto: true
                 )
             } else {
-                // Keep showing the quiet Paper.well placeholder until the real
+                // Keep showing tile loading/retry feedback until the real
                 // preview is ready, and remember this photo so cells retry once
-                // own-zone transport connects or sync finishes.
+                // own-zone transport connects, sync finishes, or network returns.
                 missingSyncedPreviewIDs.insert(photoID)
                 return nil
             }
@@ -149,13 +218,19 @@ final class PhoneThumbnails {
                 bumpedBeforeDecode = true
             }
         }
-        var decoded: ThumbnailImage? = await cache.image(for: resolved, width: width, height: height)
+        var decoded: ThumbnailImage? = await cache.image(
+            for: resolved,
+            width: width,
+            height: height,
+            allowNetworkAccess: true,
+            onOpportunisticPreview: onOpportunisticPreview
+        )
         if decoded == nil,
            isSyncedWithoutLocalOriginal,
            !fetchedOwnPreviewNow,
            let previousPreview = resolved.sharedPreview,
            !FileManager.default.fileExists(atPath: previousPreview.path),
-           SyncModelCoding.isOwnPhoto(item),
+           isOwnPhoto,
            let refetchedURL = await fetchOwnPreview?(photoID) {
             fetchedOwnPreviewNow = true
             resolved = ThumbnailSource(
@@ -170,7 +245,45 @@ final class PhoneThumbnails {
                 cache.editions.bump([photoID])
                 bumpedBeforeDecode = true
             }
-            decoded = await cache.image(for: resolved, width: width, height: height)
+            decoded = await cache.image(
+                for: resolved,
+                width: width,
+                height: height,
+                allowNetworkAccess: false
+            )
+        }
+        // If local/iCloud PhotoKit returned nil for a synced own photo (for
+        // example deleted from this iPhone's Photos or Optimize Storage failure),
+        // fall back cleanly to on-demand CloudKit OwnPreviewTransport.
+        if decoded == nil,
+           !fetchedOwnPreviewNow,
+           isSyncedPhoto,
+           isOwnPhoto,
+           resolved.photosLocalIdentifier != nil {
+            if let resolvedCloudKey {
+                resolvedLocalIDByCloudID.removeValue(forKey: resolvedCloudKey)
+            }
+            if let fallbackURL = await fetchOwnPreview?(photoID) {
+                fetchedOwnPreviewNow = true
+                let previewOnly = ThumbnailSource(
+                    id: resolved.id,
+                    photosLocalIdentifier: nil,
+                    bookmark: nil,
+                    sharedPreview: fallbackURL,
+                    isSyncedPhoto: true
+                )
+                if SharedPreviewFiles.isReadableImageFile(at: fallbackURL) {
+                    missingSyncedPreviewIDs.remove(photoID)
+                    cache.editions.bump([photoID])
+                    bumpedBeforeDecode = true
+                }
+                decoded = await cache.image(
+                    for: previewOnly,
+                    width: width,
+                    height: height,
+                    allowNetworkAccess: false
+                )
+            }
         }
         if let decoded {
             let wasMissing: Bool = missingSyncedPreviewIDs.remove(photoID) != nil
@@ -179,26 +292,48 @@ final class PhoneThumbnails {
             }
             return decoded
         }
-        if isSyncedWithoutLocalOriginal {
+        if resolved.hasOriginal || isSyncedPhoto {
             missingSyncedPreviewIDs.insert(photoID)
         }
         return nil
     }
 
-    /// Wakes visible tiles that previously missed their synced preview (for
-    /// example while `ownPreviewTransport` was still starting at cold launch)
-    /// so they retry fetching from disk or iCloud.
+    /// Retries loading a single photo immediately (for example after a user
+    /// taps Retry on a failed tile), clearing any cached missing-preview state
+    /// and bumping its edition so mounted tiles re-run their load task.
+    func retry(photoID: String) {
+        missingSyncedPreviewIDs.remove(photoID)
+        SharedPreviewFiles.presence.forget(mediaID: photoID)
+        cache.editions.bump([photoID])
+    }
+
+    /// Wakes visible tiles that previously missed their thumbnail or synced
+    /// preview (for example while `ownPreviewTransport` was still starting at
+    /// cold launch or while offline) so they retry fetching from disk or iCloud.
     func retryMissingSyncedPreviews() {
         guard !missingSyncedPreviewIDs.isEmpty else { return }
         let ids = missingSyncedPreviewIDs
         missingSyncedPreviewIDs.removeAll()
+        for id in ids {
+            SharedPreviewFiles.presence.forget(mediaID: id)
+        }
         cache.editions.bump(ids)
     }
 
     /// Loads a thumbnail sized for a view's point `size` and display `scale`.
-    func image(for photoID: String, size: CGSize, scale: CGFloat) async -> ThumbnailImage? {
+    func image(
+        for photoID: String,
+        size: CGSize,
+        scale: CGFloat,
+        onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
+    ) async -> ThumbnailImage? {
         let pixels: (width: Int, height: Int) = Self.pixelSize(for: size, scale: scale)
-        return await image(for: photoID, width: pixels.width, height: pixels.height)
+        return await image(
+            for: photoID,
+            width: pixels.width,
+            height: pixels.height,
+            onOpportunisticPreview: onOpportunisticPreview
+        )
     }
 
     /// Loads a high-resolution photo keyed by its quantized screen long edge
@@ -219,6 +354,12 @@ final class PhoneThumbnails {
             }
             _ = await image(for: photoID, width: pixelSize.width, height: pixelSize.height)
         }
+    }
+
+    /// Pre-warms `photoIDs` into RAM sized for a view's point `size` and display `scale`.
+    func prefetch(photoIDs: [String], size: CGSize, scale: CGFloat) async {
+        let pixels: (width: Int, height: Int) = Self.pixelSize(for: size, scale: scale)
+        await prefetch(photoIDs: photoIDs, pixelSize: pixels)
     }
 
     /// Pre-warms adjacent full-screen photos into RAM at `longEdgePixels`.
@@ -242,6 +383,19 @@ final class PhoneThumbnails {
             width: max(1, Int((size.width * scale).rounded())),
             height: max(1, Int((size.height * scale).rounded()))
         )
+    }
+
+    private static func defaultResolveCloudIdentifier(_ cloudID: String) async -> String? {
+        let status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            let identifier = PHCloudIdentifier(stringValue: cloudID)
+            let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: [identifier])
+            if case .success(let localID) = mappings[identifier], !localID.isEmpty {
+                return localID
+            }
+            return nil
+        }.value
     }
 
     private func liveItem(id: String) -> MediaItem? {
