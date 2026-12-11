@@ -74,9 +74,16 @@ struct PhoneGlassButton: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let symbol {
-                    Image(systemName: symbol)
-                        .imageScale(.large)
-                        .accessibilityHidden(true)
+                    if iconOnly {
+                        Image(systemName: symbol)
+                            .imageScale(.large)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: symbol)
+                            .imageScale(.large)
+                            .accessibilityHidden(true)
+                    }
                 }
                 if !iconOnly {
                     // Two lines at the largest text sizes rather than cut off.
@@ -103,7 +110,7 @@ struct PhoneGlassButton: View {
 /// "Not the same person"): the one main answer is accent glass with white
 /// words, a second answer is plain accent words beside it. Large fills the
 /// width (52 points high), at the foot of a page or sheet; small sits in a
-/// notice or a card (40 high). Floating controls over the page are
+/// notice or a card (44 high). Floating controls over the page are
 /// `PhoneGlassButton` instead. Like `Button`, a literal title is a key of
 /// the String Catalog.
 struct PhoneActionButton: View {
@@ -117,7 +124,7 @@ struct PhoneActionButton: View {
     enum Size {
         /// Fills the width, 52 points high.
         case large
-        /// As wide as its words, 40 points high.
+        /// As wide as its words, 44 points high.
         case small
     }
 
@@ -153,7 +160,7 @@ struct PhoneActionButton: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, large ? 20 : 18)
                 .padding(.vertical, 6)
-                .frame(maxWidth: large ? .infinity : nil, minHeight: large ? 52 : 40)
+                .frame(maxWidth: large ? .infinity : nil, minHeight: large ? 52 : PhoneMetrics.control)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

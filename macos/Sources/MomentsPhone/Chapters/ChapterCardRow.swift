@@ -57,15 +57,17 @@ struct ChapterCardRow: View {
                 Text(cities)
                     .font(.subheadline)
                     .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
             }
 
             Text(countText)
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(Paper.muted)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
 
             if card.ownMemoryCount > 0 || card.partnerMemoryCount > 0 {
                 memoryCountsRow
@@ -75,30 +77,52 @@ struct ChapterCardRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
     private var headerBadgeRow: some View {
-        HStack(alignment: .top, spacing: 6) {
-            if let dateLine = formattedDateLine {
-                Text(dateLine)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(kindLabel != nil ? Paper.accent : Paper.muted)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.82)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.smallChip, alignment: .leading)
-            } else if let kindLabel {
-                Text(kindLabel)
-                    .font(.caption)
-                    .foregroundStyle(Paper.accent)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.smallChip, alignment: .leading)
-            } else {
-                Spacer(minLength: 0)
-            }
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                if let dateLine = formattedDateLine {
+                    Text(dateLine)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(kindLabel != nil ? Paper.accent : Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let kindLabel {
+                    Text(kindLabel)
+                        .font(.caption)
+                        .foregroundStyle(Paper.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            if card.isShared {
-                PhoneGlassChip("Shared", symbol: "person.2", size: .small)
-                    .fixedSize()
+                if card.isShared {
+                    PhoneGlassChip("Shared", symbol: "person.2", size: .small)
+                }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 6) {
+                if let dateLine = formattedDateLine {
+                    Text(dateLine)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(kindLabel != nil ? Paper.accent : Paper.muted)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.82)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.smallChip, alignment: .leading)
+                } else if let kindLabel {
+                    Text(kindLabel)
+                        .font(.caption)
+                        .foregroundStyle(Paper.accent)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.smallChip, alignment: .leading)
+                } else {
+                    Spacer(minLength: 0)
+                }
+
+                if card.isShared {
+                    PhoneGlassChip("Shared", symbol: "person.2", size: .small)
+                        .fixedSize()
+                }
             }
         }
     }

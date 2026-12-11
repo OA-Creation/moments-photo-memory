@@ -16,6 +16,7 @@ struct WritingPhotoBackdrop: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
 
+    @State private var loadedPhotoID: String?
     @State private var placeholder: UIImage?
     @State private var sharpImage: UIImage?
     @State private var sharpVisible = false
@@ -55,6 +56,12 @@ struct WritingPhotoBackdrop: View {
 
     private func loadPhoto() async {
         guard screenSize.width > 0, screenSize.height > 0 else { return }
+        if loadedPhotoID != photoID {
+            loadedPhotoID = photoID
+            placeholder = nil
+            sharpImage = nil
+            sharpVisible = false
+        }
         let openedAt = ContinuousClock.now
         // Look up any cached size already in memory for the very first frame.
         if placeholder == nil {

@@ -80,6 +80,7 @@ struct RecentUpdateRowView: View {
     let partnerName: String
     let action: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private static let thumbnailSize = CGSize(width: 52, height: 52)
 
     var body: some View {
@@ -109,9 +110,10 @@ struct RecentUpdateRowView: View {
         let timeText: String? = row.date.map { (date: Date) -> String in
             RecentDateFormat.string(for: date)
         }
+        let fallbackLineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 2
         if let timeText {
             // Side by side at ordinary sizes; stacks cleanly at the largest
-            // non-accessibility text sizes so neither headline nor date clips.
+            // text sizes so neither headline nor date clips.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     headlineWithDot(lineLimit: 1)
@@ -119,16 +121,16 @@ struct RecentUpdateRowView: View {
                     timestamp(timeText)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    headlineWithDot(lineLimit: 2)
+                    headlineWithDot(lineLimit: fallbackLineLimit)
                     timestamp(timeText)
                 }
             }
         } else {
-            headlineWithDot(lineLimit: 2)
+            headlineWithDot(lineLimit: fallbackLineLimit)
         }
     }
 
-    private func headlineWithDot(lineLimit: Int) -> some View {
+    private func headlineWithDot(lineLimit: Int?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if row.isUnread {
                 Circle()
@@ -254,7 +256,7 @@ struct RecentPartnerToastView: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Paper.muted)
                     .accessibilityHidden(true)
@@ -305,6 +307,17 @@ enum RecentDayDateFormat {
     static func photoCount(_ count: Int) -> String {
         String(localized: "count.photos", defaultValue: "\(count) photos")
     }
+
+    static func mediaCount(photos: Int, videos: Int) -> String {
+        var parts: [String] = []
+        if photos > 0 || videos == 0 {
+            parts.append(String(localized: "count.photos", defaultValue: "\(photos) photos"))
+        }
+        if videos > 0 {
+            parts.append(String(localized: "\(videos) videos"))
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
 /// Renders one photo in a stage-2 day collage or write-day preview: loads from
@@ -316,6 +329,7 @@ struct RecentPhotoTileView: View {
     let cornerRadius: CGFloat
     let photosController: RecentPhotosController
     var overflowCount: Int = 0
+    var isVideo: Bool = false
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
@@ -346,6 +360,16 @@ struct RecentPhotoTileView: View {
         .frame(width: size.width, height: size.height)
         .clipShape(shape)
         .writerDot(overflowCount > 0 ? nil : photo.writers.phoneWriters)
+        .overlay(alignment: .bottomTrailing) {
+            if isVideo && overflowCount == 0 {
+                Image(systemName: "play.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.white)
+                    .shadow(color: Paper.shadow.opacity(0.45), radius: 2, y: 1)
+                    .padding(6)
+                    .accessibilityHidden(true)
+            }
+        }
         .task(id: taskKey) {
             if let cached = cachedImage() {
                 loadedImage = cached
@@ -398,6 +422,8 @@ struct RecentPeopleStripView: View {
     let onSelectPerson: (RecentPersonItem) -> Void
     let onShowAll: () -> Void
 
+    @ScaledMetric(relativeTo: .caption) private var avatarColumnWidth: CGFloat = 64
+
     var body: some View {
         if model.isVisible {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -446,9 +472,10 @@ struct RecentPeopleStripView: View {
                 Text("All")
                     .font(.caption)
                     .foregroundStyle(selectedPersonID == nil ? Paper.accent : Paper.muted)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
             }
-            .frame(width: 64)
+            .frame(width: min(avatarColumnWidth, 128))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -466,6 +493,7 @@ private struct RecentPersonAvatarButton: View {
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .caption) private var avatarColumnWidth: CGFloat = 64
     @State private var loadedFace: Image?
 
     var body: some View {
@@ -475,10 +503,11 @@ private struct RecentPersonAvatarButton: View {
                 Text(person.name)
                     .font(.caption)
                     .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
                     .truncationMode(.tail)
             }
-            .frame(width: 64)
+            .frame(width: min(avatarColumnWidth, 128))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -597,12 +626,23 @@ struct RecentDayCardView: View {
     let group: RecentDayGroup
     let dayTitle: String
     let photosController: RecentPhotosController
+    var videoPhotoIDs: Set<String> = []
     let onOpenPhoto: (RecentLocalPhoto) -> Void
     let onOpenChapter: (String) -> Void
     let onWriteDay: (RecentDayGroup) -> Void
 
     private static let collageHeight: CGFloat = 228
     private static let tileGap: CGFloat = 6
+
+    private var mediaCountText: String {
+        let videos: Int = group.photos.reduce(0) { (count: Int, photo: RecentLocalPhoto) -> Int in
+            count + (videoPhotoIDs.contains(photo.id) ? 1 : 0)
+        }
+        let photos: Int = max(0, group.totalCount - videos)
+        return videos > 0
+            ? RecentDayDateFormat.mediaCount(photos: photos, videos: videos)
+            : RecentDayDateFormat.photoCount(group.totalCount)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -616,18 +656,34 @@ struct RecentDayCardView: View {
     }
 
     private var dayHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(dayTitle)
-                .font(PaperType.heading)
-                .foregroundStyle(Paper.ink)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Text(RecentDayDateFormat.photoCount(group.totalCount))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(Paper.muted)
-                .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(dayTitle)
+                    .font(PaperType.heading)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                Text(mediaCountText)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dayTitle)
+                    .font(PaperType.heading)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(mediaCountText)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .combine)
@@ -689,13 +745,25 @@ struct RecentDayCardView: View {
             }
             .overlay(alignment: .topLeading) {
                 if let chapterID = group.chapterID, let chapterName = group.chapterName {
+                    let leadSpan: CGFloat = {
+                        if group.collage.secondaryTop != nil && group.collage.secondaryBottom != nil {
+                            return ((totalWidth - gap) * 0.62).rounded(.down)
+                        } else if group.collage.secondaryTop != nil {
+                            return ((totalWidth - gap) * 0.5).rounded(.down)
+                        } else {
+                            return totalWidth
+                        }
+                    }()
                     Button {
                         onOpenChapter(chapterID)
                     } label: {
                         PhoneGlassChip(chapterName, glass: .onPhoto)
+                            .frame(maxWidth: max(100, leadSpan - 20), minHeight: PhoneMetrics.control, alignment: .topLeading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .padding(10)
+                    .padding(.leading, 10)
+                    .padding(.top, 10)
                     .accessibilityLabel(chapterName)
                     .accessibilityIdentifier("recent.day.chapterChip")
                 }
@@ -718,7 +786,8 @@ struct RecentDayCardView: View {
                 size: size,
                 cornerRadius: PhoneRadius.thumbnail,
                 photosController: photosController,
-                overflowCount: overflowCount
+                overflowCount: overflowCount,
+                isVideo: videoPhotoIDs.contains(photo.id)
             )
             .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
         }
@@ -748,9 +817,12 @@ struct RecentDayCardView: View {
                     Text("Write about this day…")
                         .font(.subheadline)
                         .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
+                .frame(minHeight: PhoneMetrics.control)
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 6)

@@ -9,6 +9,7 @@ struct RecentWriteDaySheet: View {
     let dayTitle: String
     let initialText: String
     let photosController: RecentPhotosController
+    var videoPhotoIDs: Set<String> = []
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -28,12 +29,14 @@ struct RecentWriteDaySheet: View {
         dayTitle: String,
         initialText: String,
         photosController: RecentPhotosController,
+        videoPhotoIDs: Set<String> = [],
         onSave: @escaping (String) -> Void
     ) {
         self.dayGroup = dayGroup
         self.dayTitle = dayTitle
         self.initialText = initialText
         self.photosController = photosController
+        self.videoPhotoIDs = videoPhotoIDs
         self.onSave = onSave
         _text = State(initialValue: initialText)
         _lastPersistedText = State(initialValue: initialText)
@@ -93,7 +96,8 @@ struct RecentWriteDaySheet: View {
                         photo: photo,
                         size: Self.previewTileSize,
                         cornerRadius: PhoneRadius.thumbnail,
-                        photosController: photosController
+                        photosController: photosController,
+                        isVideo: videoPhotoIDs.contains(photo.id)
                     )
                 }
             }
@@ -145,6 +149,7 @@ struct RecentWriteDaySheet: View {
     }
 
     private func saveAndClose() {
+        guard !didExplicitlyFinish else { return }
         autosaveTask?.cancel()
         autosaveTask = nil
         didExplicitlyFinish = true
@@ -166,10 +171,12 @@ struct RecentLocalPhotoSheet: View {
     let photo: RecentLocalPhoto
     let initialText: String
     let photosController: RecentPhotosController
+    var isVideo: Bool = false
     let onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var text: String
     @State private var lastPersistedText: String
     @State private var hasEdited = false
@@ -182,11 +189,13 @@ struct RecentLocalPhotoSheet: View {
         photo: RecentLocalPhoto,
         initialText: String,
         photosController: RecentPhotosController,
+        isVideo: Bool = false,
         onSave: @escaping (String) -> Void
     ) {
         self.photo = photo
         self.initialText = initialText
         self.photosController = photosController
+        self.isVideo = isVideo
         self.onSave = onSave
         _text = State(initialValue: initialText)
         _lastPersistedText = State(initialValue: initialText)
@@ -199,17 +208,20 @@ struct RecentLocalPhotoSheet: View {
     var body: some View {
         let title: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute())
             ?? String(localized: "Recent")
+        let previewHeight: CGFloat = isEditorFocused ? 132 : 220
         PhoneSheet(title) {
             VStack(alignment: .leading, spacing: 16) {
                 GeometryReader { (proxy: GeometryProxy) in
                     RecentPhotoTileView(
                         photo: photo,
-                        size: CGSize(width: max(120, proxy.size.width), height: 260),
+                        size: CGSize(width: max(120, proxy.size.width), height: previewHeight),
                         cornerRadius: PhoneRadius.photo,
-                        photosController: photosController
+                        photosController: photosController,
+                        isVideo: isVideo
                     )
                 }
-                .frame(height: 260)
+                .frame(height: previewHeight)
+                .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isEditorFocused)
 
                 TextField(
                     String(localized: "Write a memory…"),
@@ -287,6 +299,7 @@ struct RecentLocalPhotoSheet: View {
     }
 
     private func saveAndClose() {
+        guard !didExplicitlyFinish else { return }
         autosaveTask?.cancel()
         autosaveTask = nil
         didExplicitlyFinish = true

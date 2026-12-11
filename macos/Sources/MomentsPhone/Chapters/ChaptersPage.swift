@@ -127,19 +127,42 @@ struct ChaptersPage: View {
     }
 
     private func pageHeader(count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("Chapters")
-                .font(PaperType.hero)
-                .foregroundStyle(Paper.ink)
-                .accessibilityAddTraits(.isHeader)
-            if shelf.isBuilt || count > 0 {
-                Text(String(localized: "\(count) chapters"))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Paper.muted)
-                    .accessibilityIdentifier("chapters.count")
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("Chapters")
+                    .font(PaperType.hero)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityAddTraits(.isHeader)
+                if shelf.isBuilt || count > 0 {
+                    Text(String(localized: "\(count) chapters"))
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("chapters.count")
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chapters")
+                    .font(PaperType.hero)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if shelf.isBuilt || count > 0 {
+                    Text(String(localized: "\(count) chapters"))
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chapters.count")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, PhoneMetrics.textInset)
     }

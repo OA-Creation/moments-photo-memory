@@ -113,31 +113,61 @@ struct InlineStatusNoticeList: View {
 /// Floating frosted-glass notice while offline (mock-up C6).
 private struct OfflineNoticeBar: View {
     let unsent: Int
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: StatusNoticePresentation.symbolName(for: .offline(unsent: unsent)))
-                .font(.callout)
-                .foregroundStyle(Paper.muted)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("No connection")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Paper.ink)
-                // Counts go through String(localized:), as on the Mac: written
-                // as a counted Text key, the translation export read them as
-                // "%@" and missed the catalog's "%lld" entries.
-                if unsent > 0 {
-                    Text(String(localized: "\(unsent) memories are saved on this iPhone and sync once you're online."))
-                        .font(.footnote)
+        let isAccessibility: Bool = dynamicTypeSize.isAccessibilitySize
+        Group {
+            if isAccessibility {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: StatusNoticePresentation.symbolName(for: .offline(unsent: unsent)))
+                            .font(.subheadline)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .foregroundStyle(Paper.muted)
+                            .accessibilityHidden(true)
+                        Text("No connection")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Paper.ink)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if unsent > 0 {
+                        Text(String(localized: "\(unsent) memories are saved on this iPhone and sync once you're online."))
+                            .font(.footnote)
+                            .foregroundStyle(Paper.muted)
+                            .monospacedDigit()
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: StatusNoticePresentation.symbolName(for: .offline(unsent: unsent)))
+                        .font(.callout)
                         .foregroundStyle(Paper.muted)
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("No connection")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Paper.ink)
+                        // Counts go through String(localized:), as on the Mac: written
+                        // as a counted Text key, the translation export read them as
+                        // "%@" and missed the catalog's "%lld" entries.
+                        if unsent > 0 {
+                            Text(String(localized: "\(unsent) memories are saved on this iPhone and sync once you're online."))
+                                .font(.footnote)
+                                .foregroundStyle(Paper.muted)
+                                .monospacedDigit()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, isAccessibility ? 14 : 16)
+        .padding(.vertical, isAccessibility ? 8 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(
             .regular.tint(Paper.raised.opacity(0.75)),

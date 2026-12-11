@@ -60,6 +60,9 @@ struct CommentEntryRow: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(Paper.accent)
                     .buttonStyle(.borderless)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: PhoneMetrics.control)
+                    .contentShape(Rectangle())
                     .accessibilityIdentifier("comments.reply.\(comment.id)")
 
                 if comment.isOwn {
@@ -67,10 +70,12 @@ struct CommentEntryRow: View {
                         .font(.footnote)
                         .foregroundStyle(Paper.muted)
                         .buttonStyle(.borderless)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: PhoneMetrics.control)
+                        .contentShape(Rectangle())
                         .accessibilityIdentifier("comments.delete.\(comment.id)")
                 }
             }
-            .padding(.top, 2)
         }
         .confirmationDialog("Delete this reply?", isPresented: $confirmsDelete) {
             Button("Delete", role: .destructive, action: onDelete)
@@ -231,6 +236,9 @@ struct MemoryCommentsBlock: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Paper.accent)
                 .buttonStyle(.borderless)
+                .padding(.vertical, 8)
+                .frame(minHeight: PhoneMetrics.control)
+                .contentShape(Rectangle())
                 .accessibilityIdentifier("comments.writeBack.\(memoryID)")
             }
         }
@@ -289,9 +297,7 @@ struct MemoryCommentsBlock: View {
 
     private func finishSending() {
         withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-            if !alwaysShowsComposer {
-                activeTarget = nil
-            }
+            activeTarget = nil
         }
         focusedTarget = nil
     }

@@ -17,6 +17,7 @@ struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
     let chapterName: String?
     let writers: RecentPhotoWriter
     let personIDs: Set<String>
+    let isVideo: Bool
 
     init(
         id: String? = nil,
@@ -26,7 +27,8 @@ struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
         chapterID: String? = nil,
         chapterName: String? = nil,
         writers: RecentPhotoWriter = .none,
-        personIDs: Set<String> = []
+        personIDs: Set<String> = [],
+        isVideo: Bool = false
     ) {
         self.id = id ?? localIdentifier
         self.localIdentifier = localIdentifier
@@ -36,6 +38,7 @@ struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
         self.chapterName = chapterName
         self.writers = writers
         self.personIDs = personIDs
+        self.isVideo = isVideo
     }
 }
 
@@ -95,9 +98,11 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     private let source: any PhotosAssetSource
     private let thumbnailCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 240
+        cache.countLimit = 256
+        cache.totalCostLimit = 48 * 1024 * 1024
         return cache
     }()
+    private var cachedKeysByLocalID: [String: Set<NSString>] = [:]
 
     init(source: any PhotosAssetSource = PhotoKitAssetSource.shared) {
         self.source = source
@@ -126,12 +131,40 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
                 if leftDate != rightDate { return rightDate < leftDate }
                 return lhs.localIdentifier < rhs.localIdentifier
             }
-        return dated.prefix(limit).map { (candidate: PhotosLibraryCandidate) -> RecentSystemAsset in
+        let top: [PhotosLibraryCandidate] = Array(dated.prefix(limit))
+        let topIDs: [String] = top.map(\.localIdentifier)
+        let videoIDs: Set<String> = await Self.resolveVideoIdentifiers(for: topIDs, source: photoSource)
+        return top.map { (candidate: PhotosLibraryCandidate) -> RecentSystemAsset in
             RecentSystemAsset(
                 localIdentifier: candidate.localIdentifier,
-                creationDate: candidate.creationDate
+                creationDate: candidate.creationDate,
+                isVideo: videoIDs.contains(candidate.localIdentifier)
             )
         }
+    }
+
+    private static func resolveVideoIdentifiers(
+        for localIdentifiers: [String],
+        source: any PhotosAssetSource
+    ) async -> Set<String> {
+        guard !localIdentifiers.isEmpty else { return [] }
+        if source is PhotoKitAssetSource {
+            return await Task.detached(priority: .userInitiated) { () -> Set<String> in
+                var videos: Set<String> = []
+                // design-allow: phone-data 仅按局部标识批量查询媒体类型（视频标记），不修改或直接管理相册数据
+                let fetched = PHAsset.fetchAssets(withLocalIdentifiers: localIdentifiers, options: nil)
+                fetched.enumerateObjects { (asset, _, _) in
+                    if asset.mediaType == .video {
+                        videos.insert(asset.localIdentifier)
+                    }
+                }
+                return videos
+            }.value
+        }
+        let descriptors: [PhotosAssetDescriptor] = (try? await source.fetchAssets(selection: .identifiers(localIdentifiers))) ?? []
+        return Set(descriptors.compactMap { (descriptor: PhotosAssetDescriptor) -> String? in
+            descriptor.mediaType == .video ? descriptor.localIdentifier : nil
+        })
     }
 
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
@@ -151,12 +184,29 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
             return nil
         }
         let image = UIImage(cgImage: cgImage)
-        thumbnailCache.setObject(image, forKey: key)
+        let cost: Int = max(1, Int(image.size.width * image.scale * image.size.height * image.scale * 4))
+        thumbnailCache.setObject(image, forKey: key, cost: cost)
+        cachedKeysByLocalID[localIdentifier, default: []].insert(key)
         return image
     }
 
+    func evictCachedThumbnails(forLocalIdentifiers localIdentifiers: some Sequence<String>) {
+        for localID in localIdentifiers {
+            guard let keys = cachedKeysByLocalID.removeValue(forKey: localID) else { continue }
+            for key in keys {
+                thumbnailCache.removeObject(forKey: key)
+            }
+        }
+    }
+
     func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)? {
-        source.observeChanges { _ in
+        source.observeChanges { [weak self] (event: PhotosChangeEvent) in
+            let staleIDs: [String] = event.contentChangedLocalIdentifiers + event.deletedLocalIdentifiers
+            if !staleIDs.isEmpty {
+                Task { @MainActor [weak self] in
+                    self?.evictCachedThumbnails(forLocalIdentifiers: staleIDs)
+                }
+            }
             handler()
         }
     }
@@ -445,7 +495,8 @@ final class RecentPhotosController {
 
     @ObservationIgnored private let provider: (any RecentPhotosProvider)?
     @ObservationIgnored private var changeObservation: (any PhotosChangeObservation)?
-    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var loadTask: Task<[RecentSystemAsset], Never>?
+    @ObservationIgnored private var reloadGeneration: UInt64 = 0
 
     init(mode: RecentPhotosLaunchMode = .current) {
         switch mode {
@@ -508,22 +559,42 @@ final class RecentPhotosController {
         if updated.canShowPhotos {
             registerObserverIfNeeded()
             await reloadAssets()
-        } else if statusChanged {
-            assets = []
-            hasLoadedOnce = true
+        } else {
+            invalidateObserver()
+            loadTask?.cancel()
+            loadTask = nil
+            reloadGeneration &+= 1
+            isLoading = false
+            if statusChanged || !assets.isEmpty {
+                assets = []
+                hasLoadedOnce = true
+            }
         }
     }
 
     func reloadAssets(limit: Int = RecentPhotosController.defaultRecentAssetLimit) async {
         guard isActive, let provider else { return }
+        reloadGeneration &+= 1
+        let generation: UInt64 = reloadGeneration
+        loadTask?.cancel()
+        loadTask = nil
         guard authorization.canShowPhotos else {
+            invalidateObserver()
             assets = []
             isLoading = false
             hasLoadedOnce = true
             return
         }
         isLoading = true
-        let fetched: [RecentSystemAsset] = await provider.fetchRecentAssets(limit: limit)
+        let task = Task { @MainActor () -> [RecentSystemAsset] in
+            await provider.fetchRecentAssets(limit: limit)
+        }
+        loadTask = task
+        let fetched: [RecentSystemAsset] = await task.value
+        guard generation == reloadGeneration, !task.isCancelled, !Task.isCancelled else {
+            return
+        }
+        loadTask = nil
         assets = fetched
         isLoading = false
         hasLoadedOnce = true
@@ -562,6 +633,11 @@ final class RecentPhotosController {
                 await self?.reloadAssets()
             }
         }
+    }
+
+    private func invalidateObserver() {
+        changeObservation?.invalidate()
+        changeObservation = nil
     }
 }
 

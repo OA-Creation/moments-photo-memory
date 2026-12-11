@@ -19,6 +19,7 @@ struct WritingPage: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
@@ -46,6 +47,7 @@ struct WritingPage: View {
     @State private var dismissDragAxis: PhoneInteractivePopPolicy.DismissDragAxis?
     @State private var crossedCloseThreshold = false
     @State private var favoritePulse = false
+    @State private var panelScrollContentHeight: CGFloat = 0
 
     @FocusState private var isEditorFocused: Bool
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
@@ -114,7 +116,7 @@ struct WritingPage: View {
                         bottomPanel(
                             photo: photo,
                             memories: memories,
-                            maxReadingHeight: max(180, proxy.size.height * 0.48)
+                            containerHeight: proxy.size.height
                         )
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .padding(.bottom, 10)
@@ -167,7 +169,7 @@ struct WritingPage: View {
     private func topBar(isFavorite: Bool, hasPhoto: Bool) -> some View {
         let showBackImmediately: Bool = !hasPhoto && shelf.isBuilt
         return HStack(spacing: 12) {
-            PhoneGlassButton("Back", symbol: "chevron.left", glass: hasPhoto ? .onPhoto : .regular, iconOnly: true) {
+            PhoneGlassButton("Back", symbol: "chevron.backward", glass: hasPhoto ? .onPhoto : .regular, iconOnly: true) {
                 actions.leaveWriting(for: photoID)
                 dismiss()
             }
@@ -266,7 +268,7 @@ struct WritingPage: View {
     private func bottomPanel(
         photo: TimelineItemSnapshot,
         memories: [WritingMemoryItem],
-        maxReadingHeight: CGFloat
+        containerHeight: CGFloat
     ) -> some View {
         let supplementary: WritingSupplementaryData = writingSupplementary(photoID)
         let fix: PhotoNoteService.PlaceFix? = actions.placeFix(for: photoID)
@@ -288,41 +290,78 @@ struct WritingPage: View {
             failure: actions.organizeReminder(for: photoID)
         )
         let dateText: String = photo.date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? ""
-
-        return VStack(alignment: .leading, spacing: 10) {
-            WritingPlaceMetadataRow(
-                placeState: placeState,
-                dateText: dateText,
-                isShowingDescription: isShowingPlaceDescription && mode == .reading,
-                skipPlaceAnimation: skipNextPlaceAnimation,
-                badgeNamespace: aiBadgeNamespace,
-                onToggleDescription: togglePlaceDescription,
-                onUndoPlaceFix: undoAI
+        let maxPanelHeight: CGFloat = WritingPanelMetrics.maxPanelHeight(containerHeight: containerHeight)
+        let maxScrollHeight: CGFloat = WritingPanelMetrics.maxScrollContentHeight(
+            containerHeight: containerHeight,
+            isTyping: mode == .typing,
+            isShowingPlaceDescription: isShowingPlaceDescription && mode == .reading,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+        let arrival: CommentsNotificationArrival? = mode == .reading
+            ? CommentsArrivalResolver.notificationArrival(
+                photo: photo,
+                openedMemoryID: memoryID,
+                router: router,
+                actions: actions
             )
+            : nil
 
-            if mode == .reading, isShowingPlaceDescription, let description = placeState.description {
-                WritingPlaceDescriptionCard(
-                    description: description,
-                    onUndo: undoAI
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 10) {
+                WritingPlaceMetadataRow(
+                    placeState: placeState,
+                    dateText: dateText,
+                    isShowingDescription: isShowingPlaceDescription && mode == .reading,
+                    skipPlaceAnimation: skipNextPlaceAnimation,
+                    badgeNamespace: aiBadgeNamespace,
+                    onToggleDescription: togglePlaceDescription,
+                    onUndoPlaceFix: undoAI
                 )
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+
+                if mode == .reading, isShowingPlaceDescription, let description = placeState.description {
+                    WritingPlaceDescriptionCard(
+                        description: description,
+                        onUndo: undoAI
+                    )
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                }
+
+                switch mode {
+                case .typing:
+                    typingEditor
+                case .reading:
+                    readingStack(
+                        memories: memories,
+                        arrival: arrival,
+                        aiBadge: aiBadge,
+                        aiReminder: aiReminder,
+                        versionsByMemoryID: supplementary.versionsByMemoryID
+                    )
+                }
             }
-
-            switch mode {
-            case .typing:
-                typingEditor
-            case .reading:
-                readingContent(
-                    photo: photo,
-                    memories: memories,
-                    aiBadge: aiBadge,
-                    aiReminder: aiReminder,
-                    versionsByMemoryID: supplementary.versionsByMemoryID,
-                    maxHeight: maxReadingHeight
-                )
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                proxy.size.height
+            } action: { (height: CGFloat) in
+                panelScrollContentHeight = height
             }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(
+            height: WritingPanelMetrics.resolvedScrollHeight(
+                measuredContentHeight: panelScrollContentHeight,
+                maxContentHeight: maxScrollHeight
+            ),
+            alignment: .top
+        )
+        .frame(maxHeight: maxScrollHeight, alignment: .top)
         .phoneGlassPanel(solid: mode == .reading)
+        .frame(maxHeight: maxPanelHeight, alignment: .bottom)
+        .task(id: CommentsArrivalResolver.taskKey(photoID: photoID, arrival: arrival)) {
+            await focusNotificationArrivalIfNeeded(arrival)
+        }
         .animation(skipNextPlaceAnimation ? nil : (reduceMotion ? Motion.fadeIn : Motion.move), value: aiBadge)
         .animation(skipNextPlaceAnimation ? nil : Motion.fadeIn, value: placeState.displayedPlace)
         .accessibilityElement(children: .contain)
@@ -384,39 +423,6 @@ struct WritingPage: View {
     }
 
     // MARK: Reading mode (B2, B3, C10)
-
-    private func readingContent(
-        photo: TimelineItemSnapshot,
-        memories: [WritingMemoryItem],
-        aiBadge: WritingAIStatusBadge,
-        aiReminder: WritingAIReminderPresentation?,
-        versionsByMemoryID: [String: WritingMemoryVersionHistory],
-        maxHeight: CGFloat
-    ) -> some View {
-        let arrival: CommentsNotificationArrival? = CommentsArrivalResolver.notificationArrival(
-            photo: photo,
-            openedMemoryID: memoryID,
-            router: router,
-            actions: actions
-        )
-        let stack = readingStack(
-            memories: memories,
-            arrival: arrival,
-            aiBadge: aiBadge,
-            aiReminder: aiReminder,
-            versionsByMemoryID: versionsByMemoryID
-        )
-        return ViewThatFits(in: .vertical) {
-            stack
-            ScrollView(.vertical, showsIndicators: false) {
-                stack
-            }
-        }
-        .frame(maxHeight: maxHeight, alignment: .top)
-        .task(id: CommentsArrivalResolver.taskKey(photoID: photoID, arrival: arrival)) {
-            await focusNotificationArrivalIfNeeded(arrival)
-        }
-    }
 
     private func readingStack(
         memories: [WritingMemoryItem],
@@ -488,24 +494,14 @@ struct WritingPage: View {
         let identifier: String = item.isOpened
             ? "writing.memory.opened"
             : (item.isOwn ? "writing.memory.own" : "writing.memory.partner")
-        let authorRow = HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(AuthorNames.label(isOwn: item.isOwn, myName: myName, partnerName: partnerName))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(item.isOwn ? Paper.accent : Paper.partner)
-            if arrival?.highlight == .memory(item.memoryID) {
-                CommentNewDot()
+        let authorRow = ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                authorNameAndDot(item: item, arrival: arrival)
+                earlierVersionsButton(item: item, history: history)
             }
-            if let history, history.hasEarlierVersions {
-                Button("Earlier versions") {
-                    presentingVersions = history
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
+            VStack(alignment: .leading, spacing: 2) {
+                authorNameAndDot(item: item, arrival: arrival)
+                earlierVersionsButton(item: item, history: history)
             }
         }
 
@@ -571,6 +567,41 @@ struct WritingPage: View {
                 .accessibilityIdentifier("comments.notificationCard")
         } else {
             content
+        }
+    }
+
+    private func authorNameAndDot(
+        item: WritingMemoryItem,
+        arrival: CommentsNotificationArrival?
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(AuthorNames.label(isOwn: item.isOwn, myName: myName, partnerName: partnerName))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(item.isOwn ? Paper.accent : Paper.partner)
+                .fixedSize(horizontal: false, vertical: true)
+            if arrival?.highlight == .memory(item.memoryID) {
+                CommentNewDot()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func earlierVersionsButton(
+        item: WritingMemoryItem,
+        history: WritingMemoryVersionHistory?
+    ) -> some View {
+        if let history, history.hasEarlierVersions {
+            Button("Earlier versions") {
+                presentingVersions = history
+            }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(Paper.muted)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 8)
+            .frame(minHeight: PhoneMetrics.control)
+            .contentShape(Rectangle())
+            .accessibilityIdentifier("writing.earlierVersions.\(item.isOwn ? "own" : "partner")")
         }
     }
 
@@ -755,5 +786,32 @@ struct WritingPage: View {
         withAnimation(Animation.tempo(.glass)) {
             trailingShown = true
         }
+    }
+}
+
+/// Pure panel height calculations for `WritingPage` so short memories hug their
+/// content tightly while expanded place descriptions and Accessibility Dynamic
+/// Type sizes stay safely below the top glass controls.
+enum WritingPanelMetrics {
+    static func maxPanelHeight(containerHeight: CGFloat) -> CGFloat {
+        max(220, containerHeight - PhoneMetrics.control - 36)
+    }
+
+    static func maxScrollContentHeight(
+        containerHeight: CGFloat,
+        isTyping: Bool,
+        isShowingPlaceDescription: Bool,
+        isAccessibilitySize: Bool
+    ) -> CGFloat {
+        let topSafeInnerCap: CGFloat = max(180, maxPanelHeight(containerHeight: containerHeight) - 34)
+        if isTyping || isShowingPlaceDescription || isAccessibilitySize {
+            return topSafeInnerCap
+        }
+        return min(topSafeInnerCap, max(180, containerHeight * 0.48))
+    }
+
+    static func resolvedScrollHeight(measuredContentHeight: CGFloat, maxContentHeight: CGFloat) -> CGFloat? {
+        guard measuredContentHeight > 0 else { return nil }
+        return min(measuredContentHeight, maxContentHeight)
     }
 }

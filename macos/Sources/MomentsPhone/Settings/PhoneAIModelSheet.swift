@@ -8,6 +8,8 @@ import SwiftUI
 /// tied to the host of the address it was typed for and never sent elsewhere.
 struct PhoneAIModelSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
     @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
@@ -82,42 +84,118 @@ struct PhoneAIModelSheet: View {
     // MARK: - Sections
 
     private var enginePicker: some View {
-        Picker("Model", selection: $engineRaw) {
-            Text("On-device model").tag(AIEngine.onDevice.rawValue)
-            Text("Custom").tag(AIEngine.cloud.rawValue)
+        let isAccessibility: Bool = dynamicTypeSize.isAccessibilitySize
+        let options: [(engine: AIEngine, label: LocalizedStringKey)] = [
+            (.onDevice, "On-device model"),
+            (.cloud, "Custom"),
+        ]
+        return Group {
+            if isAccessibility {
+                VStack(spacing: 4) {
+                    engineSegmentButtons(options: options, isAccessibility: true)
+                }
+                .padding(4)
+                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+            } else {
+                HStack(spacing: 4) {
+                    engineSegmentButtons(options: options, isAccessibility: false)
+                }
+                .padding(4)
+                .background(Paper.well, in: Capsule())
+            }
         }
-        .pickerStyle(.segmented)
         .onChange(of: engineRaw) {
             stopTest()
             if engine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
                 AISettings.noteSetupWorks()
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.ai-engine")
+    }
+
+    @ViewBuilder
+    private func engineSegmentButtons(
+        options: [(engine: AIEngine, label: LocalizedStringKey)],
+        isAccessibility: Bool
+    ) -> some View {
+        ForEach(options, id: \.engine) { (option: (engine: AIEngine, label: LocalizedStringKey)) in
+            let selected: Bool = engine == option.engine
+            Button {
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    engineRaw = option.engine.rawValue
+                }
+            } label: {
+                Text(option.label)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Paper.ink : Paper.muted)
+                    .lineLimit(isAccessibility ? nil : 2)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: isAccessibility)
+                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background {
+                        if selected {
+                            if isAccessibility {
+                                RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous)
+                                    .fill(Paper.raised)
+                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
+                            } else {
+                                Capsule()
+                                    .fill(Paper.raised)
+                                    .shadow(color: Paper.shadow.opacity(0.10), radius: 3, y: 1)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 
     private var onDeviceSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Status")
-                    .font(.body)
-                    .foregroundStyle(Paper.ink)
-                Spacer(minLength: 8)
-                if let reason = AppleOnDeviceOrganizer.unavailableReason() {
-                    Text(reason)
-                        .font(.subheadline)
-                        .foregroundStyle(Paper.muted)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    PaperStatus(.done, String(localized: "Ready"))
-                        .font(.subheadline)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text("Status")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    onDeviceStatusValue(singleLine: true)
                 }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Status")
+                        .font(.body)
+                        .foregroundStyle(Paper.ink)
+                    onDeviceStatusValue(singleLine: false)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
         }
         .phoneGroup()
+    }
+
+    @ViewBuilder
+    private func onDeviceStatusValue(singleLine: Bool) -> some View {
+        if let reason = AppleOnDeviceOrganizer.unavailableReason() {
+            Text(reason)
+                .font(.subheadline)
+                .foregroundStyle(Paper.muted)
+                .lineLimit(singleLine ? 1 : nil)
+                .multilineTextAlignment(singleLine ? .trailing : .leading)
+                .fixedSize(horizontal: singleLine, vertical: !singleLine)
+        } else {
+            PaperStatus(.done, String(localized: "Ready"))
+                .font(.subheadline)
+                .fixedSize(horizontal: singleLine, vertical: !singleLine)
+        }
     }
 
     private var customFieldsSection: some View {
@@ -220,9 +298,12 @@ struct PhoneAIModelSheet: View {
                     Button {
                         showsDetails.toggle()
                     } label: {
-                        Label("Details", systemImage: showsDetails ? "chevron.down" : "chevron.right")
+                        Label("Details", systemImage: showsDetails ? "chevron.down" : "chevron.forward")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Paper.accent)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: PhoneMetrics.control)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings.ai-details-toggle")
@@ -248,6 +329,7 @@ struct PhoneAIModelSheet: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Paper.muted)
             field()
+                .frame(minHeight: PhoneMetrics.control, alignment: .leading)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

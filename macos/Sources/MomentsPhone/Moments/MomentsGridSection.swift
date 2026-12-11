@@ -70,14 +70,15 @@ struct MomentsGridSectionView: View {
                         .font(.footnote)
                         .monospacedDigit()
                         .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if showsDisclosure {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Paper.muted)
                     .accessibilityHidden(true)

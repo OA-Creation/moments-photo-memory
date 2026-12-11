@@ -50,17 +50,19 @@ struct ChapterReadPage: View {
                 ZStack(alignment: .topLeading) {
                     PaperEmptyState(
                         symbol: "book.closed",
-                        title: String(localized: "No matching photos")
+                        title: String(localized: "No photos yet")
                     ) {
-                        PhoneActionButton("Back", kind: .plain, size: .small) {
-                            dismiss()
-                        }
-                        .accessibilityIdentifier("chapter.empty.back")
+                        EmptyView()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Paper.canvas.ignoresSafeArea())
                     standaloneBackButton
                 }
+            }
+        }
+        .onChange(of: shelf.chapter(id: chapterID) == nil) { (_: Bool, isMissing: Bool) in
+            if isMissing && isShowingFilter {
+                isShowingFilter = false
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -70,7 +72,7 @@ struct ChapterReadPage: View {
     private var standaloneBackButton: some View {
         PhoneGlassButton(
             "Back",
-            symbol: "chevron.left",
+            symbol: "chevron.backward",
             glass: .regular,
             iconOnly: true,
             action: { dismiss() }
@@ -119,6 +121,7 @@ struct ChapterReadPage: View {
                         subtitle: coverSubtitle(for: chapter),
                         isShared: isShared,
                         height: coverHeight,
+                        topClearance: CGFloat(safeTop) + PhoneMetrics.control + 20,
                         scrollSpaceName: scrollSpaceName
                     ) { (coverMaxY: Double) in
                         let collapsed: Bool = ChapterReadCoverMetrics.isHeaderCollapsed(coverMaxY: coverMaxY, safeTop: safeTop)
@@ -251,10 +254,13 @@ struct ChapterReadPage: View {
                 writeDayLabel(for: day)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Paper.ink.opacity(0.85))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
+            .padding(.vertical, 8)
             .frame(minHeight: PhoneMetrics.control)
             .contentShape(Capsule())
             .glassEffect(.regular.tint(Paper.raised.opacity(0.82)).interactive(), in: Capsule())

@@ -215,20 +215,44 @@ struct MomentsPage: View {
     }
 
     private func pageHeader(count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(String(localized: "page.moments", defaultValue: "Moments"))
-                .font(PaperType.hero)
-                .foregroundStyle(Paper.ink)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("moments.title")
-            if shelf.isBuilt || count > 0 {
-                Text(String(localized: "count.photos", defaultValue: "\(count) photos"))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Paper.muted)
-                    .accessibilityIdentifier("moments.count")
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(String(localized: "page.moments", defaultValue: "Moments"))
+                    .font(PaperType.hero)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("moments.title")
+                if shelf.isBuilt || count > 0 {
+                    Text(String(localized: "count.photos", defaultValue: "\(count) photos"))
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("moments.count")
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(localized: "page.moments", defaultValue: "Moments"))
+                    .font(PaperType.hero)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("moments.title")
+                if shelf.isBuilt || count > 0 {
+                    Text(String(localized: "count.photos", defaultValue: "\(count) photos"))
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("moments.count")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, PhoneMetrics.textInset)
     }
