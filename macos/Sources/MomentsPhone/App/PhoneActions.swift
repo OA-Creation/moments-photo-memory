@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import Observation
+@preconcurrency import Photos
 import SwiftData
 
 /// One reply under a memory, as plain values for iPhone pages (which never
@@ -83,6 +84,85 @@ struct PhoneCommentThread: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Plain-value media metadata for iPhone viewers and grids so page views never
+/// read SwiftData `MediaItem` directly.
+struct PhoneMediaPlaybackInfo: Equatable, Sendable {
+    let photoID: String
+    let kind: MediaKind
+    let duration: Double?
+    let isOwnPhoto: Bool
+    let photosLocalIdentifier: String?
+    let photosCloudIdentifier: String?
+
+    var isVideo: Bool { kind == .video }
+    var isLivePhoto: Bool { kind == .live }
+}
+
+/// Compact badge metadata (kind + duration) for grid tiles.
+struct PhoneMediaBadge: Equatable, Sendable {
+    let kind: MediaKind
+    let duration: Double?
+
+    var isVideo: Bool { kind == .video }
+    var isLivePhoto: Bool { kind == .live }
+}
+
+/// Formats video duration as `0:14`, `1:23`, or `1:02:03` for grid badges and
+/// playback overlays without touching the String Catalog.
+enum PhoneMediaDurationFormat {
+    static func text(for duration: Double?) -> String? {
+        guard let duration, duration.isFinite, duration > 0 else { return nil }
+        let totalSeconds: Int = max(1, Int(duration.rounded()))
+        let hours: Int = totalSeconds / 3_600
+        let minutes: Int = (totalSeconds % 3_600) / 60
+        let seconds: Int = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+/// Standardized keys for syncing pre-import iPhone `Recent` photo drafts and
+/// cross-device partner activity read state via SwiftData `LocalDecision` and
+/// `moments-own` `CollectionMemory`.
+enum RecentSyncKeys {
+    static let draftKeyPrefix = "moments.recent.draft."
+    static let readActivityIDsKey = "moments.recent.readActivityIDs"
+
+    static func draftKey(forCloudID cloudID: String) -> String {
+        "\(draftKeyPrefix)\(cloudID)"
+    }
+
+    static func cloudID(fromDraftKey key: String) -> String? {
+        guard key.hasPrefix(draftKeyPrefix) else { return nil }
+        let suffix = String(key.dropFirst(draftKeyPrefix.count))
+        return suffix.isEmpty ? nil : suffix
+    }
+}
+
+/// Outcome of persisting a memory written on a local `Recent` photo.
+enum RecentDraftSaveOutcome: Equatable, Sendable {
+    /// A matching `MediaItem` already existed, so the words were written
+    /// directly as a real `Memory` on that photo.
+    case attachedToMediaItem(mediaID: String)
+    /// Saved to SwiftData `LocalDecision` (`moments.recent.draft.<cloudID>`)
+    /// and mirrored to an own-zone `CollectionMemory` for immediate sync.
+    case savedSyncedDraft(cloudID: String)
+    /// Saved locally without a PhotoKit cloud identifier.
+    case savedLocalOnly
+    /// Empty text cleared any prior pending draft.
+    case cleared
+}
+
+/// Lookup table linking local/cloud Apple Photos identifiers to synced
+/// `MediaItem` IDs, kinds, and durations.
+struct PhoneRecentMediaIndex: Equatable, Sendable {
+    let mediaIDByLocalID: [String: String]
+    let mediaIDByCloudID: [String: String]
+    let badgesByMediaID: [String: PhoneMediaBadge]
+}
+
 /// The actions iPhone pages take on photos and memories — writing a memory
 /// (with debounced draft saving, switching away without loss, and finishing
 /// through the shared `PhotoNoteService`), adding comments, and toggling
@@ -122,6 +202,9 @@ final class PhoneActions {
     /// Bumped when AI writes are undone so place descriptions and overrides
     /// re-read immediately.
     private(set) var aiRevision = 0
+    /// Bumped when synced `Recent` drafts, day memories, or partner read state
+    /// change locally so `RecentPage` refreshes immediately.
+    private(set) var recentSyncRevision = 0
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
@@ -130,6 +213,12 @@ final class PhoneActions {
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
+    @ObservationIgnored private var cachedMediaBadgesKey: (Int, Int)?
+    @ObservationIgnored private var cachedMediaBadges: [String: PhoneMediaBadge] = [:]
+    /// Injectable PhotoKit cloud->local identifier resolver for tests.
+    @ObservationIgnored var resolveCloudToLocalPhotoID: (@Sendable ([String]) async -> [String: String])?
+    /// Injectable PhotoKit local-presence checker for tests.
+    @ObservationIgnored var checkLocalPhotoPresence: (@Sendable (String) async -> Bool)?
 
     private struct WritingSession {
         var baseline: LibraryMemorySnapshot?
@@ -800,6 +889,446 @@ final class PhoneActions {
         return next
     }
 
+    // MARK: Media playback & grid badges (A-12)
+
+    /// Returns cached kind & duration badges for every live `MediaItem` in one
+    /// lightweight SwiftData fetch, rebuilt only when `store` revisions move.
+    func mediaBadgesByPhotoID() -> [String: PhoneMediaBadge] {
+        let key: (Int, Int) = (store.serial, store.chapterSourcesRevision)
+        if let cachedKey = cachedMediaBadgesKey, cachedKey == key {
+            return cachedMediaBadges
+        }
+        var descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
+        )
+        descriptor.propertiesToFetch = [\.id, \.kindRaw, \.duration]
+        let rows: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        var map: [String: PhoneMediaBadge] = [:]
+        map.reserveCapacity(rows.count)
+        for row in rows {
+            map[row.id] = PhoneMediaBadge(kind: row.kind, duration: row.duration)
+        }
+        cachedMediaBadgesKey = key
+        cachedMediaBadges = map
+        return map
+    }
+
+    func mediaDuration(for photoID: String) -> Double? {
+        mediaBadgesByPhotoID()[photoID]?.duration
+    }
+
+    func isLivePhoto(for photoID: String) -> Bool {
+        mediaBadgesByPhotoID()[photoID]?.isLivePhoto ?? false
+    }
+
+    /// Plain-value playback metadata for `photoID` (`WritingPage` video and
+    /// Live Photo resolution).
+    func mediaPlaybackInfo(for photoID: String) -> PhoneMediaPlaybackInfo? {
+        _ = store.chapterSourcesRevision
+        guard let item = liveItem(id: photoID) else { return nil }
+        return PhoneMediaPlaybackInfo(
+            photoID: item.id,
+            kind: item.kind,
+            duration: item.duration,
+            isOwnPhoto: SyncModelCoding.isOwnPhoto(item),
+            photosLocalIdentifier: item.photosLocalIdentifier,
+            photosCloudIdentifier: item.photosCloudIdentifier
+        )
+    }
+
+    /// Resolves a local Apple Photos `localIdentifier` on this iPhone for
+    /// zero-bandwidth native video / Live Photo playback. Never prompts for
+    /// Photos permission; returns nil when unavailable (for example, a partner's
+    /// shared video that carries only a synced still preview frame).
+    func resolveLocalPhotosAssetIdentifier(for info: PhoneMediaPlaybackInfo) async -> String? {
+        guard info.isVideo || info.isLivePhoto else { return nil }
+
+        let hasInjectedResolver: Bool = checkLocalPhotoPresence != nil || resolveCloudToLocalPhotoID != nil
+        if !hasInjectedResolver {
+            let status: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            guard status == .authorized || status == .limited else { return nil }
+        }
+        let presenceChecker: @Sendable (String) async -> Bool = checkLocalPhotoPresence ?? { localID in
+            await Task.detached(priority: .userInitiated) {
+                PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject != nil
+            }.value
+        }
+        let cloudMapper: @Sendable ([String]) async -> [String: String] = resolveCloudToLocalPhotoID ?? { cloudIDs in
+            await Task.detached(priority: .userInitiated) {
+                let identifiers = cloudIDs.map(PHCloudIdentifier.init(stringValue:))
+                let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: identifiers)
+                var resolved: [String: String] = [:]
+                for (cloud, result) in mappings {
+                    if case .success(let localID) = result {
+                        resolved[cloud.stringValue] = localID
+                    }
+                }
+                return resolved
+            }.value
+        }
+
+        if let localID = info.photosLocalIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !localID.isEmpty,
+           await presenceChecker(localID) {
+            return localID
+        }
+
+        guard info.isOwnPhoto,
+              let cloudID = info.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cloudID.isEmpty else {
+            return nil
+        }
+
+        let mapped: [String: String] = await cloudMapper([cloudID])
+        if let resolvedLocal = mapped[cloudID], !resolvedLocal.isEmpty {
+            return resolvedLocal
+        }
+        return nil
+    }
+
+    // MARK: Recent pre-import synced drafts, day memories & read state (A-11)
+
+    /// Builds a single-fetch lookup linking Apple Photos local and cloud
+    /// identifiers to live synced `MediaItem` IDs and media badges.
+    func recentMediaIndex() -> PhoneRecentMediaIndex {
+        _ = store.chapterSourcesRevision
+        _ = store.serial
+        var descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
+        )
+        descriptor.propertiesToFetch = [\.id, \.kindRaw, \.duration, \.photosLocalIdentifier, \.photosCloudIdentifier]
+        let rows: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        var byLocal: [String: String] = [:]
+        var byCloud: [String: String] = [:]
+        var badges: [String: PhoneMediaBadge] = [:]
+        badges.reserveCapacity(rows.count)
+        for row in rows {
+            badges[row.id] = PhoneMediaBadge(kind: row.kind, duration: row.duration)
+            if let local = row.photosLocalIdentifier, !local.isEmpty, byLocal[local] == nil {
+                byLocal[local] = row.id
+            }
+            if let cloud = row.photosCloudIdentifier, !cloud.isEmpty, byCloud[cloud] == nil {
+                byCloud[cloud] = row.id
+            }
+        }
+        return PhoneRecentMediaIndex(
+            mediaIDByLocalID: byLocal,
+            mediaIDByCloudID: byCloud,
+            badgesByMediaID: badges
+        )
+    }
+
+    /// Reads own day-level memories persisted as real synced `CollectionMemory`
+    /// records (`scope == .day`), keyed by `yyyy-MM-dd` day key.
+    func recentDayMemories() -> [String: String] {
+        _ = store.writtenTextRevision
+        _ = store.chapterSourcesRevision
+        _ = recentSyncRevision
+        let dayScope: String = NoteMemoryScope.day.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == dayScope },
+            sortBy: [SortDescriptor(\CollectionMemory.updatedAt), SortDescriptor(\CollectionMemory.id)]
+        )
+        let rows: [CollectionMemory] = (try? context.fetch(descriptor)) ?? []
+        var map: [String: String] = [:]
+        for row in rows where AuthorNames.isLocal(row.authorAccountID) {
+            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            map[row.scopeKey] = trimmed
+        }
+        return map
+    }
+
+    /// Persists a `Recent` "Write about this day…" memory as a real synced
+    /// `CollectionMemory(scope: .day, scopeKey: dayKey)` so words never stay
+    /// trapped in device-only `UserDefaults`.
+    @discardableResult
+    func saveRecentDayMemory(_ text: String, for dayKey: String) -> Bool {
+        let trimmedKey: String = dayKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { return false }
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dayScope: String = NoteMemoryScope.day.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == dayScope && $0.scopeKey == trimmedKey },
+            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
+        )
+        let existingOwn: [CollectionMemory] = ((try? context.fetch(descriptor)) ?? []).filter {
+            AuthorNames.isLocal($0.authorAccountID)
+        }
+
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
+
+        if trimmed.isEmpty {
+            guard !existingOwn.isEmpty else { return true }
+            for row in existingOwn {
+                deletedKeys.insert(SyncRecordKey(.collectionMemory, row.id))
+                context.delete(row)
+            }
+        } else if let primary = existingOwn.first {
+            if primary.text != trimmed {
+                primary.text = trimmed
+                primary.updatedAt = .now
+                savedKeys.insert(SyncRecordKey(.collectionMemory, primary.id))
+            }
+            for extra in existingOwn.dropFirst() {
+                deletedKeys.insert(SyncRecordKey(.collectionMemory, extra.id))
+                context.delete(extra)
+            }
+        } else {
+            let created = CollectionMemory(
+                scope: .day,
+                scopeKey: trimmedKey,
+                text: trimmed,
+                authorAccountID: MomentsAccount.localID
+            )
+            context.insert(created)
+            savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))
+        }
+
+        guard !savedKeys.isEmpty || !deletedKeys.isEmpty else { return true }
+        guard context.saveOrReport() else { return false }
+        onLocalSave(savedKeys, deletedKeys)
+        recentSyncRevision &+= 1
+        return true
+    }
+
+    /// Reads a pending pre-import `Recent` photo draft keyed by `cloudID` from
+    /// SwiftData `LocalDecision` (`moments.recent.draft.<cloudID>`) or its
+    /// mirrored own-zone `CollectionMemory`.
+    func recentLocalPhotoDraft(forCloudIdentifier cloudID: String?) -> String {
+        _ = store.writtenTextRevision
+        _ = recentSyncRevision
+        guard let cleaned = cloudID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleaned.isEmpty else {
+            return ""
+        }
+        let key: String = RecentSyncKeys.draftKey(forCloudID: cleaned)
+        if let decisionText = fetchLocalDecisionString(forKey: key), !decisionText.isEmpty {
+            return decisionText
+        }
+        let photoScope: String = NoteMemoryScope.photo.rawValue
+        var descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope && $0.scopeKey == key }
+        )
+        descriptor.fetchLimit = 1
+        if let mirrored = try? context.fetch(descriptor).first,
+           AuthorNames.isLocal(mirrored.authorAccountID) {
+            return mirrored.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    /// Persists a memory written on a local `Recent` photo:
+    /// 1. If a synced/imported `MediaItem` already matches `localIdentifier` or
+    ///    `cloudIdentifier`, writes directly into a real `Memory` on that item.
+    /// 2. Otherwise, persists under `LocalDecision` key
+    ///    `moments.recent.draft.<cloudID>` AND mirrors to a private `moments-own`
+    ///    `CollectionMemory(scope: .photo, scopeKey: ...)` so words sync across
+    ///    the user's own devices immediately without leaking to `moments-shared`.
+    @discardableResult
+    func saveRecentLocalPhotoDraft(
+        _ text: String,
+        localIdentifier: String,
+        cloudIdentifier: String?
+    ) -> RecentDraftSaveOutcome {
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedCloud: String? = cloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validCloud: String? = (cleanedCloud?.isEmpty == false) ? cleanedCloud : nil
+
+        if let matchingItem = findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: validCloud) {
+            if !trimmed.isEmpty {
+                _ = finishWriting(trimmed, for: matchingItem.id)
+                if let validCloud {
+                    clearPendingRecentDraft(forCloudID: validCloud)
+                }
+                return .attachedToMediaItem(mediaID: matchingItem.id)
+            } else {
+                if let validCloud {
+                    clearPendingRecentDraft(forCloudID: validCloud)
+                }
+                return .cleared
+            }
+        }
+
+        guard let validCloud else {
+            return trimmed.isEmpty ? .cleared : .savedLocalOnly
+        }
+
+        let key: String = RecentSyncKeys.draftKey(forCloudID: validCloud)
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
+
+        if trimmed.isEmpty {
+            deleteLocalDecision(forKey: key)
+            deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
+            guard context.saveOrReport() else { return .cleared }
+            if !deletedKeys.isEmpty {
+                onLocalSave([], deletedKeys)
+            }
+            recentSyncRevision &+= 1
+            return .cleared
+        }
+
+        upsertLocalDecision(string: trimmed, forKey: key)
+        upsertMirroredPhotoDraft(text: trimmed, forKey: key, savedKeys: &savedKeys, deletedKeys: &deletedKeys)
+        guard context.saveOrReport() else { return .savedLocalOnly }
+        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
+            onLocalSave(savedKeys, deletedKeys)
+        }
+        recentSyncRevision &+= 1
+        return .savedSyncedDraft(cloudID: validCloud)
+    }
+
+    /// Graduates any pending pre-import `Recent` drafts (`LocalDecision` or
+    /// mirrored own-zone `CollectionMemory`) onto matching `MediaItem`s once
+    /// those photos arrive via import or sync. Returns the graduated media IDs.
+    @discardableResult
+    func reconcilePendingRecentDrafts(localToCloudID: [String: String] = [:]) -> [String] {
+        var pendingByCloudID: [String: String] = [:]
+
+        let decisionRows: [LocalDecision] = (try? context.fetch(FetchDescriptor<LocalDecision>())) ?? []
+        for row in decisionRows {
+            guard let cloudID = RecentSyncKeys.cloudID(fromDraftKey: row.key),
+                  let text = LibraryDecisions.decode(row.value) as? String else {
+                continue
+            }
+            let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                pendingByCloudID[cloudID] = trimmed
+            }
+        }
+
+        let photoScope: String = NoteMemoryScope.photo.rawValue
+        let mirroredRows: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope }
+        ))) ?? []
+        for row in mirroredRows where AuthorNames.isLocal(row.authorAccountID) {
+            guard let cloudID = RecentSyncKeys.cloudID(fromDraftKey: row.scopeKey) else { continue }
+            let trimmed: String = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, pendingByCloudID[cloudID] == nil {
+                pendingByCloudID[cloudID] = trimmed
+            }
+        }
+
+        guard !pendingByCloudID.isEmpty else { return [] }
+
+        var localIDsByCloudID: [String: [String]] = [:]
+        for (localID, cloudID) in localToCloudID where !localID.isEmpty && !cloudID.isEmpty {
+            localIDsByCloudID[cloudID, default: []].append(localID)
+        }
+
+        var savedKeys = Set<SyncRecordKey>()
+        var deletedKeys = Set<SyncRecordKey>()
+        var graduatedMediaIDs: [String] = []
+
+        for (cloudID, draftText) in pendingByCloudID.sorted(by: { $0.key < $1.key }) {
+            var matched: MediaItem? = findLiveMediaItem(localIdentifier: nil, cloudIdentifier: cloudID)
+            if matched == nil, let localIDs = localIDsByCloudID[cloudID] {
+                for localID in localIDs {
+                    if let found = findLiveMediaItem(localIdentifier: localID, cloudIdentifier: nil) {
+                        matched = found
+                        break
+                    }
+                }
+            }
+            guard let item = matched else { continue }
+
+            if let existing = item.ownMemory {
+                let existingTrimmed: String = existing.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if existingTrimmed.isEmpty {
+                    existing.text = draftText
+                    existing.updatedAt = .now
+                    existing.updatedBy = MomentsAccount.localID
+                    existing.revision += 1
+                    savedKeys.insert(SyncRecordKey(.memory, existing.id))
+                } else if existingTrimmed != draftText && !existingTrimmed.contains(draftText) {
+                    let revision = MemoryRevision(
+                        text: existing.text,
+                        editedBy: existing.updatedBy ?? MomentsAccount.localID,
+                        editedAt: existing.updatedAt,
+                        baseRevision: existing.revision,
+                        reason: "recent-draft-merge",
+                        memory: existing
+                    )
+                    context.insert(revision)
+                    existing.text = "\(existingTrimmed)\n\n\(draftText)"
+                    existing.updatedAt = .now
+                    existing.updatedBy = MomentsAccount.localID
+                    existing.revision += 1
+                    savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+                    savedKeys.insert(SyncRecordKey(.memory, existing.id))
+                }
+            } else {
+                let created = Memory(
+                    text: draftText,
+                    author: .me,
+                    authorAccountID: MomentsAccount.localID,
+                    updatedBy: MomentsAccount.localID,
+                    mediaItem: item
+                )
+                context.insert(created)
+                savedKeys.insert(SyncRecordKey(.memory, created.id))
+            }
+
+            let key: String = RecentSyncKeys.draftKey(forCloudID: cloudID)
+            deleteLocalDecision(forKey: key)
+            deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
+            graduatedMediaIDs.append(item.id)
+        }
+
+        guard !graduatedMediaIDs.isEmpty else { return [] }
+        guard context.saveOrReport() else { return [] }
+        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
+            onLocalSave(savedKeys, deletedKeys)
+        }
+        recentSyncRevision &+= 1
+        return graduatedMediaIDs
+    }
+
+    /// Partner activity IDs marked as read in SwiftData `LocalDecision`
+    /// (`moments.recent.readActivityIDs`), shared across devices.
+    func syncedReadActivityIDs() -> Set<String> {
+        _ = store.writtenTextRevision
+        _ = recentSyncRevision
+        let key: String = RecentSyncKeys.readActivityIDsKey
+        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
+        descriptor.fetchLimit = 1
+        guard let row = try? context.fetch(descriptor).first,
+              let decoded = LibraryDecisions.decode(row.value) as? [String] else {
+            return []
+        }
+        return Set(decoded.filter { !$0.isEmpty })
+    }
+
+    /// Merges `ids` into SwiftData `LocalDecision` (`moments.recent.readActivityIDs`)
+    /// so reading a partner update on Mac or iPhone clears the unread dot on
+    /// both devices.
+    @discardableResult
+    func markRecentActivitiesRead(_ ids: some Sequence<String>) -> Bool {
+        let incoming: Set<String> = Set(ids.filter { !$0.isEmpty })
+        guard !incoming.isEmpty else { return true }
+        let existing: Set<String> = syncedReadActivityIDs()
+        let merged: Set<String> = existing.union(incoming)
+        guard merged != existing else { return true }
+
+        let sorted: [String] = merged.sorted()
+        guard let encoded: Data = LibraryDecisions.encode(sorted) else { return false }
+        let key: String = RecentSyncKeys.readActivityIDsKey
+        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
+        descriptor.fetchLimit = 1
+        if let row = try? context.fetch(descriptor).first {
+            row.value = encoded
+            row.updatedAt = .now
+        } else {
+            context.insert(LocalDecision(key: key, value: encoded, updatedAt: .now))
+        }
+        guard context.saveOrReport() else { return false }
+        LibraryDecisions.shared.set(sorted, forKey: key)
+        recentSyncRevision &+= 1
+        return true
+    }
+
     // MARK: Lookups
 
     private func persistCommentDrafts() {
@@ -824,5 +1353,121 @@ final class PhoneActions {
         var descriptor = FetchDescriptor<Memory>(predicate: #Predicate<Memory> { $0.id == id })
         descriptor.fetchLimit = 1
         return ((try? context.fetchCount(descriptor)) ?? 0) > 0
+    }
+
+    private func findLiveMediaItem(localIdentifier: String?, cloudIdentifier: String?) -> MediaItem? {
+        if let local = localIdentifier, !local.isEmpty {
+            var descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.deletedAt == nil && $0.photosLocalIdentifier == local }
+            )
+            descriptor.fetchLimit = 1
+            if let match = try? context.fetch(descriptor).first {
+                return match
+            }
+        }
+        if let cloud = cloudIdentifier, !cloud.isEmpty {
+            var descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { $0.deletedAt == nil && $0.photosCloudIdentifier == cloud }
+            )
+            descriptor.fetchLimit = 1
+            if let match = try? context.fetch(descriptor).first {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func fetchLocalDecisionString(forKey key: String) -> String? {
+        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
+        descriptor.fetchLimit = 1
+        guard let row = try? context.fetch(descriptor).first,
+              let text = LibraryDecisions.decode(row.value) as? String else {
+            return nil
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func upsertLocalDecision(string value: String, forKey key: String) {
+        guard let encoded: Data = LibraryDecisions.encode(value) else { return }
+        var descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
+        descriptor.fetchLimit = 1
+        if let existing = try? context.fetch(descriptor).first {
+            existing.value = encoded
+            existing.updatedAt = .now
+        } else {
+            context.insert(LocalDecision(key: key, value: encoded, updatedAt: .now))
+        }
+        LibraryDecisions.shared.set(value, forKey: key)
+    }
+
+    private func deleteLocalDecision(forKey key: String) {
+        let descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate<LocalDecision> { $0.key == key })
+        for row in (try? context.fetch(descriptor)) ?? [] {
+            context.delete(row)
+        }
+        LibraryDecisions.shared.removeObject(forKey: key)
+    }
+
+    private func upsertMirroredPhotoDraft(
+        text: String,
+        forKey key: String,
+        savedKeys: inout Set<SyncRecordKey>,
+        deletedKeys: inout Set<SyncRecordKey>
+    ) {
+        let photoScope: String = NoteMemoryScope.photo.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope && $0.scopeKey == key },
+            sortBy: [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
+        )
+        let existingOwn: [CollectionMemory] = ((try? context.fetch(descriptor)) ?? []).filter {
+            AuthorNames.isLocal($0.authorAccountID)
+        }
+        if let primary = existingOwn.first {
+            if primary.text != text {
+                primary.text = text
+                primary.updatedAt = .now
+                savedKeys.insert(SyncRecordKey(.collectionMemory, primary.id))
+            }
+            for extra in existingOwn.dropFirst() {
+                deletedKeys.insert(SyncRecordKey(.collectionMemory, extra.id))
+                context.delete(extra)
+            }
+        } else {
+            let created = CollectionMemory(
+                scope: .photo,
+                scopeKey: key,
+                text: text,
+                authorAccountID: MomentsAccount.localID
+            )
+            context.insert(created)
+            savedKeys.insert(SyncRecordKey(.collectionMemory, created.id))
+        }
+    }
+
+    private func deleteMirroredPhotoDraft(forKey key: String, deletedKeys: inout Set<SyncRecordKey>) {
+        let photoScope: String = NoteMemoryScope.photo.rawValue
+        let descriptor = FetchDescriptor<CollectionMemory>(
+            predicate: #Predicate<CollectionMemory> { $0.scopeRaw == photoScope && $0.scopeKey == key }
+        )
+        let existingOwn: [CollectionMemory] = ((try? context.fetch(descriptor)) ?? []).filter {
+            AuthorNames.isLocal($0.authorAccountID)
+        }
+        for row in existingOwn {
+            deletedKeys.insert(SyncRecordKey(.collectionMemory, row.id))
+            context.delete(row)
+        }
+    }
+
+    private func clearPendingRecentDraft(forCloudID cloudID: String) {
+        let key: String = RecentSyncKeys.draftKey(forCloudID: cloudID)
+        var deletedKeys = Set<SyncRecordKey>()
+        deleteLocalDecision(forKey: key)
+        deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
+        if context.hasChanges, context.saveOrReport() {
+            if !deletedKeys.isEmpty {
+                onLocalSave([], deletedKeys)
+            }
+            recentSyncRevision &+= 1
+        }
     }
 }

@@ -11,6 +11,7 @@ import UIKit
 struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
     let id: String
     let localIdentifier: String
+    let cloudIdentifier: String?
     let creationDate: Date?
     let libraryPhotoID: String?
     let chapterID: String?
@@ -18,20 +19,26 @@ struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
     let writers: RecentPhotoWriter
     let personIDs: Set<String>
     let isVideo: Bool
+    let duration: Double?
+    let isLivePhoto: Bool
 
     init(
         id: String? = nil,
         localIdentifier: String,
+        cloudIdentifier: String? = nil,
         creationDate: Date?,
         libraryPhotoID: String? = nil,
         chapterID: String? = nil,
         chapterName: String? = nil,
         writers: RecentPhotoWriter = .none,
         personIDs: Set<String> = [],
-        isVideo: Bool = false
+        isVideo: Bool = false,
+        duration: Double? = nil,
+        isLivePhoto: Bool = false
     ) {
         self.id = id ?? localIdentifier
         self.localIdentifier = localIdentifier
+        self.cloudIdentifier = cloudIdentifier
         self.creationDate = creationDate
         self.libraryPhotoID = libraryPhotoID
         self.chapterID = chapterID
@@ -39,6 +46,8 @@ struct RecentSystemAsset: Identifiable, Equatable, Hashable, Sendable {
         self.writers = writers
         self.personIDs = personIDs
         self.isVideo = isVideo
+        self.duration = duration
+        self.isLivePhoto = isLivePhoto
     }
 }
 
@@ -57,10 +66,20 @@ protocol RecentPhotosProvider: AnyObject {
     func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)?
     func presentLimitedLibraryPicker()
     func openAppSettings()
+    func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String]
 }
 
 extension RecentPhotosProvider {
     var syntheticPeople: [RecentPersonItem] { [] }
+
+    func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String] {
+        [:]
+    }
+
+    func cloudIdentifier(forLocalIdentifier localIdentifier: String) async -> String? {
+        guard !localIdentifier.isEmpty else { return nil }
+        return await cloudIdentifiers(forLocalIdentifiers: [localIdentifier])[localIdentifier]
+    }
 }
 
 /// Maps the shared `PhotosAuthorizationStatus` into `MomentsCore`'s pure
@@ -133,38 +152,87 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
             }
         let top: [PhotosLibraryCandidate] = Array(dated.prefix(limit))
         let topIDs: [String] = top.map(\.localIdentifier)
-        let videoIDs: Set<String> = await Self.resolveVideoIdentifiers(for: topIDs, source: photoSource)
+        let metadataByID: [String: AssetMediaMetadata] = await Self.resolveMediaMetadata(for: topIDs, source: photoSource)
+        let cloudIDs: [String: String] = await cloudIdentifiers(forLocalIdentifiers: topIDs)
         return top.map { (candidate: PhotosLibraryCandidate) -> RecentSystemAsset in
-            RecentSystemAsset(
+            let meta: AssetMediaMetadata? = metadataByID[candidate.localIdentifier]
+            return RecentSystemAsset(
                 localIdentifier: candidate.localIdentifier,
+                cloudIdentifier: cloudIDs[candidate.localIdentifier] ?? meta?.cloudIdentifier,
                 creationDate: candidate.creationDate,
-                isVideo: videoIDs.contains(candidate.localIdentifier)
+                isVideo: meta?.isVideo ?? false,
+                duration: meta?.duration,
+                isLivePhoto: meta?.isLivePhoto ?? false
             )
         }
     }
 
-    private static func resolveVideoIdentifiers(
+    private struct AssetMediaMetadata: Sendable {
+        let isVideo: Bool
+        let duration: Double?
+        let isLivePhoto: Bool
+        let cloudIdentifier: String?
+    }
+
+    private static func resolveMediaMetadata(
         for localIdentifiers: [String],
         source: any PhotosAssetSource
-    ) async -> Set<String> {
-        guard !localIdentifiers.isEmpty else { return [] }
+    ) async -> [String: AssetMediaMetadata] {
+        guard !localIdentifiers.isEmpty else { return [:] }
         if source is PhotoKitAssetSource {
-            return await Task.detached(priority: .userInitiated) { () -> Set<String> in
-                var videos: Set<String> = []
-                // design-allow: phone-data 仅按局部标识批量查询媒体类型（视频标记），不修改或直接管理相册数据
+            return await Task.detached(priority: .userInitiated) { () -> [String: AssetMediaMetadata] in
+                var result: [String: AssetMediaMetadata] = [:]
+                // design-allow: phone-data 仅按局部标识批量查询媒体类型、视频时长与 Live 标记，不修改相册数据
                 let fetched = PHAsset.fetchAssets(withLocalIdentifiers: localIdentifiers, options: nil)
                 fetched.enumerateObjects { (asset, _, _) in
-                    if asset.mediaType == .video {
-                        videos.insert(asset.localIdentifier)
-                    }
+                    let isVideo: Bool = asset.mediaType == .video
+                    let isLive: Bool = asset.mediaSubtypes.contains(.photoLive)
+                    result[asset.localIdentifier] = AssetMediaMetadata(
+                        isVideo: isVideo,
+                        duration: isVideo && asset.duration > 0 ? asset.duration : nil,
+                        isLivePhoto: isLive,
+                        cloudIdentifier: nil
+                    )
                 }
-                return videos
+                return result
             }.value
         }
         let descriptors: [PhotosAssetDescriptor] = (try? await source.fetchAssets(selection: .identifiers(localIdentifiers))) ?? []
-        return Set(descriptors.compactMap { (descriptor: PhotosAssetDescriptor) -> String? in
-            descriptor.mediaType == .video ? descriptor.localIdentifier : nil
-        })
+        var result: [String: AssetMediaMetadata] = [:]
+        for descriptor in descriptors {
+            result[descriptor.localIdentifier] = AssetMediaMetadata(
+                isVideo: descriptor.mediaType == .video,
+                duration: descriptor.mediaType == .video ? descriptor.duration : nil,
+                isLivePhoto: descriptor.mediaSubtypes.contains(.live),
+                cloudIdentifier: descriptor.cloudIdentifier
+            )
+        }
+        return result
+    }
+
+    func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String] {
+        guard !localIdentifiers.isEmpty else { return [:] }
+        if source is PhotoKitAssetSource {
+            return await Task.detached(priority: .userInitiated) { () -> [String: String] in
+                // design-allow: phone-data 仅查询本地照片对应的 iCloud 标识以打通先写后同步闭环
+                let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: localIdentifiers)
+                var resolved: [String: String] = [:]
+                for (localID, outcome) in mappings {
+                    if case .success(let cloudID) = outcome {
+                        resolved[localID] = cloudID.stringValue
+                    }
+                }
+                return resolved
+            }.value
+        }
+        let descriptors: [PhotosAssetDescriptor] = (try? await source.fetchAssets(selection: .identifiers(localIdentifiers))) ?? []
+        var resolved: [String: String] = [:]
+        for descriptor in descriptors {
+            if let cloudID = descriptor.cloudIdentifier, !cloudID.isEmpty {
+                resolved[descriptor.localIdentifier] = cloudID
+            }
+        }
+        return resolved
     }
 
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) -> UIImage? {
@@ -606,6 +674,24 @@ final class RecentPhotosController {
 
     func openAppSettings() {
         provider?.openAppSettings()
+    }
+
+    var localToCloudIdentifiers: [String: String] {
+        var map: [String: String] = [:]
+        for asset in assets {
+            if let cloudID = asset.cloudIdentifier, !cloudID.isEmpty {
+                map[asset.localIdentifier] = cloudID
+            }
+        }
+        return map
+    }
+
+    func cloudIdentifier(forLocalIdentifier localIdentifier: String) async -> String? {
+        if let cached = assets.first(where: { $0.localIdentifier == localIdentifier })?.cloudIdentifier,
+           !cached.isEmpty {
+            return cached
+        }
+        return await provider?.cloudIdentifier(forLocalIdentifier: localIdentifier)
     }
 
     func cachedThumbnail(forLocalIdentifier localIdentifier: String, size: CGSize, scale: CGFloat) -> UIImage? {

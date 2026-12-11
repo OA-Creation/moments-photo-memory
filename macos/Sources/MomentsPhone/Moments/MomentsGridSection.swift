@@ -141,6 +141,7 @@ private struct MomentsPhotoTile: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PhoneActions.self) private var actions: PhoneActions?
     @State private var image: ThumbnailImage?
 
     private static let targetSide: CGFloat = 160
@@ -178,14 +179,11 @@ private struct MomentsPhotoTile: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if photo.isVideo {
-                    Image(systemName: "play.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.white)
-                        .shadow(color: Paper.shadow.opacity(0.45), radius: 2, y: 1)
-                        .padding(6)
-                        .accessibilityHidden(true)
-                }
+                PhoneMediaTileBadge(
+                    isVideo: photo.isVideo,
+                    duration: actions?.mediaDuration(for: photo.id),
+                    isLivePhoto: actions?.isLivePhoto(for: photo.id) ?? false
+                )
             }
             .contentShape(shape)
             .task(id: loadKey) {

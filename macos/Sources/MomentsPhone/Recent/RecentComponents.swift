@@ -240,15 +240,15 @@ private struct RecentCardPressStyle: ButtonStyle {
 struct RecentPartnerToastView: View {
     let arrival: RecentPartnerArrival
     let partnerName: String
+    var partnerFace: Image? = nil
+    var activityKind: RecentActivityKind = .memory
     let action: () -> Void
 
     var body: some View {
-        let message: String = arrival.count == 1
-            ? String(localized: "\(partnerName) wrote a new memory")
-            : String(localized: "\(partnerName) wrote \(arrival.count) new memories")
+        let message: String = toastMessage
         Button(action: action) {
             HStack(spacing: 10) {
-                PhoneAvatar(face: nil, size: .chip)
+                PhoneAvatar(face: partnerFace, size: .chip)
                 Text(message)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(Paper.ink)
@@ -270,6 +270,20 @@ struct RecentPartnerToastView: View {
         .glassEffect(.regular.interactive(), in: Capsule())
         .accessibilityLabel(message)
         .accessibilityIdentifier("recent.partnerToast")
+    }
+
+    private var toastMessage: String {
+        if arrival.count == 1 {
+            switch activityKind {
+            case .memory:
+                return String(localized: "\(partnerName) wrote a new memory")
+            case .comment:
+                return String(localized: "\(partnerName) replied to your memory")
+            case .reply:
+                return String(localized: "\(partnerName) replied to you")
+            }
+        }
+        return String(localized: "\(partnerName) wrote \(arrival.count) new memories")
     }
 }
 
@@ -330,6 +344,8 @@ struct RecentPhotoTileView: View {
     let photosController: RecentPhotosController
     var overflowCount: Int = 0
     var isVideo: Bool = false
+    var videoDuration: Double? = nil
+    var isLivePhoto: Bool = false
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
@@ -361,13 +377,12 @@ struct RecentPhotoTileView: View {
         .clipShape(shape)
         .writerDot(overflowCount > 0 ? nil : photo.writers.phoneWriters)
         .overlay(alignment: .bottomTrailing) {
-            if isVideo && overflowCount == 0 {
-                Image(systemName: "play.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.white)
-                    .shadow(color: Paper.shadow.opacity(0.45), radius: 2, y: 1)
-                    .padding(6)
-                    .accessibilityHidden(true)
+            if overflowCount == 0 {
+                PhoneMediaTileBadge(
+                    isVideo: isVideo,
+                    duration: videoDuration,
+                    isLivePhoto: isLivePhoto
+                )
             }
         }
         .task(id: taskKey) {
@@ -627,9 +642,12 @@ struct RecentDayCardView: View {
     let dayTitle: String
     let photosController: RecentPhotosController
     var videoPhotoIDs: Set<String> = []
+    var videoDurationsByPhotoID: [String: Double] = [:]
+    var livePhotoIDs: Set<String> = []
     let onOpenPhoto: (RecentLocalPhoto) -> Void
     let onOpenChapter: (String) -> Void
     let onWriteDay: (RecentDayGroup) -> Void
+    var onOpenDayGrid: ((RecentDayGroup) -> Void)? = nil
 
     private static let collageHeight: CGFloat = 228
     private static let tileGap: CGFloat = 6
@@ -779,7 +797,11 @@ struct RecentDayCardView: View {
         identifier: String
     ) -> some View {
         Button {
-            onOpenPhoto(photo)
+            if overflowCount > 0, let onOpenDayGrid {
+                onOpenDayGrid(group)
+            } else {
+                onOpenPhoto(photo)
+            }
         } label: {
             RecentPhotoTileView(
                 photo: photo,
@@ -787,11 +809,18 @@ struct RecentDayCardView: View {
                 cornerRadius: PhoneRadius.thumbnail,
                 photosController: photosController,
                 overflowCount: overflowCount,
-                isVideo: videoPhotoIDs.contains(photo.id)
+                isVideo: videoPhotoIDs.contains(photo.id),
+                videoDuration: videoDurationsByPhotoID[photo.id],
+                isLivePhoto: livePhotoIDs.contains(photo.id)
             )
             .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
         }
         .buttonStyle(RecentCardPressStyle())
+        .accessibilityLabel(
+            overflowCount > 0
+                ? String(localized: "All photos (\(group.totalCount))")
+                : dayTitle
+        )
         .accessibilityIdentifier(identifier)
     }
 
@@ -830,5 +859,67 @@ struct RecentDayCardView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("recent.day.writeButton")
+    }
+}
+
+/// Full-day 3-column photo & video grid sheet opened by tapping the `+N`
+/// overflow tile on a `RecentDayCardView` (`A-14`), so every photo taken on
+/// that day is directly browsable and writable.
+struct RecentDayAllPhotosSheet: View {
+    let dayGroup: RecentDayGroup
+    let dayTitle: String
+    let photosController: RecentPhotosController
+    var videoPhotoIDs: Set<String> = []
+    var videoDurationsByPhotoID: [String: Double] = [:]
+    var livePhotoIDs: Set<String> = []
+    let onSelectPhoto: (RecentLocalPhoto) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    private let columns: [GridItem] = Array(
+        repeating: GridItem(.flexible(), spacing: 4),
+        count: 3
+    )
+
+    var body: some View {
+        PhoneSheet(dayTitle) {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(dayGroup.photos) { (photo: RecentLocalPhoto) in
+                    Button {
+                        dismiss()
+                        onSelectPhoto(photo)
+                    } label: {
+                        Color.clear
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay {
+                                GeometryReader { (proxy: GeometryProxy) in
+                                    RecentPhotoTileView(
+                                        photo: photo,
+                                        size: proxy.size,
+                                        cornerRadius: PhoneRadius.thumbnail,
+                                        photosController: photosController,
+                                        isVideo: videoPhotoIDs.contains(photo.id),
+                                        videoDuration: videoDurationsByPhotoID[photo.id],
+                                        isLivePhoto: livePhotoIDs.contains(photo.id)
+                                    )
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
+                    }
+                    .buttonStyle(RecentCardPressStyle())
+                    .accessibilityIdentifier("recent.dayGrid.photo")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("recent.dayGrid.grid")
+        } leading: {
+            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
+                dismiss()
+            }
+            .accessibilityIdentifier("recent.dayGrid.close")
+        } trailing: {
+            EmptyView()
+        }
+        .accessibilityIdentifier("recent.dayGrid.sheet")
     }
 }

@@ -3,14 +3,16 @@ import MomentsCore
 import SwiftUI
 import UIKit
 
-/// The full-screen photo behind `WritingPage`: draws an already-decoded
-/// thumbnail on the first frame so the opening transition never flashes blank,
-/// then fades the full-screen image in no earlier than 0.18 seconds (motion
-/// spec 6.1) while sampling the region behind the paper plane off the main
-/// actor so `PhonePaperPlaneSent` picks light or dark lines automatically.
+/// The photo viewport behind `WritingPage`: always renders the photo at its
+/// true uncropped aspect ratio (`.scaledToFit()` — Item 90 Option 1), draws an
+/// already-decoded thumbnail on the first frame so the opening transition never
+/// flashes blank, then fades the sharp image in no earlier than 0.18 seconds
+/// (motion spec 6.1) while sampling luminance off the main actor so
+/// `PhonePaperPlaneSent` picks light or dark lines automatically.
 struct WritingPhotoBackdrop: View {
     let photoID: String
     let screenSize: CGSize
+    var backgroundTone: Color = Paper.canvas
     let onBrightnessChange: (Double?) -> Void
 
     @Environment(PhoneThumbnails.self) private var thumbnails
@@ -23,7 +25,7 @@ struct WritingPhotoBackdrop: View {
 
     var body: some View {
         ZStack {
-            Paper.shadow
+            backgroundTone
             if let placeholder {
                 photoLayer(placeholder)
             }
@@ -49,9 +51,8 @@ struct WritingPhotoBackdrop: View {
     private func photoLayer(_ image: UIImage) -> some View {
         Image(uiImage: image)
             .resizable()
-            .scaledToFill()
-            .frame(width: screenSize.width, height: screenSize.height)
-            .clipped()
+            .scaledToFit()
+            .frame(maxWidth: screenSize.width, maxHeight: screenSize.height)
     }
 
     private func loadPhoto() async {
