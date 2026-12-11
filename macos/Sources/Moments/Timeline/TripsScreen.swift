@@ -679,7 +679,11 @@ struct TripsScreen: View {
                 }
                 .scaleEffect(shelfScaledDown && !motionReduced ? 0.97 : 1)
                 .opacity(isShelfVisible ? 1 : 0)
-                .animation(motionReduced ? Motion.fadeIn : nil, value: isShelfVisible)
+                .transaction(value: isShelfVisible) { transaction in
+                    if motionReduced {
+                        transaction.animation = Motion.fadeIn
+                    }
+                }
                 .allowsHitTesting(isShelfVisible)
                 .accessibilityHidden(!isShelfVisible)
 

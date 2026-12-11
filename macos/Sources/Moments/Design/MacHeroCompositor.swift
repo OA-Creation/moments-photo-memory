@@ -232,14 +232,32 @@ final class MacHeroCompositorView: NSView {
     var onReachedTarget: (@MainActor (_ flightID: String) -> Void)?
     var onComplete: (@MainActor (_ flightID: String, _ isClosing: Bool) -> Void)?
 
+    private struct HeroStartSnapshot {
+        let bounds: CGRect
+        let position: CGPoint
+        let rotation: CGFloat
+        let containerCornerRadius: CGFloat
+        let photoBounds: CGRect
+        let photoPosition: CGPoint
+        let photoContentsRect: CGRect
+        let photoCornerRadius: CGFloat
+        let paperBounds: CGRect
+        let paperPosition: CGPoint
+        let paperOpacity: Float
+    }
+
     private var activeFlightID: String?
     private var activeLegID: Int = 0
     private var currentSpec: MacHeroCardSpec?
+    private var pendingSpec: MacHeroCardSpec?
     private var currentTargetRect: CGRect?
     private var currentTargetFocus: CoverFocus?
     private var currentTargetBorder: CGFloat = 0
     private var currentTargetRotation: Double = 0
     private var currentStep: MotionStep = .open
+    private var hasAnimatedHero: Bool = false
+    private var activeLegStartedAt: CFTimeInterval = 0
+    private var activeLegStart: HeroStartSnapshot?
     private var backsMountedCount: Int = 0
     private var backsAnimated: Bool = false
     private var hasStartedFadeOut: Bool = false
@@ -268,6 +286,10 @@ final class MacHeroCompositorView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateLayerScales()
+        if window != nil, let pending = pendingSpec {
+            pendingSpec = nil
+            apply(spec: pending)
+        }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -284,6 +306,21 @@ final class MacHeroCompositorView: NSView {
     /// Current unrotated hero container presentation rect in flipped local coordinates.
     var currentHeroPresentationFrame: CGRect {
         Self.unrotatedRect(of: heroContainer.presentation() ?? heroContainer)
+    }
+
+    /// Current hero container presentation bounding frame (`presentation()?.frame`) in flipped local coordinates.
+    var currentHeroPresentationBoundingFrame: CGRect {
+        (heroContainer.presentation() ?? heroContainer).frame
+    }
+
+    /// Current normalized `contentsRect` of the flying photo presentation layer.
+    var currentHeroPhotoPresentationContentsRect: CGRect {
+        (heroPhotoLayer.presentation() ?? heroPhotoLayer).contentsRect
+    }
+
+    /// True when Core Animation has live presentation layers for the hero flight.
+    var hasActiveHeroPresentationLayer: Bool {
+        heroContainer.presentation() != nil && heroPhotoLayer.presentation() != nil
     }
 
     /// Current unrotated back-print frames in this view's flipped local coordinates.
@@ -338,8 +375,12 @@ final class MacHeroCompositorView: NSView {
         activeLegID &+= 1
         activeFlightID = nil
         currentSpec = nil
+        pendingSpec = nil
         currentTargetRect = nil
         currentTargetFocus = nil
+        hasAnimatedHero = false
+        activeLegStartedAt = 0
+        activeLegStart = nil
         backsAnimated = false
         hasStartedFadeOut = false
         backsMountedCount = 0
@@ -366,16 +407,26 @@ final class MacHeroCompositorView: NSView {
             setupFreshFlight(spec, in: root)
         }
 
+        // Late-arriving back prints (off-screen close landing once shelf reports card).
+        if backsMountedCount == 0, !spec.backs.isEmpty {
+            mountBackLayers(spec.backs, steppedAside: spec.backsStepAsideOnStart, in: root)
+        }
+
+        // Do not ignite Core Animation springs before the view attaches to a
+        // window's `CAContext`; hold cleanly at `fromRect` and ignite inside
+        // `viewDidMoveToWindow()` so 100% of the spring plays visibly on screen.
+        guard window != nil else {
+            currentSpec = spec
+            pendingSpec = spec
+            return
+        }
+        pendingSpec = nil
+
         if spec.isFadingOut {
             guard !hasStartedFadeOut else { return }
             hasStartedFadeOut = true
             startFadeOut(flightID: spec.id, isClosing: spec.step == .close, in: root)
             return
-        }
-
-        // Late-arriving back prints (off-screen close landing once shelf reports card).
-        if backsMountedCount == 0, !spec.backs.isEmpty {
-            mountBackLayers(spec.backs, steppedAside: spec.backsStepAsideOnStart, in: root)
         }
 
         // Open flights animate backing prints stepping aside right away on Frame 0,
@@ -553,6 +604,7 @@ final class MacHeroCompositorView: NSView {
     private func animateBacksForOpen(_ backs: [MacHeroBackPrint]) {
         backsAnimated = true
         CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for (index, back) in backs.enumerated() where index < backContainers.count {
             let container = backContainers[index]
             let fromX = container.presentation()?.position.x ?? container.position.x
@@ -561,9 +613,9 @@ final class MacHeroCompositorView: NSView {
             let toRot = CGFloat((back.rotation + Double(back.side) * back.extraTurn) * .pi / 180)
             let fromOpacity = container.presentation()?.opacity ?? container.opacity
 
-            let moveX = Self.spring(keyPath: "position.x", from: fromX, to: toX, step: .open)
-            let spin = Self.spring(keyPath: "transform.rotation.z", from: fromRot, to: toRot, step: .open)
-            let fade = Self.spring(keyPath: "opacity", from: fromOpacity, to: Float(0), step: .quick)
+            let moveX = Self.springFloat(keyPath: "position.x", from: fromX, to: toX, step: .open)
+            let spin = Self.springFloat(keyPath: "transform.rotation.z", from: fromRot, to: toRot, step: .open)
+            let fade = Self.springFloat(keyPath: "opacity", from: CGFloat(fromOpacity), to: 0, step: .quick)
 
             container.position.x = toX
             container.transform = CATransform3DMakeRotation(toRot, 0, 0, 1)
@@ -582,15 +634,67 @@ final class MacHeroCompositorView: NSView {
         let flightID = spec.id
         let isClosing = spec.step == .close
         let fadeOutOnArrival = spec.fadeOutOnArrival
+        let now = CACurrentMediaTime()
 
-        let currentBounds = heroContainer.presentation()?.bounds ?? heroContainer.bounds
-        let currentPos = heroContainer.presentation()?.position ?? heroContainer.position
-        let currentRot = currentRotationZ(of: heroContainer)
+        // Capture the true visual start state:
+        // - Before the first animation leg starts (`!hasAnimatedHero`), the model
+        //   layers hold `fromRect` / `fromFocus` / `fromBorder` from `setupFreshFlight`.
+        // - If a retarget arrives before the prior leg has committed and rendered
+        //   at least one frame (`now - activeLegStartedAt < 0.016`, e.g. `ChapterCover`
+        //   reporting `693 -> 710 -> 693` on Frame 0 as legacy scrollbars lay out) or
+        //   while `presentation()` is nil, fall back to `activeLegStart` rather than
+        //   the already-mutated model layer (`targetRect`), which would otherwise
+        //   erase the flight and snap straight to the destination!
+        let useLivePresentation = hasAnimatedHero && (now - activeLegStartedAt) >= 0.016
+        let heroPres = useLivePresentation ? heroContainer.presentation() : nil
+        let photoPres = useLivePresentation ? heroPhotoLayer.presentation() : nil
+        let paperPres = useLivePresentation ? heroPaperLayer.presentation() : nil
+        let priorStart = hasAnimatedHero ? activeLegStart : nil
+
+        let currentBounds = heroPres?.bounds ?? priorStart?.bounds ?? heroContainer.bounds
+        let currentPos = heroPres?.position ?? priorStart?.position ?? heroContainer.position
+        let currentRot: CGFloat = {
+            if let heroPres {
+                return (heroPres.value(forKeyPath: "transform.rotation.z") as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
+            }
+            if let priorStart {
+                return priorStart.rotation
+            }
+            return currentRotationZ(of: heroContainer)
+        }()
+        let curContainerCorner = heroPres?.cornerRadius ?? priorStart?.containerCornerRadius ?? heroContainer.cornerRadius
+
+        let curInnerBounds = photoPres?.bounds ?? priorStart?.photoBounds ?? heroPhotoLayer.bounds
+        let curInnerPos = photoPres?.position ?? priorStart?.photoPosition ?? heroPhotoLayer.position
+        let curContentsRect = photoPres?.contentsRect ?? priorStart?.photoContentsRect ?? heroPhotoLayer.contentsRect
+        let curPhotoCorner = photoPres?.cornerRadius ?? priorStart?.photoCornerRadius ?? heroPhotoLayer.cornerRadius
+
+        let curPaperBounds = paperPres?.bounds ?? priorStart?.paperBounds ?? heroPaperLayer.bounds
+        let curPaperPos = paperPres?.position ?? priorStart?.paperPosition ?? heroPaperLayer.position
+        let curPaperOpacity = paperPres?.opacity ?? priorStart?.paperOpacity ?? heroPaperLayer.opacity
+
+        activeLegStart = HeroStartSnapshot(
+            bounds: currentBounds,
+            position: currentPos,
+            rotation: currentRot,
+            containerCornerRadius: curContainerCorner,
+            photoBounds: curInnerBounds,
+            photoPosition: curInnerPos,
+            photoContentsRect: curContentsRect,
+            photoCornerRadius: curPhotoCorner,
+            paperBounds: curPaperBounds,
+            paperPosition: curPaperPos,
+            paperOpacity: curPaperOpacity
+        )
+        hasAnimatedHero = true
+        activeLegStartedAt = now
+
         let targetBounds = CGRect(origin: .zero, size: targetRect.size)
         let targetPos = CGPoint(x: targetRect.midX, y: targetRect.midY)
         let targetRot = CGFloat(spec.toRotation * .pi / 180)
 
         CATransaction.begin()
+        CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.activeFlightID == flightID, self.activeLegID == legID else { return }
@@ -604,9 +708,9 @@ final class MacHeroCompositorView: NSView {
         }
 
         // Container bounds, position, rotation.
-        let boundsAnim = Self.spring(keyPath: "bounds", from: currentBounds, to: targetBounds, step: spec.step)
-        let posAnim = Self.spring(keyPath: "position", from: currentPos, to: targetPos, step: spec.step)
-        let rotAnim = Self.spring(keyPath: "transform.rotation.z", from: currentRot, to: targetRot, step: spec.step)
+        let boundsAnim = Self.springRect(keyPath: "bounds", from: currentBounds, to: targetBounds, step: spec.step)
+        let posAnim = Self.springPoint(keyPath: "position", from: currentPos, to: targetPos, step: spec.step)
+        let rotAnim = Self.springFloat(keyPath: "transform.rotation.z", from: currentRot, to: targetRot, step: spec.step)
 
         heroContainer.bounds = targetBounds
         heroContainer.position = targetPos
@@ -626,43 +730,34 @@ final class MacHeroCompositorView: NSView {
                 focus: spec.toFocus
             )
 
-            let curInnerBounds = heroPhotoLayer.presentation()?.bounds ?? heroPhotoLayer.bounds
-            let curInnerPos = heroPhotoLayer.presentation()?.position ?? heroPhotoLayer.position
-            let curContentsRect = heroPhotoLayer.presentation()?.contentsRect ?? heroPhotoLayer.contentsRect
-            let curCorner = heroPhotoLayer.presentation()?.cornerRadius ?? heroPhotoLayer.cornerRadius
-
             heroPhotoLayer.bounds = targetInnerBounds
             heroPhotoLayer.position = targetInnerPos
             heroPhotoLayer.contentsRect = targetContentsRect
             heroPhotoLayer.cornerRadius = spec.toCornerRadius
 
-            heroPhotoLayer.add(Self.spring(keyPath: "bounds", from: curInnerBounds, to: targetInnerBounds, step: spec.step), forKey: "hero.photo.bounds")
-            heroPhotoLayer.add(Self.spring(keyPath: "position", from: curInnerPos, to: targetInnerPos, step: spec.step), forKey: "hero.photo.position")
-            heroPhotoLayer.add(Self.spring(keyPath: "contentsRect", from: curContentsRect, to: targetContentsRect, step: spec.step), forKey: "hero.photo.contentsRect")
-            if abs(curCorner - spec.toCornerRadius) > 0.05 {
-                heroPhotoLayer.add(Self.spring(keyPath: "cornerRadius", from: curCorner, to: spec.toCornerRadius, step: spec.step), forKey: "hero.photo.cornerRadius")
+            heroPhotoLayer.add(Self.springRect(keyPath: "bounds", from: curInnerBounds, to: targetInnerBounds, step: spec.step), forKey: "hero.photo.bounds")
+            heroPhotoLayer.add(Self.springPoint(keyPath: "position", from: curInnerPos, to: targetInnerPos, step: spec.step), forKey: "hero.photo.position")
+            heroPhotoLayer.add(Self.springRect(keyPath: "contentsRect", from: curContentsRect, to: targetContentsRect, step: spec.step), forKey: "hero.photo.contentsRect")
+            if abs(curPhotoCorner - spec.toCornerRadius) > 0.05 {
+                heroPhotoLayer.add(Self.springFloat(keyPath: "cornerRadius", from: curPhotoCorner, to: spec.toCornerRadius, step: spec.step), forKey: "hero.photo.cornerRadius")
             }
 
             if heroPaperLayer.superlayer === heroContainer {
                 let targetPaperOpacity: Float = spec.toBorder > 0 ? 1 : 0
-                let curPaperBounds = heroPaperLayer.presentation()?.bounds ?? heroPaperLayer.bounds
-                let curPaperPos = heroPaperLayer.presentation()?.position ?? heroPaperLayer.position
-                let curPaperOpacity = heroPaperLayer.presentation()?.opacity ?? heroPaperLayer.opacity
                 let targetPaperPos = CGPoint(x: targetBounds.midX, y: targetBounds.midY)
 
                 heroPaperLayer.bounds = targetBounds
                 heroPaperLayer.position = targetPaperPos
                 heroPaperLayer.opacity = targetPaperOpacity
 
-                heroPaperLayer.add(Self.spring(keyPath: "bounds", from: curPaperBounds, to: targetBounds, step: spec.step), forKey: "hero.paper.bounds")
-                heroPaperLayer.add(Self.spring(keyPath: "position", from: curPaperPos, to: targetPaperPos, step: spec.step), forKey: "hero.paper.position")
-                heroPaperLayer.add(Self.spring(keyPath: "opacity", from: curPaperOpacity, to: targetPaperOpacity, step: spec.step), forKey: "hero.paper.opacity")
+                heroPaperLayer.add(Self.springRect(keyPath: "bounds", from: curPaperBounds, to: targetBounds, step: spec.step), forKey: "hero.paper.bounds")
+                heroPaperLayer.add(Self.springPoint(keyPath: "position", from: curPaperPos, to: targetPaperPos, step: spec.step), forKey: "hero.paper.position")
+                heroPaperLayer.add(Self.springFloat(keyPath: "opacity", from: CGFloat(curPaperOpacity), to: CGFloat(targetPaperOpacity), step: spec.step), forKey: "hero.paper.opacity")
             }
         } else {
-            let curCorner = heroContainer.presentation()?.cornerRadius ?? heroContainer.cornerRadius
             heroContainer.cornerRadius = spec.toCornerRadius
-            if abs(curCorner - spec.toCornerRadius) > 0.05 {
-                heroContainer.add(Self.spring(keyPath: "cornerRadius", from: curCorner, to: spec.toCornerRadius, step: spec.step), forKey: "hero.cornerRadius")
+            if abs(curContainerCorner - spec.toCornerRadius) > 0.05 {
+                heroContainer.add(Self.springFloat(keyPath: "cornerRadius", from: curContainerCorner, to: spec.toCornerRadius, step: spec.step), forKey: "hero.cornerRadius")
             }
         }
 
@@ -679,9 +774,9 @@ final class MacHeroCompositorView: NSView {
                 let toRot = CGFloat(back.rotation * .pi / 180)
                 let fromOpacity = container.presentation()?.opacity ?? container.opacity
 
-                let moveX = Self.spring(keyPath: "position.x", from: fromX, to: toX, step: .move, delay: delay)
-                let spin = Self.spring(keyPath: "transform.rotation.z", from: fromRot, to: toRot, step: .move, delay: delay)
-                let fade = Self.spring(keyPath: "opacity", from: fromOpacity, to: Float(1), step: .quick, delay: delay)
+                let moveX = Self.springFloat(keyPath: "position.x", from: fromX, to: toX, step: .move, delay: delay)
+                let spin = Self.springFloat(keyPath: "transform.rotation.z", from: fromRot, to: toRot, step: .move, delay: delay)
+                let fade = Self.springFloat(keyPath: "opacity", from: CGFloat(fromOpacity), to: 1, step: .quick, delay: delay)
 
                 container.position.x = toX
                 container.transform = CATransform3DMakeRotation(toRot, 0, 0, 1)
@@ -702,6 +797,7 @@ final class MacHeroCompositorView: NSView {
         let fromOpacity = root.presentation()?.opacity ?? root.opacity
 
         CATransaction.begin()
+        CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.activeFlightID == flightID, self.activeLegID == legID else { return }
@@ -709,8 +805,8 @@ final class MacHeroCompositorView: NSView {
             }
         }
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = fromOpacity
-        fade.toValue = Float(0)
+        fade.fromValue = NSNumber(value: fromOpacity)
+        fade.toValue = NSNumber(value: Float(0))
         fade.duration = MotionTiming.fadeOut
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
         root.opacity = 0
@@ -725,23 +821,76 @@ final class MacHeroCompositorView: NSView {
 
     private func currentRotationZ(of layer: CALayer) -> CGFloat {
         let source = layer.presentation() ?? layer
-        return (source.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? 0
+        return (source.value(forKeyPath: "transform.rotation.z") as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
     }
 
-    /// Creates a Core Animation spring matching `MotionStep.tempo(on: .mac)`
-    /// (`docs/design/motion.md`).
-    static func spring(
+    /// Creates a `CGRect` Core Animation spring explicitly boxed as `NSValue(rect:)`
+    /// so QuartzCore interpolates `bounds` / `contentsRect` instead of receiving `_SwiftValue`.
+    static func springRect(
         keyPath: String,
-        from: Any,
-        to: Any,
+        from: CGRect,
+        to: CGRect,
+        step: MotionStep,
+        delay: Double = 0
+    ) -> CASpringAnimation {
+        makeSpring(
+            keyPath: keyPath,
+            fromValue: NSValue(rect: from),
+            toValue: NSValue(rect: to),
+            step: step,
+            delay: delay
+        )
+    }
+
+    /// Creates a `CGPoint` Core Animation spring explicitly boxed as `NSValue(point:)`
+    /// so QuartzCore interpolates `position` instead of receiving `_SwiftValue`.
+    static func springPoint(
+        keyPath: String,
+        from: CGPoint,
+        to: CGPoint,
+        step: MotionStep,
+        delay: Double = 0
+    ) -> CASpringAnimation {
+        makeSpring(
+            keyPath: keyPath,
+            fromValue: NSValue(point: from),
+            toValue: NSValue(point: to),
+            step: step,
+            delay: delay
+        )
+    }
+
+    /// Creates a scalar Core Animation spring explicitly boxed as `NSNumber`.
+    static func springFloat(
+        keyPath: String,
+        from: CGFloat,
+        to: CGFloat,
+        step: MotionStep,
+        delay: Double = 0
+    ) -> CASpringAnimation {
+        makeSpring(
+            keyPath: keyPath,
+            fromValue: NSNumber(value: Double(from)),
+            toValue: NSNumber(value: Double(to)),
+            step: step,
+            delay: delay
+        )
+    }
+
+    /// Shared Core Animation spring builder matching `MotionStep.tempo(on: .mac)`
+    /// (`docs/design/motion.md`).
+    private static func makeSpring(
+        keyPath: String,
+        fromValue: AnyObject,
+        toValue: AnyObject,
         step: MotionStep,
         delay: Double = 0
     ) -> CASpringAnimation {
         let tempo = step.tempo(on: .mac) ?? MotionTempo(duration: MotionTiming.settle, bounce: 0)
         let animation = CASpringAnimation(perceptualDuration: tempo.duration, bounce: tempo.bounce)
         animation.keyPath = keyPath
-        animation.fromValue = from
-        animation.toValue = to
+        animation.fromValue = fromValue
+        animation.toValue = toValue
         animation.duration = animation.settlingDuration
         if delay > 0 {
             animation.beginTime = CACurrentMediaTime() + delay
