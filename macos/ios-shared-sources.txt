@@ -42,6 +42,7 @@ Design/DateOrder.swift
 Design/Paper.swift
 Design/PaperPlaneArtwork.swift
 Design/PaperPlaneMark.swift
+Design/TransitionFreezeGate.swift
 
 # Diagnostics
 Diagnostics/MomentsLog.swift

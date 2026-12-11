@@ -129,3 +129,25 @@ public enum MotionTiming {
         min(0.35 + Double(max(characters, 0)) * 0.018, 1.4)
     }
 }
+
+/// Stable, quantized pixel decode buckets so full-screen photos and chapter
+/// covers never re-key or re-decode when bars, panels or keyboards change size.
+public enum TextureSizeBucket {
+    /// Constant quantized long edge (in pixels) for an iPhone full-screen photo,
+    /// invariant to keyboard, toolbar and floating-panel height changes.
+    public static func phoneFullScreenLongEdge(
+        screenWidthPoints: Double,
+        screenHeightPoints: Double,
+        scale: Double
+    ) -> Int {
+        let width = screenWidthPoints.isFinite ? max(0, screenWidthPoints) : 0
+        let height = screenHeightPoints.isFinite ? max(0, screenHeightPoints) : 0
+        let resolvedScale = scale.isFinite ? max(1, scale) : 1
+        let scaled = (max(width, height) * resolvedScale).rounded()
+        guard scaled.isFinite, scaled > 0 else { return 0 }
+        return min(2048, Int(min(scaled, 2048)))
+    }
+
+    public static let phoneChapterCoverPixels = (width: 1320, height: 960)
+    public static let macChapterCoverPixels = (width: 1600, height: 720)
+}
