@@ -137,6 +137,8 @@ struct FilmSetupPopoverContent: View {
 
                 HStack(spacing: 8) {
                     Button(String(localized: "Import Invite File…"), action: onImportFile)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(session.studio.isBusy)
                         .accessibilityIdentifier("film.setup.import")
                     Spacer(minLength: 4)
@@ -145,6 +147,8 @@ struct FilmSetupPopoverContent: View {
                     }
                     Button(String(localized: "Connect"), action: onConnectText)
                         .buttonStyle(.borderedProminent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .disabled(!session.canConnect)
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("film.setup.connect")
@@ -168,7 +172,7 @@ struct FilmSetupPopoverContent: View {
             }
         }
         .padding(16)
-        .frame(width: 320, alignment: .leading)
+        .frame(width: 360, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("film.setup.popover")
     }

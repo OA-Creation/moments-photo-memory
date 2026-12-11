@@ -2301,7 +2301,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: space)
-            guard let mediaID, let data = try? Data(contentsOf: url) else { return nil }
+            guard let mediaID, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
             do {
                 _ = try previews.write(data, mediaID: mediaID)
             } catch {
@@ -2310,6 +2310,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return nil
             }
             store.refreshPreviews(mediaIDs: [mediaID])
+            Task { @MainActor in
+                await ThumbnailCache.shared.invalidatePreviews(for: [mediaID])
+            }
             return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
         }
         return storeExtraAsset?(url, type, recordID)

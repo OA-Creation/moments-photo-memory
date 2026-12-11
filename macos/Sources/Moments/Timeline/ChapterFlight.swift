@@ -831,6 +831,11 @@ struct ChapterCover<DateLine: View>: View {
                         if shared { ChapterTogetherBadge() }
                     }
                 }
+                .popover(isPresented: pickingBinding, arrowEdge: .bottom) {
+                    if let coverPickerContent {
+                        coverPickerContent()
+                    }
+                }
             }
             .padding(.horizontal, PaperMetrics.screenInset)
             .padding(.bottom, 24)
@@ -856,6 +861,11 @@ struct ChapterCover<DateLine: View>: View {
         .onChange(of: item.id) { (_: String, _: String) in
             flight?.updateCoverItem(item, of: tripID)
             if isRepositioning { cancelReposition() }
+        }
+        .onChange(of: pickingBinding.wrappedValue) { _, picking in
+            if picking && isRepositioning {
+                cancelReposition()
+            }
         }
         .onAppear {
             guard !titleShown else { return }
@@ -886,11 +896,14 @@ struct ChapterCover<DateLine: View>: View {
         HStack(spacing: 0) {
             if canPickCover {
                 Button {
+                    if isRepositioning { cancelReposition() }
                     isPickingCover?.wrappedValue = true
                 } label: {
                     Label(String(localized: "Change Cover…"), systemImage: "photo")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -910,6 +923,8 @@ struct ChapterCover<DateLine: View>: View {
                     Label(String(localized: "Reposition"), systemImage: "arrow.up.and.down")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -922,11 +937,6 @@ struct ChapterCover<DateLine: View>: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
         .environment(\.colorScheme, .dark)
-        .popover(isPresented: pickingBinding, arrowEdge: .bottom) {
-            if let coverPickerContent {
-                coverPickerContent()
-            }
-        }
     }
 
     private var repositionHint: some View {
@@ -953,6 +963,8 @@ struct ChapterCover<DateLine: View>: View {
                 Text(String(localized: "Cancel"))
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -972,6 +984,8 @@ struct ChapterCover<DateLine: View>: View {
                     Text(String(localized: "Done"))
                         .font(.callout.weight(.semibold))
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)

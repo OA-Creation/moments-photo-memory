@@ -254,6 +254,59 @@ final class ThumbnailCache {
         return result.image
     }
 
+    /// Maximum long edge (in pixels) decoded for aspect-fill cover thumbnails,
+    /// keeping extreme panoramas and tall screenshots sharp without OOM spikes.
+    nonisolated static let maxCoverDecodePixelSize = 4096
+
+    /// Computes the `kCGImageSourceThumbnailMaxPixelSize` needed so an image of
+    /// `sourceWidth × sourceHeight` fills a `targetWidth × targetHeight` box
+    /// without excessive short-edge downscaling, bounded by `limit`.
+    nonisolated static func coverMaxPixelSize(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        limit: Int = maxCoverDecodePixelSize
+    ) -> Int {
+        let fallback = max(1, max(targetWidth, targetHeight))
+        guard sourceWidth > 0, sourceHeight > 0, targetWidth > 0, targetHeight > 0 else {
+            return min(limit, fallback)
+        }
+        let coverScale = max(Double(targetWidth) / Double(sourceWidth), Double(targetHeight) / Double(sourceHeight))
+        let neededLongEdge = Int(ceil(coverScale * Double(max(sourceWidth, sourceHeight))))
+        return min(limit, max(fallback, neededLongEdge))
+    }
+
+    nonisolated private static func orientedPixelSize(of source: CGImageSource) -> (width: Int, height: Int)? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else {
+            return nil
+        }
+        let orientation = (properties[kCGImagePropertyOrientation] as? Int) ?? 1
+        // EXIF orientations 5..8 rotate by 90°/270°, swapping display width and height.
+        if (5...8).contains(orientation) {
+            return (height, width)
+        }
+        return (width, height)
+    }
+
+    /// True when an upgraded preview file on disk is newer than the cached
+    /// thumbnail JPEG so callers never stay stuck on a degraded cached copy.
+    nonisolated private static func isDiskCacheStale(diskURL: URL, sharedPreview: URL?) -> Bool {
+        guard let sharedPreview else { return false }
+        var disk = diskURL
+        var preview = sharedPreview
+        disk.removeAllCachedResourceValues()
+        preview.removeAllCachedResourceValues()
+        guard let diskDate = (try? disk.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+              let previewDate = (try? preview.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else {
+            return false
+        }
+        return previewDate > diskDate
+    }
+
     nonisolated private static func load(
         source: ThumbnailSource,
         photos: (any PhotosAssetSource)?,
@@ -262,7 +315,11 @@ final class ThumbnailCache {
         height: Int,
         writes: Bool = true
     ) async -> (image: CGImage, isFinal: Bool)? {
-        if let diskURL, let cached = decodedImage(at: diskURL) { return (cached, true) }
+        if let diskURL,
+           !isDiskCacheStale(diskURL: diskURL, sharedPreview: source.sharedPreview),
+           let cached = decodedImage(at: diskURL) {
+            return (cached, true)
+        }
         // A cell that scrolled away before the work started needs nothing.
         guard !Task.isCancelled else { return nil }
         var made: CGImage?
@@ -274,13 +331,21 @@ final class ThumbnailCache {
             targetSize: CGSize(width: width, height: height),
             networkAccessAllowed: false
            ) {
-            made = decodedImage(data: data, maxPixelSize: max(width, height))
+            made = decodedImage(data: data, targetWidth: width, targetHeight: height)
         }
         if made == nil, let bookmark = source.bookmark {
-            made = await fileThumbnail(bookmark: bookmark, maxPixelSize: max(width, height))
+            made = await fileThumbnail(bookmark: bookmark, targetWidth: width, targetHeight: height)
         }
-        if made == nil, let preview = source.sharedPreview, let data = try? Data(contentsOf: preview) {
-            made = decodedImage(data: data, maxPixelSize: max(width, height))
+        if made == nil, let preview = source.sharedPreview {
+            if let data = try? Data(contentsOf: preview), !data.isEmpty,
+               let decoded = decodedImage(data: data, targetWidth: width, targetHeight: height) {
+                made = decoded
+            } else if FileManager.default.fileExists(atPath: preview.path) {
+                // Evict corrupt/unreadable preview files at decode time so the
+                // next on-demand fetch or retry pulls fresh bytes from CloudKit.
+                try? FileManager.default.removeItem(at: preview)
+                SharedPreviewFiles.presence.forget(mediaID: source.id)
+            }
         }
         if let made {
             if writes, let diskURL { writeJPEG(made, to: diskURL) }
@@ -295,23 +360,36 @@ final class ThumbnailCache {
         return (generated, !source.hasOriginal)
     }
 
-    nonisolated private static func fileThumbnail(bookmark: Data, maxPixelSize: Int) async -> CGImage? {
+    nonisolated private static func fileThumbnail(bookmark: Data, targetWidth: Int, targetHeight: Int) async -> CGImage? {
         guard let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return nil }
         // Outside the sandbox this returns false for plain paths; the file is
         // still readable, so it only decides whether to stop access again.
         let scoped = resolved.url.startAccessingSecurityScopedResource()
         defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
-        if let source = CGImageSourceCreateWithURL(resolved.url as CFURL, nil),
-           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
-           ] as CFDictionary) {
-            return image
+        let fallbackMax = max(1, max(targetWidth, targetHeight))
+        if let source = CGImageSourceCreateWithURL(resolved.url as CFURL, nil) {
+            let maxPixelSize: Int
+            if let size = orientedPixelSize(of: source) {
+                maxPixelSize = coverMaxPixelSize(
+                    sourceWidth: size.width,
+                    sourceHeight: size.height,
+                    targetWidth: targetWidth,
+                    targetHeight: targetHeight
+                )
+            } else {
+                maxPixelSize = fallbackMax
+            }
+            if let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ] as CFDictionary) {
+                return image
+            }
         }
         // ImageIO cannot read videos: their thumbnail is a frame near the start.
-        return await videoFrame(url: resolved.url, maxPixelSize: maxPixelSize)
+        return await videoFrame(url: resolved.url, maxPixelSize: fallbackMax)
     }
 
     nonisolated static func videoFrame(url: URL, maxPixelSize: Int) async -> CGImage? {
@@ -332,8 +410,19 @@ final class ThumbnailCache {
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
-    nonisolated private static func decodedImage(data: Data, maxPixelSize: Int) -> CGImage? {
+    nonisolated private static func decodedImage(data: Data, targetWidth: Int, targetHeight: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let maxPixelSize: Int
+        if let size = orientedPixelSize(of: source) {
+            maxPixelSize = coverMaxPixelSize(
+                sourceWidth: size.width,
+                sourceHeight: size.height,
+                targetWidth: targetWidth,
+                targetHeight: targetHeight
+            )
+        } else {
+            maxPixelSize = max(1, max(targetWidth, targetHeight))
+        }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -377,6 +466,12 @@ final class ThumbnailCache {
                 try? manager.removeItem(at: directory.appending(path: name))
             }
         }
+    }
+
+    /// Evicts stale disk thumbnails and bumps editions when a shared or own
+    /// preview file is written or upgraded so every mounted tile reloads sharp pixels.
+    func invalidatePreviews(for mediaIDs: Set<String>) async {
+        await followPhotosEdits(redo: mediaIDs, ifSavedBefore: [:])
     }
 
     /// Makes the thumbnails of photos edited in Apple Photos (cropped,
