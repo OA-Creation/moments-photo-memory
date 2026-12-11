@@ -14,7 +14,10 @@ import SwiftData
 @Observable
 final class PhotoStackModel {
     private(set) var index: PhotoStackIndex = .empty
-    /// Moves whenever `index` changes; screens regroup on it.
+    /// Cross-partner duplicate resolution across the current media items
+    /// (both photos and videos, including synced items without `perceptualHash`).
+    private(set) var duplicates: CrossPartnerDuplicateResolution = .empty
+    /// Moves whenever `index` or `duplicates` changes; screens regroup on it.
     private(set) var generation = 0
     /// The last change, offered as Undo in the viewer.
     private(set) var lastChange: Change?
@@ -26,6 +29,10 @@ final class PhotoStackModel {
     /// The store's list of `photos` not put together yet: the next detection
     /// puts it together off the main thread first (see `update`).
     @ObservationIgnored private var pendingPhotos: (@Sendable () -> [StackPhoto])?
+    /// Cross-partner duplicate candidates for the current media list.
+    @ObservationIgnored private var duplicateCandidates: [CrossPartnerDuplicateCandidate] = []
+    /// Off-main loader for cross-partner duplicate candidates on large libraries.
+    @ObservationIgnored private var pendingDuplicateCandidates: (@Sendable () -> [CrossPartnerDuplicateCandidate])?
     @ObservationIgnored private var decisions: [StackDecision] = []
     @ObservationIgnored private var photosKey: Int?
     @ObservationIgnored private var decisionsKey: Int?
@@ -69,6 +76,21 @@ final class PhotoStackModel {
 
     func stack(containing itemID: String) -> PhotoStack? {
         index.stack(containing: itemID)
+    }
+
+    /// Folded partner duplicate counterpart IDs for `itemID`.
+    func counterpartIDs(for itemID: String) -> [String] {
+        duplicates.counterpartIDs(for: itemID)
+    }
+
+    /// Canonical display ID for `itemID` when part of a cross-partner duplicate pair.
+    func primaryID(for itemID: String) -> String {
+        duplicates.primaryID(for: itemID)
+    }
+
+    /// All IDs in the cross-partner duplicate group containing `itemID` (primary first).
+    func foldedGroupIDs(for itemID: String) -> [String] {
+        duplicates.allIDs(for: itemID)
     }
 
     /// Screens pass what they already queried. Nothing runs when photos,
@@ -148,9 +170,20 @@ final class PhotoStackModel {
         if photosKey != self.photosKey {
             if let storePhotos {
                 pendingPhotos = storePhotos
+                if waits || isFirst {
+                    duplicateCandidates = Self.duplicateCandidates(of: items)
+                    pendingDuplicateCandidates = nil
+                } else if let container = items.first?.modelContext?.container {
+                    pendingDuplicateCandidates = { Self.fetchDuplicateCandidates(in: container) }
+                } else {
+                    duplicateCandidates = Self.duplicateCandidates(of: items)
+                    pendingDuplicateCandidates = nil
+                }
             } else {
                 photos = Self.photos(of: items)
                 pendingPhotos = nil
+                duplicateCandidates = Self.duplicateCandidates(of: items)
+                pendingDuplicateCandidates = nil
             }
             self.photosKey = photosKey
             photosVersion += 1
@@ -185,6 +218,7 @@ final class PhotoStackModel {
                 let records = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate { $0.kindRaw == stackKind }))) ?? []
                 return Snapshot(
                     photos: Self.photos(of: items),
+                    duplicateCandidates: Self.duplicateCandidates(of: items),
                     photosKey: Self.key(of: items),
                     decisions: records.compactMap(Self.decision(of:)),
                     decisionsKey: Self.key(of: records)
@@ -196,6 +230,8 @@ final class PhotoStackModel {
             if photosVersion == self.photosVersion, snapshot.photosKey != self.photosKey {
                 self.photos = snapshot.photos
                 self.pendingPhotos = nil
+                self.duplicateCandidates = snapshot.duplicateCandidates
+                self.pendingDuplicateCandidates = nil
                 self.photosKey = snapshot.photosKey
                 self.photosVersion += 1
                 changed = true
@@ -212,6 +248,7 @@ final class PhotoStackModel {
 
     private struct Snapshot: Sendable {
         let photos: [StackPhoto]
+        let duplicateCandidates: [CrossPartnerDuplicateCandidate]
         let photosKey: Int
         let decisions: [StackDecision]
         let decisionsKey: Int
@@ -233,14 +270,28 @@ final class PhotoStackModel {
                 photos = pending()
                 pendingPhotos = nil
             }
-            apply(Self.detect(photos, analysis: analysis.entries, decisions: decisions, detector: detector))
+            if let pendingDupes = pendingDuplicateCandidates {
+                duplicateCandidates = pendingDupes()
+                pendingDuplicateCandidates = nil
+            }
+            let result = Self.detect(
+                photos,
+                duplicateCandidates: duplicateCandidates,
+                analysis: analysis.entries,
+                decisions: decisions,
+                detector: detector
+            )
+            apply(result.index, duplicates: result.duplicates)
             return
         }
         let known: [StackPhoto] = photos
         let pending: (@Sendable () -> [StackPhoto])? = pendingPhotos
+        let knownDupes: [CrossPartnerDuplicateCandidate] = duplicateCandidates
+        let pendingDupes: (@Sendable () -> [CrossPartnerDuplicateCandidate])? = pendingDuplicateCandidates
         let version: Int = photosVersion
         detection = Task { [weak self] in
             var current: [StackPhoto] = known
+            var currentDupes: [CrossPartnerDuplicateCandidate] = knownDupes
             if let pending {
                 // The store's list, put together off the main thread, and
                 // kept for later detections unless newer photos came
@@ -251,22 +302,31 @@ final class PhotoStackModel {
                     model.pendingPhotos = nil
                 }
             }
+            if let pendingDupes {
+                currentDupes = await Task.detached(priority: .userInitiated) { () -> [CrossPartnerDuplicateCandidate] in pendingDupes() }.value
+                if let model = self, model.photosVersion == version {
+                    model.duplicateCandidates = currentDupes
+                    model.pendingDuplicateCandidates = nil
+                }
+            }
             await analysis.loaded()
             guard !Task.isCancelled else { return }
             self?.detectedRevision = analysis.revision
             let entries = analysis.entries
             let photos: [StackPhoto] = current
+            let dupes: [CrossPartnerDuplicateCandidate] = currentDupes
             let next = await Task.detached(priority: .userInitiated) {
-                Self.detect(photos, analysis: entries, decisions: decisions, detector: detector)
+                Self.detect(photos, duplicateCandidates: dupes, analysis: entries, decisions: decisions, detector: detector)
             }.value
             guard !Task.isCancelled else { return }
-            self?.apply(next)
+            self?.apply(next.index, duplicates: next.duplicates)
         }
     }
 
-    private func apply(_ next: PhotoStackIndex) {
-        guard next != index else { return }
+    private func apply(_ next: PhotoStackIndex, duplicates nextDuplicates: CrossPartnerDuplicateResolution) {
+        guard next != index || nextDuplicates != duplicates else { return }
         index = next
+        duplicates = nextDuplicates
         generation += 1
         #if DEBUG
         PageProbe.event("stacks: generation \(generation)")
@@ -275,11 +335,16 @@ final class PhotoStackModel {
 
     nonisolated private static func detect(
         _ photos: [StackPhoto],
+        duplicateCandidates: [CrossPartnerDuplicateCandidate],
         analysis: [String: PhotoStackAnalysis],
         decisions: [StackDecision],
         detector: PhotoStackDetector
-    ) -> PhotoStackIndex {
-        let measured = photos.map { photo -> StackPhoto in
+    ) -> (index: PhotoStackIndex, duplicates: CrossPartnerDuplicateResolution) {
+        let resolvedDuplicates = CrossPartnerDuplicateResolver.resolve(duplicateCandidates)
+        let burstPhotos: [StackPhoto] = resolvedDuplicates.isEmpty
+            ? photos
+            : photos.filter { !resolvedDuplicates.isCounterpart($0.id) }
+        let measured = burstPhotos.map { photo -> StackPhoto in
             guard let entry = analysis[photo.id] else { return photo }
             return StackPhoto(
                 id: photo.id,
@@ -289,7 +354,48 @@ final class PhotoStackModel {
                 quality: entry.quality
             )
         }
-        return detector.detect(measured, decisions: decisions)
+        return (detector.detect(measured, decisions: decisions), resolvedDuplicates)
+    }
+
+    /// Candidates for cross-partner duplicate folding (photos, Live Photos, and
+    /// videos alike, including synced partner items lacking `perceptualHash`).
+    nonisolated static func duplicateCandidates(of items: [MediaItem]) -> [CrossPartnerDuplicateCandidate] {
+        var hasOwn = false
+        var hasPartner = false
+        var candidates: [CrossPartnerDuplicateCandidate] = []
+        candidates.reserveCapacity(items.count)
+        for item in items where item.deletedAt == nil {
+            let isOwn = SyncModelCoding.isOwnPhoto(item)
+            if isOwn { hasOwn = true } else { hasPartner = true }
+            let location: GeoPoint? = {
+                guard let lat = item.latitude, let lon = item.longitude,
+                      lat.isFinite, lon.isFinite else { return nil }
+                return GeoPoint(latitude: lat, longitude: lon)
+            }()
+            candidates.append(CrossPartnerDuplicateCandidate(
+                id: item.id,
+                isOwn: isOwn,
+                hasLocalOriginal: !SyncModelCoding.isFromZone(item),
+                ownerAccountID: item.ownerAccountID,
+                mediaKind: CrossPartnerMediaKind(kindRaw: item.kindRaw),
+                captureDate: item.effectiveCaptureDate,
+                width: item.width,
+                height: item.height,
+                duration: item.duration,
+                perceptualHash: item.perceptualHash,
+                location: location,
+                isFavorite: item.isFavorite,
+                isScreenshot: item.isScreenshot
+            ))
+        }
+        guard hasOwn && hasPartner else { return [] }
+        return candidates
+    }
+
+    nonisolated private static func fetchDuplicateCandidates(in container: ModelContainer) -> [CrossPartnerDuplicateCandidate] {
+        let context = ModelContext(container)
+        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
+        return duplicateCandidates(of: items)
     }
 
     /// Photos that can stack: no videos, no screenshots.
@@ -327,14 +433,17 @@ final class PhotoStackModel {
         return key
     }
 
-    /// Folds the stacks in an ordered list of photo ids.
+    /// Folds cross-partner duplicate counterparts (with zero burst count badge)
+    /// and then folds single-owner burst stacks in an ordered list of photo IDs.
     func collapse(_ orderedIDs: [String]) -> [StackedEntry] {
-        index.collapse(orderedIDs)
+        let deduped = duplicates.isEmpty ? orderedIDs : duplicates.foldOrderedIDs(orderedIDs)
+        return index.collapse(deduped)
     }
 
-    /// How many photos `ids` are with each burst counted once.
+    /// How many photos `ids` are with each cross-partner duplicate pair and
+    /// each burst counted once.
     func foldedCount(_ ids: [String]) -> Int {
-        index.isEmpty ? ids.count : index.collapse(ids).count
+        (index.isEmpty && duplicates.isEmpty) ? ids.count : collapse(ids).count
     }
 
     // MARK: - Changes

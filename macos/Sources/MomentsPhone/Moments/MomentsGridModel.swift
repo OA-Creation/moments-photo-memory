@@ -153,6 +153,14 @@ enum MomentsGridProjection {
                             }
                         }
 
+                        let foldedIDs: [String] = shelf.foldedPhotoIDs(for: item.id)
+                        let isFavorite: Bool = foldedIDs.contains { favoriteIDs.contains($0) }
+                        let mergedPersonIDs: Set<String> = foldedIDs.reduce(into: Set<String>()) { result, id in
+                            if let ids = personIDsByPhoto[id] {
+                                result.formUnion(ids)
+                            }
+                        }
+
                         entries.append(MomentsPhotoEntry(
                             id: item.id,
                             chapterID: sectionChapterID,
@@ -160,12 +168,12 @@ enum MomentsGridProjection {
                             title: item.title,
                             date: item.date,
                             isVideo: item.kindRaw == MediaKind.video.rawValue,
-                            isFavorite: favoriteIDs.contains(item.id),
+                            isFavorite: isFavorite,
                             writers: writers,
                             placeNames: itemPlaces,
                             memoryTexts: memoryTexts,
                             commentTexts: commentTexts,
-                            personIDs: personIDsByPhoto[item.id] ?? []
+                            personIDs: mergedPersonIDs
                         ))
                     }
                 }
@@ -354,6 +362,115 @@ enum MomentsGridProjection {
     static func resolveWriters(from memories: [TimelineMemorySnippet]) -> PhoneWriters? {
         let hasOwn: Bool = memories.contains(where: \.isOwn)
         let hasPartner: Bool = memories.contains { (memory: TimelineMemorySnippet) -> Bool in !memory.isOwn }
+        switch ChapterReadWriters.from(hasOwn: hasOwn, hasPartner: hasPartner) {
+        case .me: return .me
+        case .partner: return .partner
+        case .both: return .both
+        case nil: return nil
+        }
+    }
+
+    /// Folds cross-partner duplicate counterparts inside each section input
+    /// so twin clones never appear side-by-side in the Moments grid, while
+    /// merging their favorite state, writers, memories, comments, places, and
+    /// tagged people into the primary tile.
+    static func foldingCrossPartnerDuplicates(
+        _ inputs: [MomentsSectionInput],
+        resolution: CrossPartnerDuplicateResolution
+    ) -> [MomentsSectionInput] {
+        guard !resolution.isEmpty else { return inputs }
+        return inputs.map { section in
+            let byID: [String: MomentsPhotoEntry] = Dictionary(
+                section.photos.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let foldedIDs: [String] = resolution.foldOrderedIDs(section.photos.map(\.id))
+            let mergedPhotos: [MomentsPhotoEntry] = foldedIDs.compactMap { id in
+                guard let primary = byID[id] else { return nil }
+                let counterparts: [MomentsPhotoEntry] = resolution.counterpartIDs(for: id)
+                    .compactMap { counterpartID in
+                        counterpartID == id ? nil : byID[counterpartID]
+                    }
+                guard !counterparts.isEmpty else { return primary }
+
+                let mergedFavorite = CrossPartnerDuplicateResolver.mergeFavorite(
+                    primaryIsFavorite: primary.isFavorite,
+                    counterpartFavorites: counterparts.map(\.isFavorite)
+                )
+                let allEntries = [primary] + counterparts
+                let mergedWriters = mergeWriters(allEntries.compactMap(\.writers))
+
+                var places: [String] = []
+                for entry in allEntries {
+                    for place in entry.placeNames where !places.contains(place) {
+                        places.append(place)
+                    }
+                }
+
+                var memoryTexts: [String] = []
+                var seenMemories = Set<String>()
+                for entry in allEntries {
+                    for text in entry.memoryTexts {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, seenMemories.insert(trimmed).inserted else { continue }
+                        memoryTexts.append(text)
+                    }
+                }
+
+                var commentTexts: [String] = []
+                var seenComments = Set<String>()
+                for entry in allEntries {
+                    for text in entry.commentTexts {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, seenComments.insert(trimmed).inserted else { continue }
+                        commentTexts.append(text)
+                    }
+                }
+
+                let mergedPeople = allEntries.reduce(into: Set<String>()) { result, entry in
+                    result.formUnion(entry.personIDs)
+                }
+
+                return MomentsPhotoEntry(
+                    id: primary.id,
+                    chapterID: primary.chapterID,
+                    chapterName: primary.chapterName,
+                    title: primary.title,
+                    date: primary.date,
+                    isVideo: primary.isVideo,
+                    isFavorite: mergedFavorite,
+                    writers: mergedWriters,
+                    placeNames: places,
+                    memoryTexts: memoryTexts,
+                    commentTexts: commentTexts,
+                    personIDs: mergedPeople
+                )
+            }
+
+            return MomentsSectionInput(
+                id: section.id,
+                chapterID: section.chapterID,
+                title: section.title,
+                startDate: section.startDate,
+                endDate: section.endDate,
+                isShared: section.isShared,
+                photos: mergedPhotos
+            )
+        }
+    }
+
+    private static func mergeWriters(_ writersList: [PhoneWriters]) -> PhoneWriters? {
+        var hasOwn = false
+        var hasPartner = false
+        for writers in writersList {
+            switch writers {
+            case .me: hasOwn = true
+            case .partner: hasPartner = true
+            case .both:
+                hasOwn = true
+                hasPartner = true
+            }
+        }
         switch ChapterReadWriters.from(hasOwn: hasOwn, hasPartner: hasPartner) {
         case .me: return .me
         case .partner: return .partner
