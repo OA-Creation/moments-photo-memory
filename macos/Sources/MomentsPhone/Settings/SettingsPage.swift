@@ -18,6 +18,8 @@ struct SettingsPage: View {
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var showsAIModel = false
     @State private var shownDiagnostics: ShownDiagnosticsReport?
+    @State private var requestedSync = false
+    @State private var syncFeedbackTask: Task<Void, Never>?
 
     /// Optional partner face image; nil until the app wiring supplies it.
     var partnerFace: Image? = nil
@@ -27,6 +29,9 @@ struct SettingsPage: View {
     var storageFull: Bool = false
     var syncError: String? = nil
     var isSyncing: Bool = false
+    /// Optional override for triggering manual sync (used by tests); defaults
+    /// to `status.syncNow()`.
+    var onSyncNow: (() -> Void)? = nil
 
     private var sharedChapterCount: Int {
         shelf.cards.filter(\.isShared).count
@@ -50,6 +55,10 @@ struct SettingsPage: View {
 
     private var effectiveIsSyncing: Bool {
         isSyncing || status.combinedIsSyncing
+    }
+
+    private var isShowingSyncing: Bool {
+        effectiveIsSyncing || requestedSync
     }
 
     private var presentation: PhoneSettingsRule.Presentation {
@@ -93,6 +102,17 @@ struct SettingsPage: View {
             AISettings.tieKeptKey()
             AISettings.syncWithKeychain()
         }
+        .onChange(of: effectiveIsSyncing) { (_: Bool, syncing: Bool) in
+            if !syncing {
+                requestedSync = false
+                syncFeedbackTask?.cancel()
+                syncFeedbackTask = nil
+            }
+        }
+        .onDisappear {
+            syncFeedbackTask?.cancel()
+            syncFeedbackTask = nil
+        }
         .sheet(isPresented: $showsAIModel) {
             PhoneAIModelSheet()
         }
@@ -116,7 +136,7 @@ struct SettingsPage: View {
             }
             .phoneGroup()
 
-            sectionFooter("Shared memories are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose the chapters to share on your Mac.")
+            sectionFooter("Your library syncs across your own devices with iCloud. Shared chapters are kept in your own iCloud, and only the two of you can see them. Invite your partner and choose chapters to share on your Mac.")
         }
     }
 
@@ -201,20 +221,40 @@ struct SettingsPage: View {
     }
 
     private func syncRow(_ model: PhoneSettingsRule.Presentation) -> some View {
-        Group {
+        let canTriggerSync: Bool = model.canSyncNow && !requestedSync
+        return Group {
             switch model.syncStatus {
             case .storageFull:
                 syncProblemBlock(
-                    String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space.")
+                    String(localized: "iCloud storage is full. Changes are kept on this iPhone and upload by themselves once there is space."),
+                    canSyncNow: canTriggerSync,
+                    showsDiagnostics: false
                 )
             case .updateNeeded:
                 syncProblemBlock(
-                    String(localized: "Update Moments to keep syncing")
+                    String(localized: "Update Moments to keep syncing"),
+                    canSyncNow: false,
+                    showsDiagnostics: false
                 )
             case .error(let message):
-                syncProblemBlock(message)
+                syncProblemBlock(
+                    message,
+                    canSyncNow: canTriggerSync,
+                    showsDiagnostics: true
+                )
             case .offline, .syncing, .waitingToSend, .upToDate, .waitingForFirstSync:
-                syncInlineRow(model)
+                if canTriggerSync {
+                    Button {
+                        triggerSyncNow()
+                    } label: {
+                        syncInlineRow(model, showsSyncAction: true)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(String(localized: "Sync now"))
+                } else {
+                    syncInlineRow(model, showsSyncAction: false)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -223,7 +263,7 @@ struct SettingsPage: View {
         .accessibilityIdentifier("settings.sync")
     }
 
-    private func syncInlineRow(_ model: PhoneSettingsRule.Presentation) -> some View {
+    private func syncInlineRow(_ model: PhoneSettingsRule.Presentation, showsSyncAction: Bool) -> some View {
         let statusText: String = syncSummaryText(model.syncStatus)
         let statusColor: Color = model.syncIsProblem ? Paper.accent : Paper.muted
 
@@ -231,29 +271,115 @@ struct SettingsPage: View {
             HStack(spacing: 8) {
                 syncLabel(isProblem: model.syncIsProblem)
                 Spacer(minLength: 8)
-                Text(statusText)
-                    .font(.subheadline)
-                    .foregroundStyle(statusColor)
-                    .monospacedDigit()
-                    .lineLimit(1)
+                syncInlineTrailing(
+                    model: model,
+                    statusText: statusText,
+                    statusColor: statusColor,
+                    showsSyncAction: showsSyncAction,
+                    singleLine: true
+                )
             }
             VStack(alignment: .leading, spacing: 4) {
                 syncLabel(isProblem: model.syncIsProblem)
-                Text(statusText)
-                    .font(.subheadline)
-                    .foregroundStyle(statusColor)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+                syncInlineTrailing(
+                    model: model,
+                    statusText: statusText,
+                    statusColor: statusColor,
+                    showsSyncAction: showsSyncAction,
+                    singleLine: false
+                )
             }
         }
     }
 
-    private func syncProblemBlock(_ message: String) -> some View {
+    @ViewBuilder
+    private func syncInlineTrailing(
+        model: PhoneSettingsRule.Presentation,
+        statusText: String,
+        statusColor: Color,
+        showsSyncAction: Bool,
+        singleLine: Bool
+    ) -> some View {
+        if isShowingSyncing {
+            PaperStatus(.waiting, syncingLabel(for: model.syncStatus, statusText: statusText))
+                .font(.subheadline)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: !singleLine)
+        } else {
+            HStack(spacing: 8) {
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(statusColor)
+                    .monospacedDigit()
+                    .lineLimit(singleLine ? 1 : nil)
+                    .fixedSize(horizontal: false, vertical: !singleLine)
+                if showsSyncAction {
+                    Text(String(localized: "Sync now"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    private func syncingLabel(for syncStatus: PhoneSettingsRule.SyncStatus, statusText: String) -> String {
+        if case .syncing = syncStatus {
+            return statusText
+        }
+        return String(localized: "Syncing…")
+    }
+
+    private func syncProblemBlock(_ message: String, canSyncNow: Bool, showsDiagnostics: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             syncLabel(isProblem: true)
             PaperStatus(.problem, message)
                 .font(.footnote)
                 .fixedSize(horizontal: false, vertical: true)
+            if isShowingSyncing {
+                PaperStatus(.waiting, String(localized: "Syncing…"))
+                    .font(.footnote)
+            } else if canSyncNow || showsDiagnostics {
+                HStack(spacing: 16) {
+                    if canSyncNow {
+                        Button(String(localized: "Sync now")) {
+                            triggerSyncNow()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: PhoneMetrics.control)
+                        .accessibilityIdentifier("settings.sync-now")
+                    }
+                    if showsDiagnostics {
+                        Button(String(localized: "Send Diagnostics…")) {
+                            openDiagnostics()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Paper.accent)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: PhoneMetrics.control)
+                        .accessibilityIdentifier("settings.sync-diagnostics")
+                    }
+                }
+            }
+        }
+    }
+
+    private func triggerSyncNow() {
+        requestedSync = true
+        if let onSyncNow {
+            onSyncNow()
+        } else {
+            status.syncNow()
+        }
+        syncFeedbackTask?.cancel()
+        syncFeedbackTask = Task {
+            try? await Task.sleep(for: .milliseconds(1_500))
+            guard !Task.isCancelled else { return }
+            if !effectiveIsSyncing {
+                requestedSync = false
+            }
         }
     }
 

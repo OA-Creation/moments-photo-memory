@@ -4,9 +4,25 @@ import SwiftUI
 
 // MARK: Settings
 
+/// Presentation rules for the unified Mac `Your places` settings section:
+/// collapses the former 4 sections into 1 compact section, omits empty
+/// categories, hides the engineering stay-length stepper, and strips
+/// `(within 50 km)` jargon from place titles.
+enum KnownPlacesSettingsPresentation {
+    static let sectionCount = 1
+
+    static func notTripDisplayTitle(for placeName: String) -> String {
+        placeName
+    }
+
+    static func showsEmptyState(namedCount: Int, notTripCount: Int, foundCount: Int) -> Bool {
+        namedCount == 0 && notTripCount == 0 && foundCount == 0
+    }
+}
+
 /// Settings › Your places: the places the person named, the places found in
-/// their photos waiting for a yes or no, the places a visit to is no trip,
-/// and how long a stay makes daily life. Each change sorts the trips nobody
+/// their photos waiting for a yes or no, and the places a visit to is no trip,
+/// unified into one compact section. Each change sorts the trips nobody
 /// touched again.
 struct KnownPlacesSettingsSection: View {
     @Environment(\.modelContext) private var modelContext
@@ -17,7 +33,6 @@ struct KnownPlacesSettingsSection: View {
     @State private var hasLocatedPhotos = true
     @State private var isAdding = false
     @State private var removing: KnownPlace?
-    @State private var days = KnownPlaceStore.book().effectiveLivedThereDays
 
     private var named: [KnownPlace] { book.places.filter { $0.role != .notTrip } }
     private var notTrip: [KnownPlace] { book.places.filter { $0.role == .notTrip } }
@@ -27,48 +42,12 @@ struct KnownPlacesSettingsSection: View {
     }
 
     var body: some View {
-        Group {
-            yourPlaces
-            if !open.isEmpty { foundPlaces }
-            notTripPlaces
-            stayLength
-        }
-        .task { await search() }
-        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
-            guard note.object as? String == KnownPlaceStore.key else { return }
-            book = KnownPlaceStore.book()
-        }
-        .task(id: days) {
-            // Steps of the stepper settle before the trips are sorted again.
-            guard days != book.effectiveLivedThereDays else { return }
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            change { $0.setLivedThereDays(days) }
-        }
-        .sheet(isPresented: $isAdding) {
-            AddPlaceSheet { place in change { $0.add(place) } }
-        }
-        .confirmationDialog(
-            removing.map { String(localized: "Remove “\($0.role.label) · \($0.name)”?") } ?? "",
-            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-            titleVisibility: .visible,
-            presenting: removing
-        ) { place in
-            Button(String(localized: "Remove Place"), role: .destructive) {
-                change { $0.remove(place.id) }
-            }
-            .accessibilityIdentifier("settings.places.remove.confirm")
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        } message: { place in
-            Text(String(localized: "Chapters you already have stay as they are. From now on, photos from \(place.name) can be trips again."))
-        }
-    }
-
-    // MARK: Sections
-
-    private var yourPlaces: some View {
         Section {
-            if named.isEmpty {
+            if KnownPlacesSettingsPresentation.showsEmptyState(
+                namedCount: named.count,
+                notTripCount: notTrip.count,
+                foundCount: open.count
+            ) {
                 if found == nil {
                     WaitingIndicator(explanation: String(localized: "Looking for the places you spend your time at…"))
                         .accessibilityIdentifier("settings.places.loading")
@@ -88,23 +67,33 @@ struct KnownPlacesSettingsSection: View {
             ForEach(named) { place in
                 PlaceRow(place: place, roles: PlaceRole.chosen, onRole: { role in change { $0.setRole(role, of: place.id) } }, onRemove: { removing = place })
             }
-            Button {
-                isAdding = true
-            } label: {
-                Label(String(localized: "Add Place…"), systemImage: "plus")
+            ForEach(notTrip) { place in
+                HStack(spacing: 10) {
+                    Image(systemName: "mappin.slash")
+                        .foregroundStyle(Paper.muted)
+                        .frame(width: 20)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(KnownPlacesSettingsPresentation.notTripDisplayTitle(for: place.name))
+                                .foregroundStyle(Paper.ink)
+                            Text(String(localized: "Not a trip"))
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1)
+                                .background(Paper.well, in: Capsule())
+                        }
+                        Text(String(localized: "Added \(place.addedAt.formatted(date: .abbreviated, time: .omitted))"))
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                    }
+                    Spacer(minLength: 8)
+                    Button(String(localized: "Remove")) { removing = place }
+                        .accessibilityIdentifier("settings.places.nottrip.remove")
+                }
+                .accessibilityElement(children: .contain)
             }
-            .accessibilityIdentifier("settings.places.add")
-        } header: {
-            Text(String(localized: "Your places"))
-        } footer: {
-            Text(String(localized: "Moments uses these places to tell daily life from trips. Kept on this Mac."))
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
-        }
-    }
-
-    private var foundPlaces: some View {
-        Section {
             ForEach(open) { place in
                 HStack(spacing: 10) {
                     Image(systemName: "mappin.and.ellipse")
@@ -112,7 +101,15 @@ struct KnownPlacesSettingsSection: View {
                         .frame(width: 20)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(place.name).foregroundStyle(Paper.ink)
+                        HStack(spacing: 6) {
+                            Text(place.name).foregroundStyle(Paper.ink)
+                            Text(String(localized: "Found in your photos"))
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1)
+                                .background(Paper.well, in: Capsule())
+                        }
                         Text("\(place.dateSpan()) · \(place.detail)")
                             .font(.caption)
                             .foregroundStyle(Paper.muted)
@@ -137,58 +134,40 @@ struct KnownPlacesSettingsSection: View {
                 }
                 .accessibilityElement(children: .contain)
             }
-        } header: {
-            Text(String(localized: "Found in your photos"))
-        } footer: {
-            Text(String(localized: "Are these places you live or work at? Time there is not counted as a trip."))
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
-        }
-    }
-
-    private var notTripPlaces: some View {
-        Section {
-            if notTrip.isEmpty {
-                Text(String(localized: "None yet. When you choose “This is not a trip” on a trip, you can add its place here."))
-                    .font(.callout)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button {
+                isAdding = true
+            } label: {
+                Label(String(localized: "Add Place…"), systemImage: "plus")
             }
-            ForEach(notTrip) { place in
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "\(place.name) (within \(Int(TripSegmenter().awayRadiusMeters / 1_000)) km)"))
-                            .foregroundStyle(Paper.ink)
-                        Text(String(localized: "Added \(place.addedAt.formatted(date: .abbreviated, time: .omitted))"))
-                            .font(.caption)
-                            .foregroundStyle(Paper.muted)
-                    }
-                    Spacer(minLength: 8)
-                    Button(String(localized: "Remove")) { removing = place }
-                        .accessibilityIdentifier("settings.places.nottrip.remove")
+            .accessibilityIdentifier("settings.places.add")
+            .task { await search() }
+            .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+                guard note.object as? String == KnownPlaceStore.key else { return }
+                book = KnownPlaceStore.book()
+            }
+            .sheet(isPresented: $isAdding) {
+                AddPlaceSheet { place in change { $0.add(place) } }
+            }
+            .confirmationDialog(
+                removing.map { String(localized: "Remove “\($0.role.label) · \($0.name)”?") } ?? "",
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                titleVisibility: .visible,
+                presenting: removing
+            ) { place in
+                Button(String(localized: "Remove Place"), role: .destructive) {
+                    change { $0.remove(place.id) }
                 }
+                .accessibilityIdentifier("settings.places.remove.confirm")
+                Button(String(localized: "Cancel"), role: .cancel) {}
+            } message: { place in
+                Text(String(localized: "Chapters you already have stay as they are. From now on, photos from \(place.name) can be trips again."))
             }
         } header: {
-            Text(String(localized: "Visiting these places is no trip"))
-        }
-    }
-
-    private var stayLength: some View {
-        Section {
-            Stepper(value: $days, in: KnownPlaceBook.livedThereDaysRange) {
-                LabeledContent(String(localized: "A stay this long is no trip")) {
-                    Text(String(localized: "\(days) days"))
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.ink)
-                }
-            }
-            .accessibilityIdentifier("settings.places.days")
+            Text(String(localized: "Your places"))
         } footer: {
-            // Shorter stays are never long stays, so the setting starts there.
-            Text(String(localized: "After this many days in one place (at least \(KnownPlaceBook.livedThereDaysRange.lowerBound)): a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."))
+            Text(String(localized: "Moments uses these places to tell daily life from trips. Synced across your devices with iCloud."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
-                .accessibilityIdentifier("settings.places.days.note")
         }
     }
 
@@ -629,7 +608,7 @@ struct NotTripSheet: View {
                 if let placeName {
                     Toggle(isOn: $remember) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(String(localized: "From now on, visits to \(placeName) (within \(Int(TripSegmenter().awayRadiusMeters / 1_000)) km) are no trip"))
+                            Text(String(localized: "From now on, visits to \(placeName) are no trip"))
                             Text(String(localized: "Listed in Settings › Your places, where you can remove it."))
                                 .font(.caption)
                                 .foregroundStyle(Paper.muted)

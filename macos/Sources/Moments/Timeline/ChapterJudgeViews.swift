@@ -58,14 +58,6 @@ enum ChapterJudgeText {
         }
     }
 
-    static func askLevel(_ level: AskLevel) -> String {
-        switch level {
-        case .more: String(localized: "Ask more")
-        case .balanced: String(localized: "Balanced")
-        case .less: String(localized: "Ask less")
-        }
-    }
-
     /// "November 6 – 9, 2026 · Fri to Mon · 460 km from work": the chapter's
     /// days as its card counts and writes them (see `ChapterDays` and
     /// `ChapterDateRange`).
@@ -611,104 +603,119 @@ struct ChapterCheckBar: View {
 
 // MARK: - Settings
 
+/// Presentation rules for the slimmed Mac `Chapter kinds` settings section:
+/// no redundant read-only Model echo row, no confidence hyperparameter picker
+/// (always `.balanced` by default), and learned examples collapsed behind a
+/// compact `Manage…` sheet once present.
+enum ChapterJudgeSettingsPresentation {
+    static let defaultAskLevel: AskLevel = .balanced
+
+    static func showsManageButton(exampleCount: Int) -> Bool {
+        exampleCount > 0
+    }
+}
+
 struct ChapterJudgeSettingsSection: View {
     @State private var book = ChapterJudgeStore.book()
-    /// Read when Settings shows, and again when the AI choice changes.
-    @State private var engine = ChapterJudgeEngine.current()
-    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
-    @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngine = AISettings.defaultEngine.rawValue
-    @AppStorage(AISettings.modelKey, store: AISettings.store) private var aiModel = ""
-    @AppStorage(AISettings.providerKey, store: AISettings.store) private var aiProvider = ""
-    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var aiBaseURL = ""
-
-    private var modelStatus: String {
-        switch engine {
-        case .onDevice: String(localized: "On this Mac · ready")
-        case .cloud: String(localized: "Your cloud model")
-        case .rules: String(localized: "No model · rules only")
-        }
-    }
+    @State private var showingLearned = false
 
     var body: some View {
-        Group {
-            Section {
-                Toggle(isOn: Binding(get: { book.enabled }, set: { value in change { $0.enabled = value } })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "Sort chapters by kind on their own"))
-                        Text(String(localized: "Chooses from the built-in kinds and the ones you typed."))
-                            .font(.callout)
-                            .foregroundStyle(Paper.muted)
-                    }
+        Section {
+            Toggle(isOn: Binding(get: { book.enabled }, set: { value in change { $0.enabled = value } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Sort chapters by kind on their own"))
+                    Text(String(localized: "Chooses from the built-in kinds and the ones you typed."))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
                 }
-                .accessibilityIdentifier("settings.judge.enabled")
-                LabeledContent(String(localized: "Model")) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(modelStatus)
-                        Text(String(localized: "Uses the same model as AI above."))
-                            .font(.callout)
-                            .foregroundStyle(Paper.muted)
-                    }
-                }
-                Picker(String(localized: "When unsure"), selection: Binding(get: { book.askLevel }, set: { value in change { $0.askLevel = value } })) {
-                    ForEach(AskLevel.allCases, id: \.self) { level in
-                        Text(ChapterJudgeText.askLevel(level)).tag(level)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!book.enabled)
-                .accessibilityIdentifier("settings.judge.ask")
-            } header: {
-                Text(String(localized: "Chapter kinds"))
             }
-            Section {
-                if book.examples.isEmpty {
+            .accessibilityIdentifier("settings.judge.enabled")
+            HStack(spacing: 10) {
+                Text(String(localized: "Learned (\(book.examples.count))"))
+                    .foregroundStyle(Paper.ink)
+                    .monospacedDigit()
+                Spacer()
+                if ChapterJudgeSettingsPresentation.showsManageButton(exampleCount: book.examples.count) {
+                    Button(String(localized: "Manage…")) { showingLearned = true }
+                        .accessibilityIdentifier("settings.judge.manage")
+                } else {
                     Text(String(localized: "Nothing learned yet."))
                         .foregroundStyle(Paper.muted)
                 }
-                ForEach(book.examples) { example in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "\(example.title) → \(example.kind.label)")
-                            Text(verbatim: [
-                                ChapterDateRange.text(from: example.evidence.start, to: example.evidence.end, locale: .autoupdatingCurrent, calendar: .current),
-                                example.corrected ? String(localized: "You changed it") : String(localized: "You confirmed it"),
-                            ].joined(separator: " · "))
-                            .font(.callout)
-                            .foregroundStyle(Paper.muted)
-                            .monospacedDigit()
-                        }
-                        Spacer()
-                        Button(String(localized: "Delete")) { change { $0.forgetExample(example.id) } }
-                            .accessibilityIdentifier("settings.judge.forget")
-                    }
-                }
-            } header: {
-                Text(String(localized: "Learned (\(book.examples.count))"))
-            } footer: {
-                Text(String(localized: "For each chapter only a short text is kept: its dates, weekdays and times, how many photos it has, how far it was from home, work or home town and whether it was abroad, roughly what the photos show, the city and the chapter's title. No photos. With the on-device model nothing leaves this Mac. With a cloud model only that text is sent, together with a few of your earlier answers written the same way and the kinds you named yourself, without photos or coordinates, and without the names of your home, work or home town. Deleting an entry leaves your chapters as they are; it is only no longer used."))
-                    .foregroundStyle(Paper.muted)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
-            guard note.object as? String == ChapterJudgeStore.key else { return }
-            book = ChapterJudgeStore.book()
-        }
-        .task(id: "\(aiEnabled)|\(aiEngine)|\(aiModel)|\(aiProvider)|\(aiBaseURL)") {
-            // Read a moment later, once the AI settings above have saved.
-            try? await Task.sleep(for: .milliseconds(300))
-            engine = ChapterJudgeEngine.current()
-        }
-        // The key lives in the keychain, outside the settings above: read
-        // again once it is saved, and when the setup is found working.
-        .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { _ in
-            engine = ChapterJudgeEngine.current()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .aiSetupWorks)) { _ in
-            engine = ChapterJudgeEngine.current()
+            .accessibilityIdentifier("settings.judge.learned")
+            .sheet(isPresented: $showingLearned) {
+                ChapterJudgeLearnedSheet(
+                    examples: book.examples,
+                    onForget: { id in change { $0.forgetExample(id) } }
+                )
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+                guard note.object as? String == ChapterJudgeStore.key else { return }
+                book = ChapterJudgeStore.book()
+            }
+        } header: {
+            Text(String(localized: "Chapter kinds"))
         }
     }
 
     private func change(_ edit: (inout ChapterJudgeBook) -> Void) {
         book = ChapterJudgeStore.change(edit)
+    }
+}
+
+/// Bounded sheet for reviewing and removing learned chapter-kind examples so
+/// dozens of learned entries never bloat the Settings window.
+private struct ChapterJudgeLearnedSheet: View {
+    let examples: [JudgeExample]
+    let onForget: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        PaperSheet(
+            String(localized: "Learned (\(examples.count))"),
+            subtitle: String(localized: "Deleting an entry leaves your chapters as they are; it is only no longer used.")
+        ) {
+            if examples.isEmpty {
+                Text(String(localized: "Nothing learned yet."))
+                    .foregroundStyle(Paper.muted)
+                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(examples) { example in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: "\(example.title) → \(example.kind.label)")
+                                        .foregroundStyle(Paper.ink)
+                                    Text(verbatim: [
+                                        ChapterDateRange.text(from: example.evidence.start, to: example.evidence.end, locale: .autoupdatingCurrent, calendar: .current),
+                                        example.corrected ? String(localized: "You changed it") : String(localized: "You confirmed it"),
+                                    ].joined(separator: " · "))
+                                    .font(.callout)
+                                    .foregroundStyle(Paper.muted)
+                                    .monospacedDigit()
+                                }
+                                Spacer(minLength: 8)
+                                Button(String(localized: "Delete")) { onForget(example.id) }
+                                    .accessibilityIdentifier("settings.judge.forget")
+                            }
+                            if example.id != examples.last?.id {
+                                Divider()
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(minHeight: 200, maxHeight: 360)
+            }
+        } footer: {
+            Button(String(localized: "Done")) { dismiss() }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("settings.judge.learned.done")
+        }
+        .frame(width: 460)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.judge.learned.sheet")
     }
 }
