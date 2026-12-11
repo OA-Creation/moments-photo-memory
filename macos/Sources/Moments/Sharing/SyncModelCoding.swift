@@ -67,13 +67,32 @@ enum SyncModelCoding {
     }
 
     static func record(_ trip: Trip) -> SyncRecord {
+        var coverChoices: [String: String]?
+        var coverFocuses: [String: [String: CoverFocus]]?
+        if let context = trip.modelContext {
+            coverChoices = (try? CrossDeviceCoverSync.coverChoices(in: context)) ?? [:]
+            coverFocuses = (try? CrossDeviceCoverSync.coverFocuses(in: context)) ?? [:]
+        }
+        return record(trip, coverChoices: coverChoices, coverFocuses: coverFocuses)
+    }
+
+    static func record(
+        _ trip: Trip,
+        coverChoices: [String: String]?,
+        coverFocuses: [String: [String: CoverFocus]]?
+    ) -> SyncRecord {
         var record = SyncRecord(type: .trip, id: trip.id)
         record.set("name", trip.name)
         record.set("startDate", trip.startDate)
         record.set("endDate", trip.endDate)
         record.set("overrideName", trip.overrideName)
         record.set("mergeOverrideID", trip.mergeOverrideID)
-        record.set("splitOverrideDayKeys", trip.splitOverrideDayKeys)
+        let encodedSplit = CrossDeviceCoverSync.encodeSplitField(
+            baseSplitOverrideDayKeys: trip.splitOverrideDayKeys,
+            coverID: coverChoices?[trip.id],
+            focusByPhoto: coverFocuses?[trip.id]
+        )
+        record.set("splitOverrideDayKeys", encodedSplit)
         record.set("suggestionStatusRaw", trip.suggestionStatusRaw)
         record.set("confirmedAt", trip.confirmedAt)
         record.set("updatedAt", trip.updatedAt)
@@ -303,6 +322,14 @@ enum SyncModelCoding {
         var keyFaces: [String: String] = [:]
         var peopleGroups: [SyncRecord] = []
         var knownPlaceBook: SyncRecord?
+        var coverChoices: [String: String] = [:]
+        var coverFocuses: [String: [String: CoverFocus]] = [:]
+    }
+
+    struct MediaCloudIdentifierEntry {
+        let mediaID: String
+        let cloudIdentifier: String
+        let updatedAt: Date
     }
 
     static func decisionSnapshot(in context: ModelContext) throws -> DecisionSnapshot {
@@ -310,10 +337,29 @@ enum SyncModelCoding {
         var byKey: [String: LocalDecision] = [:]
         byKey.reserveCapacity(rows.count)
         for row in rows { byKey[row.key] = row }
-        return decisionSnapshot(from: byKey)
+
+        var mediaDescriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosCloudIdentifier != nil })
+        mediaDescriptor.propertiesToFetch = [\.id, \.photosCloudIdentifier, \.ownerAccountID, \.sourceRaw, \.updatedAt]
+        let mediaWithCloudIDs: [MediaItem] = (try? context.fetch(mediaDescriptor)) ?? []
+        var cloudEntries: [MediaCloudIdentifierEntry] = []
+        cloudEntries.reserveCapacity(mediaWithCloudIDs.count)
+        for item in mediaWithCloudIDs where isOwnPhoto(item) {
+            if let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cloudID.isEmpty {
+                cloudEntries.append(MediaCloudIdentifierEntry(
+                    mediaID: item.id,
+                    cloudIdentifier: cloudID,
+                    updatedAt: item.updatedAt
+                ))
+            }
+        }
+        return decisionSnapshot(from: byKey, mediaCloudEntries: cloudEntries)
     }
 
-    static func decisionSnapshot(from byKey: [String: LocalDecision]) -> DecisionSnapshot {
+    static func decisionSnapshot(
+        from byKey: [String: LocalDecision],
+        mediaCloudEntries: [MediaCloudIdentifierEntry] = []
+    ) -> DecisionSnapshot {
         var snapshot = DecisionSnapshot()
         if let row = byKey[PeopleDecisionKeys.relations],
            let dict = LibraryDecisions.decode(row.value) as? [String: String] {
@@ -323,9 +369,136 @@ enum SyncModelCoding {
            let dict = LibraryDecisions.decode(row.value) as? [String: String] {
             snapshot.keyFaces = dict
         }
+        if let row = byKey[TripCoverChoice.defaultsKey],
+           let stored = LibraryDecisions.decode(row.value) as? String {
+            snapshot.coverChoices = TripCoverChoice.decode(stored)
+        }
+        if let row = byKey[TripCoverFocusChoice.defaultsKey],
+           let stored = LibraryDecisions.decode(row.value) as? String {
+            snapshot.coverFocuses = TripCoverFocusChoice.decode(stored)
+        }
         snapshot.peopleGroups = peopleGroupRecords(from: byKey)
+            + syncedDecisionRecords(from: byKey, mediaCloudEntries: mediaCloudEntries)
         snapshot.knownPlaceBook = knownPlaceBookRecord(from: byKey)
         return snapshot
+    }
+
+    /// Encodes own-zone synced `LocalDecision` payloads (covers, focus,
+    /// pre-import drafts, read activity IDs, on-demand film manifests, and
+    /// sharded `MediaItem.photosCloudIdentifier` maps) over the already-deployed
+    /// encrypted `OwnPeopleGroup` record type (zero CloudKit schema drift,
+    /// strictly `.own` only).
+    static func syncedDecisionRecords(
+        from byKey: [String: LocalDecision],
+        mediaCloudEntries: [MediaCloudIdentifierEntry] = []
+    ) -> [SyncRecord] {
+        var records: [SyncRecord] = []
+        var shardMaps: [String: [String: String]] = [:]
+        var shardStamps: [String: Date] = [:]
+
+        for key in byKey.keys.sorted() where CrossDeviceSyncKeys.isSyncedDecisionKey(key) {
+            guard let row = byKey[key] else { continue }
+            if key.hasPrefix(CrossDeviceSyncKeys.photosCloudIDShardPrefix) {
+                if let raw = LibraryDecisions.decode(row.value) as? String {
+                    let map = CrossDeviceSyncKeys.decodeStringMap(raw)
+                    if !map.isEmpty {
+                        shardMaps[key] = map
+                        shardStamps[key] = row.updatedAt
+                    }
+                }
+                continue
+            }
+            guard let payload = encodedDecisionPayload(forKey: key, rawValue: LibraryDecisions.decode(row.value)) else {
+                continue
+            }
+            records.append(syncedDecisionRecord(key: key, payload: payload, updatedAt: row.updatedAt))
+        }
+
+        for entry in mediaCloudEntries {
+            let shardKey = CrossDeviceSyncKeys.photosCloudIDShardKey(forMediaID: entry.mediaID)
+            shardMaps[shardKey, default: [:]][entry.mediaID] = entry.cloudIdentifier
+            if let existing = shardStamps[shardKey] {
+                if existing < entry.updatedAt { shardStamps[shardKey] = entry.updatedAt }
+            } else {
+                shardStamps[shardKey] = entry.updatedAt
+            }
+        }
+
+        for shardKey in shardMaps.keys.sorted() {
+            guard let map = shardMaps[shardKey], !map.isEmpty,
+                  let encoded = CrossDeviceSyncKeys.encodeStringMap(map) else { continue }
+            records.append(syncedDecisionRecord(
+                key: shardKey,
+                payload: encoded,
+                updatedAt: shardStamps[shardKey] ?? Date(timeIntervalSince1970: 0)
+            ))
+        }
+        return records
+    }
+
+    static func syncedDecisionRecord(
+        key: String,
+        payload: String,
+        ownerAccountID: String = SyncAccountMap.localAlias,
+        updatedAt: Date
+    ) -> SyncRecord {
+        var record = SyncRecord(type: .peopleGroup, id: CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: key))
+        record.set("name", key)
+        record.set("memberPersonIDs", payload)
+        record.set("sortOrder", -1)
+        record.set("ownerAccountID", ownerAccountID)
+        record.set("updatedAt", updatedAt)
+        return record
+    }
+
+    private static func encodedDecisionPayload(forKey key: String, rawValue: Any?) -> String? {
+        guard let rawValue else { return nil }
+        if key == CrossDeviceSyncKeys.recentReadActivityIDs {
+            let ids = SyncedReadStateStore.decode(rawValue)
+            return ids.isEmpty ? nil : SyncedReadStateStore.encode(ids)
+        }
+        if let string = rawValue as? String {
+            return string.isEmpty ? nil : string
+        }
+        if let data = rawValue as? Data, let text = String(data: data, encoding: .utf8), !text.isEmpty {
+            return text
+        }
+        return nil
+    }
+
+    /// Writes or updates `mediaID -> cloudIdentifier` in its sharded
+    /// `LocalDecision` bucket so incremental `SyncLibrarySnapshot` reads pick
+    /// up `photosCloudIdentifier` changes without a whole-library re-read.
+    static func upsertPhotosCloudIdentifier(
+        mediaID: String,
+        cloudIdentifier: String?,
+        updatedAt: Date = .now,
+        in context: ModelContext
+    ) throws {
+        let shardKey = CrossDeviceSyncKeys.photosCloudIDShardKey(forMediaID: mediaID)
+        let existing = try find(LocalDecision.self, #Predicate { $0.key == shardKey }, in: context)
+        var map: [String: String] = existing
+            .flatMap { LibraryDecisions.decode($0.value) as? String }
+            .map(CrossDeviceSyncKeys.decodeStringMap) ?? [:]
+        let cleaned = cloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleaned, !cleaned.isEmpty {
+            guard map[mediaID] != cleaned else { return }
+            map[mediaID] = cleaned
+        } else {
+            guard map.removeValue(forKey: mediaID) != nil else { return }
+        }
+        if map.isEmpty {
+            if let existing { context.delete(existing) }
+            return
+        }
+        guard let encoded = CrossDeviceSyncKeys.encodeStringMap(map),
+              let data = LibraryDecisions.encode(encoded) else { return }
+        if let existing {
+            existing.value = data
+            existing.updatedAt = updatedAt
+        } else {
+            context.insert(LocalDecision(key: shardKey, value: data, updatedAt: updatedAt))
+        }
     }
 
     static func relations(in context: ModelContext) throws -> PersonRelations {
@@ -406,11 +579,14 @@ enum SyncModelCoding {
     /// and ``SharingScopeResolver``. Previews and person avatar files are
     /// attached separately by ``SwiftDataSyncStore``.
     static func allRecords(in context: ModelContext) throws -> [SyncRecord] {
+        let decisions = try decisionSnapshot(in: context)
         var records: [SyncRecord] = []
         records += try context.fetch(FetchDescriptor<Place>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<Tag>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<UserGroup>()).map { record($0) }
-        records += try context.fetch(FetchDescriptor<Trip>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<Trip>()).map {
+            record($0, coverChoices: decisions.coverChoices, coverFocuses: decisions.coverFocuses)
+        }
         records += try context.fetch(FetchDescriptor<MediaItem>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<Memory>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<MemoryRevision>()).map { record($0) }
@@ -422,7 +598,6 @@ enum SyncModelCoding {
         records += try context.fetch(FetchDescriptor<PhotoNote>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<PlaceNote>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<CollectionMemory>()).map { record($0) }
-        let decisions = try decisionSnapshot(in: context)
         records += try context.fetch(FetchDescriptor<Person>()).map { person in
             record(person, relation: decisions.relations[person.id], keyFaceID: decisions.keyFaces[person.id])
         }
@@ -471,5 +646,759 @@ enum SyncModelCoding {
         var descriptor = FetchDescriptor<Model>(predicate: predicate)
         descriptor.fetchLimit = 1
         return try context.fetch(descriptor).first
+    }
+}
+
+// MARK: - Cross-Device Sync Backbone Keys & Codecs (A-02, A-11, C-03)
+
+/// Standardized `LocalDecision` keys synced across a person's own devices
+/// (Mac ↔ iPhone) via encrypted `.own` records, shared with iPhone pages.
+enum CrossDeviceSyncKeys {
+    static let recentDraftPrefix = "moments.recent.draft."
+    static let recentReadActivityIDs = "moments.recent.readActivityIDs"
+    static let filmAvailablePrefix = "moments.film.available."
+    static let photosCloudIDShardPrefix = "moments.sync.photosCloudIDs."
+    static let syncedDecisionRecordPrefix = "moments.decision:"
+    static let photosCloudIDShardCount = 32
+
+    static func recentDraftKey(cloudIdentifier: String) -> String {
+        recentDraftPrefix + cloudIdentifier
+    }
+
+    static func cloudIdentifier(fromRecentDraftKey key: String) -> String? {
+        guard key.hasPrefix(recentDraftPrefix) else { return nil }
+        let value = String(key.dropFirst(recentDraftPrefix.count))
+        return value.isEmpty ? nil : value
+    }
+
+    static func filmAvailableKey(chapterID: String) -> String {
+        filmAvailablePrefix + chapterID
+    }
+
+    static func chapterID(fromFilmAvailableKey key: String) -> String? {
+        guard key.hasPrefix(filmAvailablePrefix) else { return nil }
+        let value = String(key.dropFirst(filmAvailablePrefix.count))
+        return value.isEmpty ? nil : value
+    }
+
+    static func photosCloudIDShardKey(forMediaID mediaID: String) -> String {
+        let shard = Int(SyncDigest.value(mediaID) % UInt64(photosCloudIDShardCount))
+        return String(format: "%@%02x", photosCloudIDShardPrefix, shard)
+    }
+
+    static func syncedDecisionRecordID(forKey key: String) -> String {
+        syncedDecisionRecordPrefix + key
+    }
+
+    static func decisionKey(fromSyncedRecordID id: String) -> String? {
+        guard id.hasPrefix(syncedDecisionRecordPrefix) else { return nil }
+        let key = String(id.dropFirst(syncedDecisionRecordPrefix.count))
+        return key.isEmpty ? nil : key
+    }
+
+    static func isSyncedDecisionKey(_ key: String) -> Bool {
+        key == TripCoverChoice.defaultsKey
+            || key == TripCoverFocusChoice.defaultsKey
+            || key == recentReadActivityIDs
+            || key.hasPrefix(recentDraftPrefix)
+            || key.hasPrefix(filmAvailablePrefix)
+            || key.hasPrefix(photosCloudIDShardPrefix)
+    }
+
+    static func encodeStringMap(_ map: [String: String]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(map) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decodeStringMap(_ raw: String?) -> [String: String] {
+        guard let data = raw?.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+}
+
+/// Cross-device manual cover photo ID and normalized `(x, y)` focus framing
+/// sync (A-02). Preserves 100% compatibility with `LocalDecision` keys
+/// `moments.trip.coverItemIDs` (`TripCoverChoice`) and `moments.trip.coverFocus`
+/// (`TripCoverFocusChoice`) while also carrying shared trips' cover & focus
+/// through `.shared` without adding undeployed CloudKit schema fields.
+enum CrossDeviceCoverSync {
+    struct WireTripCoverEnvelope: Codable, Equatable, Sendable {
+        var coverID: String?
+        var focus: [String: CoverFocus]?
+
+        var isEmpty: Bool {
+            (coverID?.isEmpty ?? true) && (focus?.isEmpty ?? true)
+        }
+    }
+
+    static let coverWireMarker = "#moments.cover="
+
+    static func encodeSplitField(
+        baseSplitOverrideDayKeys: String?,
+        coverID: String?,
+        focusByPhoto: [String: CoverFocus]?
+    ) -> String? {
+        let cleanedCover = coverID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCover = (cleanedCover?.isEmpty == false) ? cleanedCover : nil
+        let normalizedFocus: [String: CoverFocus]? = {
+            guard let focusByPhoto, !focusByPhoto.isEmpty else { return nil }
+            var clamped: [String: CoverFocus] = [:]
+            for (photoID, value) in focusByPhoto where !photoID.isEmpty {
+                clamped[photoID] = CoverFocus(x: value.x, y: value.y)
+            }
+            return clamped.isEmpty ? nil : clamped
+        }()
+        let envelope = WireTripCoverEnvelope(coverID: normalizedCover, focus: normalizedFocus)
+        guard !envelope.isEmpty else { return baseSplitOverrideDayKeys }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(envelope) else { return baseSplitOverrideDayKeys }
+        let trailer = coverWireMarker + String(decoding: data, as: UTF8.self)
+        if let base = baseSplitOverrideDayKeys, !base.isEmpty {
+            return base + "\n" + trailer
+        }
+        return trailer
+    }
+
+    static func decodeSplitField(_ raw: String?) -> (baseSplitOverrideDayKeys: String?, cover: WireTripCoverEnvelope?) {
+        guard let raw, !raw.isEmpty else { return (raw, nil) }
+        guard let range = raw.range(of: coverWireMarker, options: .backwards) else {
+            return (raw, nil)
+        }
+        let jsonText = String(raw[range.upperBound...])
+        guard let data = jsonText.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(WireTripCoverEnvelope.self, from: data) else {
+            return (raw, nil)
+        }
+        var prefix = String(raw[..<range.lowerBound])
+        if prefix.hasSuffix("\n") { prefix.removeLast() }
+        let base: String? = prefix.isEmpty ? nil : prefix
+        return (base, envelope.isEmpty ? nil : envelope)
+    }
+
+    static func coverChoices(in context: ModelContext) throws -> [String: String] {
+        let key = TripCoverChoice.defaultsKey
+        guard let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context),
+              let stored = LibraryDecisions.decode(row.value) as? String else {
+            return [:]
+        }
+        return TripCoverChoice.decode(stored)
+    }
+
+    static func coverFocuses(in context: ModelContext) throws -> [String: [String: CoverFocus]] {
+        let key = TripCoverFocusChoice.defaultsKey
+        guard let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context),
+              let stored = LibraryDecisions.decode(row.value) as? String else {
+            return [:]
+        }
+        return TripCoverFocusChoice.decode(stored)
+    }
+
+    /// Writes a manual cover photo and/or framing focus for `tripID` into
+    /// `LocalDecision` and bumps `trip.updatedAt` when present so both `.own`
+    /// and `.shared` zones propagate the update cleanly.
+    static func applyCoverChoice(
+        tripID: String,
+        coverPhotoID: String?,
+        focus: CoverFocus?,
+        focusPhotoID: String? = nil,
+        in context: ModelContext,
+        now: Date = .now
+    ) throws {
+        var choices = try coverChoices(in: context)
+        let cleanedCover = coverPhotoID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleanedCover, !cleanedCover.isEmpty {
+            choices[tripID] = cleanedCover
+        } else {
+            choices.removeValue(forKey: tripID)
+        }
+        try writeStringDecision(
+            key: TripCoverChoice.defaultsKey,
+            value: choices.isEmpty ? nil : TripCoverChoice.encode(choices),
+            updatedAt: now,
+            in: context
+        )
+
+        var focusMap = try coverFocuses(in: context)
+        let targetPhotoID = focusPhotoID ?? cleanedCover
+        if let focus, let targetPhotoID, !targetPhotoID.isEmpty {
+            var chapter = focusMap[tripID] ?? [:]
+            chapter[targetPhotoID] = CoverFocus(x: focus.x, y: focus.y)
+            focusMap[tripID] = chapter
+        } else if cleanedCover == nil && focus == nil {
+            focusMap.removeValue(forKey: tripID)
+        } else if let targetPhotoID, !targetPhotoID.isEmpty {
+            focusMap[tripID]?.removeValue(forKey: targetPhotoID)
+            if focusMap[tripID]?.isEmpty == true { focusMap.removeValue(forKey: tripID) }
+        }
+        try writeStringDecision(
+            key: TripCoverFocusChoice.defaultsKey,
+            value: focusMap.isEmpty ? nil : TripCoverFocusChoice.encode(focusMap),
+            updatedAt: now,
+            in: context
+        )
+
+        if let trip = try SyncModelCoding.find(Trip.self, #Predicate { $0.id == tripID }, in: context) {
+            trip.updatedAt = now
+        }
+    }
+
+    private static func writeStringDecision(key: String, value: String?, updatedAt: Date, in context: ModelContext) throws {
+        let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context)
+        guard let value, !value.isEmpty else {
+            if let existing { context.delete(existing) }
+            return
+        }
+        guard let data = LibraryDecisions.encode(value) else { return }
+        if let existing {
+            existing.value = data
+            existing.updatedAt = updatedAt
+        } else {
+            context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
+        }
+    }
+}
+
+/// A memory written on iPhone for a newly taken Apple Photos asset before the
+/// Mac has imported that photo into Moments (`A-11`). Stored in `LocalDecision`
+/// under `moments.recent.draft.<cloudID>` and synced encrypted via `.own`.
+struct PreImportPhotoDraft: Codable, Equatable, Sendable {
+    var cloudIdentifier: String
+    var text: String
+    var createdAt: Date
+    var updatedAt: Date
+    var authorAccountID: String
+
+    init(
+        cloudIdentifier: String,
+        text: String,
+        createdAt: Date = .now,
+        updatedAt: Date = .now,
+        authorAccountID: String = MomentsAccount.localID
+    ) {
+        self.cloudIdentifier = cloudIdentifier
+        self.text = text
+        self.createdAt = SyncRecord.normalizedDate(createdAt)
+        self.updatedAt = SyncRecord.normalizedDate(updatedAt)
+        self.authorAccountID = authorAccountID
+    }
+
+    func encoded() -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        guard let data = try? encoder.encode(self) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decode(
+        _ raw: String?,
+        cloudIdentifier: String,
+        fallbackDate: Date = .now
+    ) -> PreImportPhotoDraft? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .millisecondsSince1970
+            if let decoded = try? decoder.decode(PreImportPhotoDraft.self, from: data) {
+                let text = decoded.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : decoded
+            }
+        }
+        // Tolerates plain-text drafts written directly to `moments.recent.draft.<cloudID>`.
+        return PreImportPhotoDraft(
+            cloudIdentifier: cloudIdentifier,
+            text: trimmed,
+            createdAt: fallbackDate,
+            updatedAt: fallbackDate
+        )
+    }
+}
+
+/// Synced storage and deterministic auto-merge for pre-import photo drafts
+/// (`moments.recent.draft.<cloudID>`, A-11).
+enum PreImportDraftSync {
+    static func saveDraft(
+        cloudIdentifier: String,
+        text: String,
+        authorAccountID: String = MomentsAccount.localID,
+        now: Date = .now,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) {
+        let cloudID = cloudIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cloudID.isEmpty else { return }
+        let key = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            store.removeObject(forKey: key)
+            return
+        }
+        let existing = draft(for: cloudID, store: store)
+        let draft = PreImportPhotoDraft(
+            cloudIdentifier: cloudID,
+            text: trimmed,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            authorAccountID: authorAccountID
+        )
+        if let encoded = draft.encoded() {
+            store.set(encoded, forKey: key)
+        }
+    }
+
+    static func saveDraft(
+        cloudIdentifier: String,
+        text: String,
+        authorAccountID: String = MomentsAccount.localID,
+        now: Date = .now,
+        in context: ModelContext
+    ) throws {
+        let cloudID = cloudIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cloudID.isEmpty else { return }
+        let key = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+        let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if let existing { context.delete(existing) }
+            return
+        }
+        let prior = existing.flatMap {
+            PreImportPhotoDraft.decode(
+                LibraryDecisions.decode($0.value) as? String,
+                cloudIdentifier: cloudID,
+                fallbackDate: $0.updatedAt
+            )
+        }
+        let draft = PreImportPhotoDraft(
+            cloudIdentifier: cloudID,
+            text: trimmed,
+            createdAt: prior?.createdAt ?? now,
+            updatedAt: now,
+            authorAccountID: authorAccountID
+        )
+        guard let encoded = draft.encoded(), let data = LibraryDecisions.encode(encoded) else { return }
+        if let existing {
+            existing.value = data
+            existing.updatedAt = now
+        } else {
+            context.insert(LocalDecision(key: key, value: data, updatedAt: now))
+        }
+    }
+
+    static func draft(
+        for cloudIdentifier: String,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) -> PreImportPhotoDraft? {
+        let cloudID = cloudIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cloudID.isEmpty else { return nil }
+        let key = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+        return PreImportPhotoDraft.decode(store.string(forKey: key), cloudIdentifier: cloudID)
+    }
+
+    static func draft(for cloudIdentifier: String, in context: ModelContext) throws -> PreImportPhotoDraft? {
+        let cloudID = cloudIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cloudID.isEmpty else { return nil }
+        let key = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+        guard let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else {
+            return nil
+        }
+        return PreImportPhotoDraft.decode(
+            LibraryDecisions.decode(row.value) as? String,
+            cloudIdentifier: cloudID,
+            fallbackDate: row.updatedAt
+        )
+    }
+
+    static func allDrafts(in context: ModelContext) throws -> [PreImportPhotoDraft] {
+        let rows: [LocalDecision] = try context.fetch(FetchDescriptor<LocalDecision>())
+        var result: [PreImportPhotoDraft] = []
+        for row in rows {
+            guard let cloudID = CrossDeviceSyncKeys.cloudIdentifier(fromRecentDraftKey: row.key),
+                  let draft = PreImportPhotoDraft.decode(
+                    LibraryDecisions.decode(row.value) as? String,
+                    cloudIdentifier: cloudID,
+                    fallbackDate: row.updatedAt
+                  ) else { continue }
+            result.append(draft)
+        }
+        return result.sorted { ($0.updatedAt, $0.cloudIdentifier) > ($1.updatedAt, $1.cloudIdentifier) }
+    }
+
+    static func removeDraft(
+        for cloudIdentifier: String,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) {
+        let cloudID = cloudIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cloudID.isEmpty else { return }
+        store.removeObject(forKey: CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID))
+    }
+
+    static func removeDraft(for cloudIdentifier: String, in context: ModelContext) throws {
+        let cloudID = cloudIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cloudID.isEmpty else { return }
+        let key = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
+            context.delete(existing)
+        }
+    }
+
+    /// Deterministic `Memory.id` for a promoted pre-import draft so Mac and
+    /// iPhone converge on the same record without creating duplicates.
+    static func promotedMemoryID(mediaID: String, cloudIdentifier: String) -> String {
+        "preimport:\(mediaID):\(SyncDigest.hex(cloudIdentifier))"
+    }
+
+    /// Converts matching synced `moments.recent.draft.<cloudID>` staging entries
+    /// into real `Memory` records on imported `MediaItem`s and removes the
+    /// staging `LocalDecision`. Safe to call repeatedly (idempotent) and
+    /// conflict-preserving if an own `Memory` already holds different text.
+    @discardableResult
+    static func mergePreImportDraftsIfNeeded(
+        forMediaItem targetItem: MediaItem? = nil,
+        in context: ModelContext,
+        now: Date = .now
+    ) throws -> [Memory] {
+        var promoted: [Memory] = []
+        if let targetItem {
+            guard SyncModelCoding.isOwnPhoto(targetItem),
+                  targetItem.deletedAt == nil,
+                  let cloudID = targetItem.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !cloudID.isEmpty else {
+                return []
+            }
+            let key = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+            guard let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else {
+                return []
+            }
+            if let memory = mergeOne(row: row, cloudID: cloudID, into: targetItem, in: context, now: now) {
+                promoted.append(memory)
+            }
+            return promoted
+        }
+
+        let rows: [LocalDecision] = try context.fetch(FetchDescriptor<LocalDecision>())
+        let draftRows: [(row: LocalDecision, cloudID: String)] = rows.compactMap { row in
+            guard let cloudID = CrossDeviceSyncKeys.cloudIdentifier(fromRecentDraftKey: row.key) else { return nil }
+            return (row, cloudID)
+        }
+        guard !draftRows.isEmpty else { return [] }
+
+        let targetCloudIDs = Set(draftRows.map(\.cloudID))
+        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosCloudIdentifier != nil }))
+        var itemByCloudID: [String: MediaItem] = [:]
+        for item in items where SyncModelCoding.isOwnPhoto(item) && item.deletedAt == nil {
+            if let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+               targetCloudIDs.contains(cloudID),
+               itemByCloudID[cloudID] == nil {
+                itemByCloudID[cloudID] = item
+            }
+        }
+        for (row, cloudID) in draftRows {
+            guard let item = itemByCloudID[cloudID] else { continue }
+            if let memory = mergeOne(row: row, cloudID: cloudID, into: item, in: context, now: now) {
+                promoted.append(memory)
+            }
+        }
+        return promoted
+    }
+
+    private static func mergeOne(
+        row: LocalDecision,
+        cloudID: String,
+        into item: MediaItem,
+        in context: ModelContext,
+        now: Date
+    ) -> Memory? {
+        guard let draft = PreImportPhotoDraft.decode(
+            LibraryDecisions.decode(row.value) as? String,
+            cloudIdentifier: cloudID,
+            fallbackDate: row.updatedAt
+        ) else {
+            context.delete(row)
+            return nil
+        }
+
+        let ownMemories = item.memories
+            .filter { AuthorNames.isLocal($0.authorAccountID) }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let result: Memory
+        if let existing = ownMemories.first {
+            let currentText = existing.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if currentText.isEmpty {
+                existing.text = draft.text
+                existing.updatedAt = existing.updatedAt < draft.updatedAt ? draft.updatedAt : now
+                existing.updatedBy = MomentsAccount.localID
+                existing.revision += 1
+            } else if currentText != draft.text {
+                let draftWins = existing.updatedAt < draft.updatedAt
+                let losingText = draftWins ? currentText : draft.text
+                let losingAt = draftWins ? existing.updatedAt : draft.updatedAt
+                let revisionID = existing.id + ":conflict:" + SyncDigest.hex(losingText)
+                if !existing.revisions.contains(where: { $0.id == revisionID }) {
+                    let revision = MemoryRevision(
+                        id: revisionID,
+                        memoryID: existing.id,
+                        text: losingText,
+                        editedBy: MomentsAccount.localID,
+                        editedAt: losingAt,
+                        baseRevision: existing.revision,
+                        reason: SyncMerger.conflictReason,
+                        memory: existing
+                    )
+                    context.insert(revision)
+                }
+                if draftWins {
+                    existing.text = draft.text
+                    existing.updatedAt = draft.updatedAt
+                    existing.updatedBy = MomentsAccount.localID
+                    existing.revision += 1
+                }
+            }
+            result = existing
+        } else {
+            let memory = Memory(
+                id: promotedMemoryID(mediaID: item.id, cloudIdentifier: cloudID),
+                text: draft.text,
+                author: .me,
+                authorAccountID: MomentsAccount.localID,
+                createdAt: draft.createdAt,
+                updatedAt: draft.updatedAt,
+                revision: 1,
+                updatedBy: MomentsAccount.localID,
+                mediaItem: item
+            )
+            context.insert(memory)
+            result = memory
+        }
+        context.delete(row)
+        return result
+    }
+}
+
+/// Synced read-state store for partner activity IDs (`moments.recent.readActivityIDs`,
+/// A-11 / A-15). Monotonically unions across devices so reading an activity on
+/// Mac clears its unread dot on iPhone and vice versa.
+enum SyncedReadStateStore {
+    static let defaultsKey = CrossDeviceSyncKeys.recentReadActivityIDs
+
+    static func decode(_ raw: Any?) -> Set<String> {
+        if let array = raw as? [String] {
+            return Set(array.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+        guard let text = raw as? String else { return [] }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("["), let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return Set(decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+        return Set(
+            trimmed.split(separator: ",")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    static func encode(_ ids: Set<String>) -> String {
+        let sorted = ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let uniqueSorted = Array(Set(sorted)).sorted()
+        guard let data = try? JSONEncoder().encode(uniqueSorted) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func readActivityIDs(store: any DecisionStore = LibraryDecisions.shared) -> Set<String> {
+        decode(store.object(forKey: defaultsKey))
+    }
+
+    static func readActivityIDs(in context: ModelContext) throws -> Set<String> {
+        let key = defaultsKey
+        guard let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else {
+            return []
+        }
+        return decode(LibraryDecisions.decode(row.value))
+    }
+
+    @discardableResult
+    static func markRead(
+        _ ids: some Sequence<String>,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) -> Set<String> {
+        var current = readActivityIDs(store: store)
+        let incoming = Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        guard !incoming.isSubset(of: current) else { return current }
+        current.formUnion(incoming)
+        store.set(encode(current), forKey: defaultsKey)
+        return current
+    }
+
+    @discardableResult
+    static func markRead(
+        _ ids: some Sequence<String>,
+        in context: ModelContext,
+        now: Date = .now
+    ) throws -> Set<String> {
+        let key = defaultsKey
+        let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context)
+        var current = existing.map { decode(LibraryDecisions.decode($0.value)) } ?? []
+        let incoming = Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        guard !incoming.isSubset(of: current) else { return current }
+        current.formUnion(incoming)
+        guard let data = LibraryDecisions.encode(encode(current)) else { return current }
+        if let existing {
+            existing.value = data
+            existing.updatedAt = now
+        } else {
+            context.insert(LocalDecision(key: key, value: data, updatedAt: now))
+        }
+        return current
+    }
+}
+
+/// Lightweight, `.own`-synced descriptor announcing that a chapter has a
+/// rendered film ready to stream/pull on demand to iPhone (`C-03`).
+/// Never carries video bytes — zero automatic multi-MB MP4 push to iCloud.
+struct ChapterFilmManifest: Codable, Equatable, Sendable {
+    var chapterID: String
+    var versionID: String
+    var style: String
+    var madeAt: Date
+    var durationSeconds: Double?
+    var versionNumber: Int?
+    var model: String?
+    var modelLabel: String?
+    /// Optional relay job / download reference for on-demand pull.
+    var relayJobID: String?
+    /// Approximate MP4 size in bytes so iPhone can guard cellular downloads.
+    var assetByteCount: Int?
+    /// SHA-256 hex digest of the rendered MP4 for on-demand cache verification.
+    var sha256: String?
+    /// Explicitly true: iPhone pulls on demand into temporary/cached storage.
+    var requiresOnDemandFetch: Bool
+    var updatedAt: Date
+
+    init(
+        chapterID: String,
+        versionID: String,
+        style: String,
+        madeAt: Date,
+        durationSeconds: Double? = nil,
+        versionNumber: Int? = nil,
+        model: String? = nil,
+        modelLabel: String? = nil,
+        relayJobID: String? = nil,
+        assetByteCount: Int? = nil,
+        sha256: String? = nil,
+        requiresOnDemandFetch: Bool = true,
+        updatedAt: Date = .now
+    ) {
+        self.chapterID = chapterID
+        self.versionID = versionID
+        self.style = style
+        self.madeAt = SyncRecord.normalizedDate(madeAt)
+        self.durationSeconds = durationSeconds
+        self.versionNumber = versionNumber
+        self.model = model
+        self.modelLabel = modelLabel
+        self.relayJobID = relayJobID
+        self.assetByteCount = assetByteCount
+        self.sha256 = sha256
+        self.requiresOnDemandFetch = requiresOnDemandFetch
+        self.updatedAt = SyncRecord.normalizedDate(updatedAt)
+    }
+
+    func encoded() -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        guard let data = try? encoder.encode(self) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decode(_ stored: String?) -> ChapterFilmManifest? {
+        guard let data = stored?.data(using: .utf8) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return try? decoder.decode(ChapterFilmManifest.self, from: data)
+    }
+}
+
+/// Read/write store for `moments.film.available.<chapterID>` manifests (`C-03`).
+enum ChapterFilmManifestStore {
+    static func key(forChapterID chapterID: String) -> String {
+        CrossDeviceSyncKeys.filmAvailableKey(chapterID: chapterID)
+    }
+
+    static func chapterID(fromKey key: String) -> String? {
+        CrossDeviceSyncKeys.chapterID(fromFilmAvailableKey: key)
+    }
+
+    static func manifest(
+        forChapterID chapterID: String,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) -> ChapterFilmManifest? {
+        ChapterFilmManifest.decode(store.string(forKey: key(forChapterID: chapterID)))
+    }
+
+    static func manifest(forChapterID chapterID: String, in context: ModelContext) throws -> ChapterFilmManifest? {
+        let decisionKey = key(forChapterID: chapterID)
+        guard let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == decisionKey }, in: context),
+              let stored = LibraryDecisions.decode(row.value) as? String else {
+            return nil
+        }
+        return ChapterFilmManifest.decode(stored)
+    }
+
+    static func allManifests(in context: ModelContext) throws -> [ChapterFilmManifest] {
+        let rows: [LocalDecision] = try context.fetch(FetchDescriptor<LocalDecision>())
+        var manifests: [ChapterFilmManifest] = []
+        for row in rows {
+            guard chapterID(fromKey: row.key) != nil,
+                  let stored = LibraryDecisions.decode(row.value) as? String,
+                  let manifest = ChapterFilmManifest.decode(stored) else { continue }
+            manifests.append(manifest)
+        }
+        return manifests.sorted { ($0.updatedAt, $0.chapterID) > ($1.updatedAt, $1.chapterID) }
+    }
+
+    static func publish(
+        _ manifest: ChapterFilmManifest,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) {
+        guard let encoded = manifest.encoded() else { return }
+        store.set(encoded, forKey: key(forChapterID: manifest.chapterID))
+    }
+
+    static func publish(_ manifest: ChapterFilmManifest, in context: ModelContext) throws {
+        let decisionKey = key(forChapterID: manifest.chapterID)
+        guard let encoded = manifest.encoded(),
+              let data = LibraryDecisions.encode(encoded) else { return }
+        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == decisionKey }, in: context) {
+            existing.value = data
+            existing.updatedAt = manifest.updatedAt
+        } else {
+            context.insert(LocalDecision(key: decisionKey, value: data, updatedAt: manifest.updatedAt))
+        }
+    }
+
+    static func remove(
+        forChapterID chapterID: String,
+        store: any DecisionStore = LibraryDecisions.shared
+    ) {
+        store.removeObject(forKey: key(forChapterID: chapterID))
+    }
+
+    static func remove(forChapterID chapterID: String, in context: ModelContext) throws {
+        let decisionKey = key(forChapterID: chapterID)
+        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == decisionKey }, in: context) {
+            context.delete(existing)
+        }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -98,29 +99,157 @@ struct MemoryByline: View {
     }
 }
 
-/// Every version of a memory, newest first. Read only.
+/// Every version of a memory, newest first. Supports optional 1-click restore
+/// when `onRestore` is supplied.
 struct MemoryHistory: View {
     let memory: Memory
     let name: String
+    var onRestore: ((MemoryRevision) -> Void)? = nil
 
     private var older: [MemoryRevision] {
         memory.revisions.sorted { ($0.editedAt, $0.id) > ($1.editedAt, $1.id) }
     }
 
     var body: some View {
+        MemoryRecordHistoryPopover(
+            recordID: memory.id,
+            authorName: name,
+            currentText: memory.text,
+            currentUpdatedAt: memory.updatedAt,
+            revisions: older,
+            accessibilityID: "library.memory.historyList.\(memory.id)",
+            onRestore: onRestore
+        )
+    }
+}
+
+/// Zero-chrome "Earlier versions" indicator & 1-click restore popover for
+/// `CollectionMemory`, `PhotoNote`, or `PlaceNote` conflict revisions (`A-16`).
+/// Renders nothing at all when the record has no revisions.
+struct RecordConflictHistoryButton: View {
+    @Environment(\.modelContext) private var modelContext
+    let recordID: String
+    let authorName: String
+    let currentText: String
+    let currentUpdatedAt: Date
+    let canRestore: Bool
+    private let restoreAction: (MemoryRevision, ModelContext) -> Void
+
+    @Query private var revisions: [MemoryRevision]
+    @State private var showsHistory = false
+
+    init(
+        collectionMemory: CollectionMemory,
+        authorName: String,
+        canRestore: Bool = true
+    ) {
+        let id = collectionMemory.id
+        self.recordID = id
+        self.authorName = authorName
+        self.currentText = collectionMemory.text
+        self.currentUpdatedAt = collectionMemory.updatedAt
+        self.canRestore = canRestore && AuthorNames.isLocal(collectionMemory.authorAccountID)
+        self.restoreAction = { revision, context in
+            _ = ConflictRevisionStore.restore(revision, into: collectionMemory, in: context)
+            context.saveOrReport()
+        }
+        let target: String? = id
+        _revisions = Query(filter: #Predicate<MemoryRevision> { $0.memoryID == target })
+    }
+
+    init(
+        photoNote: PhotoNote,
+        authorName: String,
+        canRestore: Bool = true
+    ) {
+        let id = photoNote.id
+        self.recordID = id
+        self.authorName = authorName
+        self.currentText = photoNote.text
+        self.currentUpdatedAt = photoNote.updatedAt
+        self.canRestore = canRestore && AuthorNames.isLocal(photoNote.authorAccountID)
+        self.restoreAction = { revision, context in
+            _ = ConflictRevisionStore.restore(revision, into: photoNote, in: context)
+            context.saveOrReport()
+        }
+        let target: String? = id
+        _revisions = Query(filter: #Predicate<MemoryRevision> { $0.memoryID == target })
+    }
+
+    init(
+        placeNote: PlaceNote,
+        authorName: String,
+        canRestore: Bool = true
+    ) {
+        let id = placeNote.id
+        self.recordID = id
+        self.authorName = authorName
+        self.currentText = placeNote.text
+        self.currentUpdatedAt = placeNote.updatedAt
+        self.canRestore = canRestore && AuthorNames.isLocal(placeNote.authorAccountID)
+        self.restoreAction = { revision, context in
+            _ = ConflictRevisionStore.restore(revision, into: placeNote, in: context)
+            context.saveOrReport()
+        }
+        let target: String? = id
+        _revisions = Query(filter: #Predicate<MemoryRevision> { $0.memoryID == target })
+    }
+
+    private var orderedRevisions: [MemoryRevision] {
+        revisions.sorted { ($0.editedAt, $0.id) > ($1.editedAt, $1.id) }
+    }
+
+    var body: some View {
+        if !orderedRevisions.isEmpty {
+            Button(String(localized: "Earlier versions")) { showsHistory = true }
+                .buttonStyle(.link)
+                .foregroundStyle(Paper.accent)
+                .font(.caption)
+                .accessibilityIdentifier("library.conflictHistory.\(recordID)")
+                .popover(isPresented: $showsHistory, arrowEdge: .bottom) {
+                    MemoryRecordHistoryPopover(
+                        recordID: recordID,
+                        authorName: authorName,
+                        currentText: currentText,
+                        currentUpdatedAt: currentUpdatedAt,
+                        revisions: orderedRevisions,
+                        accessibilityID: "library.conflictHistoryList.\(recordID)",
+                        onRestore: canRestore ? { revision in
+                            restoreAction(revision, modelContext)
+                            showsHistory = false
+                        } : nil
+                    )
+                }
+        }
+    }
+}
+
+/// Shared popover showing the live version and every earlier/conflict revision,
+/// with an optional 1-click "Recover" button on each earlier version.
+private struct MemoryRecordHistoryPopover: View {
+    let recordID: String
+    let authorName: String
+    let currentText: String
+    let currentUpdatedAt: Date
+    let revisions: [MemoryRevision]
+    let accessibilityID: String
+    var onRestore: ((MemoryRevision) -> Void)?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(String(localized: "\(name)’s memory · Earlier versions"))
+            Text(String(localized: "\(authorName)’s memory · Earlier versions"))
                 .font(.headline)
                 .foregroundStyle(Paper.ink)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     version(
-                        label: Text(String(localized: "Now")) + Text(verbatim: " · ") + Text(memory.updatedAt, format: .dateTime.month().day().hour().minute()),
-                        text: memory.text
+                        label: Text(String(localized: "Now")) + Text(verbatim: " · ") + Text(currentUpdatedAt, format: .dateTime.month().day().hour().minute()),
+                        text: currentText,
+                        revision: nil
                     )
-                    ForEach(older, id: \.id) { revision in
+                    ForEach(revisions, id: \.id) { revision in
                         Divider()
-                        version(label: label(for: revision), text: revision.text)
+                        version(label: label(for: revision), text: revision.text, revision: revision)
                     }
                 }
             }
@@ -129,20 +258,30 @@ struct MemoryHistory: View {
         .padding(16)
         .frame(width: 320)
         .background(Paper.raised)
-        .accessibilityIdentifier("library.memory.historyList.\(memory.id)")
+        .accessibilityIdentifier(accessibilityID)
     }
 
     private func label(for revision: MemoryRevision) -> Text {
         let date = Text(revision.editedAt, format: .dateTime.month().day().hour().minute())
-        guard revision.reason == "conflict" else { return date }
+        guard SyncMerger.isConflictReason(revision.reason) else { return date }
         return date + Text(verbatim: " · ") + Text(String(localized: "Version from another Mac"))
     }
 
-    private func version(label: Text, text: String) -> some View {
+    private func version(label: Text, text: String, revision: MemoryRevision?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            label
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                label
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+                Spacer(minLength: 4)
+                if let revision, let onRestore, revision.text != currentText {
+                    Button(String(localized: "Recover")) { onRestore(revision) }
+                        .buttonStyle(.link)
+                        .foregroundStyle(Paper.accent)
+                        .font(.caption)
+                        .accessibilityIdentifier("library.conflictHistory.restore.\(revision.id)")
+                }
+            }
             Text(text)
                 .font(.system(.body, design: .serif))
                 .foregroundStyle(Paper.ink)
