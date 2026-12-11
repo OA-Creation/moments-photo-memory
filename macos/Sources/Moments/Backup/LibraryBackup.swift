@@ -65,9 +65,25 @@ enum LibraryDecisionKeys {
         ]
     }
 
+    /// Preferences that stay in UserDefaults (never moved into SwiftData's
+    /// `LocalDecision` table) yet still travel with library backups and
+    /// restores so a new Mac keeps editor and author labels.
+    static var defaultsOnlyKeys: [String] {
+        [
+            TripCorrectionLog.editorKey,
+            AuthorNames.myNameKey,
+            AuthorNames.partnerNameKey
+        ]
+    }
+
+    /// Every UserDefaults key written into a backup's `decisions.plist`.
+    static var backupKeys: [String] {
+        all + [AuthorNames.myNameKey, AuthorNames.partnerNameKey]
+    }
+
     static func snapshot(_ defaults: UserDefaults) -> [String: Any] {
         var values: [String: Any] = [:]
-        for key in all {
+        for key in backupKeys {
             if let value = defaults.object(forKey: key) { values[key] = value }
         }
         return values
@@ -75,7 +91,7 @@ enum LibraryDecisionKeys {
 
     /// Makes `defaults` hold exactly the snapshot: keys missing from it are
     /// removed, so the restored library doesn't keep answers made after it.
-    static func apply(_ values: [String: Any], to defaults: UserDefaults, keys: [String] = LibraryDecisionKeys.all) {
+    static func apply(_ values: [String: Any], to defaults: UserDefaults, keys: [String] = LibraryDecisionKeys.backupKeys) {
         for key in keys {
             if let value = values[key] {
                 defaults.set(value, forKey: key)
@@ -367,8 +383,8 @@ enum LibraryBackup {
             // between never leaves a restored older store to copy in today's
             // choices; a failed swap puts the previous values back.
             let keys: [String] = BackupPolicy.isSchema(manifest.schemaVersion, olderThan: LibraryBackup.decisionsInStoreSchema)
-                ? LibraryDecisionKeys.all
-                : LibraryDecisionKeys.all.filter { !LibraryDecisions.movedKeys.contains($0) }
+                ? LibraryDecisionKeys.backupKeys
+                : LibraryDecisionKeys.backupKeys.filter { !LibraryDecisions.movedKeys.contains($0) }
             var previous: [String: Any]?
             if let decisions = try? Data(contentsOf: backupFolder.appending(path: decisionsFileName)),
                let values = try? PropertyListSerialization.propertyList(from: decisions, format: nil) as? [String: Any] {
@@ -570,7 +586,9 @@ enum LibraryBackup {
         if result == SQLITE_FULL { throw LibraryBackupError.diskFull }
         guard result == SQLITE_DONE else { throw LibraryBackupError.copyFailed("step \(result)") }
         // One file, no -wal beside it: easy to copy to another Mac.
-        sqlite3_exec(destinationDB, "PRAGMA journal_mode=DELETE", nil, nil, nil)
+        guard sqlite3_exec(destinationDB, "PRAGMA journal_mode=DELETE", nil, nil, nil) == SQLITE_OK else {
+            throw LibraryBackupError.copyFailed("journal_mode")
+        }
     }
 
     /// Photos (not in Recently Deleted) and memories, for the restore list.

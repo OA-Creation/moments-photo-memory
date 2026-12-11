@@ -124,6 +124,94 @@ enum OwnZoneKeychain {
         return systemBackend
     }
 
+    /// Reads an existing 32-byte HMAC key from iCloud Keychain (or the local
+    /// fallback when unsigned and `allowLocalFallback` is true) without
+    /// creating a new key when none is present yet.
+    static func loadExistingKey(
+        accountID: String,
+        backend: (any OwnZoneKeychainBackend)? = nil,
+        allowLocalFallback: Bool = true
+    ) throws -> Data? {
+        let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw OwnZoneKeychainError.invalidAccountID }
+        let store = resolvedBackend(backend)
+        let primaryQuery = syncedQuery(accountID: trimmed)
+
+        return try processLock.withLock {
+            switch readKey(query: primaryQuery, from: store) {
+            case .found(let data):
+                return data
+            case .notFound:
+                return nil
+            case .missingEntitlement:
+                guard allowLocalFallback else {
+                    throw OwnZoneKeychainError.keychainFailure(errSecMissingEntitlement)
+                }
+                switch readKey(query: localFallbackQuery(accountID: trimmed), from: store) {
+                case .found(let existing): return existing
+                case .notFound: return nil
+                case .corrupted(let count): throw OwnZoneKeychainError.corruptedKeyLength(count)
+                case .missingEntitlement: throw OwnZoneKeychainError.keychainFailure(errSecMissingEntitlement)
+                case .failed(let status): throw OwnZoneKeychainError.keychainFailure(status)
+                }
+            case .corrupted(let count):
+                throw OwnZoneKeychainError.corruptedKeyLength(count)
+            case .failed(let status):
+                throw OwnZoneKeychainError.keychainFailure(status)
+            }
+        }
+    }
+
+    /// Outcome of resolving the own-zone HMAC key without racing delayed
+    /// iCloud Keychain sync against an already-populated `moments-own` zone.
+    enum KeyResolution: Equatable, Sendable {
+        case key(Data)
+        case awaitingKeychainSync
+    }
+
+    /// Returns the existing key immediately when present in Keychain. If no
+    /// key is present yet, asks `remoteZoneHasKeyedRecords` whether
+    /// `moments-own` already holds keyed (`ok-*`) records created by another
+    /// device:
+    /// - `false` (zone absent or empty): atomically creates and stores a new key.
+    /// - `true` (active zone exists under another device's key) or `nil`
+    ///   (cannot check right now, e.g. offline): re-checks Keychain once and
+    ///   otherwise defers key creation so delayed iCloud Keychain sync is
+    ///   never overwritten with a mismatched key.
+    static func resolveKey(
+        accountID: String,
+        backend: (any OwnZoneKeychainBackend)? = nil,
+        allowLocalFallback: Bool = true,
+        remoteZoneHasKeyedRecords: () async -> Bool?
+    ) async throws -> KeyResolution {
+        if let existing = try loadExistingKey(
+            accountID: accountID,
+            backend: backend,
+            allowLocalFallback: allowLocalFallback
+        ) {
+            return .key(existing)
+        }
+        let remoteHasKeyed = await remoteZoneHasKeyedRecords()
+        if remoteHasKeyed == false {
+            let key = try loadOrCreateKey(
+                accountID: accountID,
+                backend: backend,
+                allowLocalFallback: allowLocalFallback
+            )
+            return .key(key)
+        }
+        // Re-check once in case iCloud Keychain delivered the key while
+        // CloudKit was being queried.
+        if let arrived = try loadExistingKey(
+            accountID: accountID,
+            backend: backend,
+            allowLocalFallback: allowLocalFallback
+        ) {
+            return .key(arrived)
+        }
+        return .awaitingKeychainSync
+    }
+
     /// Loads or atomically creates the 32-byte HMAC key synced via iCloud
     /// Keychain (`kSecAttrSynchronizable = true`,
     /// `kSecAttrAccessibleAfterFirstUnlock`).

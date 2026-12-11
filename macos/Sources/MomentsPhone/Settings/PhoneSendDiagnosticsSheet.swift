@@ -237,10 +237,12 @@ enum PhoneDiagnosticsReportBuilder {
     static func build(
         facts: SyncStatusFacts,
         cards: [ChapterCard],
+        isOwner: Bool = false,
         lastSync: Date? = nil,
         isSyncing: Bool = false,
         lastSyncError: String? = nil,
         lastSharingError: String? = nil,
+        ownSync: SyncDiagnostics.OwnZone? = nil,
         journal: DiagnosticsJournal = MomentsLog.journal,
         now: Date = .now
     ) -> DiagnosticsReport {
@@ -261,10 +263,12 @@ enum PhoneDiagnosticsReportBuilder {
         let sync: SyncDiagnostics = PhoneSettingsRule.syncDiagnostics(
             facts: facts,
             sharedChapterCount: cards.filter(\.isShared).count,
+            isOwner: isOwner,
             lastSync: lastSync,
             isSyncing: isSyncing,
             lastSyncError: lastSyncError,
-            lastSharingError: lastSharingError
+            lastSharingError: lastSharingError,
+            ownSync: ownSync
         )
         return DiagnosticsReport(
             appVersion: PhoneAppVersion.marketing,

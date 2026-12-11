@@ -169,6 +169,43 @@ final class LibraryDecisions: DecisionStore, @unchecked Sendable {
         }
     }
 
+    /// Reloads `LocalDecision` rows written by background sync contexts (such
+    /// as `moments-own`) without clobbering any in-memory dirty keys waiting
+    /// to be flushed, and notifies observers for keys whose stored value changed.
+    @MainActor
+    func reloadFromStore() {
+        guard let context else { return }
+        let rows: [LocalDecision] = (try? context.fetch(FetchDescriptor<LocalDecision>())) ?? []
+        var fromStore: [String: Any] = [:]
+        var storeData: [String: Data] = [:]
+        for row in rows {
+            if let decoded = Self.decode(row.value) {
+                fromStore[row.key] = decoded
+                storeData[row.key] = row.value
+            }
+        }
+        var changedKeys: [String] = []
+        lock.lock()
+        let activeDirty = dirty
+        let allKeys = Set(values.keys).union(fromStore.keys)
+        for key in allKeys where !activeDirty.contains(key) {
+            let previousData = values[key].flatMap(Self.encode)
+            let nextData = storeData[key]
+            if previousData != nextData {
+                if let nextValue = fromStore[key] {
+                    values[key] = nextValue
+                } else {
+                    values.removeValue(forKey: key)
+                }
+                changedKeys.append(key)
+            }
+        }
+        lock.unlock()
+        for key in changedKeys.sorted() {
+            NotificationCenter.default.post(name: .libraryDecisionChanged, object: key)
+        }
+    }
+
     @MainActor
     private func writeDirty() {
         lock.lock()
@@ -189,7 +226,15 @@ final class LibraryDecisions: DecisionStore, @unchecked Sendable {
         for key in keys.sorted() {
             write(key: key, value: current[key])
         }
-        context?.saveOrReport()
+        let saved = context?.saveOrReport() ?? false
+        if !saved {
+            // Preserve unsaved dirty keys so a later write retries once disk
+            // space or store availability returns.
+            lock.lock()
+            dirty.formUnion(keys)
+            lock.unlock()
+            return
+        }
         for key in keys.sorted() {
             NotificationCenter.default.post(name: .libraryDecisionChanged, object: key)
         }

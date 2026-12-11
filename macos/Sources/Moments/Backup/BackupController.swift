@@ -17,11 +17,44 @@ final class BackupController {
     /// Why the last automatic backup didn't happen, until the next one works.
     private(set) var failure: String?
     @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var wakeObservers: [NSObjectProtocol] = []
 
     /// How long after launch the first check waits, so it never competes
-    /// with the first pages, and how often it looks again.
+    /// with the first pages, how often it retries while today's backup is
+    /// still pending, and the post-midnight margin once today's backup is done.
     static let firstCheckDelay: Duration = .seconds(90)
     static let checkInterval: Duration = .seconds(3_600)
+    static let checkIntervalSeconds: TimeInterval = 3_600
+    static let midnightMarginSeconds: TimeInterval = 60
+
+    deinit {
+        for observer in wakeObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    /// Computes how long the background loop should sleep after a check:
+    /// once today's backup is confirmed done with no failure, sleep until the
+    /// next local midnight (+ margin) instead of enumerating `Backups/` every
+    /// hour.
+    static func nextCheckDelaySeconds(
+        newest: BackupEntry?,
+        failed: Bool,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> TimeInterval {
+        guard !failed,
+              let newest,
+              calendar.isDate(newest.manifest.createdAt, inSameDayAs: now) else {
+            return checkIntervalSeconds
+        }
+        let startOfToday = calendar.startOfDay(for: now)
+        guard let nextMidnight = calendar.date(byAdding: .day, value: 1, to: startOfToday) else {
+            return checkIntervalSeconds
+        }
+        return max(midnightMarginSeconds, nextMidnight.timeIntervalSince(now) + midnightMarginSeconds)
+    }
 
     var newest: BackupEntry? { BackupPolicy.newest(entries) }
     var isScheduled: Bool { loop != nil }
@@ -34,13 +67,45 @@ final class BackupController {
     /// Starts the daily check loop. Call once the store is open.
     func startSchedule() {
         guard loop == nil, location != nil else { return }
+        installWakeObservers()
         loop = Task { [weak self] in
             try? await Task.sleep(for: Self.firstCheckDelay)
             while !Task.isCancelled {
-                await self?.backUpIfDue()
-                try? await Task.sleep(for: Self.checkInterval)
+                guard let self else { break }
+                await self.backUpIfDue()
+                let delay = Self.nextCheckDelaySeconds(newest: self.newest, failed: self.failure != nil)
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
+    }
+
+    private func installWakeObservers() {
+        guard wakeObservers.isEmpty else { return }
+        let handleWake: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.location != nil, !self.isRunning else { return }
+                let backedUpToday = self.failure == nil
+                    && self.newest.map { Calendar.current.isDate($0.manifest.createdAt, inSameDayAs: .now) } == true
+                guard !backedUpToday else { return }
+                await self.backUpIfDue()
+            }
+        }
+        wakeObservers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main,
+                using: handleWake
+            )
+        )
+        wakeObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main,
+                using: handleWake
+            )
+        )
     }
 
     func refresh() {

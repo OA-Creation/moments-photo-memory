@@ -213,7 +213,7 @@ extension SyncRecord {
         case .comment:
             return string("memoryID").map { [SyncRecordKey(.memory, $0)] } ?? []
         case .memoryRevision:
-            let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory]
+            let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory, .comment]
             return string("memoryID").map { (value: String) -> [SyncRecordKey] in
                 types.map { SyncRecordKey($0, value) }
             } ?? []

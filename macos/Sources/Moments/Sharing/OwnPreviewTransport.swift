@@ -3,6 +3,16 @@ import CloudKit
 import Foundation
 import MomentsCore
 
+/// Detailed result from modifying preview records, preserving per-record
+/// CloudKit failures so `OwnPreviewTransport` can surface quota/rate-limit
+/// errors instead of silently swallowing them.
+struct OwnPreviewModifyOutcome: Sendable {
+    var saved: Set<CKRecord.ID>
+    var deleted: Set<CKRecord.ID>
+    var saveErrors: [CKRecord.ID: any Error] = [:]
+    var deleteErrors: [CKRecord.ID: any Error] = [:]
+}
+
 /// Abstraction over CloudKit operations used by ``OwnPreviewTransport`` so
 /// unit tests can verify incremental uploads, stray cleanup, and deduplicated
 /// on-demand fetches without touching iCloud.
@@ -10,7 +20,15 @@ protocol OwnPreviewCloudBackend: Sendable {
     func ensureZone(_ zoneID: CKRecordZone.ID) async throws
     func listPresentRecordNames(in zoneID: CKRecordZone.ID) async throws -> Set<String>
     func modifyRecords(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> (saved: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>)
+    func modifyRecordsDetailed(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> OwnPreviewModifyOutcome
     func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord?
+}
+
+extension OwnPreviewCloudBackend {
+    func modifyRecordsDetailed(saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> OwnPreviewModifyOutcome {
+        let (saved, deleted) = try await modifyRecords(saving: saving, deleting: deleting)
+        return OwnPreviewModifyOutcome(saved: saved, deleted: deleted)
+    }
 }
 
 private struct CloudKitOwnPreviewBackend: OwnPreviewCloudBackend {
@@ -38,19 +56,36 @@ private struct CloudKitOwnPreviewBackend: OwnPreviewCloudBackend {
         saving: [CKRecord],
         deleting: [CKRecord.ID]
     ) async throws -> (saved: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>) {
+        let outcome = try await modifyRecordsDetailed(saving: saving, deleting: deleting)
+        return (outcome.saved, outcome.deleted)
+    }
+
+    func modifyRecordsDetailed(
+        saving: [CKRecord],
+        deleting: [CKRecord.ID]
+    ) async throws -> OwnPreviewModifyOutcome {
+        // Preview records are written idempotently with `systemFields: nil`
+        // (including upgraded crisp previews replacing degraded ones), so
+        // `.allKeys` avoids CloudKit rejecting overwrites with
+        // `serverRecordChanged`.
         let result = try await database.modifyRecords(
             saving: saving,
             deleting: deleting,
-            savePolicy: .changedKeys,
+            savePolicy: .allKeys,
             atomically: false
         )
         var saved = Set<CKRecord.ID>()
+        var saveErrors: [CKRecord.ID: any Error] = [:]
         for (id, outcome) in result.saveResults {
-            if case .success = outcome {
+            switch outcome {
+            case .success:
                 saved.insert(id)
+            case .failure(let error):
+                saveErrors[id] = error
             }
         }
         var deleted = Set<CKRecord.ID>()
+        var deleteErrors: [CKRecord.ID: any Error] = [:]
         for (id, outcome) in result.deleteResults {
             switch outcome {
             case .success:
@@ -58,10 +93,17 @@ private struct CloudKitOwnPreviewBackend: OwnPreviewCloudBackend {
             case .failure(let error):
                 if (error as? CKError)?.code == .unknownItem {
                     deleted.insert(id)
+                } else {
+                    deleteErrors[id] = error
                 }
             }
         }
-        return (saved, deleted)
+        return OwnPreviewModifyOutcome(
+            saved: saved,
+            deleted: deleted,
+            saveErrors: saveErrors,
+            deleteErrors: deleteErrors
+        )
     }
 
     func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? {
@@ -94,6 +136,7 @@ actor OwnPreviewTransport {
     private let backend: any OwnPreviewCloudBackend
     private let uploadBatchSize: Int
     private let deleteBatchSize: Int
+    private let now: @Sendable () -> Date
 
     /// Record names currently known to exist in `moments-own-previews`. Nil
     /// until the zone has been listed once.
@@ -102,14 +145,43 @@ actor OwnPreviewTransport {
     private var isSyncing = false
     private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source], pruneStrays: Bool)?
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
+    private var storageHold = SyncStorageHold()
+    private var retryNotBefore: Date = .distantPast
+    private var onQuotaExceeded: (@Sendable (any Error) -> Void)?
 
-    init(database: CKDatabase, zoneID: CKRecordZone.ID, nameKey: Data, previews: SharedPreviewFiles) {
+    var isStorageHeld: Bool {
+        storageHold.holds(now: now())
+    }
+
+    var rateLimitRetryAt: Date? {
+        now() < retryNotBefore ? retryNotBefore : nil
+    }
+
+    func setQuotaExceededHandler(_ handler: (@Sendable (any Error) -> Void)?) {
+        onQuotaExceeded = handler
+    }
+
+    /// Releases a storage hold or rate-limit backoff when the person explicitly
+    /// triggers Sync now.
+    func tryNow() {
+        storageHold.tryNow()
+        retryNotBefore = .distantPast
+    }
+
+    init(
+        database: CKDatabase,
+        zoneID: CKRecordZone.ID,
+        nameKey: Data,
+        previews: SharedPreviewFiles,
+        now: @escaping @Sendable () -> Date = { .now }
+    ) {
         self.zoneID = zoneID
         self.nameKey = nameKey
         self.previews = previews
         self.backend = CloudKitOwnPreviewBackend(database: database)
         self.uploadBatchSize = Self.defaultUploadBatchSize
         self.deleteBatchSize = Self.defaultDeleteBatchSize
+        self.now = now
     }
 
     init(
@@ -118,7 +190,8 @@ actor OwnPreviewTransport {
         nameKey: Data,
         previews: SharedPreviewFiles,
         uploadBatchSize: Int = OwnPreviewTransport.defaultUploadBatchSize,
-        deleteBatchSize: Int = OwnPreviewTransport.defaultDeleteBatchSize
+        deleteBatchSize: Int = OwnPreviewTransport.defaultDeleteBatchSize,
+        now: @escaping @Sendable () -> Date = { .now }
     ) {
         self.zoneID = zoneID
         self.nameKey = nameKey
@@ -126,6 +199,7 @@ actor OwnPreviewTransport {
         self.backend = backend
         self.uploadBatchSize = max(1, uploadBatchSize)
         self.deleteBatchSize = max(1, deleteBatchSize)
+        self.now = now
     }
 
     /// Deterministic keyed CloudKit record name for `mediaID` in
@@ -242,6 +316,9 @@ actor OwnPreviewTransport {
         if desiredMediaIDs.isEmpty && !pruneStrays {
             return
         }
+        if now() < retryNotBefore {
+            return
+        }
         let serverNames: Set<String>
         if let cached = knownServerRecordNames {
             serverNames = cached
@@ -251,7 +328,7 @@ actor OwnPreviewTransport {
                 knownServerRecordNames = listed
                 serverNames = listed
             } catch {
-                MomentsLog.error(.sharing, "own-preview-list-failed", error: error)
+                handleCloudError(error, label: "own-preview-list-failed")
                 return
             }
         }
@@ -289,13 +366,13 @@ actor OwnPreviewTransport {
             namesToUpload.sort()
         }
 
-        if !namesToUpload.isEmpty {
+        if !namesToUpload.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) {
             if !zoneEnsured {
                 do {
                     try await backend.ensureZone(zoneID)
                     zoneEnsured = true
                 } catch {
-                    MomentsLog.error(.sharing, "own-preview-zone-create-failed", error: error)
+                    handleCloudError(error, label: "own-preview-zone-create-failed")
                     return
                 }
             }
@@ -313,6 +390,7 @@ actor OwnPreviewTransport {
 
             for name in namesToUpload {
                 if Task.isCancelled { return }
+                if storageHold.holds(now: now()) || now() < retryNotBefore { break }
                 guard let mediaID = desiredByRecordName[name] else { continue }
                 let fileURL = previews.url(mediaID: mediaID)
                 guard FileManager.default.fileExists(atPath: fileURL.path),
@@ -336,40 +414,121 @@ actor OwnPreviewTransport {
                 ) else { continue }
                 recordsToUpload.append(ckRecord)
                 if recordsToUpload.count >= uploadBatchSize {
-                    await uploadBatch(recordsToUpload)
+                    let shouldContinue = await uploadBatch(recordsToUpload)
                     recordsToUpload.removeAll(keepingCapacity: true)
+                    if !shouldContinue { break }
                 }
             }
-            if !recordsToUpload.isEmpty {
-                await uploadBatch(recordsToUpload)
+            if !recordsToUpload.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) {
+                _ = await uploadBatch(recordsToUpload)
             }
         }
 
-        if pruneStrays, !strayNames.isEmpty {
+        if pruneStrays, !strayNames.isEmpty, !(now() < retryNotBefore) {
             for start in stride(from: 0, to: strayNames.count, by: deleteBatchSize) {
-                if Task.isCancelled { return }
+                if Task.isCancelled || queuedSync != nil || now() < retryNotBefore { return }
                 let slice = strayNames[start..<min(start + deleteBatchSize, strayNames.count)]
                 let ids = slice.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
                 do {
-                    let result = try await backend.modifyRecords(saving: [], deleting: ids)
+                    let result = try await backend.modifyRecordsDetailed(saving: [], deleting: ids)
                     for id in result.deleted {
                         knownServerRecordNames?.remove(id.recordName)
                     }
+                    if !result.deleteErrors.isEmpty {
+                        if handleRecordErrors(Array(result.deleteErrors.values), label: "own-preview-delete-record-failed") {
+                            return
+                        }
+                    }
                 } catch {
-                    MomentsLog.error(.sharing, "own-preview-delete-failed", error: error, count: ids.count)
+                    if handleCloudError(error, label: "own-preview-delete-failed", count: ids.count) {
+                        return
+                    }
                 }
             }
         }
     }
 
-    private func uploadBatch(_ records: [CKRecord]) async {
+    @discardableResult
+    private func uploadBatch(_ records: [CKRecord]) async -> Bool {
         do {
-            let result = try await backend.modifyRecords(saving: records, deleting: [])
+            let result = try await backend.modifyRecordsDetailed(saving: records, deleting: [])
             for id in result.saved {
                 knownServerRecordNames?.insert(id.recordName)
             }
+            for id in result.saveErrors.keys {
+                knownServerRecordNames?.remove(id.recordName)
+            }
+            if !result.saveErrors.isEmpty {
+                let halted = handleRecordErrors(Array(result.saveErrors.values), label: "own-preview-upload-record-failed")
+                return !halted
+            }
+            if !result.saved.isEmpty {
+                storageHold.saved()
+            }
+            return true
         } catch {
-            MomentsLog.error(.sharing, "own-preview-upload-failed", error: error, count: records.count)
+            for record in records {
+                knownServerRecordNames?.remove(record.recordID.recordName)
+            }
+            let halted = handleCloudError(error, label: "own-preview-upload-failed", count: records.count)
+            return !halted
         }
+    }
+
+    /// Processes per-record failures returned inside `modifyRecords`. Returns
+    /// true when the pass should stop immediately (storage full, rate-limited,
+    /// or zone gone).
+    @discardableResult
+    private func handleRecordErrors(_ errors: [any Error], label: StaticString) -> Bool {
+        var halted = false
+        for error in errors {
+            if handleCloudError(error, label: label, count: errors.count) {
+                halted = true
+                break
+            }
+        }
+        return halted
+    }
+
+    /// Surfaces quota, rate-limit, zone-deleted, and other CloudKit errors.
+    /// Returns true when remaining batches in this pass should stop.
+    @discardableResult
+    private func handleCloudError(_ error: any Error, label: StaticString, count: Int = 0) -> Bool {
+        if let quotaError = Self.extractError(matching: { $0.code == .quotaExceeded }, from: error) {
+            storageHold.refused(now: now())
+            MomentsLog.error(.sharing, "own-preview-quota-exceeded", error: quotaError, count: count)
+            onQuotaExceeded?(quotaError)
+            return true
+        }
+        if let retryError = Self.extractError(
+            matching: { $0.code == .requestRateLimited || $0.code == .zoneBusy || $0.code == .serviceUnavailable },
+            from: error
+        ) {
+            let delay = min(max(retryError.retryAfterSeconds ?? 5, 1), 300)
+            let until = now().addingTimeInterval(delay)
+            if retryNotBefore < until { retryNotBefore = until }
+            MomentsLog.error(.sharing, label, error: retryError, count: count)
+            return true
+        }
+        if ZoneDirectRead.failure(of: error) == .zoneGone {
+            resetKnownServerState()
+            MomentsLog.notice(.sharing, "own-preview-zone-gone")
+            return true
+        }
+        MomentsLog.error(.sharing, label, error: error, count: count)
+        return false
+    }
+
+    private static func extractError(matching predicate: (CKError) -> Bool, from error: any Error) -> CKError? {
+        guard let ckError = error as? CKError else { return nil }
+        if predicate(ckError) { return ckError }
+        if ckError.code == .partialFailure, let inner = ckError.partialErrorsByItemID?.values {
+            for item in inner {
+                if let nested = extractError(matching: predicate, from: item) {
+                    return nested
+                }
+            }
+        }
+        return nil
     }
 }

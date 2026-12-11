@@ -456,8 +456,12 @@ struct SettingsPage: View {
         let report: DiagnosticsReport = PhoneDiagnosticsReportBuilder.build(
             facts: status.facts,
             cards: shelf.cards,
+            isOwner: status.isShareOwner,
             lastSync: effectiveLastSync,
-            isSyncing: effectiveIsSyncing
+            isSyncing: effectiveIsSyncing,
+            lastSyncError: status.combinedLastSyncError,
+            lastSharingError: status.lastSharingErrorCode,
+            ownSync: status.ownSyncDiagnostics
         )
         shownDiagnostics = ShownDiagnosticsReport(report: report)
     }

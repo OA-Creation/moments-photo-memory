@@ -25,6 +25,7 @@ public struct SyncMergeResult: Equatable, Sendable {
 /// same way on every device, so both devices converge.
 public enum SyncMerger {
     public static let conflictReason = "conflict"
+    public static let deleteConflictReason = "deleteConflict"
 
     public static func merge(base: SyncRecord?, local: SyncRecord, server: SyncRecord) -> SyncMergeResult {
         precondition(local.key == server.key, "merging two different records")
@@ -111,6 +112,24 @@ public enum SyncMerger {
         if let editor = loser.editor { revision["editedBy"] = .string(editor) }
         revision["editedAt"] = .date(loser.stamp ?? Date(timeIntervalSince1970: 0))
         revision["baseRevision"] = .int(loser.fields["revision"]?.intValue ?? 0)
+        revision["reason"] = .string(reason)
+        return revision
+    }
+
+    /// A revision holding unsynced local authored words rescued when the
+    /// server deleted the record (`fetchedDeletion` or `unknownItem`). Stored
+    /// locally so offline edits to a deleted record never disappear silently.
+    public static func deletedEditRevision(of local: SyncRecord, text: String) -> SyncRecord {
+        let reason = local.type == .memory ? deleteConflictReason : deleteConflictReason + ":" + local.type.rawValue
+        var revision = SyncRecord(
+            type: .memoryRevision,
+            id: local.id + ":deleteConflict:" + SyncDigest.hex(text)
+        )
+        revision["memoryID"] = .reference(local.id)
+        revision["text"] = .string(text)
+        if let editor = local.editor { revision["editedBy"] = .string(editor) }
+        revision["editedAt"] = .date(local.stamp ?? Date(timeIntervalSince1970: 0))
+        revision["baseRevision"] = .int(local.fields["revision"]?.intValue ?? 0)
         revision["reason"] = .string(reason)
         return revision
     }
