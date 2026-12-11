@@ -82,7 +82,7 @@ final class ThumbnailCacheTests: XCTestCase {
         let source = ThumbnailSource(id: "photos-2", photosLocalIdentifier: "DEF/L0/001")
 
         let standIn = await cache.image(for: source, width: 120, height: 90)
-        XCTAssertNotNil(standIn, "A cell still gets something to draw")
+        XCTAssertNil(standIn, "Unreadable real photos return nil so the cell shows clean warm paper and retries")
         XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: cacheFolder.path)) ?? [], [])
         XCTAssertNil(cache.cachedImage(for: source.id, width: 120, height: 90))
 

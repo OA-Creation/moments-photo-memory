@@ -45,8 +45,18 @@ final class MemoryBookExportModel {
             TripCoverFocusChoice.focus(for: trip.id, itemID: id) ?? coverBook.focus[id]
         }
         let itemIDs = trip.orderedItems.map(\.id)
+        let stackAnalysis = PhotoStackAnalysisStore.shared.entries
         let loaded = await Task.detached(priority: .userInitiated) { () -> (MemoryBookCollector.Book?, [String: Int]) in
-            let collected = try? MemoryBookCollector.book(trip, title: title, startDate: startDate, endDate: endDate, visits: visits, container: container)
+            let collected = try? MemoryBookCollector.book(
+                trip,
+                title: title,
+                startDate: startDate,
+                endDate: endDate,
+                visits: visits,
+                container: container,
+                collapseBursts: true,
+                stackAnalysis: stackAnalysis
+            )
             let context = ModelContext(container)
             var offsets: [String: Int] = [:]
             var start = 0
@@ -87,6 +97,7 @@ final class MemoryBookExportModel {
         guard let book else { return }
         let preferredCover = resolvedCoverPhotoID
         let tzOffsets = photoTimeZoneOffsets
+        let includesRouteMap = MemoryBookCollector.hasDistinctRoute(book.routeStops)
         estimateTask = Task { [weak self] in
             let count = await Task.detached(priority: .utility) { () -> Int in
                 let prepared = MemoryBookPlan.prepared(book.document, options: options)
@@ -99,7 +110,8 @@ final class MemoryBookExportModel {
                     aspectRatios: ratios,
                     coverPhotoID: coverID,
                     madeWith: "",
-                    photoTimeZoneOffsets: tzOffsets
+                    photoTimeZoneOffsets: tzOffsets,
+                    includesRouteMap: includesRouteMap
                 )
                 return MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure).count
             }.value
@@ -115,6 +127,7 @@ final class MemoryBookExportModel {
         let coverPhotoID = resolvedCoverPhotoID
         let coverFocus = resolvedCoverFocus
         let tzOffsets = photoTimeZoneOffsets
+        let routeStops = book.routeStops
         phase = .exporting(MemoryBookProgress(done: 0, total: prepared.photos.count, dayLabel: ""))
         let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] progress in
             let model = self
@@ -134,6 +147,7 @@ final class MemoryBookExportModel {
                     coverPhotoID: coverPhotoID,
                     coverFocus: coverFocus,
                     photoTimeZoneOffsets: tzOffsets,
+                    routeStops: routeStops,
                     progress: report
                 )
             }
@@ -188,13 +202,21 @@ struct MemoryBookSheet: View {
     @State private var options = MemoryBookOptions()
     @State private var editingNames = false
 
-    private var namesFilled: Bool {
+    private var hasMyName: Bool {
         !myName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasPartnerName: Bool {
+        !partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var strings: MemoryBookStrings {
-        MemoryBookExporter.strings(myName: myName, partnerName: partnerName, timeZone: model.modeTimeZone)
+        MemoryBookExporter.strings(
+            myName: myName,
+            partnerName: partnerName,
+            timeZone: model.modeTimeZone,
+            hasPartnerWriting: model.book?.document.hasPartnerWriting ?? false
+        )
     }
 
     var body: some View {
@@ -212,7 +234,19 @@ struct MemoryBookSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("memoryBook.sheet")
         .task {
-            if !namesFilled { editingNames = true }
+            let currentMy = myName
+            let currentPartner = partnerName
+            let container = modelContext.container
+            let prefilled = await Task.detached(priority: .userInitiated) {
+                MemoryBookCollector.resolvedAuthorNames(myName: currentMy, partnerName: currentPartner, container: container)
+            }.value
+            if myName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !prefilled.myName.isEmpty {
+                myName = prefilled.myName
+            }
+            if partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !prefilled.partnerName.isEmpty {
+                partnerName = prefilled.partnerName
+            }
+            if !hasMyName { editingNames = true }
             await model.load(trip, title: title, startDate: startDate, endDate: endDate, visits: visits, container: modelContext.container)
             model.estimatePages(options, strings: strings)
         }
@@ -267,12 +301,6 @@ struct MemoryBookSheet: View {
                     PaperFormLabel(String(localized: "Names"))
                     names
                 }
-                if format == .pdf {
-                    GridRow {
-                        PaperFormLabel(String(localized: "Paper"))
-                        Text(String(localized: "A4 portrait"))
-                    }
-                }
             }
             .disabled(model.isExporting)
 
@@ -324,7 +352,7 @@ struct MemoryBookSheet: View {
     @ViewBuilder
     private var names: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if editingNames || !namesFilled {
+            if editingNames || !hasMyName {
                 HStack(spacing: 8) {
                     TextField(String(localized: "Your name"), text: $myName)
                         .textFieldStyle(.paper)
@@ -337,7 +365,7 @@ struct MemoryBookSheet: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    Text(String(localized: "\(myName) and \(partnerName)"))
+                    Text(hasPartnerName ? String(localized: "\(myName) and \(partnerName)") : myName)
                         .accessibilityIdentifier("memoryBook.names")
                     Button(String(localized: "Change…")) { editingNames = true }
                         .buttonStyle(.link)
@@ -420,7 +448,7 @@ struct MemoryBookSheet: View {
                 .accessibilityIdentifier("memoryBook.cancel")
             Button(isFailed ? String(localized: "Try Again") : String(localized: "Save…")) { chooseDestination() }
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.book == nil || !namesFilled)
+                .disabled(model.book == nil)
                 .accessibilityIdentifier("memoryBook.export")
         }
     }
@@ -445,19 +473,14 @@ struct MemoryBookSheet: View {
                 .lineLimit(2)
                 .accessibilityIdentifier("memoryBook.error")
         default:
-            if !namesFilled, model.book != nil {
-                Text(String(localized: "Fill in both names first"))
-                    .font(.callout)
-                    .foregroundStyle(Paper.muted)
-                    .accessibilityIdentifier("memoryBook.namesNeeded")
-            }
+            EmptyView()
         }
     }
 
     // MARK: Export
 
     private func chooseDestination() {
-        guard namesFilled, model.book != nil else { return }
+        guard model.book != nil else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         let name = MemoryBookExporter.fileName(title)

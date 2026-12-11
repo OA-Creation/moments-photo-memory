@@ -351,13 +351,13 @@ final class ThumbnailCache {
             if writes, let diskURL { writeJPEG(made, to: diskURL) }
             return (made, true)
         }
-        // Synced real photos whose preview has not arrived yet never fall back
-        // to the synthetic demo stand-in and never write a placeholder to disk.
-        if source.isSyncedPhoto { return nil }
+        // Real photos (local or synced) whose source cannot be read yet never fall
+        // back to the synthetic demo stand-in and never write a placeholder to disk.
+        if source.hasOriginal || source.isSyncedPhoto { return nil }
         guard let generated = DeterministicThumbnailRenderer.image(id: source.id, width: width, height: height) else { return nil }
-        // Demo items have nothing else to show; real photos try again next time.
-        if writes, !source.hasOriginal, let diskURL { writeJPEG(generated, to: diskURL) }
-        return (generated, !source.hasOriginal)
+        // Demo items have nothing else to show.
+        if writes, let diskURL { writeJPEG(generated, to: diskURL) }
+        return (generated, true)
     }
 
     nonisolated private static func fileThumbnail(bookmark: Data, targetWidth: Int, targetHeight: Int) async -> CGImage? {

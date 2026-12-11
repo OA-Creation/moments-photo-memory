@@ -157,6 +157,24 @@ public struct MemoryBookDocument: Equatable, Sendable {
     }
 
     public var photos: [MemoryBookPhoto] { days.flatMap(\.photos) }
+
+    /// True when any chapter memory, day memory, place note, photo memory or
+    /// reply in this document was written by the partner (`isOwn == false`).
+    public var hasPartnerWriting: Bool {
+        if chapterMemories.contains(where: { !$0.isOwn && !$0.text.isBlank }) { return true }
+        for day in days {
+            if day.memories.contains(where: { !$0.isOwn && !$0.text.isBlank }) { return true }
+            if day.placeNotes.contains(where: { !$0.isOwn && !$0.text.isBlank }) { return true }
+            if day.openings.contains(where: { $0.memories.contains { !$0.isOwn && !$0.text.isBlank } }) { return true }
+            for photo in day.photos {
+                for memory in photo.memories where !memory.text.isBlank {
+                    if !memory.isOwn { return true }
+                    if memory.comments.contains(where: { !$0.isOwn && !$0.text.isBlank }) { return true }
+                }
+            }
+        }
+        return false
+    }
 }
 
 /// What the person chose in the export sheet.
@@ -333,11 +351,26 @@ public enum MemoryBookPagination {
         public var keepsWithNext: Bool
         /// A new day starts on a new page.
         public var startsPage: Bool
+        /// For a light day that can share a page with the preceding day: the
+        /// minimum fraction of `pageHeight` that must remain on the current
+        /// page before sharing is allowed. `nil` disables soft page sharing.
+        public var sharedDayMinimumRemainingShare: Double?
+        /// Extra vertical breathing room (e.g. a centered divider) inserted
+        /// only when this block shares a page with earlier blocks.
+        public var sharedPageLeadingSpace: Double
 
-        public init(height: Double, keepsWithNext: Bool = false, startsPage: Bool = false) {
+        public init(
+            height: Double,
+            keepsWithNext: Bool = false,
+            startsPage: Bool = false,
+            sharedDayMinimumRemainingShare: Double? = nil,
+            sharedPageLeadingSpace: Double = 0
+        ) {
             self.height = height
             self.keepsWithNext = keepsWithNext
             self.startsPage = startsPage
+            self.sharedDayMinimumRemainingShare = sharedDayMinimumRemainingShare
+            self.sharedPageLeadingSpace = sharedPageLeadingSpace
         }
     }
 
@@ -349,17 +382,24 @@ public enum MemoryBookPagination {
         var used = 0.0
         for (index, block) in blocks.enumerated() {
             var needed = block.height
-            if block.keepsWithNext, index + 1 < blocks.count {
-                needed += spacing + blocks[index + 1].height
+            var cursor = index
+            while blocks[cursor].keepsWithNext, cursor + 1 < blocks.count {
+                cursor += 1
+                needed += spacing + blocks[cursor].height
             }
             let gap = current.isEmpty ? 0 : spacing
-            let breaks = !current.isEmpty && (block.startsPage || used + gap + min(needed, pageHeight) > pageHeight)
+            let lead = current.isEmpty ? 0 : block.sharedPageLeadingSpace
+            let remainingShare = pageHeight > 0 ? (pageHeight - used) / pageHeight : 0
+            let allowsShare = block.sharedDayMinimumRemainingShare.map { remainingShare >= $0 } ?? true
+            let breaks = !current.isEmpty
+                && (block.startsPage || !allowsShare || used + gap + lead + min(needed, pageHeight) > pageHeight)
             if breaks {
                 pages.append(current)
                 current = []
                 used = 0
             }
-            used += (current.isEmpty ? 0 : spacing) + block.height
+            let appliedLead = current.isEmpty ? 0 : block.sharedPageLeadingSpace
+            used += (current.isEmpty ? 0 : spacing) + appliedLead + block.height
             current.append(index)
         }
         if !current.isEmpty { pages.append(current) }
