@@ -108,45 +108,249 @@ export function buildCapabilityPayload(bundleIdResourceId, capabilityType) {
   };
 }
 
-export function createAscClient({ keyId, issuerId, privateKeyPem, fetchImpl = fetch }) {
+export const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+export const DEFAULT_MAX_ATTEMPTS = 4;
+export const DEFAULT_BASE_DELAY_MS = 1_000;
+export const DEFAULT_MAX_DELAY_MS = 30_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+const TRANSIENT_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "EPIPE",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ERR_SOCKET_TIMEOUT",
+]);
+
+const TRANSIENT_ERROR_MESSAGE_RE =
+  /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_[A-Z0-9_]+|socket hang up|network error|other side closed|timed out|timeout/i;
+
+const IDEMPOTENT_POST_PATH_RE = /(?:^|\/v1)\/betaGroups\/[^/]+\/relationships\/builds$/;
+
+const defaultSleep = (ms) => new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
+
+export function isIdempotentRequest(method, path) {
+  const upper = String(method ?? "").toUpperCase();
+  if (
+    upper === "GET" ||
+    upper === "HEAD" ||
+    upper === "OPTIONS" ||
+    upper === "PUT" ||
+    upper === "DELETE"
+  ) {
+    return true;
+  }
+  if (upper !== "POST") return false;
+  let pathname = String(path ?? "");
+  if (pathname.startsWith("http://") || pathname.startsWith("https://")) {
+    try {
+      pathname = new URL(pathname).pathname;
+    } catch {
+      // Keep raw pathname when URL parsing fails.
+    }
+  } else {
+    const queryIndex = pathname.indexOf("?");
+    if (queryIndex !== -1) pathname = pathname.slice(0, queryIndex);
+  }
+  return IDEMPOTENT_POST_PATH_RE.test(pathname);
+}
+
+export function isTransientNetworkError(err) {
+  let current = err;
+  for (let depth = 0; current && depth < 6; depth++) {
+    if (current.name === "AbortError" || current.name === "TimeoutError") {
+      return true;
+    }
+    const code = String(current.code ?? "");
+    if (TRANSIENT_ERROR_CODES.has(code) || code.startsWith("UND_ERR_")) {
+      return true;
+    }
+    const message = String(current.message ?? "");
+    if (TRANSIENT_ERROR_MESSAGE_RE.test(message)) {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
+}
+
+export function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
+  if (headerValue == null) return null;
+  const trimmed = String(headerValue).trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return Math.max(0, Math.round(Number(trimmed) * 1000));
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedMs)) {
+    return Math.max(0, parsedMs - nowMs);
+  }
+  return null;
+}
+
+function getHeader(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === "function") return headers.get(name);
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower) return value;
+  }
+  return null;
+}
+
+function describeNetworkError(err) {
+  const message = String(err?.message ?? err?.name ?? err ?? "unknown network error");
+  const code = err?.cause?.code ?? err?.code;
+  if (code && !message.includes(String(code))) {
+    return `${message} (${code})`;
+  }
+  return message;
+}
+
+function computeRetryDelayMs({
+  attempt,
+  baseDelayMs,
+  maxDelayMs,
+  retryAfterMs = null,
+  random = Math.random,
+}) {
+  const exponentialMs = baseDelayMs * 2 ** (attempt - 1);
+  const rand = Number(random());
+  const clampedRand = Number.isFinite(rand) ? Math.min(1, Math.max(0, rand)) : 0;
+  const jitteredMs = Math.round(exponentialMs * (1 + 0.25 * clampedRand));
+  const targetMs = retryAfterMs === null ? jitteredMs : Math.max(jitteredMs, retryAfterMs);
+  return Math.max(0, Math.min(maxDelayMs, targetMs));
+}
+
+export function createAscClient({
+  keyId,
+  issuerId,
+  privateKeyPem,
+  fetchImpl = fetch,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+  baseDelayMs = DEFAULT_BASE_DELAY_MS,
+  maxDelayMs = DEFAULT_MAX_DELAY_MS,
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  sleep = defaultSleep,
+  random = Math.random,
+  log = console.log,
+}) {
   const key =
     typeof privateKeyPem === "string" || Buffer.isBuffer(privateKeyPem)
       ? createPrivateKey(privateKeyPem)
       : privateKeyPem;
+  const totalAttempts = Math.max(1, Math.floor(maxAttempts));
 
   return async function api(method, path, body) {
-    const jwt = createAscJwt({ keyId, issuerId, privateKeyPem: key });
     const url = path.startsWith("http") ? path : `${ASC_API_BASE}${path}`;
-    const response = await fetchImpl(url, {
-      method,
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        "Content-Type": "application/json",
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const text = await response.text();
-    let json = {};
-    if (text) {
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = { raw: text };
+    const idempotent = isIdempotentRequest(method, path);
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+
+    for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+      const jwt = createAscJwt({ keyId, issuerId, privateKeyPem: key });
+      let responseReceived = false;
+      let timer = null;
+      let signal;
+      if (requestTimeoutMs > 0 && typeof AbortController === "function") {
+        const controller = new AbortController();
+        signal = controller.signal;
+        timer = setTimeout(() => {
+          const timeoutError =
+            typeof DOMException === "function"
+              ? new DOMException(`Request timed out after ${requestTimeoutMs}ms`, "TimeoutError")
+              : Object.assign(new Error(`Request timed out after ${requestTimeoutMs}ms`), {
+                  name: "TimeoutError",
+                });
+          controller.abort(timeoutError);
+        }, requestTimeoutMs);
       }
+
+      let response;
+      let text;
+      try {
+        const init = {
+          method,
+          headers: {
+            Authorization: `Bearer ${jwt}`,
+            "Content-Type": "application/json",
+          },
+          body: payload,
+        };
+        if (signal) init.signal = signal;
+        response = await fetchImpl(url, init);
+        responseReceived = true;
+        text = await response.text();
+      } catch (err) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        const canRetry =
+          attempt < totalAttempts &&
+          isTransientNetworkError(err) &&
+          (!responseReceived || idempotent);
+        if (!canRetry) throw err;
+
+        const delayMs = computeRetryDelayMs({
+          attempt,
+          baseDelayMs,
+          maxDelayMs,
+          random,
+        });
+        log(
+          `asc: transient error (${method} ${path}: ${describeNetworkError(err)}), retrying attempt ${attempt + 1}/${totalAttempts} in ${delayMs}ms`,
+        );
+        await sleep(delayMs);
+        continue;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+
+      let json = {};
+      if (text) {
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = { raw: text };
+        }
+      }
+
+      if (!response.ok) {
+        const isTransientHttp = RETRYABLE_HTTP_STATUSES.has(response.status);
+        if (attempt < totalAttempts && isTransientHttp && idempotent) {
+          const retryAfterHeader = getHeader(response.headers, "retry-after");
+          const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+          const delayMs = computeRetryDelayMs({
+            attempt,
+            baseDelayMs,
+            maxDelayMs,
+            retryAfterMs,
+            random,
+          });
+          const retryAfterNote = retryAfterHeader ? `, Retry-After=${retryAfterHeader}` : "";
+          log(
+            `asc: transient error (${method} ${path}: HTTP ${response.status}${retryAfterNote}), retrying attempt ${attempt + 1}/${totalAttempts} in ${delayMs}ms`,
+          );
+          await sleep(delayMs);
+          continue;
+        }
+
+        const error = new Error(
+          `${method} ${path} -> ${response.status}: ${JSON.stringify(json.errors ?? json)}`,
+        );
+        error.status = response.status;
+        error.body = json;
+        throw error;
+      }
+      return json;
     }
-    if (!response.ok) {
-      const error = new Error(
-        `${method} ${path} -> ${response.status}: ${JSON.stringify(json.errors ?? json)}`,
-      );
-      error.status = response.status;
-      error.body = json;
-      throw error;
-    }
-    return json;
   };
 }
-
-const defaultSleep = (ms) => new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
 
 export async function ensureBundleId({
   api,
@@ -460,7 +664,10 @@ const isDirectExecution =
 
 if (isDirectExecution) {
   main().catch((err) => {
-    console.error(`asc_testflight error: ${err.message}`);
+    const causeDetail = err?.cause
+      ? ` (cause: ${err.cause.code ?? err.cause.message ?? String(err.cause)})`
+      : "";
+    console.error(`asc_testflight error: ${err.message}${causeDetail}`);
     process.exit(1);
   });
 }
