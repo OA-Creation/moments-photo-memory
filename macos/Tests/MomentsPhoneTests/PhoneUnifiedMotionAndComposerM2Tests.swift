@@ -623,6 +623,102 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         )
     }
 
+    // MARK: Item 111-P6 native UITabBar mid-list scroll-up expand & bounce guardrails
+
+    func testNativeTabBarMinimizePolicyHysteresisBounceGuardrailsAndControllerIsolation() async {
+        var policy = PhoneTabBarMinimizePolicy()
+        let maxY: Double = 1200
+
+        // 1. Initial & top rubber-band pull/bounce stay armed for `.onScrollDown`.
+        XCTAssertTrue(policy.allowsMinimize)
+        XCTAssertFalse(policy.update(offsetY: -48, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: -12, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: 0, maxOffsetY: maxY, phase: .idle))
+        XCTAssertFalse(policy.update(offsetY: 10, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 2. Scrolling down deep mid-list keeps `.onScrollDown` active so Apple minimizes natively.
+        XCTAssertFalse(policy.update(offsetY: 80, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: 420, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 3. Small upward wiggle (<= 16pt) mid-list does NOT trigger expand.
+        XCTAssertFalse(policy.update(offsetY: 410, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: 405, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 4. Mid-list upward scroll > 16pt (still far from top at y=396!) pulses `.never` (`allowsMinimize = false`).
+        XCTAssertTrue(policy.update(offsetY: 396, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.allowsMinimize)
+        XCTAssertTrue(policy.didExpandForCurrentUpwardRun)
+
+        // 5. Quick upward flick settling immediately to `.idle` must NOT prematurely cancel the expand pulse.
+        XCTAssertFalse(policy.update(offsetY: 380, maxOffsetY: maxY, phase: .idle))
+        XCTAssertFalse(policy.allowsMinimize)
+
+        // 6. Quiet re-arm restores `.onScrollDown` so the next downward drag minimizes on the first try.
+        XCTAssertTrue(policy.rearmAfterExpandPulse())
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 7. Continuing upward in the same run does NOT redundantly pulse; scrolling down > 6pt resets the latch.
+        XCTAssertFalse(policy.update(offsetY: 350, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.allowsMinimize)
+        XCTAssertFalse(policy.update(offsetY: 370, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.didExpandForCurrentUpwardRun)
+        XCTAssertFalse(policy.update(offsetY: 500, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 8. Second mid-list upward scroll (> 16pt) expands again cleanly, and rapid downward reversal (> 20pt)
+        //    re-arms `.onScrollDown` early even before the pulse timer expires.
+        XCTAssertTrue(policy.update(offsetY: 475, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.allowsMinimize)
+        XCTAssertTrue(policy.update(offsetY: 505, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 9. Bottom rubber-band overscroll & rebound must NEVER falsely trigger upward expand
+        //    (both via bottom-zone clamp AND active-drag direction guard during `.decelerating`).
+        XCTAssertFalse(policy.update(offsetY: maxY + 80, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: maxY + 40, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: maxY, maxOffsetY: maxY, phase: .decelerating))
+        // Even a decelerating rebound undershoot past `maxY` (or inflated `maxY`) is suppressed.
+        XCTAssertFalse(policy.update(offsetY: maxY - 24, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: maxY - 80, maxOffsetY: maxY + 200, phase: .decelerating))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 10. Intentional active finger drag (`.interacting`) upward > 16pt away from bottom DOES expand.
+        XCTAssertFalse(policy.update(offsetY: maxY, maxOffsetY: maxY, phase: .idle))
+        XCTAssertFalse(policy.update(offsetY: maxY - 2, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: maxY - 8, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.update(offsetY: maxY - 22, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.allowsMinimize)
+
+        // 11. Short non-scrollable page always stays armed at `allowsMinimize == true`.
+        XCTAssertTrue(policy.update(offsetY: 5, maxOffsetY: 16, phase: .interacting))
+        XCTAssertTrue(policy.allowsMinimize)
+
+        // 12. Controller ignores background scroll updates from inactive tabs and auto-rearms after expand pulse.
+        let controller = PhoneTabBarMinimizeController(initialTab: .moments)
+        controller.updatePhase(.interacting, for: .moments)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 400, maxOffsetY: maxY), for: .moments)
+        // Inactive tab (.chapters) scrolling upward must not touch active tab's state.
+        controller.updatePhase(.interacting, for: .chapters)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 400, maxOffsetY: maxY), for: .chapters)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 360, maxOffsetY: maxY), for: .chapters)
+        XCTAssertTrue(controller.allowsMinimize)
+
+        // Active tab (.moments) scrolling upward > 16pt pulses `allowsMinimize = false`, then auto-rearms.
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 375, maxOffsetY: maxY), for: .moments)
+        XCTAssertFalse(controller.allowsMinimize)
+        let rearmed: Bool = await waitUntil(timeout: .seconds(1)) { controller.allowsMinimize }
+        XCTAssertTrue(rearmed, "controller should quietly re-arm .onScrollDown after expand pulse commits")
+
+        // Switching to a tab parked mid-list pulses expand and then re-arms cleanly.
+        controller.setActiveTab(.chapters)
+        XCTAssertFalse(controller.allowsMinimize)
+        let rearmedAfterSwitch: Bool = await waitUntil(timeout: .seconds(1)) { controller.allowsMinimize }
+        XCTAssertTrue(rearmedAfterSwitch)
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         condition: () async -> Bool

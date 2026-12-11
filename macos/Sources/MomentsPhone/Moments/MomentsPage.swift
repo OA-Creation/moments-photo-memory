@@ -225,6 +225,7 @@ struct MomentsPage: View {
                 .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
+            .phoneTabBarScrollTracking(for: .moments)
             .background(Paper.canvas.ignoresSafeArea())
             .momentsPinchZoom(
                 isEnabled: { !sections.isEmpty && !isShowingFilter },

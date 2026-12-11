@@ -156,6 +156,7 @@ struct ChaptersPage: View {
             .padding(.bottom, 32)
         }
         .scrollDismissesKeyboard(.interactively)
+        .phoneTabBarScrollTracking(for: .chapters)
         .background(Paper.canvas.ignoresSafeArea())
         .foregroundStyle(Paper.ink)
         .tint(Paper.accent)

@@ -55,6 +55,7 @@ private struct PhoneSessionView: View {
     @State private var knownPartnerActivityIDs: Set<String>?
     @State private var partnerToast: PhonePartnerToastPresentation?
     @State private var tabSelectionHapticTrigger = 0
+    @State private var tabBarMinimizeController = PhoneTabBarMinimizeController()
 
     var body: some View {
         Group {
@@ -202,7 +203,14 @@ private struct PhoneSessionView: View {
                 .accessibilityIdentifier(entry.identifier)
             }
         }
-        .phoneTabBar()
+        .phoneTabBar(controller: tabBarMinimizeController)
+        .environment(tabBarMinimizeController)
+        .onAppear {
+            tabBarMinimizeController.setActiveTab(router.tab)
+        }
+        .onChange(of: router.tab) { (_: PhoneTab, newTab: PhoneTab) in
+            tabBarMinimizeController.setActiveTab(newTab)
+        }
         .sensoryFeedback(.selection, trigger: tabSelectionHapticTrigger)
         .overlay(alignment: .bottom) {
             if let toast = partnerToast {
