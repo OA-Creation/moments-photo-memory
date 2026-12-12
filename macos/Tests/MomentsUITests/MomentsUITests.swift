@@ -436,6 +436,59 @@ final class MomentsUITests: XCTestCase {
         }
     }
 
+    /// Read down a chapter, More › Change Cover… opens the picker in place
+    /// under More: the page does not scroll back to the cover first
+    /// (maple 2026-12-12, item 128).
+    func testChangeCoverFromMoreOpensInPlaceWithoutScrolling() throws {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        card.click()
+        XCTAssertTrue(element(in: app, identifier: "trips.chapterCover").waitForExistence(timeout: launchTimeout), "The chapter's page has no cover")
+        Thread.sleep(forTimeInterval: 1.2)
+
+        let page: XCUIElement = app.scrollViews.containing(.any, identifier: "trips.chapterCover").firstMatch
+        let scrolled: XCUIElement = page.exists ? page : element(in: app, identifier: "trips.memory.trip")
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:paper" {
+            scrolled.scroll(byDeltaX: 0, deltaY: -400)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertEqual(lastBarState(trace.label), "bar:paper", "Scrolled down, the title bar is not paper: \(trace.label)")
+        let window: XCUIElement = app.windows.firstMatch
+        let day: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.day.number."))
+            .allElementsBoundByIndex
+            .first { $0.exists && window.frame.intersects($0.frame) && $0.frame.minY > window.frame.minY + 60 }
+            ?? app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.day.number.")).firstMatch
+        XCTAssertTrue(day.exists, "No day heading on the page")
+        let dayBefore: CGRect = day.frame
+
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout), "The chapter has no More menu")
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.more.changeCover", "Change Cover…")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no Change Cover…")
+        item.click()
+
+        let pick: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.cover.pick.")).firstMatch
+        XCTAssertTrue(pick.waitForExistence(timeout: 5), "Change Cover… did not open the picker")
+        Thread.sleep(forTimeInterval: 0.6)
+        capture(app, named: "chapter-change-cover-in-place-evidence")
+        XCTAssertEqual(lastBarState(trace.label), "bar:paper", "The page scrolled back to the cover: \(trace.label)")
+        XCTAssertEqual(day.frame.minY, dayBefore.minY, accuracy: 1, "The page moved when the picker opened")
+        XCTAssertLessThan(pick.frame.minY - more.frame.maxY, 120, "The picker did not open under More: \(pick.frame) vs \(more.frame)")
+
+        app.typeKey(.escape, modifierFlags: [])
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: pick)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertEqual(day.frame.minY, dayBefore.minY, accuracy: 1, "Closing the picker moved the page")
+    }
+
     /// The cover's latest laid-out frame in the chapter trace: [y, width, height].
     private func lastCover(_ trace: String) -> [Double] {
         guard let note = trace.split(separator: ";").last(where: { $0.hasPrefix("cover:") }) else { return [] }
