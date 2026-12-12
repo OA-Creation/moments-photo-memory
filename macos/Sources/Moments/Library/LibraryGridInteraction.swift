@@ -181,7 +181,7 @@ struct LibraryZoomControl: View {
                 .help(String(localized: "Smaller thumbnails (⌘−)"))
                 .accessibilityIdentifier("library.zoom-out")
             Slider(
-                value: Binding(get: { Double(position) }, set: { chosen = steps[min(max(Int($0.rounded()), 0), steps.count - 1)] }),
+                value: Self.sliderBinding(steps: steps, position: position, chosen: $chosen),
                 in: 0...Double(max(steps.count - 1, 1)),
                 step: 1
             )
@@ -204,8 +204,22 @@ struct LibraryZoomControl: View {
         }
     }
 
+    static func sliderBinding(steps: [Int], position: Int, chosen: Binding<Int>) -> Binding<Double> {
+        Binding(
+            get: { Double(position) },
+            set: { newValue in
+                guard !steps.isEmpty else { return }
+                let next = steps[min(max(Int(newValue.rounded()), 0), steps.count - 1)]
+                if next != chosen.wrappedValue {
+                    chosen.wrappedValue = next
+                }
+            }
+        )
+    }
+
     private func zoom(_ step: Int) {
-        if let next = LibraryThumbnailSize.zoomed(chosen: chosen, by: step, windowWidth: state.windowWidth) {
+        if let next = LibraryThumbnailSize.zoomed(chosen: chosen, by: step, windowWidth: state.windowWidth),
+           next != chosen {
             chosen = next
         }
     }
