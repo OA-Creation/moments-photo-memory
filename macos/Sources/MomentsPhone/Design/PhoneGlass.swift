@@ -262,23 +262,4 @@ extension View {
             .tabBarMinimizeBehavior(.onScrollDown)
             .tint(Paper.accent)
     }
-
-    /// The app's genuine native Liquid Glass tab bar coordinated with
-    /// `PhoneTabBarMinimizeController` so scrolling up mid-list immediately
-    /// expands Apple's native `UITabBar` and scrolling back down re-minimizes it.
-    func phoneTabBar(controller: PhoneTabBarMinimizeController) -> some View {
-        modifier(PhoneTabBarMinimizeModifier(controller: controller))
-    }
-}
-
-/// Isolated `ViewModifier` reading only `controller.allowsMinimize` so toggling
-/// `.tabBarMinimizeBehavior` never re-evaluates `PhoneSessionView` or page bodies.
-private struct PhoneTabBarMinimizeModifier: ViewModifier {
-    let controller: PhoneTabBarMinimizeController
-
-    func body(content: Content) -> some View {
-        content
-            .tabBarMinimizeBehavior(controller.allowsMinimize ? .onScrollDown : .never)
-            .tint(Paper.accent)
-    }
 }

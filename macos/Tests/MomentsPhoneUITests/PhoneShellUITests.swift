@@ -62,13 +62,14 @@ final class PhoneShellUITests: PhoneUITestCase {
         settle(0.6)
         assertMinimizedToBottomLeftOrb("after scrolling down mid-list on Moments")
 
-        // 3. Gentle mid-list upward scroll (~100pt, nowhere near top) -> expands back to 3-tab bar
-        //    and stays expanded after `.onScrollDown` quietly re-arms.
+        // 3. Gentle mid-list upward scroll (~100pt, nowhere near top) -> plays Apple's native
+        //    reverse Liquid Glass morph back to 3-tab bar while keeping Moments selected.
         let upStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
         let upEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
         upStart.press(forDuration: 0.02, thenDragTo: upEnd, withVelocity: .slow, thenHoldForDuration: 0)
         settle(0.6)
         assertExpanded("after mid-list upward scroll on Moments")
+        XCTAssertTrue(tabBar.buttons["Moments"].isSelected, "expanding mid-list must preserve active Moments tab")
 
         // 4. Scroll down again mid-list -> immediately re-minimizes on the very first downward drag.
         let down2Start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
@@ -104,5 +105,6 @@ final class PhoneShellUITests: PhoneUITestCase {
         chUpStart.press(forDuration: 0.02, thenDragTo: chUpEnd, withVelocity: .slow, thenHoldForDuration: 0)
         settle(0.6)
         XCTAssertEqual(chaptersTabBar.buttons.count, 3, "scrolling up mid-list on Chapters should expand native 3-tab bar")
+        XCTAssertTrue(chaptersTabBar.buttons["Chapters"].isSelected, "expanding mid-list must preserve active Chapters tab")
     }
 }

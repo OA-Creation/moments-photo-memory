@@ -197,13 +197,14 @@ private struct PhoneSessionView: View {
                                 router.tab = target
                                 tabSelectionHapticTrigger += 1
                             }
-                        }
+                        },
+                        minimizeController: tabBarMinimizeController
                     )
                 }
                 .accessibilityIdentifier(entry.identifier)
             }
         }
-        .phoneTabBar(controller: tabBarMinimizeController)
+        .phoneTabBar()
         .environment(tabBarMinimizeController)
         .onAppear {
             tabBarMinimizeController.setActiveTab(router.tab)
