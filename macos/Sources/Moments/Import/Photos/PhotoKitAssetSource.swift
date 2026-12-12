@@ -10,7 +10,12 @@ import Foundation
 import MomentsCore
 @preconcurrency import Photos
 
-public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+/// Implemented by `PhotoKitAssetSource` (and test doubles exercising the
+/// direct `CGImage` path) to declare that `thumbnailImage` is authoritative
+/// and `ThumbnailCache` should never fall back to `thumbnailData` on a miss.
+protocol DirectThumbnailImageSource: AnyObject {}
+
+public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumbnailImageSource, PHPhotoLibraryChangeObserver, @unchecked Sendable {
     /// One source for every image load that has no source of its own. Each
     /// instance builds a PHCachingImageManager, which is too costly per photo.
     public static let shared = PhotoKitAssetSource()
@@ -382,20 +387,34 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
             targetSize: targetSize
         )
         guard let image = try? await bestImage(for: asset, targetSize: params.targetSize, contentMode: params.contentMode, networkAccessAllowed: networkAccessAllowed) else { return nil }
-        #if os(macOS)
-        var proposedRect = CGRect(origin: .zero, size: image.size)
-        return image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
-        #else
-        return Self.upright(image).cgImage
-        #endif
+        return Self.cgImage(from: image)
     }
 
-    #if !os(macOS)
+    #if os(macOS)
+    static func cgImage(from image: NSImage) -> CGImage? {
+        if image.size.width > 0, image.size.height > 0 {
+            var proposedRect = CGRect(origin: .zero, size: image.size)
+            if let cgImage = image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
+                return cgImage
+            }
+        }
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+    #else
+    static func cgImage(from image: UIImage) -> CGImage? {
+        if image.imageOrientation == .up, let cgImage = image.cgImage {
+            return cgImage
+        }
+        guard image.size.width > 0, image.size.height > 0 else { return image.cgImage }
+        return Self.upright(image).cgImage
+    }
+
     /// PhotoKit can hand back a `UIImage` that is turned by its
-    /// `imageOrientation`; PNG data and `cgImage` drop that, so draw it
-    /// upright first, at the same pixel size.
+    /// `imageOrientation` (or backed by a `CIImage` without a `cgImage`);
+    /// drawing it upright at the same pixel size preserves orientation and
+    /// wide-gamut color space.
     private static func upright(_ image: UIImage) -> UIImage {
-        guard image.imageOrientation != .up else { return image }
+        guard image.imageOrientation != .up || image.cgImage == nil else { return image }
         let format = UIGraphicsImageRendererFormat.preferred()
         format.scale = image.scale
         return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in

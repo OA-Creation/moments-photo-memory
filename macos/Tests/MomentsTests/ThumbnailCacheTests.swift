@@ -139,14 +139,135 @@ final class ThumbnailCacheTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path), ["photos-4-120x90.jpg"])
     }
 
+    func testDirectCGImagePathSkipsThumbnailDataAndWritesJPEG() async throws {
+        let photos = DirectCGImagePhotosSource()
+        photos.localImages["DIRECT/L0/001"] = try solidImage(width: 1600, height: 1200, red: 20, green: 210, blue: 80)
+        let cacheFolder = folder.appending(path: "direct-cache", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: cacheFolder, photos: photos)
+
+        let image = await cache.image(for: ThumbnailSource(id: "direct-1", photosLocalIdentifier: "DIRECT/L0/001"), width: 280, height: 280)
+        let unwrapped = try XCTUnwrap(image)
+        let pixel = try XCTUnwrap(centrePixel(unwrapped))
+        XCTAssertGreaterThan(pixel.green, 180)
+        XCTAssertLessThan(pixel.red, 50)
+        // 1600x1200 into 280x280 aspectFill cover box -> ceil(373.33)=374 wide, round(374*3/4)=281 tall.
+        XCTAssertEqual(Int(unwrapped.size.width), 374)
+        XCTAssertEqual(Int(unwrapped.size.height), 281)
+        XCTAssertEqual(photos.imageRequests.map(\.localIdentifier), ["DIRECT/L0/001"])
+        XCTAssertEqual(photos.dataCallCount, 0, "direct CGImage path must never fall back to TIFF/PNG thumbnailData")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path), ["direct-1-280x280.jpg"])
+
+        // On miss, DirectThumbnailImageSource must also never fall back to thumbnailData.
+        let missing = await cache.image(for: ThumbnailSource(id: "direct-miss", photosLocalIdentifier: "DIRECT/L0/MISSING"), width: 280, height: 280)
+        XCTAssertNil(missing)
+        XCTAssertEqual(photos.dataCallCount, 0, "miss on direct CGImage source must not trigger a second thumbnailData request")
+    }
+
+    func testDirectCGImagePathPreservesTwoStageOpportunisticPreviewAndCloudUpgrade() async throws {
+        let photos = DirectCGImagePhotosSource()
+        photos.localImages["CLOUD/L0/001"] = try solidImage(width: 96, height: 72, red: 220, green: 60, blue: 40)
+        photos.cloudImages["CLOUD/L0/001"] = try solidImage(width: 800, height: 600, red: 30, green: 90, blue: 230)
+        let cacheFolder = folder.appending(path: "two-stage-cache", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: cacheFolder, photos: photos)
+
+        var previewLongEdges: [Int] = []
+        let upgraded = await cache.image(
+            for: ThumbnailSource(id: "two-stage-1", photosLocalIdentifier: "CLOUD/L0/001"),
+            width: 560,
+            height: 420,
+            allowNetworkAccess: true,
+            onOpportunisticPreview: { preview in
+                previewLongEdges.append(max(Int(preview.size.width), Int(preview.size.height)))
+            }
+        )
+        await Task.yield()
+
+        let finalImage = try XCTUnwrap(upgraded)
+        XCTAssertEqual(Int(finalImage.size.width), 560)
+        XCTAssertEqual(Int(finalImage.size.height), 420)
+        XCTAssertEqual(previewLongEdges, [96])
+        XCTAssertEqual(photos.imageRequests.map(\.networkAccess), [false, true])
+        XCTAssertEqual(photos.dataCallCount, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path), ["two-stage-1-560x420.jpg"])
+
+        // When offline (cloud returns nil), return local preview without poisoning disk/RAM cache.
+        photos.localImages["CLOUD/L0/OFFLINE"] = try solidImage(width: 96, height: 72, red: 220, green: 60, blue: 40)
+        let offline = await cache.image(
+            for: ThumbnailSource(id: "two-stage-offline", photosLocalIdentifier: "CLOUD/L0/OFFLINE"),
+            width: 560,
+            height: 420,
+            allowNetworkAccess: true
+        )
+        XCTAssertEqual(Int(try XCTUnwrap(offline).size.width), 96)
+        XCTAssertNil(cache.cachedImage(for: "two-stage-offline", width: 560, height: 420))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path), ["two-stage-1-560x420.jpg"])
+        XCTAssertEqual(photos.dataCallCount, 0)
+    }
+
+    func testScaledThumbnailPreservesAspectFillColorSpaceAndOrientation() throws {
+        // 1. Wide 6000x400 panorama into 1200x900 stays capped at 4096 with sharp short edge.
+        let pano = try solidImage(width: 6000, height: 400, red: 90, green: 140, blue: 210)
+        let scaledPano = ThumbnailCache.scaledThumbnail(pano, targetWidth: 1200, targetHeight: 900)
+        XCTAssertEqual(scaledPano.width, 4096)
+        XCTAssertEqual(scaledPano.height, 273)
+
+        // 2. Small image is returned untouched (zero upscale).
+        let small = try solidImage(width: 120, height: 90, red: 10, green: 20, blue: 30)
+        let scaledSmall = ThumbnailCache.scaledThumbnail(small, targetWidth: 560, targetHeight: 420)
+        XCTAssertEqual(scaledSmall.width, 120)
+        XCTAssertEqual(scaledSmall.height, 90)
+
+        // 3. Display P3 color space is preserved after downscaling.
+        let p3Space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let p3 = try solidImage(width: 1200, height: 900, red: 255, green: 0, blue: 0, colorSpace: p3Space)
+        let scaledP3 = ThumbnailCache.scaledThumbnail(p3, targetWidth: 280, targetHeight: 280)
+        XCTAssertEqual(scaledP3.width, 374)
+        XCTAssertEqual(scaledP3.height, 281)
+        XCTAssertEqual(scaledP3.colorSpace?.name, CGColorSpace.displayP3)
+
+        // 4. Grayscale non-RGB source downscales cleanly via fallback RGB space.
+        let grayCtx = try XCTUnwrap(CGContext(
+            data: nil, width: 1000, height: 500, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        grayCtx.setFillColor(gray: 0.5, alpha: 1)
+        grayCtx.fill(CGRect(x: 0, y: 0, width: 1000, height: 500))
+        let scaledGray = ThumbnailCache.scaledThumbnail(try XCTUnwrap(grayCtx.makeImage()), targetWidth: 200, targetHeight: 200)
+        XCTAssertEqual(scaledGray.width, 400)
+        XCTAssertEqual(scaledGray.height, 200)
+
+        // 5. EXIF Orientation 6 NSImage -> PhotoKitAssetSource.cgImage(from:) preserves upright 200x400 orientation.
+        let rawCtx = try XCTUnwrap(CGContext(
+            data: nil, width: 400, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        rawCtx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        rawCtx.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+        let jpegData = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(jpegData, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(rawCtx.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let rotatedNSImage = try XCTUnwrap(NSImage(data: jpegData as Data))
+        let uprightCG = try XCTUnwrap(PhotoKitAssetSource.cgImage(from: rotatedNSImage))
+        XCTAssertEqual(uprightCG.width, 200)
+        XCTAssertEqual(uprightCG.height, 400)
+    }
+
     // MARK: - Helpers
 
-    private func solidImage(red: UInt8, green: UInt8, blue: UInt8) throws -> CGImage {
-        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
-                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+    private func solidImage(
+        width: Int = 64,
+        height: Int = 48,
+        red: UInt8,
+        green: UInt8,
+        blue: UInt8,
+        colorSpace: CGColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    ) throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: colorSpace,
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        context.setFillColor(CGColor(colorSpace: colorSpace, components: [CGFloat(red) / 255, CGFloat(green) / 255, CGFloat(blue) / 255, 1])!)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try XCTUnwrap(context.makeImage())
     }
 
@@ -237,6 +358,53 @@ private final class ThumbnailPhotosSource: PhotosAssetSource, @unchecked Sendabl
 
     func thumbnailImage(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async -> CGImage? {
         nil
+    }
+}
+
+private final class DirectCGImagePhotosSource: PhotosAssetSource, DirectThumbnailImageSource, @unchecked Sendable {
+    struct ImageRequest: Equatable {
+        let localIdentifier: String
+        let networkAccess: Bool
+    }
+
+    var status: PhotosAuthorizationStatus = .authorized
+    var localImages: [String: CGImage] = [:]
+    var cloudImages: [String: CGImage] = [:]
+    private let lock = NSLock()
+    private var _imageRequests: [ImageRequest] = []
+    private var _dataCallCount = 0
+
+    var imageRequests: [ImageRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _imageRequests
+    }
+
+    var dataCallCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _dataCallCount
+    }
+
+    var authorizationStatus: PhotosAuthorizationStatus { status }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { status }
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { [] }
+    func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
+        ThumbnailObservation()
+    }
+
+    func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? {
+        lock.lock()
+        _dataCallCount += 1
+        lock.unlock()
+        return nil
+    }
+
+    func thumbnailImage(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async -> CGImage? {
+        lock.lock()
+        _imageRequests.append(ImageRequest(localIdentifier: localIdentifier, networkAccess: networkAccessAllowed))
+        lock.unlock()
+        return networkAccessAllowed ? cloudImages[localIdentifier] : localImages[localIdentifier]
     }
 }
 
