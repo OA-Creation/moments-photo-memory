@@ -790,16 +790,13 @@ final class ThumbnailCache {
         // while a network request fetches the sharp grid derivative from iCloud,
         // and cloud-offloaded assets with no local copy fall through to network.
         if let identifier = source.photosLocalIdentifier, let photos {
-            let localImage: CGImage?
-            if let data = try? await photos.thumbnailData(
-                forLocalIdentifier: identifier,
-                targetSize: CGSize(width: width, height: height),
+            let localImage = await photoKitThumbnail(
+                photos: photos,
+                identifier: identifier,
+                width: width,
+                height: height,
                 networkAccessAllowed: false
-            ) {
-                localImage = decodedImage(data: data, targetWidth: width, targetHeight: height)
-            } else {
-                localImage = nil
-            }
+            )
             if allowNetworkAccess {
                 let sharpThreshold = min(max(width, height), minimumSharpPhotoKitLongEdge)
                 if let localImage, max(localImage.width, localImage.height) >= sharpThreshold {
@@ -810,12 +807,13 @@ final class ThumbnailCache {
                         onOpportunisticPreview?(localImage)
                     }
                     if !Task.isCancelled,
-                       let cloudData = try? await photos.thumbnailData(
-                        forLocalIdentifier: identifier,
-                        targetSize: CGSize(width: width, height: height),
+                       let cloudImage = await photoKitThumbnail(
+                        photos: photos,
+                        identifier: identifier,
+                        width: width,
+                        height: height,
                         networkAccessAllowed: true
-                       ),
-                       let cloudImage = decodedImage(data: cloudData, targetWidth: width, targetHeight: height) {
+                       ) {
                         made = cloudImage
                     }
                 }
@@ -904,6 +902,96 @@ final class ThumbnailCache {
     nonisolated private static func decodedImage(at url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    /// Fetches a PhotoKit thumbnail directly as a `CGImage` (avoiding the
+    /// TIFF -> PNG encode -> PNG decode round trip), downscaling only when
+    /// PhotoKit returns a larger copy than `coverMaxPixelSize`. Falls back to
+    /// `thumbnailData` only for legacy test doubles that do not conform to
+    /// `DirectThumbnailImageSource`.
+    nonisolated private static func photoKitThumbnail(
+        photos: any PhotosAssetSource,
+        identifier: String,
+        width: Int,
+        height: Int,
+        networkAccessAllowed: Bool
+    ) async -> CGImage? {
+        let targetSize = CGSize(width: width, height: height)
+        if let direct = await photos.thumbnailImage(
+            forLocalIdentifier: identifier,
+            targetSize: targetSize,
+            networkAccessAllowed: networkAccessAllowed
+        ) {
+            return scaledThumbnail(direct, targetWidth: width, targetHeight: height)
+        }
+        guard !(photos is DirectThumbnailImageSource) else { return nil }
+        if let data = try? await photos.thumbnailData(
+            forLocalIdentifier: identifier,
+            targetSize: targetSize,
+            networkAccessAllowed: networkAccessAllowed
+        ) {
+            return decodedImage(data: data, targetWidth: width, targetHeight: height)
+        }
+        return nil
+    }
+
+    /// Downscales `image` proportionally to fit within `coverMaxPixelSize` on
+    /// its long edge while preserving wide-gamut RGB color spaces (such as
+    /// Display P3). Images already within budget are returned untouched.
+    nonisolated static func scaledThumbnail(_ image: CGImage, targetWidth: Int, targetHeight: Int) -> CGImage {
+        let srcWidth = image.width
+        let srcHeight = image.height
+        guard srcWidth > 0, srcHeight > 0 else { return image }
+        let maxPixelSize = coverMaxPixelSize(
+            sourceWidth: srcWidth,
+            sourceHeight: srcHeight,
+            targetWidth: targetWidth,
+            targetHeight: targetHeight
+        )
+        let longEdge = max(srcWidth, srcHeight)
+        guard longEdge > maxPixelSize else { return image }
+
+        let scale = Double(maxPixelSize) / Double(longEdge)
+        let dstWidth = max(1, Int((Double(srcWidth) * scale).rounded()))
+        let dstHeight = max(1, Int((Double(srcHeight) * scale).rounded()))
+        let hasAlpha: Bool
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            hasAlpha = false
+        default:
+            hasAlpha = true
+        }
+        let bitmapInfo: UInt32 = (hasAlpha ? CGImageAlphaInfo.premultipliedFirst.rawValue : CGImageAlphaInfo.noneSkipFirst.rawValue)
+            | CGBitmapInfo.byteOrder32Little.rawValue
+
+        var candidateSpaces: [CGColorSpace] = []
+        if let cs = image.colorSpace, cs.supportsOutput, cs.model == .rgb {
+            candidateSpaces.append(cs)
+        }
+        if image.colorSpace?.isWideGamutRGB == true, let p3 = CGColorSpace(name: CGColorSpace.displayP3) {
+            candidateSpaces.append(p3)
+        }
+        if let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
+            candidateSpaces.append(srgb)
+        }
+        for space in candidateSpaces {
+            if let context = CGContext(
+                data: nil,
+                width: dstWidth,
+                height: dstHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: space,
+                bitmapInfo: bitmapInfo
+            ) {
+                context.interpolationQuality = .high
+                context.draw(image, in: CGRect(x: 0, y: 0, width: dstWidth, height: dstHeight))
+                if let scaled = context.makeImage() {
+                    return scaled
+                }
+            }
+        }
+        return image
     }
 
     nonisolated private static func decodedImage(data: Data, targetWidth: Int, targetHeight: Int) -> CGImage? {
