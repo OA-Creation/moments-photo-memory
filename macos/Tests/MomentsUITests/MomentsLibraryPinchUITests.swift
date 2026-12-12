@@ -1,0 +1,184 @@
+import AppKit
+import XCTest
+
+/// Pinching the Library grid on a trackpad, like Photos (maple 2026-12-12):
+/// spreading the fingers shows fewer, larger photos per row and pinching
+/// more, moving the toolbar's slider and − and + with it; the photo under
+/// the pointer stays under it; the grid settles on a step when the fingers
+/// lift; and while the large viewer is open the pinch is the viewer's.
+///
+/// Pinches are made inside the app by the DEBUG-only `UITestGestures`
+/// (`-MomentsUITestGestures`): XCUITest has no pinch on the Mac, and a
+/// headless VM drops trackpad events posted from outside.
+final class MomentsLibraryPinchUITests: XCTestCase {
+    private let timeout: TimeInterval = 20
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    func testPinchingTheGridChangesPhotosPerRowAndKeepsThePhotoUnderThePointer() throws {
+        let app = launch()
+        let slider = app.sliders["library.zoom"]
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+        let startValue = sliderValue(slider)
+        let startWidth = photoWidth(app)
+        capture(app, "library-pinch-01-before")
+
+        // A photo in the middle of the window, and a point on its lower half.
+        let anchor = try middlePhoto(app)
+        let anchorID = anchor.identifier
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.minY + anchor.frame.height * 0.7)
+        hover(app, at: finger)
+
+        // Spread: fewer, larger photos per row.
+        pinch(total: 0.5, steps: 30, at: finger)
+        let spreadValue = sliderValue(slider)
+        XCTAssertGreaterThan(spreadValue, startValue, "Spreading the fingers did not move the slider towards larger photos")
+        XCTAssertGreaterThan(photoWidth(app), startWidth * 1.15, "Spreading the fingers did not make the photos larger")
+        let afterSpread = app.descendants(matching: .any)[anchorID]
+        XCTAssertTrue(afterSpread.exists && afterSpread.isHittable, "The photo under the pointer left the window")
+        XCTAssertTrue(
+            afterSpread.frame.insetBy(dx: -8, dy: -8).minY <= finger.y && finger.y <= afterSpread.frame.insetBy(dx: -8, dy: -8).maxY,
+            "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterSpread.frame)"
+        )
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001, "The grid did not settle back to a step after the fingers lifted")
+        capture(app, "library-pinch-02-spread")
+
+        // Pinch: more, smaller photos per row, past the start.
+        pinch(total: -0.6, steps: 30, at: finger)
+        let pinchedValue = sliderValue(slider)
+        XCTAssertLessThan(pinchedValue, startValue, "Pinching did not move the slider towards smaller photos")
+        XCTAssertLessThan(photoWidth(app), startWidth * 0.9, "Pinching did not make the photos smaller")
+        let afterPinch = app.descendants(matching: .any)[anchorID]
+        XCTAssertTrue(afterPinch.exists && afterPinch.isHittable, "The photo under the pointer left the window")
+        XCTAssertTrue(
+            afterPinch.frame.insetBy(dx: -8, dy: -8).minY <= finger.y && finger.y <= afterPinch.frame.insetBy(dx: -8, dy: -8).maxY,
+            "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterPinch.frame)"
+        )
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+        capture(app, "library-pinch-03-pinched")
+
+        // Far past either end: the slider's own range, nothing beyond.
+        pinch(total: 6, steps: 40, at: finger)
+        XCTAssertFalse(app.buttons["library.zoom-in"].isEnabled, "A wide spread did not reach the largest step")
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001, "The stretch past the end did not settle back")
+        pinch(total: -0.95, steps: 60, at: finger)
+        XCTAssertFalse(app.buttons["library.zoom-out"].isEnabled, "A tight pinch did not reach the smallest step")
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+    }
+
+    func testTheGridScalesWithTheFingersBetweenSteps() throws {
+        let app = launch()
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+        // A slow spread: read the grid mid-way, while the fingers are down.
+        send("pinch 0.12 120 \(finger.x) \(finger.y)")
+        settle(1.0)
+        let live = pinchScale(app)
+        capture(app, "library-pinch-04-mid-gesture")
+        XCTAssertGreaterThan(live, 1.0, "The grid did not grow with the fingers between steps")
+        settle(2.5)
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+    }
+
+    func testThePinchIsTheViewersWhileAPhotoIsOpen() throws {
+        let app = launch()
+        let slider = app.sliders["library.zoom"]
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+        let startValue = sliderValue(slider)
+        let photo = try middlePhoto(app)
+        photo.doubleClick()
+        let image = app.descendants(matching: .any).matching(identifier: "viewer.image").firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: timeout), "The photo did not open")
+        settle(1.2)
+        let centre = CGPoint(x: image.frame.midX, y: image.frame.midY)
+        hover(app, at: centre)
+        pinch(total: 1.0, steps: 30, at: centre)
+        XCTAssertNotEqual(image.value as? String, "100%", "The viewer did not zoom the photo")
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+        settle(1.0)
+        XCTAssertEqual(sliderValue(slider), startValue, accuracy: 0.001, "Pinching in the viewer changed the grid")
+    }
+
+    // MARK: Helpers
+
+    private func launch() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MomentsUITesting", "-MomentsUITestGestures", "-MomentsUITestForceMotion",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        let photo = photos(app).element(boundBy: 0)
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "The Library shows no photos")
+        app.assertForeground()
+        settle(1.0)
+        return app
+    }
+
+    private func photos(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+    }
+
+    /// The photo nearest the middle of the window that is wholly on screen.
+    private func middlePhoto(_ app: XCUIApplication) throws -> XCUIElement {
+        let window = app.windows.firstMatch.frame
+        let middle = CGPoint(x: window.midX, y: window.midY)
+        let all = photos(app).allElementsBoundByIndex.filter { window.contains($0.frame) }
+        let nearest = all.min { distance($0.frame, middle) < distance($1.frame, middle) }
+        return try XCTUnwrap(nearest, "No photo wholly on screen")
+    }
+
+    private func distance(_ frame: CGRect, _ point: CGPoint) -> CGFloat {
+        hypot(frame.midX - point.x, frame.midY - point.y)
+    }
+
+    private func photoWidth(_ app: XCUIApplication) -> CGFloat {
+        photos(app).element(boundBy: 0).frame.width
+    }
+
+    private func sliderValue(_ slider: XCUIElement) -> Double {
+        if let number = slider.value as? NSNumber { return number.doubleValue }
+        return Double(slider.value as? String ?? "") ?? .nan
+    }
+
+    private func pinchScale(_ app: XCUIApplication) -> Double {
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchScale").firstMatch
+        XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchScale (a DEBUG build is needed)")
+        return Double(debug.value as? String ?? "") ?? .nan
+    }
+
+    private func hover(_ app: XCUIApplication, at point: CGPoint) {
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - window.frame.minX, dy: point.y - window.frame.minY))
+            .hover()
+    }
+
+    private func pinch(total: Double, steps: Int, at point: CGPoint) {
+        send("pinch \(total) \(steps) \(point.x) \(point.y)")
+        settle(Double(steps) * 0.02 + 1.0)
+    }
+
+    private func send(_ command: String) {
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("moments.uitest.gesture"), object: command, userInfo: nil, deliverImmediately: true)
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        // Only the app's window, never the rest of the desktop.
+        let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
