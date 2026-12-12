@@ -4,7 +4,8 @@ import SwiftUI
 /// The Moments tab: every photo in the library grouped newest-first by chapter
 /// (and daily life when present) in an Apple-Photos-native 4-tier pinch-to-zoom
 /// grid (`1 ↔ 3 ↔ 5 ↔ 9` columns) on warm Paper canvas, with full-text search
-/// and the shared Liquid Glass filter sheet.
+/// in the system search field (`.searchable`, maple 2026-12-12) and the shared
+/// Liquid Glass filter sheet.
 /// Reads only from the environment (`ChapterShelf`, `PhoneStatus`,
 /// `PhoneActions`, `PhoneThumbnails`, `PhoneRouter`); never touches SwiftData
 /// or iCloud.
@@ -32,7 +33,6 @@ struct MomentsPage: View {
     @State private var visibleTracker = MomentsVisiblePhotoTracker()
     @State private var prefetchController = MomentsGridPrefetchController()
     @State private var anchorScrollTask: Task<Void, Never>?
-    @FocusState private var isSearchFocused: Bool
 
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
@@ -98,6 +98,13 @@ struct MomentsPage: View {
                     totalLibraryPhotos: totalLibraryPhotos,
                     displayedCount: displayedCount,
                     hasActiveQuery: hasActiveQuery
+                )
+                // Always shown: a drawer that hides would collapse on the way back
+                // from a photo and make the page jump.
+                .searchable(
+                    text: $searchText,
+                    placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: Text("Search")
                 )
             }
         }
@@ -177,11 +184,6 @@ struct MomentsPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     pageHeader(count: displayedCount)
-
-                    if totalLibraryPhotos > 0 || !searchText.isEmpty {
-                        searchBar
-                            .padding(.horizontal, PhoneMetrics.screenInset)
-                    }
 
                     if state == .joining {
                         JoiningBanner()
@@ -354,43 +356,6 @@ struct MomentsPage: View {
             guard !Task.isCancelled else { return }
             scrollProxy.scrollTo(photoID, anchor: .center)
         }
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline)
-                .foregroundStyle(Paper.muted)
-                .accessibilityHidden(true)
-
-            TextField("Search", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.body)
-                .foregroundStyle(Paper.ink)
-                .submitLabel(.search)
-                .focused($isSearchFocused)
-                .accessibilityAddTraits(.isSearchField)
-                .accessibilityIdentifier("moments.search")
-
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.body)
-                        .foregroundStyle(Paper.muted)
-                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear")
-                .accessibilityIdentifier("moments.search.clear")
-            }
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, searchText.isEmpty ? 14 : 4)
-        .frame(minHeight: PhoneMetrics.control)
-        .background(Paper.well, in: Capsule())
     }
 
     private func pageHeader(count: Int) -> some View {

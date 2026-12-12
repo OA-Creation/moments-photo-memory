@@ -75,7 +75,9 @@ PHONE_DESIGN = PHONE + 'Design/'
 PHONE_PLUMBING = (PHONE + 'App/', PHONE + 'Debug/')
 # What an iPhone sheet may be built on: the Mac's shell, or the iPhone's own
 # in MomentsPhone/Design/ (docs/design/ui.md, iPhone).
-SHEET_SHELLS = ('PaperSheet', 'PhoneSheet')
+# PhoneNavigationSheet: an iPhone sheet whose rows push subpages (maple
+# 2026-12-12), docs/design/ui.md, iPhone shared components.
+SHEET_SHELLS = ('PaperSheet', 'PhoneSheet', 'PhoneNavigationSheet')
 # The table SwiftUI's Text("…") looks a key up in (one for both apps).
 STRINGS_TABLE = '/Localizable.xcstrings'
 PAPER = DESIGN + 'Paper.swift'

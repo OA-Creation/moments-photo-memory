@@ -114,6 +114,67 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
     }
 }
 
+/// A `PhoneSheet` whose rows open subpages (maple 2026-12-12: the filter
+/// sheets' People, Date and Place pages push in, system style, and swipe
+/// back). It is a system `NavigationStack` inside the sheet, so the header is
+/// the system's inline title and back button. Lay out the root and every
+/// pushed page with `PhoneSheetPage` (it scrolls, keeps `PhoneSheet`'s
+/// margins and the same warm paper over the system's glass, 0.75 of
+/// `Paper.raised`); the root puts its close and answer buttons in its own
+/// `.toolbar`, and every page names itself with `.navigationTitle`.
+/// Switches inside are green (`.phoneSwitch`).
+struct PhoneNavigationSheet<Route: Hashable, Root: View, Destination: View>: View {
+    @Binding var path: [Route]
+    let root: Root
+    let destination: (Route) -> Destination
+
+    init(
+        path: Binding<[Route]>,
+        @ViewBuilder root: () -> Root,
+        @ViewBuilder destination: @escaping (Route) -> Destination
+    ) {
+        self._path = path
+        self.root = root()
+        self.destination = destination
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            root
+                .navigationDestination(for: Route.self) { (route: Route) in
+                    destination(route)
+                }
+        }
+        .foregroundStyle(Paper.ink)
+        .tint(Paper.accent)
+        .toggleStyle(.phoneSwitch)
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// One page of a `PhoneNavigationSheet`: the content scrolls with
+/// `PhoneSheet`'s margins on the sheet's warm paper, under an inline title.
+struct PhoneSheetPage<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            content
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background { Paper.raised.opacity(0.75).ignoresSafeArea() }
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 extension PhoneSheet where Leading == EmptyView {
     init(_ titleKey: LocalizedStringKey, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
         self.init(titleKey, content: content, leading: { EmptyView() }, trailing: trailing)

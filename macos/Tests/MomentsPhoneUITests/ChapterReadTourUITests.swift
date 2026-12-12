@@ -1,8 +1,8 @@
 import XCTest
 
 /// Release tour, reading a chapter (package U2): cover header, scrolled
-/// reading state with collapsed title and replies, and the in-chapter filter
-/// sheet.
+/// reading state with collapsed title and replies, the in-chapter filter
+/// sheet, and the long-press menu on a photo.
 final class ChapterReadTourUITests: PhoneTourCase {
     func test04ChapterRead() {
         begin("04", "读篇章", open: "chapter/journeyB")
@@ -28,6 +28,14 @@ final class ChapterReadTourUITests: PhoneTourCase {
             }
         } else {
             missing("03", "篇章筛选", "篇章页顶栏没有筛选按钮")
+        }
+
+        if let photo = find("chapter.photo", timeout: 5) {
+            photo.press(forDuration: 1.2)
+            shot("04", "长按照片", when: "chapter.photo.favorite", else: "长按照片后没有浮起预览和菜单")
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        } else {
+            missing("04", "长按照片", "篇章里没有照片")
         }
 
         finish()

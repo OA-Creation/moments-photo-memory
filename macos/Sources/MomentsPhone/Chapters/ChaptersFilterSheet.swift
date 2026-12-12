@@ -4,7 +4,9 @@ import SwiftUI
 /// Liquid Glass filter sheet rising from the Chapters and Moments pages
 /// (approved mock-ups A6 and N7, consolidated in Item 85 B-07 / A-24 / A-19).
 /// Includes people multi-select (when synced people exist), memory state,
-/// media type, favorites only, date and place.
+/// media type, favorites only, date and place. People, Date and Place push in
+/// as subpages of the sheet's own navigation stack and swipe back (maple
+/// 2026-12-12).
 struct ChaptersFilterSheet: View {
     let entries: [ChapterFilterEntry]
     let people: [PhonePeople.Entry]
@@ -12,15 +14,14 @@ struct ChaptersFilterSheet: View {
     let onApply: (ChapterFilter) -> Void
     let onCancel: () -> Void
 
-    private enum Pane: Equatable {
-        case main
+    private enum Subpage: Hashable {
         case people
         case date
         case place
     }
 
     @State private var draft: ChapterFilter
-    @State private var pane: Pane = .main
+    @State private var path: [Subpage] = []
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -53,47 +54,30 @@ struct ChaptersFilterSheet: View {
     }
 
     var body: some View {
-        PhoneSheet(sheetTitle) {
-            VStack(alignment: .leading, spacing: 0) {
-                switch pane {
-                case .main:
-                    mainPane
-                case .people:
-                    peoplePickerPane
-                case .date:
-                    datePickerPane
-                case .place:
-                    placePickerPane
-                }
+        PhoneNavigationSheet(path: $path) {
+            PhoneSheetPage {
+                mainPane
             }
-            .transition(.opacity)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chapters.filter.sheet")
-        } leading: {
-            if pane == .main {
-                PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                    onCancel()
-                }
-                .accessibilityIdentifier("chapters.filter.close")
-            } else {
-                PhoneGlassButton("Back", symbol: "chevron.backward", iconOnly: true) {
-                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                        pane = .main
+            .navigationTitle("Filter")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        onCancel()
                     }
+                    .accessibilityIdentifier("chapters.filter.close")
                 }
-                .accessibilityIdentifier("chapters.filter.back")
-            }
-        } trailing: {
-            if PhoneFilterSheetMetrics.showsResetButton(isMainPane: pane == .main, hasActiveFilter: draft.isActive) {
-                PhoneFilterResetButton(identifier: "chapters.filter.reset") {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        draft.clear()
+                if PhoneFilterSheetMetrics.showsResetButton(isMainPane: true, hasActiveFilter: draft.isActive) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Reset") {
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                draft.clear()
+                            }
+                        }
+                        .accessibilityIdentifier("chapters.filter.reset")
                     }
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if PhoneFilterSheetMetrics.showsApplyFooter(isMainPane: pane == .main) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 PhoneFilterApplyFooter(
                     matchingCount: previewResult.matchingPhotoCount,
                     primaryIdentifier: "chapters.filter.show",
@@ -102,15 +86,28 @@ struct ChaptersFilterSheet: View {
                     onApply(draft)
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chapters.filter.sheet")
+        } destination: { (subpage: Subpage) in
+            switch subpage {
+            case .people:
+                PhoneSheetPage { peoplePickerPane }
+                    .navigationTitle("People")
+            case .date:
+                PhoneSheetPage { datePickerPane }
+                    .navigationTitle("Date")
+            case .place:
+                PhoneSheetPage { placePickerPane }
+                    .navigationTitle("Place")
+            }
         }
     }
 
-    private var sheetTitle: LocalizedStringKey {
-        switch pane {
-        case .main: "Filter"
-        case .people: "People"
-        case .date: "Date"
-        case .place: "Place"
+    /// Back to the main page after a single choice, as the system's back
+    /// button would.
+    private func returnToMain() {
+        if !path.isEmpty {
+            path.removeLast()
         }
     }
 
@@ -125,9 +122,7 @@ struct ChaptersFilterSheet: View {
                     identifierPrefix: "chapters.filter",
                     onToggle: togglePerson(_:),
                     onOpenMore: {
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                            pane = .people
-                        }
+                        path.append(.people)
                     }
                 )
             }
@@ -176,9 +171,7 @@ struct ChaptersFilterSheet: View {
                         isSelected: draft.date != nil,
                         identifier: "chapters.filter.date"
                     ) {
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                            pane = .date
-                        }
+                        path.append(.date)
                     }
 
                     Divider()
@@ -190,9 +183,7 @@ struct ChaptersFilterSheet: View {
                         isSelected: draft.place != nil,
                         identifier: "chapters.filter.place"
                     ) {
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                            pane = .place
-                        }
+                        path.append(.place)
                     }
                 }
                 .phoneGroup()
@@ -235,9 +226,7 @@ struct ChaptersFilterSheet: View {
                     identifier: "chapters.filter.choice.all"
                 ) {
                     draft.date = nil
-                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                        pane = .main
-                    }
+                    returnToMain()
                 }
 
                 ForEach(availableDates) { (scope: ChapterDateScope) in
@@ -249,9 +238,7 @@ struct ChaptersFilterSheet: View {
                         identifier: "chapters.filter.choice.date.\(scope.id)"
                     ) {
                         draft.date = scope
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                            pane = .main
-                        }
+                        returnToMain()
                     }
                 }
             }
@@ -268,9 +255,7 @@ struct ChaptersFilterSheet: View {
                     identifier: "chapters.filter.choice.all"
                 ) {
                     draft.place = nil
-                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                        pane = .main
-                    }
+                    returnToMain()
                 }
 
                 ForEach(availablePlaces, id: \.self) { (place: String) in
@@ -282,9 +267,7 @@ struct ChaptersFilterSheet: View {
                         identifier: "chapters.filter.choice.place"
                     ) {
                         draft.place = place
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                            pane = .main
-                        }
+                        returnToMain()
                     }
                 }
             }

@@ -59,6 +59,35 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("writing.memory", "tapping a photo did not open the photo page")
     }
 
+    /// A long press on a chapter photo opens its menu with the photo lifted
+    /// above it (maple 2026-12-12) instead of opening the photo page; the
+    /// favorite item flips, and a plain tap still opens the photo page.
+    func testLongPressOnChapterPhotoShowsMenuAndTapStillOpensPhoto() {
+        launch(open: "chapter/journeyB")
+        let photo: XCUIElement = expect("chapter.photo", "no photo appeared in the chapter")
+
+        photo.press(forDuration: 1.2)
+        let favorite: XCUIElement = app.buttons["Favorite"].firstMatch
+        XCTAssertTrue(favorite.waitForExistence(timeout: timeout), "a long press on a photo did not open its menu")
+        XCTAssertTrue(
+            app.buttons["Set as cover"].exists || app.buttons["Current cover"].exists,
+            "the photo menu lost its cover items"
+        )
+        XCTAssertNil(find("writing.back", timeout: 0.5), "a long press on a photo opened the photo page")
+        favorite.tap()
+        XCTAssertTrue(favorite.waitForNonExistence(timeout: timeout), "the photo menu did not close after Favorite")
+
+        photo.press(forDuration: 1.2)
+        let unfavorite: XCUIElement = app.buttons["Unfavorite"].firstMatch
+        XCTAssertTrue(unfavorite.waitForExistence(timeout: timeout), "Favorite from the menu did not mark the photo")
+        unfavorite.tap()
+        XCTAssertTrue(unfavorite.waitForNonExistence(timeout: timeout), "the photo menu did not close after Unfavorite")
+
+        settle(0.4)
+        photo.tap()
+        expect("writing.back", "a plain tap on a photo no longer opens the photo page")
+    }
+
     func testLeftEdgeSwipeBackOverPhotoPopsChapterWithoutOpeningPhoto() {
         launch()
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")

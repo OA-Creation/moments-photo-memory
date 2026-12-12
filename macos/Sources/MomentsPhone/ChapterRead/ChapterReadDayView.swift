@@ -7,8 +7,9 @@ import SwiftUI
 /// - Featured full-width photos with place/time, both people's memories,
 ///   inline reply composer and indented replies underneath; 2-up rows for
 ///   consecutive plain photos with full-width framing for a trailing odd single
-///   photo; burst stack badges with inline expand/collapse; and long-press
-///   "Set as cover" management.
+///   photo; burst stack badges with inline expand/collapse; and the photo's
+///   long-press menu (favorite, set as cover, stack) with the photo lifted
+///   above it (maple 2026-12-12).
 struct ChapterReadDaySection: View {
     let day: TimelineDay
     let blocks: [ChapterReadDayBlock]
@@ -434,6 +435,16 @@ struct ChapterReadDaySection: View {
         slot: ChapterDaySlot?,
         collapseStackID: String?
     ) -> some View {
+        let foldedIDs: [String] = shelf?.foldedPhotoIDs(for: photo.id) ?? [photo.id]
+        let isFavorite: Bool = actions.isFavorite(foldedIDs: foldedIDs)
+        let favoriteKey: LocalizedStringKey = isFavorite ? "Unfavorite" : "Favorite"
+        Button {
+            actions.toggleFavorite(for: photo.id, foldedIDs: foldedIDs)
+        } label: {
+            Label(favoriteKey, systemImage: isFavorite ? "heart.slash" : "heart")
+        }
+        .accessibilityIdentifier("chapter.photo.favorite")
+
         if photo.id == currentCoverPhotoID {
             Button {} label: {
                 Label("Current cover", systemImage: "checkmark")
@@ -588,7 +599,7 @@ private struct ChapterReadInteractiveTile<ContextMenuContent: View>: View {
                 )
             }
             .buttonStyle(.plain)
-            .contextMenu {
+            .phonePhotoContextMenu(photoID: photo.id, fallbackAspectRatio: aspectRatio) {
                 contextMenuContent()
             }
             .accessibilityLabel(accessibilityLabel)

@@ -28,7 +28,10 @@ final class ChaptersUITests: PhoneUITestCase {
         filterButton.tap()
 
         expect("chapters.filter.sheet", "Filter sheet did not appear")
-        expect("chapters.filter.memory.unwritten", "Unwritten memory segment is missing").tap()
+        // The memory row is the system segmented control (maple 2026-12-12).
+        let unwritten: XCUIElement = app.segmentedControls.buttons["Not written yet"].firstMatch
+        XCTAssertTrue(unwritten.waitForExistence(timeout: timeout), "Unwritten memory segment is missing")
+        unwritten.tap()
 
         expect("chapters.filter.date", "Date row is missing in filter sheet").tap()
         expect("chapters.filter.choice.all", "Date picker did not open")
@@ -69,6 +72,77 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("chapters.card", "Chapters did not return after clearing filters")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chapters.card").count, 3)
         XCTAssertEqual(expect("chapters.filter.open", "Filter button missing after clearing").label, "Filter")
+    }
+
+    /// The filter sheet's Date and Place rows push their page inside the
+    /// sheet with the system's title, and a swipe from the sheet's left edge
+    /// goes back without closing it (maple 2026-12-12).
+    func testFilterSubpagesPushInsideTheSheetAndSwipeBack() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.filter.open", "Filter toolbar button is missing").tap()
+        expect("chapters.filter.sheet", "Filter sheet did not appear")
+        XCTAssertTrue(app.navigationBars["Filter"].waitForExistence(timeout: timeout), "the sheet has no system title")
+
+        expect("chapters.filter.place", "Place row is missing in filter sheet").tap()
+        expect("chapters.filter.choice.all", "the Place page did not push in")
+        XCTAssertTrue(app.navigationBars["Place"].waitForExistence(timeout: timeout), "the Place page has no system title")
+        XCTAssertNil(find("chapters.filter.show", timeout: 0.5), "the Show button stayed on the Place page")
+
+        let sheetFrame: CGRect = expect("chapters.filter.choice.all", "Place choices vanished").frame
+        let window: XCUIElement = app.windows.firstMatch
+        let windowFrame: CGRect = window.frame
+        let y: CGFloat = (sheetFrame.minY + 30 - windowFrame.minY) / max(windowFrame.height, 1)
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 14.0 / max(windowFrame.width, 1), dy: y))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: y))
+        start.press(forDuration: 0.02, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
+
+        expect("chapters.filter.show", "a swipe from the left edge did not go back to the main filter page")
+        XCTAssertTrue(app.navigationBars["Filter"].exists, "going back left the Filter page title")
+
+        expect("chapters.filter.date", "Date row is missing in filter sheet").tap()
+        XCTAssertTrue(app.navigationBars["Date"].waitForExistence(timeout: timeout), "the Date page did not push in")
+        app.navigationBars["Date"].buttons.firstMatch.tap()
+        expect("chapters.filter.show", "the system back button did not go back to the main filter page")
+        expect("chapters.filter.close", "the close button is missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapters.filter.sheet"].waitForNonExistence(timeout: timeout),
+            "the close button did not close the filter sheet"
+        )
+    }
+
+    /// Search is the system search field (maple 2026-12-12); typing filters
+    /// the chapter cards.
+    func testSystemSearchFieldFiltersChapters() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.card", "Chapters did not show any chapter card")
+        XCTAssertNil(find("chapters.search", timeout: 0.5), "the drawn search capsule is still on the page")
+
+        let field: XCUIElement = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: timeout), "Chapters has no system search field")
+        field.tap()
+        field.typeText("journeyA")
+        settle(0.5)
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "chapters.card").count, 1,
+            "searching a chapter's name should leave one card"
+        )
+    }
+
+    /// A long press on a chapter card lifts the chapter above its menu
+    /// (maple 2026-12-12) and the menu keeps Rename.
+    func testLongPressOnChapterCardShowsPreviewAndMenu() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        let card: XCUIElement = expect("chapters.card", "Chapters did not show any chapter card")
+        card.press(forDuration: 1.2)
+
+        let rename: XCUIElement = app.buttons["Rename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: timeout), "a long press on a card did not open its menu")
+        expect("chapters.card.preview", "the chapter was not lifted above its menu")
+        rename.tap()
+        expect("chapter.rename.field", "Rename from the card menu did not open the rename sheet")
     }
 
     func testNotSharedAndJoiningStates() {

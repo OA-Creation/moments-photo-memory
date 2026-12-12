@@ -1084,6 +1084,31 @@ final class PhoneActions {
         return next
     }
 
+    /// Whether a photo shown as one tile with its folded copies
+    /// (`ChapterShelf.foldedPhotoIDs(for:)`) counts as a favorite: any copy is.
+    func isFavorite(foldedIDs: [String]) -> Bool {
+        let favorites: Set<String> = favoritePhotoIDs()
+        return foldedIDs.contains { favorites.contains($0) }
+    }
+
+    /// Toggles a photo shown as one tile with its folded copies, as the photo
+    /// page's heart does: when any copy is a favorite, every favorite copy is
+    /// cleared; otherwise `photoID` itself becomes a favorite. Returns false
+    /// when nothing could be saved.
+    @discardableResult
+    func toggleFavorite(for photoID: String, foldedIDs: [String]) -> Bool {
+        let favorites: Set<String> = favoritePhotoIDs()
+        let favorited: [String] = foldedIDs.filter { favorites.contains($0) }
+        guard !favorited.isEmpty else {
+            return setFavorite(true, for: photoID)
+        }
+        var didSave = false
+        for id in favorited where setFavorite(false, for: id) {
+            didSave = true
+        }
+        return didSave
+    }
+
     // MARK: Media playback & grid badges (A-12)
 
     /// Exact version token for the unified media index (`recentMediaIndex()`
