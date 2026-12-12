@@ -272,7 +272,7 @@ final class PhoneInteractivePopTests: XCTestCase {
         XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: 20, y: -900), translation: .zero))
         XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: 300, y: 300), translation: .zero))
         XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: .zero, translation: .zero))
-        XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: .nan, y: 0), translation: .zero))
+        XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: CGFloat.nan, y: 0), translation: .zero))
     }
 
     /// The guard waits for the tab swipe and the back-swipe, and never stops
