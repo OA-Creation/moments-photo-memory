@@ -133,12 +133,14 @@ extension View {
     /// native iOS 26 Liquid Glass `UITabBar`.
     func phoneNativeTabInteractiveSwipe(
         isAtRoot: @escaping @MainActor () -> Bool,
-        onTabCommitted: @escaping @MainActor (Int) -> Void
+        onTabCommitted: @escaping @MainActor (Int) -> Void,
+        minimizeController: PhoneTabBarMinimizeController? = nil
     ) -> some View {
         background(
             PhoneNativeTabInteractiveTransitionBridge(
                 isAtRoot: isAtRoot,
-                onTabCommitted: onTabCommitted
+                onTabCommitted: onTabCommitted,
+                minimizeController: minimizeController
             )
         )
     }
@@ -149,11 +151,13 @@ extension View {
 struct PhoneNativeTabInteractiveTransitionBridge: UIViewControllerRepresentable {
     let isAtRoot: @MainActor () -> Bool
     let onTabCommitted: @MainActor (Int) -> Void
+    var minimizeController: PhoneTabBarMinimizeController? = nil
 
     func makeUIViewController(context: Context) -> NativeTabTransitionInstallerController {
         NativeTabTransitionInstallerController(
             isAtRoot: isAtRoot,
-            onTabCommitted: onTabCommitted
+            onTabCommitted: onTabCommitted,
+            minimizeController: minimizeController
         )
     }
 
@@ -163,6 +167,7 @@ struct PhoneNativeTabInteractiveTransitionBridge: UIViewControllerRepresentable 
     ) {
         uiViewController.isAtRoot = isAtRoot
         uiViewController.onTabCommitted = onTabCommitted
+        uiViewController.minimizeController = minimizeController
         uiViewController.installIfPossible()
     }
 }
@@ -170,13 +175,16 @@ struct PhoneNativeTabInteractiveTransitionBridge: UIViewControllerRepresentable 
 final class NativeTabTransitionInstallerController: UIViewController {
     var isAtRoot: @MainActor () -> Bool
     var onTabCommitted: @MainActor (Int) -> Void
+    weak var minimizeController: PhoneTabBarMinimizeController?
 
     init(
         isAtRoot: @escaping @MainActor () -> Bool,
-        onTabCommitted: @escaping @MainActor (Int) -> Void
+        onTabCommitted: @escaping @MainActor (Int) -> Void,
+        minimizeController: PhoneTabBarMinimizeController? = nil
     ) {
         self.isAtRoot = isAtRoot
         self.onTabCommitted = onTabCommitted
+        self.minimizeController = minimizeController
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -209,6 +217,7 @@ final class NativeTabTransitionInstallerController: UIViewController {
 
     func installIfPossible() {
         guard let tabBarController = enclosingTabBarController() else { return }
+        minimizeController?.attach(tabBarController: tabBarController)
         PhoneNativeTabTransitionCoordinator.attach(
             to: tabBarController,
             isAtRoot: isAtRoot,
@@ -875,5 +884,403 @@ final class PhoneTabPagerProgress {
         if isCollapsed {
             isCollapsed = false
         }
+    }
+}
+
+/// User-scroll phase simplified for pure unit testing of mid-list tab bar
+/// expansion & re-minimization without needing live SwiftUI `ScrollPhase`.
+enum PhoneVerticalScrollPhase: Equatable, Sendable {
+    case idle
+    case tracking
+    case interacting
+    case decelerating
+    case animating
+
+    init(_ phase: ScrollPhase) {
+        switch phase {
+        case .idle: self = .idle
+        case .tracking: self = .tracking
+        case .interacting: self = .interacting
+        case .decelerating: self = .decelerating
+        case .animating: self = .animating
+        @unknown default: self = .idle
+        }
+    }
+
+    var isUserDriven: Bool {
+        switch self {
+        case .tracking, .interacting, .decelerating: true
+        case .idle, .animating: false
+        }
+    }
+
+    var isActivelyDragging: Bool {
+        self == .interacting || self == .tracking
+    }
+}
+
+/// Quantized vertical scroll geometry sample captured from SwiftUI's
+/// `.onScrollGeometryChange` on each root tab's vertical `ScrollView`.
+struct PhoneVerticalScrollSample: Equatable, Sendable {
+    /// Resting-top normalized vertical offset (`contentOffset.y + contentInsets.top`).
+    /// `0` at resting top, `< 0` during top overscroll, `> maxOffsetY` during bottom overscroll.
+    let offsetY: Double
+    /// Maximum resting vertical scroll offset (`max(0, contentSize.height + insets - containerHeight)`).
+    let maxOffsetY: Double
+
+    init(offsetY: Double, maxOffsetY: Double) {
+        self.offsetY = offsetY
+        self.maxOffsetY = max(0, maxOffsetY)
+    }
+
+    init(geometry: ScrollGeometry, fullViewportHeight: CGFloat = 0) {
+        let rawOffset: Double = Double(geometry.contentOffset.y + geometry.contentInsets.top)
+        // SwiftUI's `ScrollGeometry.containerSize` excludes safe-area insets while
+        // `contentInsets` includes the full `UIScrollView.adjustedContentInset`; using
+        // the full-bleed viewport height matches `UIScrollView.bounds.height` to 0pt.
+        let effectiveViewportHeight: CGFloat = fullViewportHeight > geometry.containerSize.height
+            ? fullViewportHeight
+            : geometry.containerSize.height
+        let rawMax: Double = Double(
+            geometry.contentSize.height
+                + geometry.contentInsets.top
+                + geometry.contentInsets.bottom
+                - effectiveViewportHeight
+        )
+        // Quantize to 0.5pt so sub-pixel idle jitter does not trigger action callbacks.
+        let quantizedOffset: Double = rawOffset.isFinite ? (rawOffset * 2.0).rounded() / 2.0 : 0
+        let quantizedMax: Double = rawMax.isFinite ? max(0, (rawMax * 2.0).rounded() / 2.0) : 0
+        self.init(offsetY: quantizedOffset, maxOffsetY: quantizedMax)
+    }
+}
+
+/// Strictly public UIKit inspector locating Apple's genuine minimized iOS 26
+/// Liquid Glass orb `UIControl` inside `UITabBar` so mid-list upward scrolling
+/// can invoke Apple's exact native reverse Liquid Glass morph animation
+/// (`UIControl.sendActions(for: .primaryActionTriggered)`) without touching
+/// `tabBarMinimizeBehavior` (which snaps non-animated) and without any private
+/// class names or selectors.
+@MainActor
+enum PhoneTabBarMinimizedOrbFinder {
+    static let minOrbDimension: CGFloat = 20
+    static let maxOrbDimension: CGFloat = 72
+
+    /// Returns the single visible compact orb `UIControl` inside `tabBar` when
+    /// `UITabBar` is minimized, or `nil` when expanded (multiple visible tab
+    /// controls) or when no matching `.primaryActionTriggered` control exists.
+    static func findMinimizedOrbControl(in tabBar: UIView) -> UIControl? {
+        var visibleControls: [UIControl] = []
+        func collectVisibleControls(in view: UIView) {
+            guard !view.isHidden, view.alpha > 0.01 else { return }
+            if let control = view as? UIControl {
+                visibleControls.append(control)
+                return
+            }
+            for subview in view.subviews {
+                collectVisibleControls(in: subview)
+            }
+        }
+        collectVisibleControls(in: tabBar)
+
+        guard visibleControls.count == 1, let candidate = visibleControls.first else {
+            return nil
+        }
+        let rectInBar: CGRect = candidate.convert(candidate.bounds, to: tabBar)
+        guard rectInBar.width >= minOrbDimension,
+              rectInBar.width <= maxOrbDimension,
+              rectInBar.height >= minOrbDimension,
+              rectInBar.height <= maxOrbDimension,
+              candidate.allControlEvents.contains(.primaryActionTriggered) else {
+            return nil
+        }
+        return candidate
+    }
+}
+
+/// Pure deterministic directional-hysteresis state machine coordinating
+/// mid-list upward-scroll expansion of Apple's genuine native iOS 26 Liquid Glass
+/// `UITabBar` across `Recent`, `Chapters`, and `Moments` (Item 111 · Package 111-P6).
+///
+/// Why this exists:
+/// Apple's native `.tabBarMinimizeBehavior(.onScrollDown)` smoothly shrinks the
+/// Liquid Glass `UITabBar` into the bottom-left orb on downward scroll, but on
+/// iOS 26 does not re-expand on mid-list upward scroll reversals until reaching
+/// the scroll edge. Tracking directional vertical scroll with strict top/bottom
+/// rubber-band bounce rejection lets `PhoneTabBarMinimizeController` trigger
+/// the minimized orb control's `.primaryActionTriggered` action on genuine
+/// mid-list upward scroll (`> 16pt`), playing Apple's exact 1:1 reverse Liquid
+/// Glass morph animation while keeping `.tabBarMinimizeBehavior(.onScrollDown)`
+/// active for immediate first-drag re-minimization on the next downward scroll.
+struct PhoneTabBarMinimizePolicy: Equatable, Sendable {
+    static let topExpandedThreshold: Double = 12
+    static let expandUpwardThreshold: Double = 16
+    static let downwardResetThreshold: Double = 6
+    static let minimumScrollableExtent: Double = 24
+    static let bottomBounceTolerance: Double = 4
+    static let jitterEpsilon: Double = 0.5
+
+    /// Prevents redundant expand triggers during a single continuous upward scroll run;
+    /// cleared as soon as the user scrolls down again or returns to top.
+    private(set) var didExpandForCurrentUpwardRun: Bool = false
+    private var lastClampedOffsetY: Double?
+    private var anchorOffsetY: Double?
+    private var lastDirection: Int = 0
+    /// Direction observed while the user's finger was actively dragging (`+1` down,
+    /// `-1` up, `0` none). Guarantees that upward rebound during `.decelerating`
+    /// after a downward flick (bottom rubber-band bounce) can never falsely trigger expand.
+    private var lastActiveDragDirection: Int = 0
+    private var inBottomOverscroll: Bool = false
+
+    /// Processes a vertical scroll sample and phase. Returns `true` when the
+    /// controller should trigger Apple's native animated reverse-morph expand.
+    @discardableResult
+    mutating func update(
+        offsetY rawOffset: Double,
+        maxOffsetY rawMaxOffset: Double,
+        phase: PhoneVerticalScrollPhase
+    ) -> Bool {
+        guard rawOffset.isFinite, rawMaxOffset.isFinite else { return false }
+        let maxOffset: Double = max(0, rawMaxOffset)
+
+        // Short pages that cannot meaningfully scroll never trigger mid-list expand.
+        guard maxOffset > Self.minimumScrollableExtent else {
+            didExpandForCurrentUpwardRun = false
+            inBottomOverscroll = false
+            lastClampedOffsetY = max(0, min(rawOffset, maxOffset))
+            anchorOffsetY = lastClampedOffsetY
+            lastDirection = 0
+            lastActiveDragDirection = 0
+            return false
+        }
+
+        // At or near resting top (including top rubber-band pull/bounce):
+        // native `.onScrollDown` already keeps the tab bar expanded at top.
+        if rawOffset <= Self.topExpandedThreshold {
+            didExpandForCurrentUpwardRun = false
+            inBottomOverscroll = false
+            lastClampedOffsetY = max(0, rawOffset)
+            anchorOffsetY = lastClampedOffsetY
+            lastDirection = 0
+            lastActiveDragDirection = 0
+            return false
+        }
+
+        // Bottom overscroll zone: record bottom-overscroll latch and clamp
+        // tracked offset to `maxOffset` so rubber-band rebound back to `maxOffset`
+        // produces zero upward delta and never falsely triggers expand.
+        let bottomZone: Double = max(0, maxOffset - Self.bottomBounceTolerance)
+        if rawOffset >= bottomZone {
+            inBottomOverscroll = true
+            lastClampedOffsetY = maxOffset
+            anchorOffsetY = maxOffset
+            lastDirection = 0
+            if phase.isUserDriven {
+                didExpandForCurrentUpwardRun = false
+                if phase.isActivelyDragging {
+                    lastActiveDragDirection = 1
+                }
+            }
+            return false
+        }
+
+        let clampedY: Double = min(max(rawOffset, 0), maxOffset)
+
+        // Programmatic or idle layout adjustments resync baseline without triggering.
+        guard phase.isUserDriven else {
+            lastClampedOffsetY = clampedY
+            anchorOffsetY = clampedY
+            lastDirection = 0
+            if phase == .idle {
+                inBottomOverscroll = false
+                lastActiveDragDirection = 0
+            }
+            return false
+        }
+
+        // If we just bounced back off the bottom edge during deceleration (finger lifted),
+        // suppress any rebound undershoot until the user actively drags again.
+        if inBottomOverscroll {
+            if !phase.isActivelyDragging {
+                lastClampedOffsetY = clampedY
+                anchorOffsetY = clampedY
+                lastDirection = 0
+                return false
+            }
+            // Active finger drag moving away from bottom clears the latch and anchors at bottom.
+            inBottomOverscroll = false
+            anchorOffsetY = maxOffset
+            lastClampedOffsetY = clampedY
+            lastDirection = -1
+            lastActiveDragDirection = -1
+        }
+
+        guard let previous = lastClampedOffsetY else {
+            lastClampedOffsetY = clampedY
+            anchorOffsetY = clampedY
+            lastDirection = 0
+            return false
+        }
+
+        let step: Double = clampedY - previous
+        guard abs(step) >= Self.jitterEpsilon else { return false }
+
+        let direction: Int = step > 0 ? 1 : -1
+        if phase.isActivelyDragging {
+            lastActiveDragDirection = direction
+        }
+
+        // Defense-in-depth against bottom rubber-band bounce: if the finger was dragging
+        // downward and has now lifted (`.decelerating`), any upward offset reversal is
+        // physically a bounce rebound, never an intentional upward scroll.
+        if direction < 0, !phase.isActivelyDragging, lastActiveDragDirection >= 0 {
+            lastClampedOffsetY = clampedY
+            anchorOffsetY = clampedY
+            lastDirection = 0
+            return false
+        }
+
+        if direction != lastDirection {
+            anchorOffsetY = previous
+            lastDirection = direction
+        }
+
+        let anchor: Double = anchorOffsetY ?? previous
+        let cumulativeDelta: Double = clampedY - anchor
+        var shouldExpand = false
+
+        if direction > 0 {
+            if cumulativeDelta > Self.downwardResetThreshold {
+                didExpandForCurrentUpwardRun = false
+            }
+        } else {
+            // Mid-list upward scroll > 16pt triggers Apple's native reverse morph
+            // once per continuous upward run.
+            if !didExpandForCurrentUpwardRun, -cumulativeDelta > Self.expandUpwardThreshold {
+                didExpandForCurrentUpwardRun = true
+                anchorOffsetY = clampedY
+                shouldExpand = true
+            }
+        }
+
+        lastClampedOffsetY = clampedY
+        return shouldExpand
+    }
+
+    /// Resets directional tracking when switching tabs.
+    mutating func resetForTabSwitch() {
+        didExpandForCurrentUpwardRun = false
+        lastClampedOffsetY = nil
+        anchorOffsetY = nil
+        lastDirection = 0
+        lastActiveDragDirection = 0
+        inBottomOverscroll = false
+    }
+}
+
+/// Non-SwiftUI-invalidating coordinator bridging vertical scroll geometry from
+/// `RecentPage`, `ChaptersPage`, and `MomentsPage` into Apple's genuine native
+/// `UITabBar` reverse Liquid Glass morph expansion (zero `TabView` body re-renders).
+@MainActor
+@Observable
+final class PhoneTabBarMinimizeController {
+    @ObservationIgnored private weak var tabBarController: UITabBarController?
+    @ObservationIgnored private var activeTab: PhoneTab
+    @ObservationIgnored private var policy = PhoneTabBarMinimizePolicy()
+    @ObservationIgnored private var phasesByTab: [PhoneTab: PhoneVerticalScrollPhase] = [:]
+    @ObservationIgnored private var lastSamplesByTab: [PhoneTab: PhoneVerticalScrollSample] = [:]
+    @ObservationIgnored private(set) var expandTriggerCount: Int = 0
+
+    init(initialTab: PhoneTab = .recent) {
+        self.activeTab = initialTab
+    }
+
+    func attach(tabBarController: UITabBarController) {
+        self.tabBarController = tabBarController
+    }
+
+    func setActiveTab(_ tab: PhoneTab) {
+        guard activeTab != tab else { return }
+        activeTab = tab
+        policy.resetForTabSwitch()
+        if let sample = lastSamplesByTab[tab] {
+            _ = policy.update(offsetY: sample.offsetY, maxOffsetY: sample.maxOffsetY, phase: .idle)
+        }
+        // If arriving on a tab while the bar is still minimized (e.g. horizontal swipe),
+        // play Apple's native reverse morph once no tab transition is in flight.
+        if tabBarController?.transitionCoordinator == nil {
+            _ = expandMinimizedTabBarIfNeeded()
+        }
+    }
+
+    func updatePhase(_ phase: PhoneVerticalScrollPhase, for tab: PhoneTab) {
+        phasesByTab[tab] = phase
+        guard tab == activeTab, let sample = lastSamplesByTab[tab] else { return }
+        if policy.update(offsetY: sample.offsetY, maxOffsetY: sample.maxOffsetY, phase: phase) {
+            triggerNativeExpand()
+        }
+    }
+
+    func updateScroll(_ sample: PhoneVerticalScrollSample, for tab: PhoneTab) {
+        lastSamplesByTab[tab] = sample
+        guard tab == activeTab else { return }
+        let phase: PhoneVerticalScrollPhase = phasesByTab[tab] ?? .idle
+        if policy.update(offsetY: sample.offsetY, maxOffsetY: sample.maxOffsetY, phase: phase) {
+            triggerNativeExpand()
+        }
+    }
+
+    /// Triggers Apple's genuine animated reverse Liquid Glass morph from the
+    /// minimized orb back to the centered 3-tab bar via the orb control's
+    /// public `.primaryActionTriggered` event without changing `selectedIndex`
+    /// or `tabBarMinimizeBehavior`.
+    @discardableResult
+    func expandMinimizedTabBarIfNeeded() -> Bool {
+        guard let tabBar = tabBarController?.tabBar,
+              let orbControl = PhoneTabBarMinimizedOrbFinder.findMinimizedOrbControl(in: tabBar) else {
+            return false
+        }
+        orbControl.sendActions(for: .primaryActionTriggered)
+        return true
+    }
+
+    private func triggerNativeExpand() {
+        expandTriggerCount += 1
+        _ = expandMinimizedTabBarIfNeeded()
+    }
+}
+
+extension View {
+    /// Connects a root tab's vertical `ScrollView` to `PhoneTabBarMinimizeController`
+    /// using official SwiftUI `onScrollGeometryChange` and `onScrollPhaseChange`
+    /// so mid-list upward scroll smoothly expands Apple's native iOS 26 `UITabBar`.
+    func phoneTabBarScrollTracking(for tab: PhoneTab) -> some View {
+        modifier(PhoneTabBarScrollTrackingModifier(tab: tab))
+    }
+}
+
+private struct PhoneTabBarScrollTrackingModifier: ViewModifier {
+    let tab: PhoneTab
+    @Environment(PhoneTabBarMinimizeController.self) private var controller: PhoneTabBarMinimizeController?
+    @State private var fullViewportHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                Color.clear
+                    .ignoresSafeArea()
+                    .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                        proxy.size.height
+                    } action: { (_: CGFloat, newHeight: CGFloat) in
+                        fullViewportHeight = newHeight
+                    }
+            }
+            .onScrollPhaseChange { (_: ScrollPhase, newPhase: ScrollPhase) in
+                controller?.updatePhase(PhoneVerticalScrollPhase(newPhase), for: tab)
+            }
+            .onScrollGeometryChange(for: PhoneVerticalScrollSample.self) { (geometry: ScrollGeometry) -> PhoneVerticalScrollSample in
+                PhoneVerticalScrollSample(geometry: geometry, fullViewportHeight: fullViewportHeight)
+            } action: { (_: PhoneVerticalScrollSample, newSample: PhoneVerticalScrollSample) in
+                controller?.updateScroll(newSample, for: tab)
+            }
     }
 }

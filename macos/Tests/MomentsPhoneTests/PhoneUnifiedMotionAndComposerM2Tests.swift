@@ -623,6 +623,116 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         )
     }
 
+    // MARK: Item 111-P6 native UITabBar mid-list scroll-up reverse-morph expand & bounce guardrails
+
+    func testNativeTabBarMinimizePolicyHysteresisBounceGuardrailsAndControllerIsolation() {
+        var policy = PhoneTabBarMinimizePolicy()
+        let maxY: Double = 1200
+
+        // 1. Initial & top rubber-band pull/bounce never trigger mid-list expand.
+        XCTAssertFalse(policy.update(offsetY: -48, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: -12, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: 0, maxOffsetY: maxY, phase: .idle))
+        XCTAssertFalse(policy.update(offsetY: 10, maxOffsetY: maxY, phase: .interacting))
+
+        // 2. Scrolling down deep mid-list lets Apple's native `.onScrollDown` minimize untouched.
+        XCTAssertFalse(policy.update(offsetY: 80, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: 420, maxOffsetY: maxY, phase: .decelerating))
+
+        // 3. Small upward wiggle (<= 16pt) mid-list does NOT trigger expand.
+        XCTAssertFalse(policy.update(offsetY: 410, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: 405, maxOffsetY: maxY, phase: .interacting))
+
+        // 4. Mid-list upward scroll > 16pt (still far from top at y=396!) requests native reverse morph ONCE.
+        XCTAssertTrue(policy.update(offsetY: 396, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.didExpandForCurrentUpwardRun)
+
+        // 5. Continuing upward in the same run does NOT redundantly re-trigger.
+        XCTAssertFalse(policy.update(offsetY: 350, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: 320, maxOffsetY: maxY, phase: .idle))
+
+        // 6. Scrolling down > 6pt clears the upward-run latch so the next upward scroll expands again.
+        XCTAssertFalse(policy.update(offsetY: 340, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.didExpandForCurrentUpwardRun)
+        XCTAssertFalse(policy.update(offsetY: 500, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertTrue(policy.update(offsetY: 475, maxOffsetY: maxY, phase: .interacting))
+
+        // 7. Bottom rubber-band overscroll & rebound must NEVER falsely trigger upward expand
+        //    (both via bottom-zone clamp AND active-drag direction guard during `.decelerating`).
+        XCTAssertFalse(policy.update(offsetY: maxY + 80, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: maxY + 40, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: maxY, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: maxY - 24, maxOffsetY: maxY, phase: .decelerating))
+        XCTAssertFalse(policy.update(offsetY: maxY - 80, maxOffsetY: maxY + 200, phase: .decelerating))
+
+        // 8. Intentional active finger drag (`.interacting`) upward > 16pt away from bottom DOES expand.
+        XCTAssertFalse(policy.update(offsetY: maxY, maxOffsetY: maxY, phase: .idle))
+        XCTAssertFalse(policy.update(offsetY: maxY - 2, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertFalse(policy.update(offsetY: maxY - 8, maxOffsetY: maxY, phase: .interacting))
+        XCTAssertTrue(policy.update(offsetY: maxY - 22, maxOffsetY: maxY, phase: .interacting))
+
+        // 9. Short non-scrollable page never triggers mid-list expand.
+        XCTAssertFalse(policy.update(offsetY: 5, maxOffsetY: 16, phase: .interacting))
+
+        // 10. Minimized orb finder locates compact `.primaryActionTriggered` orb in LTR & RTL,
+        //     ignores hidden orbs, expanded 3-tab bars, and controls without `.primaryActionTriggered`.
+        let fakeTabBar = UIView(frame: CGRect(x: 0, y: 0, width: 402, height: 83))
+        let orbContainer = UIView(frame: CGRect(x: 28, y: 7, width: 48, height: 48))
+        let orbControl = UIControl(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+        var primaryActionFires = 0
+        orbControl.addAction(UIAction { _ in primaryActionFires += 1 }, for: .primaryActionTriggered)
+        orbContainer.addSubview(orbControl)
+        fakeTabBar.addSubview(orbContainer)
+
+        let expandedContainer = UIView(frame: CGRect(x: 64, y: 0, width: 274, height: 62))
+        expandedContainer.isHidden = true
+        for x in [4, 90, 176] {
+            let tabBtn = UIControl(frame: CGRect(x: x, y: 4, width: 94, height: 54))
+            tabBtn.addAction(UIAction { _ in }, for: .primaryActionTriggered)
+            expandedContainer.addSubview(tabBtn)
+        }
+        fakeTabBar.addSubview(expandedContainer)
+
+        XCTAssertTrue(PhoneTabBarMinimizedOrbFinder.findMinimizedOrbControl(in: fakeTabBar) === orbControl)
+        // RTL trailing-edge orb is also found cleanly.
+        orbContainer.frame = CGRect(x: 326, y: 7, width: 48, height: 48)
+        XCTAssertTrue(PhoneTabBarMinimizedOrbFinder.findMinimizedOrbControl(in: fakeTabBar) === orbControl)
+        // When expanded (3 visible controls, orb hidden), finder returns nil.
+        orbContainer.isHidden = true
+        expandedContainer.isHidden = false
+        XCTAssertNil(PhoneTabBarMinimizedOrbFinder.findMinimizedOrbControl(in: fakeTabBar))
+
+        // 11. Controller ignores inactive tabs and dispatches `.primaryActionTriggered`
+        //     directly to the minimized orb on active-tab mid-list upward scroll without changing tab.
+        let tabController = UITabBarController()
+        tabController.viewControllers = [UIViewController(), UIViewController(), UIViewController()]
+        tabController.selectedIndex = 2
+        // Attach synthetic minimized orb inside `tabBar` to verify live dispatch.
+        orbContainer.isHidden = false
+        orbContainer.frame = CGRect(x: 28, y: 7, width: 48, height: 48)
+        for existing in tabController.tabBar.subviews { existing.isHidden = true }
+        tabController.tabBar.addSubview(orbContainer)
+
+        let controller = PhoneTabBarMinimizeController(initialTab: .moments)
+        controller.attach(tabBarController: tabController)
+        controller.updatePhase(.interacting, for: .moments)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 400, maxOffsetY: maxY), for: .moments)
+
+        // Inactive tab (.chapters) scrolling upward must not trigger expand.
+        controller.updatePhase(.interacting, for: .chapters)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 400, maxOffsetY: maxY), for: .chapters)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 360, maxOffsetY: maxY), for: .chapters)
+        XCTAssertEqual(controller.expandTriggerCount, 0)
+        XCTAssertEqual(primaryActionFires, 0)
+
+        // Active tab (.moments) scrolling upward > 16pt dispatches `.primaryActionTriggered` once
+        // while keeping `selectedIndex == 2` untouched.
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 375, maxOffsetY: maxY), for: .moments)
+        XCTAssertEqual(controller.expandTriggerCount, 1)
+        XCTAssertEqual(primaryActionFires, 1)
+        XCTAssertEqual(tabController.selectedIndex, 2)
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         condition: () async -> Bool

@@ -212,6 +212,7 @@ struct RecentPage: View {
                 .padding(.bottom, 32)
             }
             .scrollDismissesKeyboard(.interactively)
+            .phoneTabBarScrollTracking(for: .recent)
             .background(Paper.canvas.ignoresSafeArea())
         } else {
             ScrollViewReader { (proxy: ScrollViewProxy) in
@@ -234,6 +235,7 @@ struct RecentPage: View {
                     .id("recent.top")
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .phoneTabBarScrollTracking(for: .recent)
                 .background(Paper.canvas.ignoresSafeArea())
                 .onChange(of: selectedPersonID) {
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
@@ -295,6 +297,7 @@ struct RecentPage: View {
                 .id("recent.top")
             }
             .scrollDismissesKeyboard(.interactively)
+            .phoneTabBarScrollTracking(for: .recent)
             .background(Paper.canvas.ignoresSafeArea())
             .onChange(of: selectedPersonID) {
                 withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
