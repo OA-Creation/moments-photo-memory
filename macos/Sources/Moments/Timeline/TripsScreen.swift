@@ -906,6 +906,17 @@ struct TripsScreen: View {
         }
         .onChange(of: inputKey, initial: true) { _, _ in
             wantedBuild &+= 1
+            // Coming back to the page with the last build still current: show
+            // it in this very update, so the first frame is the shelf and not
+            // a bare page waiting a run loop for the build task. Only while no
+            // build runs, so an older result can never land after it.
+            if !isBuilding, showCachedBuild(key: buildCacheKey) {
+                shownBuild = wantedBuild
+                #if DEBUG
+                PageProbe.contentReady(token: PageProbe.phaseToken)
+                #endif
+                return
+            }
             startBuildingIfIdle()
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
@@ -1411,6 +1422,22 @@ struct TripsScreen: View {
         return built
     }
 
+    /// Shows the last finished build when it was built for `key`: nothing
+    /// changed since, so no snapshots, place hints or builder are needed.
+    /// Returns whether it did.
+    private func showCachedBuild(key: Int) -> Bool {
+        guard let cached = Self.cachedBuild(key: key) else { return false }
+        document = cached.document
+        chapterDocs = cached.chapterDocs
+        itemByID = store.itemsByID
+        documentKey = key
+        restorePlaceChapters()
+        #if DEBUG
+        PageProbe.tally("chapters last build reused", seconds: 0)
+        #endif
+        return true
+    }
+
     /// Reads everything SwiftData in one pass on the main actor, then builds
     /// the shelf and every chapter off the main thread. Only one build runs at
     /// a time, so no older result can arrive late and overwrite a newer one.
@@ -1418,19 +1445,7 @@ struct TripsScreen: View {
         // Taken before anything is read: these are the inputs this build uses,
         // and a change during the build must not be stored under a newer key.
         let cacheKey = buildCacheKey
-        if let cached = Self.cachedBuild(key: cacheKey) {
-            // Nothing changed since the last finished build: show it at once,
-            // without the snapshots, place hints or builder.
-            document = cached.document
-            chapterDocs = cached.chapterDocs
-            itemByID = store.itemsByID
-            documentKey = cacheKey
-            restorePlaceChapters()
-            #if DEBUG
-            PageProbe.tally("chapters last build reused", seconds: 0)
-            #endif
-            return
-        }
+        if showCachedBuild(key: cacheKey) { return }
         var key: Int = cacheKey
         let libraryItemByID: [String: MediaItem]
         let built: ChaptersBuildResult
