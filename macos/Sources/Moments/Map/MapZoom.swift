@@ -155,6 +155,33 @@ struct MapZoomLayer: View {
     }
 }
 
+/// The detail column: the large map in front of the page, or the page, in
+/// one container that stays the same view when the map swaps in, with the
+/// sheet growing out of the small map (`MapZoomLayer`) over it.
+///
+/// A `Group` here would hand every modifier on it to each branch: the sheet
+/// would belong to the page, and on the frame it lands (`reveal`) the map's
+/// branch would mount a sheet of its own that grows out of the small map a
+/// second time, over the map (maple 12-12: "进入地图时，会闪一下").
+struct MapZoomStack<Map: View, Page: View>: View {
+    let showsMap: Bool
+    let reduceMotion: Bool
+    @ViewBuilder let map: () -> Map
+    @ViewBuilder let page: () -> Page
+
+    var body: some View {
+        ZStack {
+            if showsMap {
+                map()
+                    .transition(MapZoom.mapTransition(reduceMotion: reduceMotion))
+            } else {
+                page()
+            }
+        }
+        .overlay { MapZoomLayer() }
+    }
+}
+
 /// A button on a small map: the large map it opens grows out of it.
 struct MapZoomButton<Label: View>: View {
     let action: () -> Void

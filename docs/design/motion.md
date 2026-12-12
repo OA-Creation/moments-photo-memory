@@ -94,6 +94,8 @@ Mac 代码里：
 - 「减弱动态效果」用 `Motion.animation(_:reduceMotion:)` 或 `reduceMotion ? nil : …`，见第 9 节。
 - 跟随者依次入场用 `.entrance(index)`；等待用 `WaitingIndicator`；确认用 `TransientCheckmark`；AI 刚写上的字用 `InkRevealText`。这些都在 `Paper.swift`，不另写一套。
 - 转场（`.transition`）不自带 `.animation`，只靠点击时的 `withAnimation` 触发。自带的话，别的路径（比如侧栏切页）把这个视图换上来时也会播，切页就慢了。
+- 跨两页播的层（小地图长成大地图的底板、照片和篇章的飞行层）挂在换页前后都不变的容器上（`ZStack`，如 `MapZoomStack`），不挂在 `Group` 上。
+  `Group` 上的修饰符会分给它的每个分支，换页那一帧层被重建，动画从头再播一遍（12-12 进地图闪一下，`MapZoomStackTests`）。
 - 例外：地图镜头的飞行（`MapFlight`，0.6 到 1.6 秒）是单独调过的，不并入八档。看图时双指滑动翻页，手指在动的时候一比一跟手，不套档位；方向键翻页用 `move`，滑一半松手弹回用 `toss`。
 
 iPhone 代码里：
