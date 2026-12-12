@@ -440,7 +440,7 @@ class FlickerTests(unittest.TestCase):
             "    var content: some View {\n        if isLoading {\n            WaitingIndicator()\n"
             "        } else {\n            Text(\"x\")\n        }\n    }\n")
         found = MODULE.advisory(SCREEN, MODULE.code_only(source), source.split("\n"))
-        self.assertEqual(sorted(f.rule for f in found), ["loading-branch", "task-key"])
+        self.assertEqual(sorted(f.kind for f in found), ["loading-branch", "task-key"])
         self.assertEqual(self.flicker_rules(SCREEN, source), [])
 
     def test_the_rules_are_named_for_the_ui_spec(self):

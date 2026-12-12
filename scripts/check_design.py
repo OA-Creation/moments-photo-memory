@@ -936,13 +936,19 @@ ADVISORY_NOTES = {
 }
 
 
-def advisory(path, code, lines) -> list[Finding]:
+class Hint:
+    """A place worth a look (`--advisory`); not a rule, never a failure."""
+    def __init__(self, kind: str, path: str, line: int, text: str):
+        self.kind, self.path, self.line, self.text = kind, path, line, text
+
+
+def advisory(path, code, lines) -> list[Hint]:
     """Places worth a look when a page flickers; see ADVISORY_NOTES."""
     found = []
     for name, arguments, b, e in modifier_closures(code, re.compile(r'\.(task)\b')):
         if re.match(r'\s*id\s*:', arguments) and VOLATILE_KEY.search(arguments):
             number = line_at(code, b)
-            found.append(Finding('task-key', path, number, lines[number - 1].strip(), ADVISORY_NOTES['task-key']))
+            found.append(Hint('task-key', path, number, lines[number - 1].strip()))
     for match in re.finditer(r'(?m)^\s*(?:\}\s*else\s+)?if\s+([^{\n]+)\{', code):
         if not LOADING_CONDITION.search(match.group(1)):
             continue
@@ -950,8 +956,7 @@ def advisory(path, code, lines) -> list[Finding]:
         e = closing_brace(code, b)
         if PLACEHOLDER_VIEW.search(code[b + 1:e]) and e - b < 1200 and re.match(r'\s*else\b', code[e + 1:e + 40]):
             number = line_at(code, b)
-            found.append(Finding('loading-branch', path, number, lines[number - 1].strip(),
-                                 ADVISORY_NOTES['loading-branch']))
+            found.append(Hint('loading-branch', path, number, lines[number - 1].strip()))
     return found
 
 
@@ -962,7 +967,7 @@ def run_advisory(root: Path) -> int:
             source = (root / path).read_text(encoding='utf-8')
             found += advisory(path, code_only(source), source.split('\n'))
     for kind, note in ADVISORY_NOTES.items():
-        cases = [f for f in found if f.rule == kind]
+        cases = [f for f in found if f.kind == kind]
         print(f'[{kind}] {len(cases)} 处。{note}')
         for f in cases:
             print(f'  {f.path}:{f.line}: {f.text}')
