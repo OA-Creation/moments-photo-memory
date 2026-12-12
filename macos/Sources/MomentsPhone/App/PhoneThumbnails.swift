@@ -343,28 +343,87 @@ final class PhoneThumbnails {
         return await image(for: photoID, width: longEdgePixels, height: longEdgePixels)
     }
 
-    /// Pre-warms `photoIDs` into RAM at `pixelSize`, skipping entries already
-    /// cached at that dimension and stopping promptly on cancellation.
-    func prefetch(photoIDs: [String], pixelSize: (width: Int, height: Int)) async {
-        guard pixelSize.width > 0, pixelSize.height > 0 else { return }
-        for photoID in photoIDs {
-            guard !Task.isCancelled else { return }
-            if cachedImage(for: photoID, width: pixelSize.width, height: pixelSize.height) != nil {
-                continue
+    /// Pre-warms `photoIDs` into RAM at `pixelSize` with bounded concurrency
+    /// (`2...4`, default 3), skipping duplicates and entries already cached at
+    /// that dimension, and stopping promptly on cancellation. Does not enable
+    /// PhotoKit preheating.
+    func prefetch(
+        photoIDs: [String],
+        pixelSize: (width: Int, height: Int),
+        maxConcurrency: Int = MomentsGridPrefetchPolicy.defaultConcurrency
+    ) async {
+        guard pixelSize.width > 0, pixelSize.height > 0, !photoIDs.isEmpty else { return }
+        guard !Task.isCancelled else { return }
+
+        var pending: [String] = []
+        pending.reserveCapacity(photoIDs.count)
+        var seen = Set<String>()
+        seen.reserveCapacity(photoIDs.count)
+        for photoID in photoIDs where seen.insert(photoID).inserted {
+            if cachedImage(for: photoID, width: pixelSize.width, height: pixelSize.height) == nil {
+                pending.append(photoID)
             }
-            _ = await image(for: photoID, width: pixelSize.width, height: pixelSize.height)
+        }
+        guard !pending.isEmpty, !Task.isCancelled else { return }
+
+        let limit: Int = min(MomentsGridPrefetchPolicy.clampedConcurrency(maxConcurrency), pending.count)
+        let width: Int = pixelSize.width
+        let height: Int = pixelSize.height
+
+        await withTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            while nextIndex < limit {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    return
+                }
+                let photoID: String = pending[nextIndex]
+                nextIndex += 1
+                group.addTask { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    _ = await self.image(for: photoID, width: width, height: height)
+                }
+            }
+
+            while await group.next() != nil {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    return
+                }
+                if nextIndex < pending.count {
+                    let photoID: String = pending[nextIndex]
+                    nextIndex += 1
+                    group.addTask { @MainActor [weak self] in
+                        guard let self, !Task.isCancelled else { return }
+                        _ = await self.image(for: photoID, width: width, height: height)
+                    }
+                }
+            }
         }
     }
 
     /// Pre-warms `photoIDs` into RAM sized for a view's point `size` and display `scale`.
-    func prefetch(photoIDs: [String], size: CGSize, scale: CGFloat) async {
+    func prefetch(
+        photoIDs: [String],
+        size: CGSize,
+        scale: CGFloat,
+        maxConcurrency: Int = MomentsGridPrefetchPolicy.defaultConcurrency
+    ) async {
         let pixels: (width: Int, height: Int) = Self.pixelSize(for: size, scale: scale)
-        await prefetch(photoIDs: photoIDs, pixelSize: pixels)
+        await prefetch(photoIDs: photoIDs, pixelSize: pixels, maxConcurrency: maxConcurrency)
     }
 
     /// Pre-warms adjacent full-screen photos into RAM at `longEdgePixels`.
-    func prefetch(photoIDs: [String], longEdgePixels: Int) async {
-        await prefetch(photoIDs: photoIDs, pixelSize: (width: longEdgePixels, height: longEdgePixels))
+    func prefetch(
+        photoIDs: [String],
+        longEdgePixels: Int,
+        maxConcurrency: Int = MomentsGridPrefetchPolicy.defaultConcurrency
+    ) async {
+        await prefetch(
+            photoIDs: photoIDs,
+            pixelSize: (width: longEdgePixels, height: longEdgePixels),
+            maxConcurrency: maxConcurrency
+        )
     }
 
     /// Resolves `photoID` to its shared `ThumbnailSource`, or nil when the

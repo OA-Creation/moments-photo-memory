@@ -213,9 +213,9 @@ final class PhoneActions {
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
-    @ObservationIgnored private var cachedMediaBadgesKey: (Int, Int, Int)?
-    @ObservationIgnored private var cachedMediaBadges: [String: PhoneMediaBadge] = [:]
     @ObservationIgnored private var contextSaveGeneration = 0
+    @ObservationIgnored private var mediaSaveGeneration = 0
+    @ObservationIgnored private var nonMediaLocalSaveDepth = 0
     @ObservationIgnored private nonisolated(unsafe) var contextSaveObserver: NSObjectProtocol?
 
     // Revision-keyed in-memory read caches preventing synchronous SwiftData
@@ -242,11 +242,6 @@ final class PhoneActions {
         let saveGeneration: Int
         let accountID: String
     }
-    private struct RecentMediaIndexCacheKey: Equatable {
-        let serial: Int
-        let chapterSourcesRevision: Int
-        let saveGeneration: Int
-    }
     private struct ReadActivityCacheKey: Equatable {
         let writtenTextRevision: Int
         let recentSyncRevision: Int
@@ -272,7 +267,7 @@ final class PhoneActions {
     @ObservationIgnored private var cachedMemoryDates: [String: Date] = [:]
     @ObservationIgnored private var cachedFavoritesKey: FavoritesCacheKey?
     @ObservationIgnored private var cachedFavoritePhotoIDs: Set<String> = []
-    @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexCacheKey?
+    @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexVersion?
     @ObservationIgnored private var cachedRecentMediaIndexValue: PhoneRecentMediaIndex?
     @ObservationIgnored private var cachedRecentDayMemoriesKey: CollectionMemoriesCacheKey?
     @ObservationIgnored private var cachedRecentDayMemories: [String: String] = [:]
@@ -288,6 +283,7 @@ final class PhoneActions {
     @ObservationIgnored private(set) var collectionMemoriesFetchCount = 0
     @ObservationIgnored private(set) var memoryDatesFetchCount = 0
     @ObservationIgnored private(set) var favoritesFetchCount = 0
+    @ObservationIgnored private(set) var mediaIndexFetchCount = 0
     @ObservationIgnored private(set) var writingSupplementaryFetchCount = 0
     /// Injectable PhotoKit cloud->local identifier resolver for tests.
     @ObservationIgnored var resolveCloudToLocalPhotoID: (@Sendable ([String]) async -> [String: String])?
@@ -324,6 +320,7 @@ final class PhoneActions {
             self.commentDrafts = persisted.filter { !$0.value.isEmpty }
         }
         let targetContainerID = ObjectIdentifier(context.container)
+        let mediaEntityName = String(describing: MediaItem.self)
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
@@ -333,13 +330,30 @@ final class PhoneActions {
                ObjectIdentifier(savedContext.container) != targetContainerID {
                 return
             }
+            let changes = LibraryStore.changes(in: notification.userInfo)
+            let touchesMedia: Bool = !changes.isKnown || changes.touchedEntities.contains(mediaEntityName)
+            let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
+                || changes.inserted.contains(where: { $0.entityName == mediaEntityName })
+                || changes.deleted.contains(where: { $0.entityName == mediaEntityName })
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.contextSaveGeneration &+= 1
+                    guard let self else { return }
+                    self.contextSaveGeneration &+= 1
+                    if self.nonMediaLocalSaveDepth > 0 {
+                        if hasInsertedOrDeletedMedia {
+                            self.mediaSaveGeneration &+= 1
+                        }
+                    } else if touchesMedia {
+                        self.mediaSaveGeneration &+= 1
+                    }
                 }
             } else {
                 Task { @MainActor [weak self] in
-                    self?.contextSaveGeneration &+= 1
+                    guard let self else { return }
+                    self.contextSaveGeneration &+= 1
+                    if touchesMedia {
+                        self.mediaSaveGeneration &+= 1
+                    }
                 }
             }
         }
@@ -784,7 +798,7 @@ final class PhoneActions {
         // The change is in the context either way, so it is the new baseline;
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
-        guard context.saveOrReport() else { return false }
+        guard saveNonMediaLocally() else { return false }
         if !savedKeys.isEmpty || !deletedKeys.isEmpty {
             onLocalSave(savedKeys, deletedKeys)
         }
@@ -983,7 +997,7 @@ final class PhoneActions {
             updatedAt: now
         )
         context.insert(comment)
-        guard context.saveOrReport() else {
+        guard saveNonMediaLocally() else {
             context.delete(comment)
             return nil
         }
@@ -1003,7 +1017,7 @@ final class PhoneActions {
         guard let comment = try? context.fetch(descriptor).first,
               AuthorNames.isLocal(comment.authorAccountID) else { return false }
         context.delete(comment)
-        guard context.saveOrReport() else { return false }
+        guard saveNonMediaLocally() else { return false }
         onLocalSave([], [SyncRecordKey(.comment, commentID)])
         commentsRevision &+= 1
         return true
@@ -1053,7 +1067,7 @@ final class PhoneActions {
         guard let item = liveItem(id: photoID) else { return false }
         if item.isFavorite == value { return true }
         item.setFavorite(value, accountID: MomentsAccount.localID, context: context)
-        guard context.saveOrReport() else { return false }
+        guard saveNonMediaLocally() else { return false }
         let favoriteID: String = Favorite.recordID(mediaID: item.id, accountID: MomentsAccount.localID)
         onLocalSave([SyncRecordKey(.favorite, favoriteID)], [])
         favoritesRevision &+= 1
@@ -1072,26 +1086,53 @@ final class PhoneActions {
 
     // MARK: Media playback & grid badges (A-12)
 
-    /// Returns cached kind & duration badges for every live `MediaItem` in one
-    /// lightweight SwiftData fetch, rebuilt only when `store` revisions move.
-    func mediaBadgesByPhotoID() -> [String: PhoneMediaBadge] {
-        let key: (Int, Int, Int) = (store.serial, store.chapterSourcesRevision, contextSaveGeneration)
-        if let cachedKey = cachedMediaBadgesKey, cachedKey == key {
-            return cachedMediaBadges
-        }
-        var descriptor = FetchDescriptor<MediaItem>(
-            predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
+    /// Exact version token for the unified media index (`recentMediaIndex()`
+    /// and `mediaBadgesByPhotoID()`). Ignores unrelated memory, comment,
+    /// favorite, and draft saves while refreshing immediately on imported,
+    /// edited, or deleted `MediaItem` rows.
+    var mediaIndexVersion: RecentMediaIndexVersion {
+        RecentMediaIndexVersion(
+            serial: store.serial,
+            photoPlaceRevision: store.photoPlaceRevision,
+            liveItemsGeneration: store.liveItemsGeneration,
+            mediaSaveGeneration: mediaSaveGeneration
         )
-        descriptor.propertiesToFetch = [\.id, \.kindRaw, \.duration]
-        let rows: [MediaItem] = (try? context.fetch(descriptor)) ?? []
-        var map: [String: PhoneMediaBadge] = [:]
-        map.reserveCapacity(rows.count)
-        for row in rows {
-            map[row.id] = PhoneMediaBadge(kind: row.kind, duration: row.duration)
-        }
-        cachedMediaBadgesKey = key
-        cachedMediaBadges = map
-        return map
+    }
+
+    /// Exact version token for memory dates and comments read by `RecentPage`.
+    var recentActivityVersion: RecentActionsActivityVersion {
+        RecentActionsActivityVersion(
+            commentsRevision: commentsRevision,
+            writtenTextRevision: store.writtenTextRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            saveGeneration: contextSaveGeneration
+        )
+    }
+
+    /// Exact version token for synced partner-activity read IDs read by `RecentPage`.
+    var recentReadStateVersion: RecentActionsReadStateVersion {
+        RecentActionsReadStateVersion(
+            writtenTextRevision: store.writtenTextRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
+        )
+    }
+
+    /// Exact version token for synced day memories and pre-import photo drafts
+    /// read by `RecentPage`.
+    var recentDayDraftVersion: RecentActionsDayDraftVersion {
+        RecentActionsDayDraftVersion(
+            writtenTextRevision: store.writtenTextRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            recentSyncRevision: recentSyncRevision,
+            saveGeneration: contextSaveGeneration
+        )
+    }
+
+    /// Returns cached kind & duration badges for every live `MediaItem`,
+    /// backed by the single unified `recentMediaIndex()` fetch.
+    func mediaBadgesByPhotoID() -> [String: PhoneMediaBadge] {
+        recentMediaIndex().badgesByMediaID
     }
 
     func mediaDuration(for photoID: String) -> Double? {
@@ -1169,17 +1210,15 @@ final class PhoneActions {
 
     // MARK: Recent pre-import synced drafts, day memories & read state (A-11)
 
-    /// Builds a revision-cached lookup linking Apple Photos local and cloud
-    /// identifiers to live synced `MediaItem` IDs and media badges.
+    /// Builds a unified revision-cached lookup linking Apple Photos local and
+    /// cloud identifiers to live synced `MediaItem` IDs and media badges
+    /// (shared with `mediaBadgesByPhotoID()`).
     func recentMediaIndex() -> PhoneRecentMediaIndex {
-        let key = RecentMediaIndexCacheKey(
-            serial: store.serial,
-            chapterSourcesRevision: store.chapterSourcesRevision,
-            saveGeneration: contextSaveGeneration
-        )
+        let key: RecentMediaIndexVersion = mediaIndexVersion
         if cachedRecentMediaIndexKey == key, let cached = cachedRecentMediaIndexValue {
             return cached
         }
+        mediaIndexFetchCount &+= 1
         var descriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
         )
@@ -1285,7 +1324,7 @@ final class PhoneActions {
         }
 
         guard !savedKeys.isEmpty || !deletedKeys.isEmpty else { return true }
-        guard context.saveOrReport() else { return false }
+        guard saveNonMediaLocally() else { return false }
         onLocalSave(savedKeys, deletedKeys)
         recentSyncRevision &+= 1
         return true
@@ -1382,7 +1421,7 @@ final class PhoneActions {
         if trimmed.isEmpty {
             deleteLocalDecision(forKey: key)
             deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
-            guard context.saveOrReport() else { return .cleared }
+            guard saveNonMediaLocally() else { return .cleared }
             if !deletedKeys.isEmpty {
                 onLocalSave([], deletedKeys)
             }
@@ -1392,7 +1431,7 @@ final class PhoneActions {
 
         upsertLocalDecision(string: trimmed, forKey: key)
         upsertMirroredPhotoDraft(text: trimmed, forKey: key, savedKeys: &savedKeys, deletedKeys: &deletedKeys)
-        guard context.saveOrReport() else { return .savedLocalOnly }
+        guard saveNonMediaLocally() else { return .savedLocalOnly }
         if !savedKeys.isEmpty || !deletedKeys.isEmpty {
             onLocalSave(savedKeys, deletedKeys)
         }
@@ -1498,7 +1537,7 @@ final class PhoneActions {
         }
 
         guard !graduatedMediaIDs.isEmpty else { return [] }
-        guard context.saveOrReport() else { return [] }
+        guard saveNonMediaLocally() else { return [] }
         if !savedKeys.isEmpty || !deletedKeys.isEmpty {
             onLocalSave(savedKeys, deletedKeys)
         }
@@ -1554,7 +1593,7 @@ final class PhoneActions {
         } else {
             context.insert(LocalDecision(key: key, value: encoded, updatedAt: .now))
         }
-        guard context.saveOrReport() else { return false }
+        guard saveNonMediaLocally() else { return false }
         LibraryDecisions.shared.set(sorted, forKey: key)
         recentSyncRevision &+= 1
         return true
@@ -1694,11 +1733,22 @@ final class PhoneActions {
         var deletedKeys = Set<SyncRecordKey>()
         deleteLocalDecision(forKey: key)
         deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
-        if context.hasChanges, context.saveOrReport() {
+        if context.hasChanges, saveNonMediaLocally() {
             if !deletedKeys.isEmpty {
                 onLocalSave([], deletedKeys)
             }
             recentSyncRevision &+= 1
         }
+    }
+
+    /// Persists a local write that only touches non-media records (memories,
+    /// comments, favorites, day memories, drafts, read state) so SwiftData
+    /// relationship dirtying on `MediaItem` does not trigger a full-table
+    /// media-index refetch. Any piggybacked `MediaItem` insert or delete still
+    /// invalidates the media index.
+    private func saveNonMediaLocally() -> Bool {
+        nonMediaLocalSaveDepth += 1
+        defer { nonMediaLocalSaveDepth -= 1 }
+        return context.saveOrReport()
     }
 }

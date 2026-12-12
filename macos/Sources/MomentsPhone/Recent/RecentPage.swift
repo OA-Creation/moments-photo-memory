@@ -28,6 +28,12 @@ struct RecentPage: View {
 
     @State private var photosController = RecentPhotosController()
     @State private var dayMemoryStore = RecentDayMemoryStore.liveOrInMemory()
+    @State private var derivedCache = RecentPageDerivedCache<
+        RecentInputsSnapshot,
+        RecentFeed,
+        RecentDayGroupsSnapshot,
+        [RecentSystemAsset]
+    >()
     @State private var selectedPersonID: String?
     @State private var writingDayGroup: RecentDayGroup?
     @State private var writingLocalPhoto: RecentLocalPhoto?
@@ -36,22 +42,52 @@ struct RecentPage: View {
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
-        let inputs = buildInputs()
-        let mergedReadIDs: Set<String> = dayMemoryStore.readIDs.union(actions.syncedReadActivityIDs())
-        let feed: RecentFeed = RecentFeed.build(
-            activities: inputs.activities,
-            chapters: inputs.chapters,
-            readIDs: mergedReadIDs
+        let inputsKey = RecentPageInputsCacheKey(
+            shelfRevision: shelf.revision,
+            cardCount: shelf.cards.count,
+            activityVersion: actions.recentActivityVersion,
+            mediaIndexVersion: actions.mediaIndexVersion,
+            partnerBindingCount: PartnerAssetBindingStore.shared.savedBindingCount()
         )
+        let inputsResult: (value: RecentInputsSnapshot, version: Int) = derivedCache.inputs(for: inputsKey) {
+            buildInputs()
+        }
+        let inputs: RecentInputsSnapshot = inputsResult.value
+        let feedKey = RecentPageFeedCacheKey(
+            inputsVersion: inputsResult.version,
+            dayMemoryStoreRevision: dayMemoryStore.revision,
+            readStateVersion: actions.recentReadStateVersion
+        )
+        let feed: RecentFeed = derivedCache.feed(for: feedKey) {
+            let mergedReadIDs: Set<String> = dayMemoryStore.readIDs.union(actions.syncedReadActivityIDs())
+            return RecentFeed.build(
+                activities: inputs.activities,
+                chapters: inputs.chapters,
+                readIDs: mergedReadIDs
+            )
+        }
         let partnerName: String = AuthorNames.label(isOwn: false, myName: "", partnerName: storedPartnerName)
         let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
             from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
         )
-        let dayResult = buildDayGroups(
-            chapterLookup: inputs.chapterByDayKey,
-            libraryPhotoByLocalID: inputs.libraryPhotoByLocalID,
-            libraryPhotoByCloudID: inputs.libraryPhotoByCloudID
+        let dayGroupsKey = RecentPageDayGroupsCacheKey<[RecentSystemAsset]>(
+            inputsVersion: inputsResult.version,
+            isActive: photosController.isActive,
+            authorization: photosController.authorization,
+            assetsKey: photosController.assets,
+            dayMemoryStoreRevision: dayMemoryStore.revision,
+            dayDraftVersion: actions.recentDayDraftVersion,
+            peopleRevision: people?.revision ?? 0,
+            selectedPersonID: selectedPersonID,
+            calendarKey: MomentsGridCalendarKey(calendar)
         )
+        let dayResult: RecentDayGroupsSnapshot = derivedCache.dayGroups(for: dayGroupsKey) {
+            buildDayGroups(
+                chapterLookup: inputs.chapterByDayKey,
+                libraryPhotoByLocalID: inputs.libraryPhotoByLocalID,
+                libraryPhotoByCloudID: inputs.libraryPhotoByCloudID
+            )
+        }
         let dayGroups: [RecentDayGroup] = dayResult.groups
         let videoPhotoIDs: Set<String> = dayResult.videoPhotoIDs
         let videoDurationsByPhotoID: [String: Double] = dayResult.videoDurationsByPhotoID
@@ -485,14 +521,9 @@ struct RecentPage: View {
         chapterLookup: [String: (id: String, name: String)],
         libraryPhotoByLocalID: [String: RecentLibraryPhotoLink],
         libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
-    ) -> (
-        groups: [RecentDayGroup],
-        videoPhotoIDs: Set<String>,
-        videoDurationsByPhotoID: [String: Double],
-        livePhotoIDs: Set<String>
-    ) {
+    ) -> RecentDayGroupsSnapshot {
         guard photosController.isActive, photosController.authorization.canShowPhotos else {
-            return ([], [], [:], [])
+            return RecentDayGroupsSnapshot(groups: [], videoPhotoIDs: [], videoDurationsByPhotoID: [:], livePhotoIDs: [])
         }
         _ = dayMemoryStore.revision
         let syncedDayMemories: [String: String] = actions.recentDayMemories()
@@ -554,16 +585,15 @@ struct RecentPage: View {
             filterPersonID: selectedPersonID,
             calendar: calendar
         )
-        return (groups, videoPhotoIDs, videoDurationsByPhotoID, livePhotoIDs)
+        return RecentDayGroupsSnapshot(
+            groups: groups,
+            videoPhotoIDs: videoPhotoIDs,
+            videoDurationsByPhotoID: videoDurationsByPhotoID,
+            livePhotoIDs: livePhotoIDs
+        )
     }
 
-    private func buildInputs() -> (
-        activities: [RecentActivityInput],
-        chapters: [RecentChapterInput],
-        chapterByDayKey: [String: (id: String, name: String)],
-        libraryPhotoByLocalID: [String: RecentLibraryPhotoLink],
-        libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
-    ) {
+    private func buildInputs() -> RecentInputsSnapshot {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
         var chapterByDayKey: [String: (id: String, name: String)] = [:]
@@ -681,8 +711,31 @@ struct RecentPage: View {
             )
         }
 
-        return (activities, chapters, chapterByDayKey, libraryPhotoByLocalID, libraryPhotoByCloudID)
+        return RecentInputsSnapshot(
+            activities: activities,
+            chapters: chapters,
+            chapterByDayKey: chapterByDayKey,
+            libraryPhotoByLocalID: libraryPhotoByLocalID,
+            libraryPhotoByCloudID: libraryPhotoByCloudID
+        )
     }
+}
+
+/// Cached output of `RecentPage.buildInputs()` held in `RecentPageDerivedCache`.
+private struct RecentInputsSnapshot {
+    let activities: [RecentActivityInput]
+    let chapters: [RecentChapterInput]
+    let chapterByDayKey: [String: (id: String, name: String)]
+    let libraryPhotoByLocalID: [String: RecentLibraryPhotoLink]
+    let libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
+}
+
+/// Cached output of `RecentPage.buildDayGroups(...)` held in `RecentPageDerivedCache`.
+private struct RecentDayGroupsSnapshot {
+    let groups: [RecentDayGroup]
+    let videoPhotoIDs: Set<String>
+    let videoDurationsByPhotoID: [String: Double]
+    let livePhotoIDs: Set<String>
 }
 
 /// Synced library photo metadata keyed by Apple Photos `localIdentifier` or
