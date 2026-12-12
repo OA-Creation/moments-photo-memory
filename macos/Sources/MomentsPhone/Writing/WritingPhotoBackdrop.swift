@@ -12,15 +12,25 @@ import UIKit
 ///   chrome, overlay, and keyboard height changes.
 /// - Awaits `TransitionFreezeGate.shared.waitUntilSettled()` before decoding
 ///   full-res bitmaps or sampling paper-plane luminance, then cross-dissolves
-///   the sharp image over the RAM thumbnail at identical `.scaledToFit()`
-///   geometry no earlier than 0.18 s (motion spec 6.1).
+///   the sharp image over the RAM thumbnail no earlier than 0.18 s (motion
+///   spec 6.1).
+/// - Shows both inside the system zoom container (`PhoneNativeZoomScrollView`,
+///   maple 2026-12-12), which owns pinch, double-tap and zoomed panning.
 struct WritingPhotoBackdrop: View {
     let photoID: String
     let screenSize: CGSize
     var backgroundTone: Color = Paper.canvas
     var isActivePage: Bool = true
+    var isZoomEnabled: Bool = true
+    var resetZoomToken: Int = 0
+    /// A playing video or Live Photo, shown inside the zoomed layer above the
+    /// still image so it zooms and pans with it.
+    var overlay: AnyView? = nil
     let onBrightnessChange: (Double?) -> Void
     var onAspectRatioChange: ((Double) -> Void)? = nil
+    var onZoomStateChange: (Bool) -> Void = { _ in }
+    var onWillZoomIn: () -> Void = {}
+    var onSingleTap: () -> Void = {}
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
@@ -36,13 +46,20 @@ struct WritingPhotoBackdrop: View {
 
         ZStack {
             backgroundTone
-            if let ramImage {
-                photoLayer(ramImage)
-            }
-            if let activeSharp {
-                photoLayer(activeSharp)
-                    .opacity(sharpVisible ? 1 : 0)
-            }
+            PhoneNativeZoomScrollView(
+                photoID: photoID,
+                ramImage: ramImage,
+                sharpImage: activeSharp,
+                sharpVisible: sharpVisible,
+                viewportSize: screenSize,
+                isZoomEnabled: isZoomEnabled,
+                reduceMotion: reduceMotion,
+                resetZoomToken: resetZoomToken,
+                overlay: overlay,
+                onZoomStateChange: onZoomStateChange,
+                onWillZoomIn: onWillZoomIn,
+                onSingleTap: onSingleTap
+            )
         }
         .frame(width: screenSize.width, height: screenSize.height)
         .clipped()
@@ -59,13 +76,6 @@ struct WritingPhotoBackdrop: View {
     private var loadKey: String {
         let edition: Int = thumbnails.edition(of: photoID)
         return "\(photoID)-\(targetLongEdge)-\(edition)"
-    }
-
-    private func photoLayer(_ image: UIImage) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFit()
-            .frame(maxWidth: screenSize.width, maxHeight: screenSize.height)
     }
 
     private func loadHighResPhoto() async {

@@ -142,19 +142,12 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
             0
         )
 
-        // Zoom clamping and pan bounds.
+        // Zoom clamping (pan bounds belong to the system zoom container,
+        // see PhoneNativeZoomScrollViewTests).
         XCTAssertEqual(PhoneMediaViewerGesturePolicy.clampedScale(0.4), 1.0)
         XCTAssertEqual(PhoneMediaViewerGesturePolicy.clampedScale(9.0), 4.0)
         XCTAssertEqual(PhoneMediaViewerGesturePolicy.settledScale(1.03), 1.0)
         XCTAssertEqual(PhoneMediaViewerGesturePolicy.settledScale(2.0), 2.0)
-
-        let clampedPan: CGSize = PhoneMediaViewerGesturePolicy.clampedPanOffset(
-            proposed: CGSize(width: 999, height: -999),
-            containerSize: CGSize(width: 400, height: 800),
-            scale: 2.0
-        )
-        XCTAssertEqual(clampedPan.width, 200, accuracy: 0.5)
-        XCTAssertEqual(clampedPan.height, -400, accuracy: 0.5)
     }
 
     func testMediaDurationFormattingAndGridBadges() throws {

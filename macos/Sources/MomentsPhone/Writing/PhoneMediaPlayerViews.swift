@@ -145,9 +145,9 @@ enum WritingMediaLayoutMetrics {
     }
 }
 
-/// Pure gesture disambiguation and zoom-clamping rules for `WritingPage`,
-/// preserving `PhoneInteractivePopPolicy` leading-edge swipe-back safety while
-/// adding pinch-to-zoom, zoomed panning, and unzoomed horizontal paging.
+/// Pure gesture disambiguation and zoom geometry for `WritingPage` and its
+/// system zoom container (`PhoneNativeZoomScrollView`), preserving
+/// `PhoneInteractivePopPolicy` leading-edge swipe-back safety.
 enum PhoneMediaViewerGesturePolicy {
     static let minimumZoomScale: CGFloat = 1.0
     static let maximumZoomScale: CGFloat = 4.0
@@ -174,21 +174,42 @@ enum PhoneMediaViewerGesturePolicy {
         return clamped < 1.05 ? minimumZoomScale : clamped
     }
 
-    static func clampedPanOffset(
-        proposed: CGSize,
-        containerSize: CGSize,
+    /// The size a photo of `imageSize` takes when fitted whole into
+    /// `container`: the zoom container's frame at the fitted scale. With no
+    /// image yet it fills the container.
+    static func aspectFitSize(imageSize: CGSize, in container: CGSize) -> CGSize {
+        guard container.width > 0, container.height > 0 else { return .zero }
+        guard imageSize.width > 0, imageSize.height > 0 else { return container }
+        let scale: CGFloat = min(container.width / imageSize.width, container.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+
+    /// Where the zoomed photo's centre goes in its scroll view: in the middle
+    /// of the viewport along an axis where the photo is smaller than it
+    /// (letterbox bars stay even while zooming), else at the content's own
+    /// centre so it can pan edge to edge.
+    static func centeredContentCenter(contentSize: CGSize, viewportSize: CGSize) -> CGPoint {
+        let insetX: CGFloat = max((viewportSize.width - contentSize.width) * 0.5, 0)
+        let insetY: CGFloat = max((viewportSize.height - contentSize.height) * 0.5, 0)
+        return CGPoint(x: contentSize.width * 0.5 + insetX, y: contentSize.height * 0.5 + insetY)
+    }
+
+    /// The rectangle (in the fitted photo's own coordinates) a double tap at
+    /// `point` zooms to, so the tapped spot lands in the middle of the
+    /// viewport at `scale` (UIKit then keeps the rectangle inside the photo).
+    /// A tap on the letterbox bars counts as a tap on the nearest edge.
+    static func doubleTapZoomRect(
+        around point: CGPoint,
+        contentSize: CGSize,
+        viewportSize: CGSize,
         scale: CGFloat
-    ) -> CGSize {
-        guard scale > zoomedThreshold,
-              containerSize.width > 0,
-              containerSize.height > 0 else {
-            return .zero
-        }
-        let maxX: CGFloat = max(0, (containerSize.width * (scale - 1)) * 0.5)
-        let maxY: CGFloat = max(0, (containerSize.height * (scale - 1)) * 0.5)
-        let clampedX: CGFloat = min(maxX, max(-maxX, proposed.width))
-        let clampedY: CGFloat = min(maxY, max(-maxY, proposed.height))
-        return CGSize(width: clampedX, height: clampedY)
+    ) -> CGRect {
+        guard scale > 0 else { return CGRect(origin: .zero, size: contentSize) }
+        let x: CGFloat = min(max(point.x, 0), contentSize.width)
+        let y: CGFloat = min(max(point.y, 0), contentSize.height)
+        let width: CGFloat = viewportSize.width / scale
+        let height: CGFloat = viewportSize.height / scale
+        return CGRect(x: x - width * 0.5, y: y - height * 0.5, width: width, height: height)
     }
 
     /// Locks the drag axis for an unzoomed full-screen photo. Never intercepts

@@ -65,12 +65,11 @@ struct WritingPage: View {
     @State private var loadedAspectRatioByPhotoID: [String: Double] = [:]
     @State private var pendingFocusOnTypingAppear = false
 
-    // Fullscreen viewing, pinch-to-zoom, and native media playback (A-12).
+    // Fullscreen viewing, the system zoom container (`PhoneNativeZoomScrollView`,
+    // maple 2026-12-12) and native media playback (A-12).
     @State private var isChromeHidden = false
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var liveMagnification: CGFloat = 1.0
-    @State private var zoomOffset: CGSize = .zero
-    @State private var livePanOffset: CGSize = .zero
+    @State private var isPhotoZoomed = false
+    @State private var zoomResetToken = 0
     @State private var playbackInfo: PhoneMediaPlaybackInfo?
     @State private var playbackMode: PhoneMediaPlaybackMode = .stillPhoto
     @State private var videoController = PhoneVideoPlaybackController()
@@ -103,12 +102,8 @@ struct WritingPage: View {
         return (activePhotoID == photoID || activePhotoID == initialCanonical) ? memoryID : nil
     }
 
-    private var effectiveZoomScale: CGFloat {
-        PhoneMediaViewerGesturePolicy.clampedScale(zoomScale * liveMagnification)
-    }
-
     private var isZoomed: Bool {
-        PhoneMediaViewerGesturePolicy.isZoomed(effectiveZoomScale)
+        isPhotoZoomed
     }
 
     private var isImmersiveFullscreen: Bool {
@@ -381,26 +376,34 @@ struct WritingPage: View {
     ) -> some View {
         let ids: [String] = chapterPhotoIDs
         if ids.count > 1 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 0) {
-                    ForEach(ids, id: \.self) { (pageID: String) in
-                        mediaStageCell(
-                            pageID: pageID,
-                            isActive: pageID == activeID,
-                            viewportSize: viewportSize,
-                            backgroundTone: backgroundTone,
-                            dragScale: dragScale
-                        )
-                        .frame(width: viewportSize.width, height: viewportSize.height)
-                        .id(pageID)
+            ScrollViewReader { (pagerProxy: ScrollViewProxy) in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(ids, id: \.self) { (pageID: String) in
+                            mediaStageCell(
+                                pageID: pageID,
+                                isActive: pageID == activeID,
+                                viewportSize: viewportSize,
+                                backgroundTone: backgroundTone,
+                                dragScale: dragScale
+                            )
+                            .frame(width: viewportSize.width, height: viewportSize.height)
+                            .id(pageID)
+                        }
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollTargetLayout()
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $pagedPhotoID)
+                .scrollDisabled(isZoomed || isDraggingVertically || isEditorFocused)
+                .frame(width: viewportSize.width, height: viewportSize.height)
+                .onAppear {
+                    // Pages holding a UIKit zoom container keep the lazy pager
+                    // from honouring its initial scroll position, so land on the
+                    // active page explicitly once the pager is laid out.
+                    DispatchQueue.main.async { pagerProxy.scrollTo(activeID, anchor: .leading) }
+                }
             }
-            .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $pagedPhotoID)
-            .scrollDisabled(isZoomed || isDraggingVertically || isEditorFocused)
-            .frame(width: viewportSize.width, height: viewportSize.height)
         } else {
             mediaStageCell(
                 pageID: activeID,
@@ -420,19 +423,8 @@ struct WritingPage: View {
         backgroundTone: Color,
         dragScale: CGFloat
     ) -> some View {
-        let totalZoomOffset: CGSize = isActive
-            ? PhoneMediaViewerGesturePolicy.clampedPanOffset(
-                proposed: CGSize(
-                    width: zoomOffset.width + livePanOffset.width,
-                    height: zoomOffset.height + livePanOffset.height
-                ),
-                containerSize: viewportSize,
-                scale: effectiveZoomScale
-            )
-            : .zero
-        let cellScale: CGFloat = isActive ? (effectiveZoomScale * dragScale) : 1
-        let cellOffsetY: CGFloat = isActive ? (totalZoomOffset.height + dragTranslationY) : 0
-        let cellOffsetX: CGFloat = isActive ? totalZoomOffset.width : 0
+        let cellScale: CGFloat = isActive ? dragScale : 1
+        let cellOffsetY: CGFloat = isActive ? dragTranslationY : 0
         let isTypingKeyboardUp: Bool = isActive && mode == .typing && isEditorFocused
         let topClearance: CGFloat = fixedSafeTop + PhoneMetrics.control + 16
         let typingPhotoOffsetY: CGFloat = isTypingKeyboardUp
@@ -456,14 +448,8 @@ struct WritingPage: View {
             .offset(y: typingPhotoOffsetY)
             .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
             .scaleEffect(cellScale)
-            .offset(x: cellOffsetX, y: cellOffsetY)
-            .contentShape(Rectangle())
-            .highPriorityGesture(doubleTapZoomGesture)
-            .simultaneousGesture(pinchZoomGesture)
-            .simultaneousGesture(verticalDismissOrZoomPanGesture(containerSize: viewportSize))
-            .onTapGesture {
-                handleBackdropSingleTap()
-            }
+            .offset(y: cellOffsetY)
+            .simultaneousGesture(verticalDismissGesture(containerSize: viewportSize))
 
             if isActive, videoController.isLoading {
                 WaitingIndicator(
@@ -477,56 +463,78 @@ struct WritingPage: View {
         .frame(width: viewportSize.width, height: viewportSize.height)
     }
 
-    @ViewBuilder
     private func mediaBackdrop(
         pageID: String,
         isActive: Bool,
         screenSize: CGSize,
         backgroundTone: Color
     ) -> some View {
-        ZStack {
-            WritingPhotoBackdrop(
-                photoID: pageID,
-                screenSize: screenSize,
-                backgroundTone: backgroundTone,
-                isActivePage: isActive,
-                onBrightnessChange: { (brightness: Double?) in
-                    if isActive {
-                        photoBrightness = brightness
-                    }
-                },
-                onAspectRatioChange: { (ratio: Double) in
-                    if loadedAspectRatioByPhotoID[pageID] != ratio {
-                        loadedAspectRatioByPhotoID[pageID] = ratio
-                    }
+        WritingPhotoBackdrop(
+            photoID: pageID,
+            screenSize: screenSize,
+            backgroundTone: backgroundTone,
+            isActivePage: isActive,
+            isZoomEnabled: isActive && mode == .reading,
+            resetZoomToken: isActive ? zoomResetToken : 0,
+            overlay: isActive ? playbackOverlay : nil,
+            onBrightnessChange: { (brightness: Double?) in
+                if isActive {
+                    photoBrightness = brightness
                 }
-            )
-
-            if isActive {
-                switch playbackMode {
-                case .playableVideo:
-                    if let player = videoController.player {
-                        PhoneVideoPlayerLayerView(player: player)
-                            .frame(width: screenSize.width, height: screenSize.height)
-                            .clipped()
-                    }
-                case .playableLivePhoto:
-                    if let livePhoto = livePhotoLoader.livePhoto {
-                        PhoneLivePhotoPlayerView(
-                            livePhoto: livePhoto,
-                            isMuted: PhoneMediaAudioSessionController.defaultIsMuted,
-                            playTrigger: livePhotoPlayTrigger,
-                            onPlaybackChange: { (playing: Bool) in
-                                isLivePhotoPlaying = playing
-                            }
-                        )
-                        .frame(width: screenSize.width, height: screenSize.height)
-                        .clipped()
-                    }
-                case .stillPhoto, .previewOnlyVideo:
-                    EmptyView()
+            },
+            onAspectRatioChange: { (ratio: Double) in
+                if loadedAspectRatioByPhotoID[pageID] != ratio {
+                    loadedAspectRatioByPhotoID[pageID] = ratio
                 }
+            },
+            onZoomStateChange: { (zoomed: Bool) in
+                guard isActive else { return }
+                if isPhotoZoomed != zoomed {
+                    isPhotoZoomed = zoomed
+                }
+            },
+            onWillZoomIn: {
+                guard isActive, mode == .reading else { return }
+                // A second finger turns a pull-down that just started into a
+                // pinch: the photo springs back into place and zooms instead.
+                if isDraggingVertically || dragTranslationY != 0 {
+                    isDraggingVertically = false
+                    crossedCloseThreshold = false
+                    dragTranslationY = 0
+                }
+                guard !isChromeHidden else { return }
+                withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
+                    isChromeHidden = true
+                }
+            },
+            onSingleTap: {
+                guard isActive else { return }
+                handleBackdropSingleTap()
             }
+        )
+    }
+
+    /// The active page's playing video or Live Photo, which the zoom
+    /// container shows inside its zoomed layer.
+    private var playbackOverlay: AnyView? {
+        switch playbackMode {
+        case .playableVideo:
+            guard let player = videoController.player else { return nil }
+            return AnyView(PhoneVideoPlayerLayerView(player: player))
+        case .playableLivePhoto:
+            guard let livePhoto = livePhotoLoader.livePhoto else { return nil }
+            return AnyView(
+                PhoneLivePhotoPlayerView(
+                    livePhoto: livePhoto,
+                    isMuted: PhoneMediaAudioSessionController.defaultIsMuted,
+                    playTrigger: livePhotoPlayTrigger,
+                    onPlaybackChange: { (playing: Bool) in
+                        isLivePhotoPlaying = playing
+                    }
+                )
+            )
+        case .stillPhoto, .previewOnlyVideo:
+            return nil
         }
     }
 
@@ -1306,10 +1314,8 @@ struct WritingPage: View {
         isShowingExpandedEditor = false
         focusedCommentTarget = nil
         activeCommentTarget = nil
-        zoomScale = 1.0
-        liveMagnification = 1.0
-        zoomOffset = .zero
-        livePanOffset = .zero
+        isPhotoZoomed = false
+        zoomResetToken += 1
         dragTranslationY = 0
         isDraggingVertically = false
         currentPhotoID = nextCanonicalID
@@ -1325,10 +1331,8 @@ struct WritingPage: View {
         videoController.pause()
         focusedCommentTarget = nil
         isChromeHidden = false
-        zoomScale = 1.0
-        liveMagnification = 1.0
-        zoomOffset = .zero
-        livePanOffset = .zero
+        isPhotoZoomed = false
+        zoomResetToken += 1
         actions.beginWriting(for: writingTargetID)
         hasSavedDraftInSitting = (actions.draftSavedCount[writingTargetID] ?? 0) > 0
         draftHasUnsavedEdits = false
@@ -1405,7 +1409,7 @@ struct WritingPage: View {
         }
     }
 
-    // MARK: Fullscreen toggle, pinch-zoom & vertical pull-down dismiss (A-12, motion.md 6.1)
+    // MARK: Fullscreen toggle & vertical pull-down dismiss (A-12, motion.md 6.1)
 
     private func handleBackdropSingleTap() {
         if isEditorFocused {
@@ -1418,66 +1422,16 @@ struct WritingPage: View {
         let willHide: Bool = !isChromeHidden
         withAnimation(Motion.animation(willHide ? Motion.fadeOut : Motion.fadeIn, reduceMotion: reduceMotion)) {
             isChromeHidden = willHide
-            if !willHide && PhoneMediaViewerGesturePolicy.isZoomed(zoomScale) {
-                zoomScale = PhoneMediaViewerGesturePolicy.minimumZoomScale
-                liveMagnification = 1.0
-                zoomOffset = .zero
-                livePanOffset = .zero
-            }
+        }
+        if !willHide && isPhotoZoomed {
+            zoomResetToken += 1
         }
     }
 
-    private var doubleTapZoomGesture: some Gesture {
-        TapGesture(count: 2)
-            .onEnded {
-                guard mode == .reading else { return }
-                let zoomingIn: Bool = !PhoneMediaViewerGesturePolicy.isZoomed(zoomScale)
-                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                    zoomScale = zoomingIn
-                        ? PhoneMediaViewerGesturePolicy.doubleTapZoomScale
-                        : PhoneMediaViewerGesturePolicy.minimumZoomScale
-                    liveMagnification = 1.0
-                    zoomOffset = .zero
-                    livePanOffset = .zero
-                    if zoomingIn {
-                        isChromeHidden = true
-                    }
-                }
-            }
-    }
-
-    private var pinchZoomGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { (value: MagnifyGesture.Value) in
-                guard mode == .reading else { return }
-                liveMagnification = value.magnification
-                if PhoneMediaViewerGesturePolicy.isZoomed(zoomScale * value.magnification), !isChromeHidden {
-                    withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) {
-                        isChromeHidden = true
-                    }
-                }
-            }
-            .onEnded { (value: MagnifyGesture.Value) in
-                guard mode == .reading else { return }
-                let settled: CGFloat = PhoneMediaViewerGesturePolicy.settledScale(zoomScale * value.magnification)
-                withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
-                    zoomScale = settled
-                    liveMagnification = 1.0
-                    if !PhoneMediaViewerGesturePolicy.isZoomed(settled) {
-                        zoomOffset = .zero
-                        livePanOffset = .zero
-                    }
-                }
-            }
-    }
-
-    private func verticalDismissOrZoomPanGesture(containerSize: CGSize) -> some Gesture {
+    private func verticalDismissGesture(containerSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { (value: DragGesture.Value) in
-                if isZoomed {
-                    livePanOffset = value.translation
-                    return
-                }
+                guard !isZoomed else { return }
                 if !isDraggingVertically {
                     let leadingDistance: CGFloat = layoutDirection == .rightToLeft
                         ? max(0, containerSize.width - value.startLocation.x)
@@ -1494,23 +1448,7 @@ struct WritingPage: View {
                 crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
             }
             .onEnded { (value: DragGesture.Value) in
-                if isZoomed {
-                    let proposed = CGSize(
-                        width: zoomOffset.width + value.translation.width,
-                        height: zoomOffset.height + value.translation.height
-                    )
-                    let clamped = PhoneMediaViewerGesturePolicy.clampedPanOffset(
-                        proposed: proposed,
-                        containerSize: containerSize,
-                        scale: effectiveZoomScale
-                    )
-                    withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
-                        zoomOffset = clamped
-                        livePanOffset = .zero
-                    }
-                    return
-                }
-                guard isDraggingVertically else { return }
+                guard !isZoomed, isDraggingVertically else { return }
                 isDraggingVertically = false
                 crossedCloseThreshold = false
 
