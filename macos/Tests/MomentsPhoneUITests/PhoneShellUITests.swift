@@ -107,4 +107,91 @@ final class PhoneShellUITests: PhoneUITestCase {
         XCTAssertEqual(chaptersTabBar.buttons.count, 3, "scrolling up mid-list on Chapters should expand native 3-tab bar")
         XCTAssertTrue(chaptersTabBar.buttons["Chapters"].isSelected, "expanding mid-list must preserve active Chapters tab")
     }
+
+    /// Verifies Item 111-P7 end-to-end on Apple's genuine native iOS 26 Liquid Glass `UITabBar`:
+    /// - Gesture A: scrolling down to start shrinking `UITabBar` and IMMEDIATELY reversing upward
+    ///   mid-shrink (no settle gap, staying mid-list nowhere near top) expands back to the 3-tab bar
+    ///   instead of getting stuck as the 1-button orb.
+    /// - Gesture B: mid-shrink reversal followed by continuous upward scrolling & `up -> pause -> up`
+    ///   recovers cleanly while preserving `Moments` selection, and hard bottom rubber-band overscroll
+    ///   bounces never falsely expand the minimized orb.
+    func testNativeTabBarMidShrinkReversalAndContinuousUpwardScrollRecovery() {
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        _ = expect("moments.photo", "Moments photo grid did not appear")
+        settle(0.5)
+
+        let tabBar: XCUIElement = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 5), "genuine native TabView should render UITabBar")
+        XCTAssertEqual(tabBar.buttons.count, 3, "initial top of Moments should show 3-tab bar")
+
+        let window: XCUIElement = app.windows.firstMatch
+
+        // Gesture A: Drag downward (~340pt) to initiate UIKit's ~350ms Liquid Glass shrink-to-orb,
+        // then IMMEDIATELY (zero settle, mid-shrink!) reverse upward (~140pt, staying well mid-list).
+        let downAStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+        let downAEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        let upAStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+        let upAEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.52))
+
+        downAStart.press(forDuration: 0.01, thenDragTo: downAEnd, withVelocity: .default, thenHoldForDuration: 0)
+        upAStart.press(forDuration: 0.01, thenDragTo: upAEnd, withVelocity: .default, thenHoldForDuration: 0)
+        settle(0.9)
+
+        XCTAssertEqual(
+            tabBar.buttons.count, 3,
+            "Gesture A: immediate mid-shrink upward reversal must expand back to 3-tab bar instead of getting stuck minimized"
+        )
+        XCTAssertTrue(tabBar.buttons["Moments"].isSelected, "Gesture A: active Moments tab must be preserved")
+
+        // Gesture B1: Scroll deep down, reverse immediately mid-shrink, pause briefly, then drag up again
+        // (`up -> pause -> up`) while still mid-list — must remain expanded with Moments selected.
+        let downBStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.80))
+        let downBEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
+        let upB1Start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        let upB1End = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.46))
+        let upB2Start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+        let upB2End = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+
+        downBStart.press(forDuration: 0.01, thenDragTo: downBEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        upB1Start.press(forDuration: 0.01, thenDragTo: upB1End, withVelocity: .slow, thenHoldForDuration: 0)
+        settle(0.35)
+        upB2Start.press(forDuration: 0.01, thenDragTo: upB2End, withVelocity: .slow, thenHoldForDuration: 0)
+        settle(0.8)
+
+        XCTAssertEqual(
+            tabBar.buttons.count, 3,
+            "Gesture B1: mid-shrink reversal + `up -> pause -> up` must expand back to 3-tab bar"
+        )
+        XCTAssertTrue(tabBar.buttons["Moments"].isSelected, "Gesture B1: active Moments tab must be preserved")
+
+        // Gesture B2: Hard bottom rubber-band overscroll bounce (single fast fling slamming
+        // into the bottom edge and rebounding) must NEVER falsely expand the minimized orb,
+        // and a subsequent intentional upward drag away from bottom must expand cleanly.
+        let bottomStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let bottomEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.14))
+        bottomStart.press(forDuration: 0.01, thenDragTo: bottomEnd, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.8)
+
+        let bottomButtons: [XCUIElement] = tabBar.buttons.allElementsBoundByIndex
+        XCTAssertEqual(
+            bottomButtons.count, 1,
+            "Gesture B2: hard bottom rubber-band bounce must keep native UITabBar minimized as orb, got \(bottomButtons.map { "\($0.label)=\($0.frame)" })"
+        )
+        if let orb = bottomButtons.first {
+            XCTAssertLessThan(orb.frame.width, 72, "Gesture B2: minimized orb width should stay compact")
+            XCTAssertLessThan(orb.frame.minX, 80, "Gesture B2: minimized orb should sit at bottom-left")
+        }
+
+        let recoverStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38))
+        let recoverEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.54))
+        recoverStart.press(forDuration: 0.02, thenDragTo: recoverEnd, withVelocity: .slow, thenHoldForDuration: 0)
+        settle(0.8)
+
+        XCTAssertEqual(
+            tabBar.buttons.count, 3,
+            "Gesture B2: intentional upward scroll away from bottom must expand back to 3-tab bar"
+        )
+        XCTAssertTrue(tabBar.buttons["Moments"].isSelected, "Gesture B2: active Moments tab must be preserved")
+    }
 }

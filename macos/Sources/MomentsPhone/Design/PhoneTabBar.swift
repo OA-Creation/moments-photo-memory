@@ -965,10 +965,20 @@ enum PhoneTabBarMinimizedOrbFinder {
     static let minOrbDimension: CGFloat = 20
     static let maxOrbDimension: CGFloat = 72
 
-    /// Returns the single visible compact orb `UIControl` inside `tabBar` when
-    /// `UITabBar` is minimized, or `nil` when expanded (multiple visible tab
-    /// controls) or when no matching `.primaryActionTriggered` control exists.
-    static func findMinimizedOrbControl(in tabBar: UIView) -> UIControl? {
+    /// Public-UIKit structural state of Apple's native iOS 26 `UITabBar`.
+    enum VisualState: Equatable {
+        /// Multi-tab expanded bar (`visibleControls.count >= 2`).
+        case expanded
+        /// Compact minimized orb `UIControl` ready to receive `.primaryActionTriggered`.
+        case minimized(UIControl)
+        /// Mid-transition (no visible controls, or a single morphing control outside orb bounds).
+        case transitioning
+    }
+
+    /// Inspects `tabBar` using strictly public UIKit view properties to distinguish
+    /// an expanded multi-tab bar, a ready minimized orb control, and an in-flight
+    /// morph transition.
+    static func visualState(in tabBar: UIView) -> VisualState {
         var visibleControls: [UIControl] = []
         func collectVisibleControls(in view: UIView) {
             guard !view.isHidden, view.alpha > 0.01 else { return }
@@ -982,24 +992,37 @@ enum PhoneTabBarMinimizedOrbFinder {
         }
         collectVisibleControls(in: tabBar)
 
-        guard visibleControls.count == 1, let candidate = visibleControls.first else {
-            return nil
+        if visibleControls.count == 1, let candidate = visibleControls.first {
+            let rectInBar: CGRect = candidate.convert(candidate.bounds, to: tabBar)
+            if rectInBar.width >= minOrbDimension,
+               rectInBar.width <= maxOrbDimension,
+               rectInBar.height >= minOrbDimension,
+               rectInBar.height <= maxOrbDimension,
+               candidate.allControlEvents.contains(.primaryActionTriggered) {
+                return .minimized(candidate)
+            }
+            return .transitioning
         }
-        let rectInBar: CGRect = candidate.convert(candidate.bounds, to: tabBar)
-        guard rectInBar.width >= minOrbDimension,
-              rectInBar.width <= maxOrbDimension,
-              rectInBar.height >= minOrbDimension,
-              rectInBar.height <= maxOrbDimension,
-              candidate.allControlEvents.contains(.primaryActionTriggered) else {
-            return nil
+        if visibleControls.count >= 2 {
+            return .expanded
         }
-        return candidate
+        return .transitioning
+    }
+
+    /// Returns the single visible compact orb `UIControl` inside `tabBar` when
+    /// `UITabBar` is minimized, or `nil` when expanded (multiple visible tab
+    /// controls) or when no matching `.primaryActionTriggered` control exists.
+    static func findMinimizedOrbControl(in tabBar: UIView) -> UIControl? {
+        if case .minimized(let control) = visualState(in: tabBar) {
+            return control
+        }
+        return nil
     }
 }
 
 /// Pure deterministic directional-hysteresis state machine coordinating
 /// mid-list upward-scroll expansion of Apple's genuine native iOS 26 Liquid Glass
-/// `UITabBar` across `Recent`, `Chapters`, and `Moments` (Item 111 · Package 111-P6).
+/// `UITabBar` across `Recent`, `Chapters`, and `Moments` (Item 111 · Packages 111-P6 / 111-P7).
 ///
 /// Why this exists:
 /// Apple's native `.tabBarMinimizeBehavior(.onScrollDown)` smoothly shrinks the
@@ -1020,16 +1043,19 @@ struct PhoneTabBarMinimizePolicy: Equatable, Sendable {
     static let jitterEpsilon: Double = 0.5
 
     /// Prevents redundant expand triggers during a single continuous upward scroll run;
-    /// cleared as soon as the user scrolls down again or returns to top.
+    /// cleared when the gesture returns to `.idle`, when the user scrolls down again,
+    /// when returning to top, or when the controller confirms `UITabBar` is still
+    /// minimized after a cooldown.
     private(set) var didExpandForCurrentUpwardRun: Bool = false
     private var lastClampedOffsetY: Double?
     private var anchorOffsetY: Double?
-    private var lastDirection: Int = 0
+    /// Last observed user scroll direction (`+1` down, `-1` up, `0` neutral).
+    private(set) var lastDirection: Int = 0
     /// Direction observed while the user's finger was actively dragging (`+1` down,
     /// `-1` up, `0` none). Guarantees that upward rebound during `.decelerating`
     /// after a downward flick (bottom rubber-band bounce) can never falsely trigger expand.
     private var lastActiveDragDirection: Int = 0
-    private var inBottomOverscroll: Bool = false
+    private(set) var inBottomOverscroll: Bool = false
 
     /// Processes a vertical scroll sample and phase. Returns `true` when the
     /// controller should trigger Apple's native animated reverse-morph expand.
@@ -1086,11 +1112,14 @@ struct PhoneTabBarMinimizePolicy: Equatable, Sendable {
         let clampedY: Double = min(max(rawOffset, 0), maxOffset)
 
         // Programmatic or idle layout adjustments resync baseline without triggering.
+        // Clearing `didExpandForCurrentUpwardRun` on `.idle` ensures pausing mid-list
+        // and dragging upward again (`up -> idle -> up`) can always expand cleanly.
         guard phase.isUserDriven else {
             lastClampedOffsetY = clampedY
             anchorOffsetY = clampedY
             lastDirection = 0
             if phase == .idle {
+                didExpandForCurrentUpwardRun = false
                 inBottomOverscroll = false
                 lastActiveDragDirection = 0
             }
@@ -1154,7 +1183,7 @@ struct PhoneTabBarMinimizePolicy: Equatable, Sendable {
             }
         } else {
             // Mid-list upward scroll > 16pt triggers Apple's native reverse morph
-            // once per continuous upward run.
+            // once per continuous upward run (unless cleared by controller cooldown retry).
             if !didExpandForCurrentUpwardRun, -cumulativeDelta > Self.expandUpwardThreshold {
                 didExpandForCurrentUpwardRun = true
                 anchorOffsetY = clampedY
@@ -1164,6 +1193,19 @@ struct PhoneTabBarMinimizePolicy: Equatable, Sendable {
 
         lastClampedOffsetY = clampedY
         return shouldExpand
+    }
+
+    /// Releases the single-run upward expand latch when the controller verifies
+    /// that `UITabBar` is still minimized after a cooldown, so continuous upward
+    /// scrolling can retry without permanently locking out until top.
+    mutating func clearUpwardExpandLatch() {
+        didExpandForCurrentUpwardRun = false
+    }
+
+    /// Marks the current upward run as having dispatched an expand action (used
+    /// when a deferred mid-shrink retry fires cleanly).
+    mutating func markExpandedForCurrentUpwardRun() {
+        didExpandForCurrentUpwardRun = true
     }
 
     /// Resets directional tracking when switching tabs.
@@ -1183,15 +1225,51 @@ struct PhoneTabBarMinimizePolicy: Equatable, Sendable {
 @MainActor
 @Observable
 final class PhoneTabBarMinimizeController {
+    /// Polling cadence for the deferred mid-shrink verification/retry task.
+    static let pendingExpandPollInterval: TimeInterval = 0.07
+    /// Minimum cooldown between consecutive `.primaryActionTriggered` retries inside
+    /// the deferred mid-shrink task if UIKit ignored an earlier action while shrinking.
+    static let expandRetryCooldown: TimeInterval = 0.21
+    /// Cooldown before clearing `didExpandForCurrentUpwardRun` during continuous upward
+    /// scrolling when `UITabBar` is still minimized as the bottom-left orb.
+    static let continuousUpwardRetryCooldown: TimeInterval = 0.24
+    /// Upper bound for the deferred mid-shrink verification/retry window (covers
+    /// UIKit's ~350ms shrink-to-orb animation plus a confirmation/retry pass).
+    static let pendingExpandMaxDuration: TimeInterval = 0.56
+    /// Maximum `.primaryActionTriggered` dispatches within a single deferred retry task.
+    static let maxPendingExpandDispatches: Int = 3
+
     @ObservationIgnored private weak var tabBarController: UITabBarController?
     @ObservationIgnored private var activeTab: PhoneTab
     @ObservationIgnored private var policy = PhoneTabBarMinimizePolicy()
     @ObservationIgnored private var phasesByTab: [PhoneTab: PhoneVerticalScrollPhase] = [:]
     @ObservationIgnored private var lastSamplesByTab: [PhoneTab: PhoneVerticalScrollSample] = [:]
+    @ObservationIgnored private var pendingExpandTask: Task<Void, Never>?
+    @ObservationIgnored private var lastExpandDispatchUptime: TimeInterval?
+    @ObservationIgnored private let now: @MainActor () -> TimeInterval
+    @ObservationIgnored private let sleep: @MainActor (TimeInterval) async -> Void
     @ObservationIgnored private(set) var expandTriggerCount: Int = 0
+    @ObservationIgnored private(set) var expandActionDispatchCount: Int = 0
 
-    init(initialTab: PhoneTab = .recent) {
+    var hasPendingExpandRetry: Bool {
+        pendingExpandTask != nil
+    }
+
+    init(
+        initialTab: PhoneTab = .recent,
+        now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sleep: @escaping @MainActor (TimeInterval) async -> Void = { seconds in
+            let nanoseconds = UInt64(max(0, seconds) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
+        }
+    ) {
         self.activeTab = initialTab
+        self.now = now
+        self.sleep = sleep
+    }
+
+    deinit {
+        pendingExpandTask?.cancel()
     }
 
     func attach(tabBarController: UITabBarController) {
@@ -1200,6 +1278,8 @@ final class PhoneTabBarMinimizeController {
 
     func setActiveTab(_ tab: PhoneTab) {
         guard activeTab != tab else { return }
+        cancelPendingExpandRetry()
+        lastExpandDispatchUptime = nil
         activeTab = tab
         policy.resetForTabSwitch()
         if let sample = lastSamplesByTab[tab] {
@@ -1217,6 +1297,9 @@ final class PhoneTabBarMinimizeController {
         guard tab == activeTab, let sample = lastSamplesByTab[tab] else { return }
         if policy.update(offsetY: sample.offsetY, maxOffsetY: sample.maxOffsetY, phase: phase) {
             triggerNativeExpand()
+        } else if policy.lastDirection > 0 || policy.inBottomOverscroll {
+            cancelPendingExpandRetry()
+            lastExpandDispatchUptime = nil
         }
     }
 
@@ -1224,8 +1307,12 @@ final class PhoneTabBarMinimizeController {
         lastSamplesByTab[tab] = sample
         guard tab == activeTab else { return }
         let phase: PhoneVerticalScrollPhase = phasesByTab[tab] ?? .idle
+        maybeResetStuckUpwardLatch(for: phase)
         if policy.update(offsetY: sample.offsetY, maxOffsetY: sample.maxOffsetY, phase: phase) {
             triggerNativeExpand()
+        } else if policy.lastDirection > 0 || policy.inBottomOverscroll {
+            cancelPendingExpandRetry()
+            lastExpandDispatchUptime = nil
         }
     }
 
@@ -1239,13 +1326,98 @@ final class PhoneTabBarMinimizeController {
               let orbControl = PhoneTabBarMinimizedOrbFinder.findMinimizedOrbControl(in: tabBar) else {
             return false
         }
+        lastExpandDispatchUptime = now()
+        expandActionDispatchCount += 1
         orbControl.sendActions(for: .primaryActionTriggered)
         return true
     }
 
+    /// Releases the upward-run latch during continuous upward scrolling if the
+    /// tab bar is STILL minimized as the bottom-left orb after the retry cooldown
+    /// (or if no expand action has been dispatched yet because shrink was mid-flight).
+    private func maybeResetStuckUpwardLatch(for phase: PhoneVerticalScrollPhase) {
+        guard phase.isUserDriven,
+              policy.didExpandForCurrentUpwardRun,
+              let tabBar = tabBarController?.tabBar,
+              PhoneTabBarMinimizedOrbFinder.findMinimizedOrbControl(in: tabBar) != nil else {
+            return
+        }
+        let elapsed: TimeInterval = lastExpandDispatchUptime.map { now() - $0 } ?? .infinity
+        if elapsed >= Self.continuousUpwardRetryCooldown {
+            policy.clearUpwardExpandLatch()
+        }
+    }
+
     private func triggerNativeExpand() {
         expandTriggerCount += 1
-        _ = expandMinimizedTabBarIfNeeded()
+        let dispatched: Bool = expandMinimizedTabBarIfNeeded()
+        schedulePendingExpandRetry(didDispatchImmediately: dispatched)
+    }
+
+    private func cancelPendingExpandRetry() {
+        pendingExpandTask?.cancel()
+        pendingExpandTask = nil
+    }
+
+    /// Handles mid-shrink direction reversals (`down -> immediate up`) where either:
+    /// 1. `findMinimizedOrbControl` returned `nil` because UIKit's ~350ms shrink
+    ///    transition had not yet settled into the minimized orb, OR
+    /// 2. `sendActions(for: .primaryActionTriggered)` was ignored by UIKit while
+    ///    the shrink transition was still in flight.
+    ///
+    /// Cancels immediately if the user reverses downward, enters bottom overscroll,
+    /// switches tabs, or once `UITabBar` confirms expansion (`visibleControls.count >= 2`).
+    private func schedulePendingExpandRetry(didDispatchImmediately: Bool) {
+        cancelPendingExpandRetry()
+        let startUptime: TimeInterval = now()
+        let pollInterval: TimeInterval = Self.pendingExpandPollInterval
+        let retryCooldown: TimeInterval = Self.expandRetryCooldown
+        let maxDuration: TimeInterval = Self.pendingExpandMaxDuration
+
+        pendingExpandTask = Task { @MainActor [weak self] in
+            var hasDispatched: Bool = didDispatchImmediately
+            var dispatchCount: Int = didDispatchImmediately ? 1 : 0
+
+            while !Task.isCancelled {
+                await self?.sleep(pollInterval)
+                guard let self, !Task.isCancelled else { return }
+
+                let currentUptime: TimeInterval = self.now()
+                guard let tabBar = self.tabBarController?.tabBar else {
+                    self.pendingExpandTask = nil
+                    return
+                }
+
+                switch PhoneTabBarMinimizedOrbFinder.visualState(in: tabBar) {
+                case .expanded:
+                    if hasDispatched {
+                        self.pendingExpandTask = nil
+                        return
+                    }
+                case .minimized:
+                    let elapsedSinceLastDispatch: TimeInterval = self.lastExpandDispatchUptime
+                        .map { currentUptime - $0 } ?? .infinity
+                    if !hasDispatched || elapsedSinceLastDispatch >= retryCooldown {
+                        if self.expandMinimizedTabBarIfNeeded() {
+                            self.policy.markExpandedForCurrentUpwardRun()
+                            hasDispatched = true
+                            dispatchCount += 1
+                            if dispatchCount >= Self.maxPendingExpandDispatches {
+                                self.pendingExpandTask = nil
+                                return
+                            }
+                        }
+                    }
+                case .transitioning:
+                    break
+                }
+
+                if currentUptime - startUptime >= maxDuration {
+                    self.pendingExpandTask = nil
+                    return
+                }
+            }
+        }
     }
 }
 
