@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import SwiftUI
 import UIKit
 import XCTest
 @testable import MomentsPhone
@@ -731,6 +732,382 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         XCTAssertEqual(controller.expandTriggerCount, 1)
         XCTAssertEqual(primaryActionFires, 1)
         XCTAssertEqual(tabController.selectedIndex, 2)
+    }
+
+    // MARK: Item 111-P7 mid-shrink reversal, UIKit-ignored retry, cancellation & up->idle->up recovery
+
+    func testNativeTabBarMidShrinkReversalRetriesUntilExpandedAndCancelsOnDownwardScroll() async {
+        let maxY: Double = 1200
+
+        // Helper building a synthetic UITabBarController with controllable expanded / morphing / orb states.
+        func makeTabBarFixture() -> (
+            tabController: UITabBarController,
+            orbContainer: UIView,
+            orbControl: UIControl,
+            expandedContainer: UIView,
+            morphingControl: UIControl
+        ) {
+            let tabController = UITabBarController()
+            tabController.viewControllers = [UIViewController(), UIViewController(), UIViewController()]
+            tabController.selectedIndex = 2
+            tabController.tabBar.frame = CGRect(x: 0, y: 0, width: 402, height: 83)
+            for existing in tabController.tabBar.subviews { existing.isHidden = true }
+
+            let orbContainer = UIView(frame: CGRect(x: 28, y: 7, width: 48, height: 48))
+            let orbControl = UIControl(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+            orbContainer.addSubview(orbControl)
+            tabController.tabBar.addSubview(orbContainer)
+
+            let expandedContainer = UIView(frame: CGRect(x: 64, y: 0, width: 274, height: 62))
+            for x in [4, 90, 176] {
+                let btn = UIControl(frame: CGRect(x: x, y: 4, width: 94, height: 54))
+                btn.addAction(UIAction { _ in }, for: .primaryActionTriggered)
+                expandedContainer.addSubview(btn)
+            }
+            tabController.tabBar.addSubview(expandedContainer)
+
+            let morphingControl = UIControl(frame: CGRect(x: 40, y: 4, width: 180, height: 54))
+            morphingControl.addAction(UIAction { _ in }, for: .primaryActionTriggered)
+            morphingControl.isHidden = true
+            tabController.tabBar.addSubview(morphingControl)
+
+            return (tabController, orbContainer, orbControl, expandedContainer, morphingControl)
+        }
+
+        // 1. VisualState distinguishes expanded, transitioning (0 controls or wide morphing control), and minimized orb.
+        do {
+            let fx = makeTabBarFixture()
+            fx.orbControl.addAction(UIAction { _ in }, for: .primaryActionTriggered)
+
+            fx.orbContainer.isHidden = true
+            fx.expandedContainer.isHidden = false
+            XCTAssertEqual(PhoneTabBarMinimizedOrbFinder.visualState(in: fx.tabController.tabBar), .expanded)
+
+            fx.expandedContainer.isHidden = true
+            XCTAssertEqual(PhoneTabBarMinimizedOrbFinder.visualState(in: fx.tabController.tabBar), .transitioning)
+
+            fx.morphingControl.isHidden = false
+            XCTAssertEqual(PhoneTabBarMinimizedOrbFinder.visualState(in: fx.tabController.tabBar), .transitioning)
+
+            fx.morphingControl.isHidden = true
+            fx.orbContainer.isHidden = false
+            XCTAssertEqual(
+                PhoneTabBarMinimizedOrbFinder.visualState(in: fx.tabController.tabBar),
+                .minimized(fx.orbControl)
+            )
+        }
+
+        // 2. Case A: Mid-shrink nil orb retry (orb appears on tick 2 after user lifted finger -> expands & stops cleanly).
+        do {
+            let fx = makeTabBarFixture()
+            fx.orbContainer.isHidden = true
+            fx.expandedContainer.isHidden = false
+
+            var virtualNow: TimeInterval = 10.0
+            var sleepTicks = 0
+            var primaryActionFires = 0
+            fx.orbControl.addAction(UIAction { _ in
+                primaryActionFires += 1
+                // Simulate UIKit accepting `.primaryActionTriggered` and morphing back to 3 tabs.
+                fx.orbContainer.isHidden = true
+                fx.expandedContainer.isHidden = false
+            }, for: .primaryActionTriggered)
+
+            let controller = PhoneTabBarMinimizeController(
+                initialTab: .moments,
+                now: { virtualNow },
+                sleep: { seconds in
+                    virtualNow += seconds
+                    sleepTicks += 1
+                    if sleepTicks == 2 {
+                        // Simulate UIKit's ~140ms shrink settling into the bottom-left orb.
+                        fx.expandedContainer.isHidden = true
+                        fx.orbContainer.isHidden = false
+                    }
+                    await Task.yield()
+                }
+            )
+            controller.attach(tabBarController: fx.tabController)
+            controller.updatePhase(.interacting, for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 120, maxOffsetY: maxY), for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 340, maxOffsetY: maxY), for: .moments)
+            // Immediate mid-shrink upward reversal while orb is still nil, then finger lifts (.idle).
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 320, maxOffsetY: maxY), for: .moments)
+            controller.updatePhase(.idle, for: .moments)
+
+            XCTAssertEqual(controller.expandTriggerCount, 1)
+            XCTAssertEqual(primaryActionFires, 0, "orb is still mid-shrink at initial reversal")
+            XCTAssertTrue(controller.hasPendingExpandRetry)
+
+            let settled: Bool = await waitUntil { !controller.hasPendingExpandRetry }
+            XCTAssertTrue(settled, "deferred retry task should confirm expansion and stop cleanly")
+            XCTAssertEqual(primaryActionFires, 1, "deferred retry must dispatch once and never double-fire")
+            XCTAssertEqual(
+                PhoneTabBarMinimizedOrbFinder.visualState(in: fx.tabController.tabBar),
+                .expanded
+            )
+            XCTAssertEqual(fx.tabController.selectedIndex, 2)
+        }
+
+        // 3. Case B: UIKit ignores initial `.primaryActionTriggered` mid-shrink -> retries after cooldown and expands.
+        do {
+            let fx = makeTabBarFixture()
+            fx.orbContainer.isHidden = false
+            fx.expandedContainer.isHidden = true
+
+            var virtualNow: TimeInterval = 20.0
+            var primaryActionFires = 0
+            fx.orbControl.addAction(UIAction { _ in
+                primaryActionFires += 1
+                // Ignore the 1st action (UIKit still finishing shrink); accept the 2nd action after cooldown.
+                if primaryActionFires >= 2 {
+                    fx.orbContainer.isHidden = true
+                    fx.expandedContainer.isHidden = false
+                }
+            }, for: .primaryActionTriggered)
+
+            let controller = PhoneTabBarMinimizeController(
+                initialTab: .moments,
+                now: { virtualNow },
+                sleep: { seconds in
+                    virtualNow += seconds
+                    await Task.yield()
+                }
+            )
+            controller.attach(tabBarController: fx.tabController)
+            controller.updatePhase(.interacting, for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 360, maxOffsetY: maxY), for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 340, maxOffsetY: maxY), for: .moments)
+
+            XCTAssertEqual(primaryActionFires, 1)
+            let settled: Bool = await waitUntil { !controller.hasPendingExpandRetry }
+            XCTAssertTrue(settled)
+            XCTAssertEqual(primaryActionFires, 2, "must retry once after cooldown when UIKit ignored initial action")
+            XCTAssertEqual(
+                PhoneTabBarMinimizedOrbFinder.visualState(in: fx.tabController.tabBar),
+                .expanded
+            )
+        }
+
+        // 4. Case C & D: Continuous upward scroll retry after cooldown + `up -> idle -> up` recovery when still minimized.
+        do {
+            let fx = makeTabBarFixture()
+            fx.orbContainer.isHidden = false
+            fx.expandedContainer.isHidden = true
+
+            var virtualNow: TimeInterval = 30.0
+            var primaryActionFires = 0
+            fx.orbControl.addAction(UIAction { _ in
+                primaryActionFires += 1
+            }, for: .primaryActionTriggered)
+
+            // Hold background retry sleep parked so we deterministically test synchronous scroll-layer recovery.
+            let controller = PhoneTabBarMinimizeController(
+                initialTab: .moments,
+                now: { virtualNow },
+                sleep: { _ in
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            )
+            controller.attach(tabBarController: fx.tabController)
+            controller.updatePhase(.interacting, for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 500, maxOffsetY: maxY), for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 480, maxOffsetY: maxY), for: .moments)
+            XCTAssertEqual(primaryActionFires, 1)
+
+            // Within cooldown (100ms), continuing upward does NOT spam dispatch.
+            virtualNow += 0.10
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 450, maxOffsetY: maxY), for: .moments)
+            XCTAssertEqual(primaryActionFires, 1)
+
+            // Past continuousUpwardRetryCooldown (250ms total) with orb STILL visible -> clears latch & retries!
+            virtualNow += 0.16
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 420, maxOffsetY: maxY), for: .moments)
+            XCTAssertEqual(primaryActionFires, 2)
+
+            // `up -> idle -> up` without scrolling down first clears latch on `.idle` and triggers again immediately.
+            controller.updatePhase(.idle, for: .moments)
+            controller.updatePhase(.interacting, for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 395, maxOffsetY: maxY), for: .moments)
+            XCTAssertEqual(primaryActionFires, 3)
+            XCTAssertEqual(fx.tabController.selectedIndex, 2)
+        }
+
+        // 5. Case E: Reversing back downward or switching tabs cancels pending mid-shrink retry immediately.
+        do {
+            let fx = makeTabBarFixture()
+            fx.orbContainer.isHidden = true
+            fx.expandedContainer.isHidden = false
+
+            var virtualNow: TimeInterval = 40.0
+            var primaryActionFires = 0
+            fx.orbControl.addAction(UIAction { _ in
+                primaryActionFires += 1
+            }, for: .primaryActionTriggered)
+
+            let controller = PhoneTabBarMinimizeController(
+                initialTab: .moments,
+                now: { virtualNow },
+                sleep: { seconds in
+                    virtualNow += seconds
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+            )
+            controller.attach(tabBarController: fx.tabController)
+            controller.updatePhase(.interacting, for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 200, maxOffsetY: maxY), for: .moments)
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 350, maxOffsetY: maxY), for: .moments)
+            // Brief upward reversal starts pending retry while orb is nil.
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 330, maxOffsetY: maxY), for: .moments)
+            XCTAssertTrue(controller.hasPendingExpandRetry)
+
+            // User changes mind and scrolls downward again -> cancels pending retry immediately!
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 355, maxOffsetY: maxY), for: .moments)
+            XCTAssertFalse(controller.hasPendingExpandRetry)
+
+            // Even if orb now appears, cancelled task must NOT pop the bar open while scrolling down.
+            fx.expandedContainer.isHidden = true
+            fx.orbContainer.isHidden = false
+            try? await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(primaryActionFires, 0)
+
+            // Switching tabs also cancels an active pending retry cleanly.
+            fx.orbContainer.isHidden = true
+            fx.expandedContainer.isHidden = false
+            controller.updateScroll(PhoneVerticalScrollSample(offsetY: 330, maxOffsetY: maxY), for: .moments)
+            XCTAssertTrue(controller.hasPendingExpandRetry)
+            controller.setActiveTab(.chapters)
+            XCTAssertFalse(controller.hasPendingExpandRetry)
+        }
+    }
+
+    /// Drives a REAL live SwiftUI `TabView` + `.phoneTabBar()` (`.tabBarMinimizeBehavior(.onScrollDown)`)
+    /// inside a live `UIWindow` on the iOS Simulator to verify:
+    /// 1. Genuine mid-shrink direction reversal (`down -> immediate up` while UIKit's ~350ms shrink
+    ///    transition is still in flight) recovers and expands back to the 3-tab bar cleanly.
+    /// 2. Bottom rubber-band overscroll bounce NEVER causes `PhoneTabBarMinimizeController` to
+    ///    falsely trigger expansion (`expandTriggerCount` stays unchanged).
+    func testLiveNativeTabViewMidShrinkReversalAndBottomBounceGuard() async throws {
+        struct LiveHarness: View {
+            @State var tab: PhoneTab = .moments
+            let controller: PhoneTabBarMinimizeController
+
+            var body: some View {
+                TabView(selection: $tab) {
+                    ForEach(PhoneTab.allCases) { entry in
+                        Tab(entry.title, systemImage: entry.symbol, value: entry) {
+                            ScrollView {
+                                LazyVStack(spacing: 12) {
+                                    ForEach(0..<80, id: \.self) { idx in
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .fill(Color.gray.opacity(0.2))
+                                            .frame(height: 56)
+                                            .overlay(Text("Row \(idx)"))
+                                    }
+                                }
+                                .padding()
+                            }
+                            .phoneTabBarScrollTracking(for: entry)
+                            .phoneNativeTabInteractiveSwipe(
+                                isAtRoot: { true },
+                                onTabCommitted: { _ in },
+                                minimizeController: controller
+                            )
+                        }
+                    }
+                }
+                .phoneTabBar()
+                .environment(controller)
+            }
+        }
+
+        let controller = PhoneTabBarMinimizeController(initialTab: .moments)
+        let host = UIHostingController(rootView: LiveHarness(controller: controller))
+
+        let windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window: UIWindow = windowScene.map { UIWindow(windowScene: $0) }
+            ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        func findTabBarController(from vc: UIViewController?) -> UITabBarController? {
+            guard let vc else { return nil }
+            if let tbc = vc as? UITabBarController { return tbc }
+            for child in vc.children {
+                if let found = findTabBarController(from: child) { return found }
+            }
+            return nil
+        }
+
+        func findVerticalScrollView(in view: UIView) -> UIScrollView? {
+            if let sv = view as? UIScrollView, sv.contentSize.height > sv.bounds.height + 100 {
+                return sv
+            }
+            for sub in view.subviews {
+                if let found = findVerticalScrollView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let ready = await waitUntil(timeout: .seconds(5)) {
+            findTabBarController(from: host) != nil && findVerticalScrollView(in: window) != nil
+        }
+        XCTAssertTrue(ready, "live TabView and vertical ScrollView must mount")
+
+        let tabBarController = try XCTUnwrap(findTabBarController(from: host))
+        let scrollView = try XCTUnwrap(findVerticalScrollView(in: window))
+        let tabBar = tabBarController.tabBar
+        try? await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertEqual(
+            PhoneTabBarMinimizedOrbFinder.visualState(in: tabBar),
+            .expanded,
+            "live native UITabBar should start expanded"
+        )
+
+        let topY = -scrollView.adjustedContentInset.top
+        let maxOffsetY = Double(scrollView.contentSize.height + scrollView.adjustedContentInset.top + scrollView.adjustedContentInset.bottom - scrollView.bounds.height)
+        XCTAssertGreaterThan(maxOffsetY, 1000, "test list should be tall enough for mid-list & bottom tests")
+
+        // Verify live controller + UITabBar behavior when scrolling down and reversing upward mid-shrink.
+        // Drive scrollView contentOffset smoothly down, then immediately reverse upward mid-shrink.
+        controller.updatePhase(.interacting, for: .moments)
+        scrollView.setContentOffset(CGPoint(x: 0, y: topY + 120), animated: false)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 120, maxOffsetY: maxOffsetY), for: .moments)
+        scrollView.setContentOffset(CGPoint(x: 0, y: topY + 380), animated: false)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 380, maxOffsetY: maxOffsetY), for: .moments)
+
+        // Immediately reverse upward mid-shrink (380 -> 340) while still well mid-list.
+        scrollView.setContentOffset(CGPoint(x: 0, y: topY + 340), animated: false)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: 340, maxOffsetY: maxOffsetY), for: .moments)
+        controller.updatePhase(.idle, for: .moments)
+
+        try? await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(
+            PhoneTabBarMinimizedOrbFinder.visualState(in: tabBar),
+            .expanded,
+            "live native UITabBar must stay/recover expanded after mid-shrink upward reversal"
+        )
+
+        // Verify hard bottom rubber-band bounce NEVER fires controller expandTriggerCount.
+        let triggersBeforeBottom = controller.expandTriggerCount
+        controller.updatePhase(.interacting, for: .moments)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: maxOffsetY + 90, maxOffsetY: maxOffsetY), for: .moments)
+        controller.updatePhase(.decelerating, for: .moments)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: maxOffsetY + 40, maxOffsetY: maxOffsetY), for: .moments)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: maxOffsetY, maxOffsetY: maxOffsetY), for: .moments)
+        controller.updateScroll(PhoneVerticalScrollSample(offsetY: maxOffsetY - 22, maxOffsetY: maxOffsetY), for: .moments)
+        controller.updatePhase(.idle, for: .moments)
+        XCTAssertEqual(
+            controller.expandTriggerCount,
+            triggersBeforeBottom,
+            "bottom rubber-band overscroll rebound must never trigger controller expansion"
+        )
     }
 
     private func waitUntil(
