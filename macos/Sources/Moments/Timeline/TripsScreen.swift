@@ -5036,6 +5036,9 @@ struct ChapterReadList: View {
         ForEach(plan.lines) { line in
             lineView(line, plan: plan)
                 .padding(.top, line.topPadding)
+                // A day's first line has the day's id: the jump strip
+                // scrolls to it.
+                .id(line.id)
         }
     }
 
