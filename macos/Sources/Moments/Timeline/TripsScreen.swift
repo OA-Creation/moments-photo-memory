@@ -4294,6 +4294,9 @@ private struct TripDetailView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = ScrollProbe.count("chapter.page.body")
+        #endif
         ScrollViewReader { scrollProxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -4470,7 +4473,10 @@ private struct TripDetailView: View {
                     .padding(.bottom, 24)
                 }
 
-                LazyVStack(alignment: .leading, spacing: 40) {
+                // One lazy line per heading, journey and block of photos
+                // (ChapterReadLines), so a long day is built as it scrolls
+                // into view, not all at once.
+                LazyVStack(alignment: .leading, spacing: 0) {
                     // Which days hold whose photos, read once for every day's menu.
                     let sharedDays = sharedDaysSummary
                     // Everything each day row looks up, worked out once for
@@ -4481,7 +4487,8 @@ private struct TripDetailView: View {
                     } ?? monthStarts
                     let firstDated: String? = firstDatedDayID
                     let dayMemories: [String: [CollectionMemory]] = memoriesByDay
-                    if let passing, trip.itemIDSet.isDisjoint(with: passing) {
+                    let noMatches: Bool = passing.map { trip.itemIDSet.isDisjoint(with: $0) } ?? false
+                    if noMatches {
                         PaperEmptyState(
                             symbol: "line.3.horizontal.decrease.circle",
                             title: String(localized: "No matching photos"),
@@ -4490,37 +4497,36 @@ private struct TripDetailView: View {
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("trips.detail.noMatches")
                     }
-                    ForEach(rows) { (row: Row) in
-                        switch row {
-                        case let .outing(outing):
-                            if passing == nil {
-                                LongStayOutingLine(outing: outing) { onOpenOuting(outing.id) }
+                    ChapterReadList(
+                        entries: rows.compactMap { (row: Row) -> ChapterReadList.Entry? in
+                            switch row {
+                            case let .outing(outing):
+                                return passing == nil ? .outing(outing) : nil
+                            case let .day(whole):
+                                guard let day: TimelineDay = Self.shown(whole, passing: passing) else { return nil }
+                                let month: ChapterReadList.Month? = starts.contains(day.id) ? day.date.map { (date: Date) -> ChapterReadList.Month in
+                                    ChapterReadList.Month(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, media: MediaCounts)? in counts[String(key.prefix(7))] })
+                                } : nil
+                                return .day(ChapterReadList.DayEntry(
+                                    day: day,
+                                    month: month,
+                                    number: numbers[day.id],
+                                    memories: day.memoryKey.flatMap { (key: String) -> [CollectionMemory]? in dayMemories[key] } ?? [],
+                                    actions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated)
+                                ))
                             }
-                        case let .day(whole):
-                            if let day: TimelineDay = Self.shown(whole, passing: passing) {
-                                VStack(alignment: .leading, spacing: 16) {
-                                    if starts.contains(day.id), let date = day.date {
-                                        monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, media: MediaCounts)? in counts[String(key.prefix(7))] })
-                                    }
-                                    TripDaySection(
-                                        day: day,
-                                        number: numbers[day.id],
-                                        memories: day.memoryKey.flatMap { (key: String) -> [CollectionMemory]? in dayMemories[key] } ?? [],
-                                        itemByID: itemByID,
-                                        onOpen: open,
-                                        dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated),
-                                        currentCoverID: cover?.id,
-                                        onSetCover: trip.isUnsorted ? nil : { itemID in actions.setCover(trip.id, itemID) },
-                                        commentsByMemoryID: commentsByMemoryID,
-                                        partnerFace: partnerFace,
-                                        epigraphRef: epigraphRef,
-                                        onToggleEpigraph: trip.isUnsorted ? nil : toggleEpigraph
-                                    )
-                                }
-                                .id(day.id)
-                            }
-                        }
-                    }
+                        },
+                        leadingSpace: noMatches,
+                        itemByID: itemByID,
+                        onOpen: open,
+                        onOpenOuting: onOpenOuting,
+                        currentCoverID: cover?.id,
+                        onSetCover: trip.isUnsorted ? nil : { itemID in actions.setCover(trip.id, itemID) },
+                        commentsByMemoryID: commentsByMemoryID,
+                        partnerFace: partnerFace,
+                        epigraphRef: epigraphRef,
+                        onToggleEpigraph: trip.isUnsorted ? nil : toggleEpigraph
+                    )
                 }
 
                 if let target, !around.isEmpty {
@@ -4725,19 +4731,6 @@ private struct TripDetailView: View {
         }
         #endif
         }
-    }
-
-    /// "October 2026", and for a long stay how much of it has photos.
-    private func monthHeading(date: Date, counts: (days: Int, media: MediaCounts)?) -> some View {
-        HStack(spacing: 6) {
-            Text(date, format: .dateTime.month(.wide).year().locale(locale))
-                .textCase(.uppercase)
-            if let counts {
-                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, media: counts.media))")
-            }
-        }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(Paper.muted)
     }
 
     /// A day can only lose this person's own photos, so a day holding only
@@ -4955,29 +4948,177 @@ private struct TripAroundSection: View {
 
 /// One day of a chapter: its heading ("Day 2", or the date), its memory
 /// line, then its places and travel.
-struct TripDaySection: View {
+/// The chapter's days as one flat run of lazy lines (`ChapterReadLines`):
+/// a day's heading, each journey, each place's heading and each block of
+/// photos is a line of its own, so only what scrolls into view is built.
+/// Its body is a `ForEach`, so the lines sit directly in the page's
+/// `LazyVStack`.
+struct ChapterReadList: View {
+    struct Month {
+        let date: Date
+        let counts: (days: Int, media: MediaCounts)?
+    }
+
+    struct DayEntry {
+        let day: TimelineDay
+        let month: Month?
+        let number: Int?
+        let memories: [CollectionMemory]
+        let actions: TripDayActions?
+    }
+
+    enum Entry {
+        case outing(LongStayOuting)
+        case day(DayEntry)
+    }
+
+    let entries: [Entry]
+    /// Something (the no-matches note) comes before the first line.
+    let leadingSpace: Bool
+    let itemByID: [String: MediaItem]
+    let onOpen: (String) -> Void
+    let onOpenOuting: (String) -> Void
+    var currentCoverID: String? = nil
+    var onSetCover: ((String) -> Void)? = nil
+    var commentsByMemoryID: [String: [ChapterCommentSnapshot]] = [:]
+    var partnerFace: FaceObservation? = nil
+    var epigraphRef: String? = nil
+    var onToggleEpigraph: ((String) -> Void)? = nil
+    @Environment(PhotoStackModel.self) private var stacks
+    @Environment(\.locale) private var locale
+
+    /// What the lines point back to.
+    private struct Plan {
+        var lines: [ChapterReadLines.Line] = []
+        var days: [String: DayEntry] = [:]
+        var outings: [String: LongStayOuting] = [:]
+        var places: [String: TimelinePlace] = [:]
+        var blocks: [String: [ChapterEditorialLayout.Block]] = [:]
+        var travels: [String: TimelineTravel] = [:]
+    }
+
+    private static func key(_ dayID: String, _ eventID: String) -> String { dayID + "|" + eventID }
+
+    private var plan: Plan {
+        var plan = Plan()
+        var rows: [ChapterReadLines.Row] = []
+        rows.reserveCapacity(entries.count)
+        for entry in entries {
+            switch entry {
+            case let .outing(outing):
+                plan.outings[outing.id] = outing
+                rows.append(.outing(id: outing.id))
+            case let .day(dayEntry):
+                let day = dayEntry.day
+                plan.days[day.id] = dayEntry
+                let events: [ChapterReadLines.Event] = day.events.map { event in
+                    switch event {
+                    case let .travel(travel):
+                        plan.travels[Self.key(day.id, travel.id)] = travel
+                        return .travel(id: travel.id)
+                    case let .place(place):
+                        let key = Self.key(day.id, place.id)
+                        let blocks = TripPlaceBlock.blocks(for: place, stacks: stacks)
+                        plan.places[key] = place
+                        plan.blocks[key] = blocks
+                        return .place(id: place.id, blockIDs: blocks.map(\.id))
+                    }
+                }
+                rows.append(.day(ChapterReadLines.Day(id: day.id, startsMonth: dayEntry.month != nil, events: events)))
+            }
+        }
+        plan.lines = ChapterReadLines.lines(rows, leadingSpace: leadingSpace)
+        return plan
+    }
+
+    var body: some View {
+        let plan = plan
+        ForEach(plan.lines) { line in
+            lineView(line, plan: plan)
+                .padding(.top, line.topPadding)
+        }
+    }
+
+    @ViewBuilder
+    private func lineView(_ line: ChapterReadLines.Line, plan: Plan) -> some View {
+        switch line.kind {
+        case let .outing(id):
+            if let outing = plan.outings[id] {
+                LongStayOutingLine(outing: outing) { onOpenOuting(outing.id) }
+            }
+        case let .month(dayID):
+            if let month = plan.days[dayID]?.month {
+                monthHeading(month)
+            }
+        case let .dayHeading(dayID):
+            if let entry = plan.days[dayID] {
+                TripDayHeading(
+                    day: entry.day,
+                    number: entry.number,
+                    memories: entry.memories,
+                    dayActions: entry.actions,
+                    epigraphRef: epigraphRef,
+                    onToggleEpigraph: onToggleEpigraph
+                )
+            }
+        case let .travel(dayID, travelID):
+            if let travel = plan.travels[Self.key(dayID, travelID)] {
+                TripTravelRow(travel: travel)
+            }
+        case let .placeHeading(dayID, placeID):
+            if let place = plan.places[Self.key(dayID, placeID)] {
+                TripPlaceHeading(place: place)
+            }
+        case let .block(dayID, placeID, index):
+            let key = Self.key(dayID, placeID)
+            if let blocks = plan.blocks[key], blocks.indices.contains(index) {
+                TripPlaceBlock(
+                    block: blocks[index],
+                    itemByID: itemByID,
+                    onOpen: onOpen,
+                    currentCoverID: currentCoverID,
+                    onSetCover: onSetCover,
+                    commentsByMemoryID: commentsByMemoryID,
+                    partnerFace: partnerFace,
+                    epigraphRef: epigraphRef,
+                    onToggleEpigraph: onToggleEpigraph
+                )
+            }
+        }
+    }
+
+    /// "October 2026", and for a long stay how much of it has photos.
+    private func monthHeading(_ month: Month) -> some View {
+        HStack(spacing: 6) {
+            Text(month.date, format: .dateTime.month(.wide).year().locale(locale))
+                .textCase(.uppercase)
+            if let counts = month.counts {
+                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, media: counts.media))")
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(Paper.muted)
+    }
+}
+
+/// A day's heading on the chapter page: its number and date, its counts and
+/// menu, and what was written about it. Its places follow as lines of their
+/// own (`ChapterReadList`).
+struct TripDayHeading: View {
     let day: TimelineDay
     let number: Int?
     let memories: [CollectionMemory]
-    let itemByID: [String: MediaItem]
-    let onOpen: (String) -> Void
     /// Inside a trip: take the day out, or start a new trip from it.
     var dayActions: TripDayActions? = nil
-    /// The chapter's current cover photo ID, for the photo context menu.
-    var currentCoverID: String? = nil
-    /// Sets a photo as the chapter's cover from its context menu.
-    var onSetCover: ((String) -> Void)? = nil
-    /// Pre-fetched photo-memory replies grouped by `memoryID` (A-01).
-    var commentsByMemoryID: [String: [ChapterCommentSnapshot]] = [:]
-    /// Real partner face thumbnail for partner-authored memories/replies (A-15).
-    var partnerFace: FaceObservation? = nil
     /// Pinned chapter epigraph reference and toggle callback (C-10).
     var epigraphRef: String? = nil
     var onToggleEpigraph: ((String) -> Void)? = nil
     @Environment(\.locale) private var locale
 
-
     var body: some View {
+        #if DEBUG
+        let _ = ScrollProbe.count("chapter.dayHeading.body")
+        #endif
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if let number {
@@ -5043,31 +5184,55 @@ struct TripDaySection: View {
                 )
                 .frame(maxWidth: 640, alignment: .leading)
             }
+        }
+    }
+}
 
-            ForEach(day.events) { event in
-                switch event {
-                case let .place(place):
-                    TripPlaceBlock(
-                        place: place,
-                        itemByID: itemByID,
-                        onOpen: onOpen,
-                        currentCoverID: currentCoverID,
-                        onSetCover: onSetCover,
-                        commentsByMemoryID: commentsByMemoryID,
-                        partnerFace: partnerFace,
-                        epigraphRef: epigraphRef,
-                        onToggleEpigraph: onToggleEpigraph
-                    )
-                case let .travel(travel):
-                    TripTravelRow(travel: travel)
-                }
+/// A place's heading on the chapter page: its name (which lists its photos
+/// in the Library), its town and the time. Its blocks follow as lines of
+/// their own (`ChapterReadList`).
+struct TripPlaceHeading: View {
+    let place: TimelinePlace
+    @Environment(SelectionModel.self) private var selection
+    @Environment(\.locale) private var locale
+
+    private var placeName: String { place.name ?? String(localized: "Unknown place") }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "mappin")
+                .font(.caption)
+                .foregroundStyle(Paper.accent)
+            // The place's name lists its photos on their own in the Library.
+            Button {
+                selection.showInLibrary(place.itemIDs, title: placeName)
+            } label: {
+                Text(placeName)
+                    .font(.headline)
+                    .foregroundStyle(Paper.ink)
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Show these photos in Moments"))
+            .accessibilityIdentifier("trips.place.\(place.id)")
+            if let city = place.cityName, city != place.name {
+                Text(city)
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+            }
+            Spacer(minLength: 8)
+            if let date = place.date {
+                Text(date, format: .dateTime.hour().minute().locale(locale))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Paper.muted)
             }
         }
     }
 }
 
+/// One block of a place on the chapter page: a photo shown large with its
+/// memories, or a grid of photos.
 struct TripPlaceBlock: View {
-    let place: TimelinePlace
+    let block: ChapterEditorialLayout.Block
     let itemByID: [String: MediaItem]
     let onOpen: (String) -> Void
     /// The chapter's current cover photo ID, for the photo context menu.
@@ -5082,23 +5247,19 @@ struct TripPlaceBlock: View {
     var epigraphRef: String? = nil
     var onToggleEpigraph: ((String) -> Void)? = nil
     @Environment(SelectionModel.self) private var selection
-    @Environment(PhotoStackModel.self) private var stacks
-    @Environment(\.locale) private var locale
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     private let columns = [GridItem(.adaptive(minimum: 128, maximum: 200), spacing: 8, alignment: .top)]
 
-    /// A burst shows once, as a stack with its cover.
-    private var shownItems: [(item: TimelineItemSnapshot, count: Int)] {
+    /// The place's blocks: a burst shows once, as a stack with its cover,
+    /// and a photo with memories stands on its own between grids.
+    static func blocks(for place: TimelinePlace, stacks: PhotoStackModel) -> [ChapterEditorialLayout.Block] {
         let byID = Dictionary(place.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return stacks.collapse(place.items.map(\.id)).compactMap { entry in
+        let shownItems: [(item: TimelineItemSnapshot, count: Int)] = stacks.collapse(place.items.map(\.id)).compactMap { entry in
             byID[entry.id].map { ($0, entry.isStack ? entry.count : 1) }
         }
-    }
-
-    private var editorialBlocks: [ChapterEditorialLayout.Block] {
-        ChapterEditorialLayout.blocks(
+        return ChapterEditorialLayout.blocks(
             shownItems: shownItems,
             allPlaceItems: place.items
         ) { itemID in
@@ -5106,48 +5267,17 @@ struct TripPlaceBlock: View {
         }
     }
 
-    private var placeName: String { place.name ?? String(localized: "Unknown place") }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: "mappin")
-                    .font(.caption)
-                    .foregroundStyle(Paper.accent)
-                // The place's name lists its photos on their own in the Library.
-                Button {
-                    selection.showInLibrary(place.itemIDs, title: placeName)
-                } label: {
-                    Text(placeName)
-                        .font(.headline)
-                        .foregroundStyle(Paper.ink)
-                }
-                .buttonStyle(.plain)
-                .help(String(localized: "Show these photos in Moments"))
-                .accessibilityIdentifier("trips.place.\(place.id)")
-                if let city = place.cityName, city != place.name {
-                    Text(city)
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                }
-                Spacer(minLength: 8)
-                if let date = place.date {
-                    Text(date, format: .dateTime.hour().minute().locale(locale))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(Paper.muted)
-                }
-            }
-
-            ForEach(editorialBlocks) { block in
-                switch block {
-                case let .featured(entry):
-                    featuredBlock(entry)
-                case let .gallery(entries):
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                        ForEach(entries, id: \.item.id) { shown in
-                            photoTile(shown.item, stackCount: shown.count, featured: false)
-                        }
-                    }
+        #if DEBUG
+        let _ = ScrollProbe.count("chapter.placeBlock.body")
+        #endif
+        switch block {
+        case let .featured(entry):
+            featuredBlock(entry)
+        case let .gallery(entries):
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                ForEach(entries, id: \.item.id) { shown in
+                    photoTile(shown.item, stackCount: shown.count, featured: false)
                 }
             }
         }
@@ -5319,6 +5449,9 @@ struct TripPlaceBlock: View {
     }
 
     private func thumbnail(for item: TimelineItemSnapshot, stackCount: Int, featured: Bool) -> some View {
+        #if DEBUG
+        ScrollProbe.count("chapter.photoTile")
+        #endif
         let shape = RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
         let selected = selection.isSelected(item.id)
         let targetWidth = featured ? 640 : 400

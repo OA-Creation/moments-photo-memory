@@ -36,6 +36,14 @@ enum ScrollProbe {
         }
     }
 
+    /// Points per frame, `-MomentsUITestScrollSpeed <points>` (30 otherwise).
+    private static var requestedSpeed: CGFloat {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsUITestScrollSpeed"), index + 1 < arguments.count,
+              let value = Double(arguments[index + 1]), value > 0 else { return 30 }
+        return CGFloat(value)
+    }
+
     /// Counts work done during the measured scroll, such as body evaluations.
     static func count(_ name: String, by amount: Int = 1) {
         guard folder != nil, speed != 0 else { return }
@@ -46,7 +54,7 @@ enum ScrollProbe {
         guard displayLink == nil, let content = window?.contentView,
               let scroll = scrollViews(in: content).max(by: { height(of: $0) < height(of: $1) }) else { return }
         scrollView = scroll
-        speed = 30
+        speed = requestedSpeed
         passes = 0
         intervals = []
         counters = [:]
