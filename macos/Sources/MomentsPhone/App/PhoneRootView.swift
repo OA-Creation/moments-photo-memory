@@ -165,6 +165,7 @@ private struct PhoneSessionView: View {
                 Tab(entry.title, systemImage: entry.symbol, value: entry) {
                     NavigationStack(path: path(of: entry)) {
                         root(of: entry)
+                            .phoneSidewaysSwipeGuard()
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if path(of: entry).wrappedValue.isEmpty {
                                     StatusLayer(topPadding: 8, bottomPadding: 4)
@@ -294,9 +295,11 @@ private struct PhoneSessionView: View {
                     ChapterReadPage(chapterID: chapterID)
                         .navigationTransition(.zoom(sourceID: chapterID, in: chapterZoomNamespace))
                         .phoneInteractivePopEnabled()
+                        .phoneSidewaysSwipeGuard()
                 } else {
                     ChapterReadPage(chapterID: chapterID)
                         .phoneInteractivePopEnabled()
+                        .phoneSidewaysSwipeGuard()
                 }
             case .photo(let photoID, let memoryID):
                 WritingPage(photoID: photoID, memoryID: memoryID)

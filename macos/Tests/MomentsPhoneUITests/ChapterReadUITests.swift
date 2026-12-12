@@ -120,6 +120,26 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("chapter.cover", "navigation froze after swiping on root Chapters page")
     }
 
+    /// A swipe to the left from a chapter photo is not a tap (maple
+    /// 2026-12-12): it leaves the page as it is and opens nothing, while a
+    /// tap still opens the photo.
+    func testSwipeLeftFromAChapterPhotoNeverOpensIt() {
+        launch(open: "chapter/journeyB")
+        expect("chapter.photo", "no photo appeared in the chapter")
+        settle(0.6)
+        let window: XCUIElement = app.windows.firstMatch
+        for (speed, velocity) in [("fast", XCUIGestureVelocity.fast), ("slow", .slow)] {
+            let photo: XCUIElement = middlePhoto(identifier: "chapter.photo")
+            let frame: CGRect = photo.frame
+            point(x: frame.midX, y: frame.midY, in: window)
+                .press(forDuration: 0.05, thenDragTo: point(x: frame.midX - min(frame.width * 0.4, 70), y: frame.midY + 4, in: window), withVelocity: velocity, thenHoldForDuration: 0)
+            XCTAssertNil(find("writing.back", timeout: 1.5), "a \(speed) swipe to the left from a chapter photo opened it")
+            expect("chapter.photo", "a swipe to the left left the chapter page")
+        }
+        middlePhoto(identifier: "chapter.photo").tap()
+        expect("writing.back", "a plain tap on a chapter photo no longer opens it")
+    }
+
     func testLeftEdgeSwipeBackWorksOnStandardPushAndWritingPage() {
         launch()
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
