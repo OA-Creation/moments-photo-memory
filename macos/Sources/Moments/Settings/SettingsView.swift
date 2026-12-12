@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The four balanced top tabs of the Mac Settings window (Item 111 · 1A).
+/// The four tabs of the Mac Settings window, shown as the system's toolbar tabs.
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case sharing
@@ -113,26 +113,34 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsTopTabBar(selectedTab: $selectedTab)
-            ScrollViewReader { proxy in
-                Form {
-                    tabContent
+        // The system's own Settings tabs (icon + label in the window toolbar),
+        // as on every Mac (maple, 2026-12-12). Each tab keeps its own Form.
+        TabView(selection: $selectedTab) {
+            ForEach(SettingsTab.allCases) { tab in
+                ScrollViewReader { proxy in
+                    Form {
+                        tabContent(for: tab)
+                    }
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    .background(Paper.canvas)
+                    .task(id: scrollNonce) {
+                        guard selectedTab == tab, let section = pendingScrollSection else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        proxy.scrollTo(section, anchor: .top)
+                        pendingScrollSection = nil
+                    }
                 }
-                .id(selectedTab)
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .background(Paper.canvas)
-                .task(id: scrollNonce) {
-                    guard let section = pendingScrollSection else { return }
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    proxy.scrollTo(section, anchor: .top)
-                    pendingScrollSection = nil
+                .tabItem {
+                    Label(tab.title, systemImage: tab.symbol)
+                        .accessibilityIdentifier(tab.accessibilityIdentifier)
                 }
+                .tag(tab)
             }
         }
         .background(Paper.canvas)
+        .background { tabShortcuts }
         .tint(Paper.accent)
         .frame(width: SettingsLayout.width, height: SettingsLayout.height)
         .accessibilityElement(children: .contain)
@@ -146,9 +154,22 @@ struct SettingsView: View {
         }
     }
 
+    /// ⌘1 to ⌘4 still pick a tab; the system tabs do not bind them.
+    private var tabShortcuts: some View {
+        ZStack {
+            ForEach(SettingsTab.allCases) { tab in
+                Button(tab.title) { selectedTab = tab }
+                    .keyboardShortcut(tab.shortcutKey, modifiers: .command)
+            }
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     @ViewBuilder
-    private var tabContent: some View {
-        switch selectedTab {
+    private func tabContent(for tab: SettingsTab) -> some View {
+        switch tab {
         case .general:
             LanguageSettingsSection(
                 launchLanguage: languageLaunch,
@@ -189,79 +210,10 @@ struct SettingsView: View {
     }
 }
 
-/// Warm-paper macOS Preferences top icon+label tab strip.
-private struct SettingsTopTabBar: View {
-    @Binding var selectedTab: SettingsTab
-    @State private var hoveredTab: SettingsTab?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(SettingsTab.allCases) { tab in
-                let isSelected = selectedTab == tab
-                let isHovered = hoveredTab == tab
-                Button {
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tab.symbol)
-                            .font(.title2)
-                            .symbolVariant(isSelected ? .fill : .none)
-                            .frame(height: 22)
-                            .foregroundStyle(isSelected ? Paper.accent : Paper.muted)
-                        Text(tab.title)
-                            .font(.callout)
-                            .fontWeight(isSelected ? .semibold : .regular)
-                            .foregroundStyle(isSelected ? Paper.accent : Paper.ink)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.88)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
-                            .fill(tabBackground(isSelected: isSelected, isHovered: isHovered))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(tab.shortcutKey, modifiers: .command)
-                .onHover { hovering in
-                    hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
-                }
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                .accessibilityIdentifier(tab.accessibilityIdentifier)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Paper.sidebar)
-        .overlay(alignment: .bottom) {
-            Paper.line.frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings.tabs")
-    }
-
-    private func tabBackground(isSelected: Bool, isHovered: Bool) -> Color {
-        if isSelected {
-            return Paper.accent.opacity(0.10)
-        }
-        if isHovered {
-            return Paper.wellHover
-        }
-        return .clear
-    }
-}
-
 /// Settings is its own window, as on every Mac, at one fixed size.
 enum SettingsLayout {
     static let width: CGFloat = 600
-    /// Compact height sized for the 4 balanced top tabs (~420–520pt per tab
-    /// plus the ~64pt top tab strip); longer expanded states scroll smoothly.
-    static let height: CGFloat = 580
+    /// Content height under the system toolbar tabs (the toolbar sits outside
+    /// this frame); longer expanded states scroll.
+    static let height: CGFloat = 516
 }

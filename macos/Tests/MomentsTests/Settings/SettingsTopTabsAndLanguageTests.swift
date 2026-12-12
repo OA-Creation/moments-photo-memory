@@ -29,6 +29,12 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
         }
     }
 
+    func testSettingsTabsKeepDistinctCommandNumberShortcuts() {
+        let keys = SettingsTab.allCases.map { $0.shortcutKey.character }
+        XCTAssertEqual(keys, ["1", "2", "3", "4"])
+        XCTAssertEqual(Set(SettingsTab.allCases.map(\.accessibilityIdentifier)).count, SettingsTab.allCases.count)
+    }
+
     func testSettingsJumpRoutesEverySectionToExactHostingTab() {
         XCTAssertEqual(SettingsTab.tab(forJumpSection: SettingsJump.language), .general)
         XCTAssertEqual(SettingsTab.tab(forJumpSection: SettingsJump.places), .general)
@@ -168,11 +174,11 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
             .modelContainer(container)
             .environment(sharing)
             .environment(backups)
-            .preferredColorScheme(.light)
+            .preferredColorScheme(Self.snapshotDark ? .dark : .light)
 
             let size = NSSize(width: SettingsLayout.width, height: SettingsLayout.height)
             let hostingView = NSHostingView(rootView: rootView)
-            hostingView.appearance = NSAppearance(named: .aqua)
+            hostingView.appearance = NSAppearance(named: Self.snapshotDark ? .darkAqua : .aqua)
             hostingView.frame = NSRect(origin: .zero, size: size)
             hostingView.layoutSubtreeIfNeeded()
 
@@ -208,6 +214,11 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
                 try png.write(to: snapshotDir.appendingPathComponent("\(item.name).png"))
             }
         }
+    }
+
+    /// Set only to take the dark-appearance picture for a PR (the Mac app itself is locked to light).
+    private static var snapshotDark: Bool {
+        ProcessInfo.processInfo.environment["MOMENTS_SETTINGS_SNAPSHOT_DARK"] == "1"
     }
 
     private static func sampleDistinctRGBBuckets(in bitmap: NSBitmapImageRep) -> Int {
