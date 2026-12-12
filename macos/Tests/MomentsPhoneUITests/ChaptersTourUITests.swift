@@ -1,7 +1,8 @@
 import XCTest
 
 /// Release tour, Chapters (package U1): the list of chapters, the filter
-/// sheet, the long-press menu on a card, and the empty state.
+/// sheet and its pushed Place page, the long-press menu on a card, and the
+/// empty state.
 final class ChaptersTourUITests: PhoneTourCase {
     func test03Chapters() {
         begin("03", "篇章")
@@ -10,11 +11,19 @@ final class ChaptersTourUITests: PhoneTourCase {
             if let filterButton = find("chapters.filter.open") {
                 filterButton.tap()
                 shot("03", "筛选面板", when: "chapters.filter.sheet", else: "点「筛选」后没有弹出筛选面板")
+                if let placeRow = find("chapters.filter.place", timeout: 5) {
+                    placeRow.tap()
+                    shot("05", "筛选面板推入的地点页", when: "chapters.filter.choice.all", else: "点「地点」后没有推入地点页")
+                    app.navigationBars.buttons.firstMatch.tap()
+                } else {
+                    missing("05", "筛选面板推入的地点页", "筛选面板里没有「地点」一行")
+                }
                 if let closeButton = find("chapters.filter.close", timeout: 5) {
                     closeButton.tap()
                 }
             } else {
                 missing("03", "筛选面板", "「篇章」右上角没有筛选按钮")
+                missing("05", "筛选面板推入的地点页", "「篇章」右上角没有筛选按钮")
             }
             if let card = find("chapters.card", timeout: 5) {
                 card.press(forDuration: 1.2)
@@ -27,6 +36,7 @@ final class ChaptersTourUITests: PhoneTourCase {
             missing("01", "篇章（三个篇章）", "底栏没有「篇章」")
             missing("03", "筛选面板", "底栏没有「篇章」")
             missing("04", "长按篇章卡片", "底栏没有「篇章」")
+            missing("05", "筛选面板推入的地点页", "底栏没有「篇章」")
         }
         relaunch(scenario: "empty")
         if openTab("tab.chapters") {
