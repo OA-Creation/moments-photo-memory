@@ -207,6 +207,77 @@ final class WritingUITests: PhoneUITestCase {
         captureVerificationScreenshot(named: "sim-4a-chapters-orb")
     }
 
+    /// The full-screen photo zooms in the system's own container (maple
+    /// 2026-12-12): a pinch zooms in and hides the chrome; while zoomed one
+    /// finger pans the photo instead of paging or closing it; a double tap
+    /// goes back to fit; fitted, a pull-down closes the photo as before.
+    /// Shots of the fitted and the zoomed photo are named after the
+    /// simulator's appearance.
+    func testNativeZoomPinchPansInsteadOfPagingOrClosingAndPullDownClosesWhenFitted() {
+        launch(open: "chapter/journeyC")
+        let suffix: String = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
+        let photos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let photo: XCUIElement = photos.element(boundBy: 1)
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "the chapter's second photo should show")
+        settle(0.6)
+        photo.tap()
+
+        _ = expect("writing.panel.reading", "a written photo should open in reading mode")
+        _ = expect("writing.memory.partner", "the partner's memory should show")
+        let photoLine: String = currentPhotoLine()
+        XCTAssertFalse(photoLine.isEmpty)
+        let back: XCUIElement = expect("writing.back", "the chrome should show before zooming")
+        XCTAssertTrue(back.isHittable)
+        settle(0.8)
+        captureVerificationScreenshot(named: "zoom-fit-\(suffix)")
+
+        let window: XCUIElement = app.windows.firstMatch
+        window.pinch(withScale: 2.8, velocity: 1.4)
+        // Hidden chrome stays in the tree at zero opacity, untappable.
+        XCTAssertTrue(waitForCondition(timeout: 4) { !back.isHittable }, "pinching the photo larger should hide the chrome")
+        settle(0.6)
+        captureVerificationScreenshot(named: "zoom-zoomed-\(suffix)")
+
+        // Zoomed: a sideways drag pans the photo, it does not page.
+        let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        right.press(forDuration: 0.02, thenDragTo: left, withVelocity: .fast, thenHoldForDuration: 0)
+        settle(0.6)
+        // Zoomed: a downward drag pans too, it does not close the photo.
+        let top = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let bottom = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        top.press(forDuration: 0.02, thenDragTo: bottom, withVelocity: .slow, thenHoldForDuration: 0)
+        settle(0.6)
+        XCTAssertTrue(back.exists, "a drag on the zoomed photo should not close it")
+
+        // A double tap goes back to fit; a single tap brings the chrome back
+        // on the same photo.
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        settle(0.8)
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(waitForCondition(timeout: 4) { back.isHittable }, "a single tap should bring the chrome back")
+        XCTAssertEqual(currentPhotoLine(), photoLine, "panning the zoomed photo should not have paged to another photo")
+
+        // Fitted: the pull-down closes the photo as before.
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.86))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !back.exists && photo.isHittable },
+            "pulling the fitted photo down should close it"
+        )
+    }
+
+    /// The writing panel's first line (place and time), which names the photo
+    /// on screen.
+    private func currentPhotoLine() -> String {
+        let panel: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier IN %@", ["writing.panel.reading", "writing.panel.typing"]))
+            .firstMatch
+        guard panel.exists else { return "" }
+        return panel.staticTexts.allElementsBoundByIndex.prefix(2).map(\.label).joined(separator: " ")
+    }
+
     private func captureVerificationScreenshot(named name: String) {
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
