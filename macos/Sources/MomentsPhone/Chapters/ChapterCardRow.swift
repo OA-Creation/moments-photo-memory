@@ -309,8 +309,9 @@ struct ChapterPrintStack: View {
 }
 
 /// Decodes one cover thumbnail through the shared `PhoneThumbnails` loader:
-/// shows the in-memory cached image on the first frame, otherwise fades in on
-/// arrival (motion spec section 6.4), framed with `PhoneFocusedFill`.
+/// shows the in-memory cached image on the first frame (any size of the same
+/// photo stands in until the sharp one fades in, `ThumbnailSlot`), otherwise
+/// fades in on arrival (motion spec section 6.4), framed with `PhoneFocusedFill`.
 private struct ChapterPrintThumbnail: View {
     let photoID: String
     var chapterID: String? = nil
@@ -320,11 +321,14 @@ private struct ChapterPrintThumbnail: View {
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var loaded: ThumbnailImage?
+    @State private var slot = ThumbnailSlot<ThumbnailImage>()
 
     var body: some View {
-        let cached: ThumbnailImage? = thumbnails.cachedImage(for: photoID, size: size, scale: displayScale)
-        let picture: ThumbnailImage? = loaded ?? cached
+        let picture: ThumbnailImage? = slot.shown(
+            for: photoID,
+            exact: thumbnails.cachedImage(for: photoID, size: size, scale: displayScale),
+            best: thumbnails.bestCachedImage(for: photoID)
+        )
         let loadKey: String = "\(photoID)|\(thumbnails.edition(of: photoID))|\(Int(displayScale))"
         let focus: CoverFocus? = chapterID.flatMap { shelf?.coverFocus(for: $0, photoID: photoID) }
             ?? shelf?.photoFocus(for: photoID)
@@ -339,14 +343,16 @@ private struct ChapterPrintThumbnail: View {
         .frame(width: size.width, height: size.height)
         .clipped()
         .task(id: loadKey) {
-            if let immediate = thumbnails.cachedImage(for: photoID, size: size, scale: displayScale) {
-                loaded = immediate
+            let id: String = photoID
+            slot.begin(id)
+            if let immediate = thumbnails.cachedImage(for: id, size: size, scale: displayScale) {
+                slot.finish(id, loaded: immediate)
                 return
             }
-            let fetched: ThumbnailImage? = await thumbnails.image(for: photoID, size: size, scale: displayScale)
-            guard !Task.isCancelled else { return }
+            let fetched: ThumbnailImage? = await thumbnails.image(for: id, size: size, scale: displayScale)
+            guard !Task.isCancelled, let fetched else { return }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
-                loaded = fetched
+                slot.finish(id, loaded: fetched)
             }
         }
     }

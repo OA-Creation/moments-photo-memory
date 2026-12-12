@@ -341,6 +341,113 @@ class SheetAndSharedTests(unittest.TestCase):
                 self.assertEqual(rules(SCREEN, source, shared=True), ["ios-shared"])
 
 
+class FlickerTests(unittest.TestCase):
+    CELL_HEAD = (
+        "struct Cell: View {\n"
+        "    @State private var image: ThumbnailImage?\n"
+        "    var body: some View {\n"
+        "        Color.clear\n"
+    )
+
+    def cell(self, task, extra=""):
+        return self.CELL_HEAD + task + "    }\n" + extra + "}\n"
+
+    def flicker_rules(self, path, source):
+        return [r for r in rules(path, source) if r in ("thumb-fallback", "deferred-fix")]
+
+    def test_clearing_the_picture_before_the_load_is_caught(self):
+        task = (
+            "        .task(id: \"\\(id)|\\(size)\") {\n"
+            "            if let cached = thumbnails.cachedImage(for: id) { image = cached; return }\n"
+            "            image = nil\n"
+            "            image = await thumbnails.image(for: id)\n"
+            "        }\n"
+        )
+        found = MODULE.scan_swift(SCREEN, self.cell(task), False)
+        lines = sorted((f.rule, f.line) for f in found if f.rule == "thumb-fallback")
+        # The clear itself, and the cell with no stand-in of any size.
+        self.assertEqual(lines, [("thumb-fallback", 1), ("thumb-fallback", 7)])
+        self.assertIn("bestCachedImage", found[0].message)
+
+    def test_a_cell_with_any_size_stand_in_passes(self):
+        task = (
+            "        .task(id: \"\\(id)|\\(size)\") {\n"
+            "            slot.begin(id)\n"
+            "            let loaded = await thumbnails.image(for: id)\n"
+            "            slot.finish(id, loaded: loaded)\n"
+            "        }\n"
+        )
+        self.assertEqual(self.flicker_rules(SCREEN, self.cell(task, "    let b = thumbnails.bestCachedImage(for: id)\n")), [])
+        self.assertEqual(self.flicker_rules(SCREEN, self.cell(task)), ["thumb-fallback"])
+        self.assertEqual(self.flicker_rules(PHONE + "Recent/RecentCell.swift", self.cell(task)), ["thumb-fallback"])
+
+    def test_clearing_only_for_another_photo_or_with_no_load_passes(self):
+        conditional = (
+            "        .task(id: id) {\n"
+            "            if shownID != id { image = nil }\n"
+            "            image = await loader.load(id)\n"
+            "        }\n"
+        )
+        self.assertEqual(self.flicker_rules(SCREEN, self.cell(conditional)), [])
+        after = (
+            "        .task(id: id) {\n"
+            "            let loaded = await loader.load(id)\n"
+            "            image = nil\n"
+            "        }\n"
+        )
+        self.assertEqual(self.flicker_rules(SCREEN, self.cell(after)), [])
+
+    def test_a_one_shot_load_is_not_a_cell(self):
+        sheet = self.cell("        .task { image = await ThumbnailCache.shared.image(for: item) }\n")
+        self.assertEqual(self.flicker_rules(SCREEN, sheet), [])
+
+    def test_correcting_after_the_first_frame_is_caught(self):
+        for body in (
+            "        .onAppear { proxy.scrollTo(id) }\n",
+            "        .onAppear {\n            DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }\n        }\n",
+            "        .task {\n            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { offset = 0 }\n        }\n",
+            "        .onAppear(perform: { DispatchQueue.main.async { selection = first } })\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.flicker_rules(SCREEN, self.cell(body)), ["deferred-fix"])
+
+    def test_focusing_a_field_next_turn_passes(self):
+        for body in (
+            "        .onAppear { DispatchQueue.main.async { isFocused = true } }\n",
+            "        .onAppear { DispatchQueue.main.async { focusedField = .name } }\n",
+            "        .onAppear { model.load() }\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.flicker_rules(SCREEN, self.cell(body)), [])
+
+    def test_a_stated_exception_and_comments_pass(self):
+        allowed = "        .onAppear { proxy.scrollTo(id) } // design-allow: deferred-fix the list is built after appearing\n"
+        self.assertEqual(self.flicker_rules(SCREEN, self.cell(allowed)), [])
+        commented = "        // .onAppear { proxy.scrollTo(id) }\n"
+        self.assertEqual(self.flicker_rules(SCREEN, self.cell(commented)), [])
+        above = "// design-allow: thumb-fallback the face file comes first\n"
+        task = "        .task(id: id) { image = await thumbnails.image(for: id) }\n"
+        self.assertEqual(self.flicker_rules(SCREEN, above + self.cell(task)), [])
+
+    def test_design_and_the_package_are_not_read(self):
+        body = self.cell("        .onAppear { proxy.scrollTo(id) }\n")
+        self.assertEqual(self.flicker_rules(MODULE.DESIGN + "Paper.swift", body), [])
+        self.assertEqual(self.flicker_rules(CORE + "Thing.swift", body), [])
+
+    def test_advisory_hints_never_fail(self):
+        source = self.cell(
+            "        .task(id: \"\\(id)|\\(revision)\") { await load() }\n",
+            "    var content: some View {\n        if isLoading {\n            WaitingIndicator()\n"
+            "        } else {\n            Text(\"x\")\n        }\n    }\n")
+        found = MODULE.advisory(SCREEN, MODULE.code_only(source), source.split("\n"))
+        self.assertEqual(sorted(f.kind for f in found), ["loading-branch", "task-key"])
+        self.assertEqual(self.flicker_rules(SCREEN, source), [])
+
+    def test_the_rules_are_named_for_the_ui_spec(self):
+        self.assertIn("thumb-fallback", MODULE.ui_rules())
+        self.assertIn("deferred-fix", MODULE.ui_rules())
+
+
 class CatalogTests(unittest.TestCase):
     @staticmethod
     def catalog(strings):

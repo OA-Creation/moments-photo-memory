@@ -9,6 +9,7 @@
   "core-import": {},
   "corner-radius": {},
   "corner-style": {},
+  "deferred-fix": {},
   "empty-state": {},
   "font-size": {},
   "glossary": {},
@@ -28,6 +29,7 @@
   "spacing-scale": {},
   "system-color": {},
   "text-style": {},
+  "thumb-fallback": {},
   "ui-alert": {},
   "white-surface": {},
   "whole-table-query": {}

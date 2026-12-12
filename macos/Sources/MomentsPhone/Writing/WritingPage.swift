@@ -402,6 +402,7 @@ struct WritingPage: View {
                     // from always honouring its initial scroll position, so
                     // land on the active page explicitly. Scrolling here, in
                     // the same update, shows that page from the first frame.
+                    // design-allow: deferred-fix 懒分页器里有 UIKit 缩放容器时不认初始 scrollPosition；同步 scrollTo 逐帧验证第 1 帧已在当前页（#573），去掉会停在第 1 张。
                     pagerProxy.scrollTo(activeID, anchor: .leading)
                 }
             }
