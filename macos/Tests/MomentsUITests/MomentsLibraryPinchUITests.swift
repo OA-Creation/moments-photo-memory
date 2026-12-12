@@ -45,17 +45,24 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001, "The grid did not settle back to a step after the fingers lifted")
         capture(app, "library-pinch-02-spread")
 
-        // Pinch: more, smaller photos per row, past the start.
-        pinch(total: -0.6, steps: 30, at: finger)
-        let pinchedValue = sliderValue(slider)
-        XCTAssertLessThan(pinchedValue, startValue, "Pinching did not move the slider towards smaller photos")
-        XCTAssertLessThan(photoWidth(app), startWidth * 0.9, "Pinching did not make the photos smaller")
+        // Pinch back a little: more, smaller photos, still under the pointer.
+        pinch(total: -0.3, steps: 30, at: finger)
+        XCTAssertLessThan(sliderValue(slider), spreadValue, "Pinching did not move the slider towards smaller photos")
         let afterPinch = app.descendants(matching: .any)[anchorID]
         XCTAssertTrue(afterPinch.exists && afterPinch.isHittable, "The photo under the pointer left the window")
         XCTAssertTrue(
             afterPinch.frame.insetBy(dx: -8, dy: -8).minY <= finger.y && finger.y <= afterPinch.frame.insetBy(dx: -8, dy: -8).maxY,
             "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterPinch.frame)"
         )
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+
+        // Further, past the start. The synthetic library is small, so the
+        // dense grid fits the window and cannot scroll the photo back under
+        // the pointer (Photos stops at the top too): it only has to stay shown.
+        pinch(total: -0.4, steps: 30, at: finger)
+        XCTAssertLessThan(sliderValue(slider), startValue, "Pinching did not move the slider towards smaller photos")
+        XCTAssertLessThan(photoWidth(app), startWidth * 0.9, "Pinching did not make the photos smaller")
+        XCTAssertTrue(app.descendants(matching: .any)[anchorID].isHittable, "The photo under the pointer left the window")
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
         capture(app, "library-pinch-03-pinched")
 
