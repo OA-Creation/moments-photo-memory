@@ -29,7 +29,9 @@ enum RecentDateFormat {
 
 /// Loads one photo thumbnail through `PhoneThumbnails` (backed by the shared
 /// `ThumbnailCache`), drawing cached thumbnails on the first frame and fading
-/// late-arriving ones in gently (`Motion.fadeIn`).
+/// late-arriving ones in gently (`Motion.fadeIn`). After a size change or an
+/// edit, the same photo's picture at any size stays until the sharp one
+/// arrives (`ThumbnailSlot`), so the cell never drops to the bare well.
 struct RecentThumbnailView: View {
     let photoID: String
     let size: CGSize
@@ -38,11 +40,15 @@ struct RecentThumbnailView: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var loadedImage: ThumbnailImage?
+    @State private var slot = ThumbnailSlot<ThumbnailImage>()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let displayed: ThumbnailImage? = loadedImage ?? thumbnails.cachedImage(for: photoID, size: size, scale: displayScale)
+        let displayed: ThumbnailImage? = slot.shown(
+            for: photoID,
+            exact: thumbnails.cachedImage(for: photoID, size: size, scale: displayScale),
+            best: thumbnails.bestCachedImage(for: photoID)
+        )
         ZStack {
             Paper.well
             if let displayed {
@@ -57,15 +63,16 @@ struct RecentThumbnailView: View {
         .clipShape(shape)
         .accessibilityHidden(true)
         .task(id: "\(photoID)|\(thumbnails.edition(of: photoID))|\(Int(size.width))x\(Int(size.height))") {
-            if let cached = thumbnails.cachedImage(for: photoID, size: size, scale: displayScale) {
-                loadedImage = cached
+            let id: String = photoID
+            slot.begin(id)
+            if let cached = thumbnails.cachedImage(for: id, size: size, scale: displayScale) {
+                slot.finish(id, loaded: cached)
                 return
             }
-            loadedImage = nil
-            let fetched: ThumbnailImage? = await thumbnails.image(for: photoID, size: size, scale: displayScale)
+            let fetched: ThumbnailImage? = await thumbnails.image(for: id, size: size, scale: displayScale)
             guard !Task.isCancelled, let fetched else { return }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
-                loadedImage = fetched
+                slot.finish(id, loaded: fetched)
             }
         }
     }
@@ -337,6 +344,8 @@ enum RecentDayDateFormat {
 /// Renders one photo in a stage-2 day collage or write-day preview: loads from
 /// `PhoneThumbnails` when the photo belongs to `ChapterShelf`, or directly from
 /// `RecentPhotosController` (`PhotoKitAssetSource`) for local iPhone assets.
+/// After a size change or an edit, the same photo's picture at any size stays
+/// until the sharp one arrives (`ThumbnailSlot`); a failed load keeps it.
 struct RecentPhotoTileView: View {
     let photo: RecentLocalPhoto
     let size: CGSize
@@ -350,11 +359,15 @@ struct RecentPhotoTileView: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var loadedImage: ThumbnailImage?
+    @State private var slot = ThumbnailSlot<ThumbnailImage>()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let displayed: ThumbnailImage? = loadedImage ?? cachedImage()
+        let displayed: ThumbnailImage? = slot.shown(
+            for: photo.id,
+            exact: cachedImage(),
+            best: photo.libraryPhotoID.flatMap { thumbnails.bestCachedImage(for: $0) }
+        )
         ZStack {
             Paper.well
             if let displayed {
@@ -386,15 +399,16 @@ struct RecentPhotoTileView: View {
             }
         }
         .task(id: taskKey) {
+            let id: String = photo.id
+            slot.begin(id)
             if let cached = cachedImage() {
-                loadedImage = cached
+                slot.finish(id, loaded: cached)
                 return
             }
-            loadedImage = nil
             let fetched: ThumbnailImage? = await fetchImage()
             guard !Task.isCancelled, let fetched else { return }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
-                loadedImage = fetched
+                slot.finish(id, loaded: fetched)
             }
         }
     }
@@ -500,6 +514,7 @@ struct RecentPeopleStripView: View {
     }
 }
 
+// design-allow: thumb-fallback the face file comes first; a whole-photo stand-in would flash a different crop
 private struct RecentPersonAvatarButton: View {
     let person: RecentPersonItem
     let isSelected: Bool

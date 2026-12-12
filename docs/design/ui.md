@@ -178,6 +178,8 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
 | `ui-alert` | iPhone 上的 `UIAlertController` | `.alert`、`.confirmationDialog` |
 | `animation-literal` | 自带时长或曲线的动画 | `Motion` 的八档 |
+| `thumb-fallback` | 缩略图格子重新加载时先清空旧图，或没有同一张照片任意尺寸的兜底 | `ThumbnailSlot` 加 `bestCachedImage`：只有换成另一张照片才清空，加载失败保留旧图 |
+| `deferred-fix` | 页面出现后才纠正：`onAppear` 里 `scrollTo`，`DispatchQueue.main.async` 之后再写状态（只放焦点不算） | 第一个布局里就给对：`scrollPosition(id:)`、`defaultScrollAnchor`、状态的初始值 |
 <!-- end ui -->
 
 - 规则之前就有的旧写法记在 `scripts/design_baseline.json`，按规则和文件记数，只许减少不许增加；改到那个文件时顺手改掉，再跑 `python3 scripts/check_design.py --update` 收紧名单。`--list <规则>` 列出某条规则的所有旧问题。

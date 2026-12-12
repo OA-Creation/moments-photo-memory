@@ -11,6 +11,11 @@ are ignored) and fails, in about a second, when code adds:
                 outside Paper.swift; a bare spinner, a system text field, the
                 system's empty page or a sheet without the shared shell; an
                 NSAlert; a shadow that is not Paper's
+  flicker       a thumbnail cell that blanks while it reloads (clears its
+                picture before the load, or has no stand-in of any size:
+                thumb-fallback); a page that corrects itself after its first
+                frame (scrollTo in onAppear, a state write after
+                DispatchQueue.main.async: deferred-fix)
   architecture  logging around MomentsLog, a save that can fail silently,
                 image decoding outside the shared decoders, a whole-table
                 @Query of photos or faces in a view, UI or Apple-only
@@ -48,6 +53,9 @@ Usage:
                                  also list the cases of a rule just added to
                                  the check (only a rule the list has no entry for)
   check_design.py --list RULE    print every listed case of one rule
+  check_design.py --advisory     print places worth a look when a page flickers
+                                 (task keys that re-run, loading branches); only
+                                 hints, never a failure, and the guard skips it
 """
 from __future__ import annotations
 
@@ -343,7 +351,7 @@ CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone �
 
 # Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
 OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary',
-               'copy-punctuation', 'catalog-json', 'phone-copy'}
+               'copy-punctuation', 'catalog-json', 'phone-copy', 'thumb-fallback', 'deferred-fix'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
 
@@ -767,8 +775,10 @@ def scan_swift(path: str, source: str, shared: bool, catalog_keys=None) -> list[
                 add('core-import', number, CORE_IMPORT_MESSAGE)
     if path.startswith(APP) and not path.startswith(DESIGN):
         findings += sheet_shell(path, code_lines, lines, allowed)
+        findings += flicker(path, code, lines, allowed)
     elif path.startswith(PHONE) and not path.startswith(PHONE_DESIGN):
         findings += sheet_shell(path, code_lines, lines, allowed, SHEET_SHELLS)
+        findings += flicker(path, code, lines, allowed)
     if path.startswith(PHONE) and catalog_keys is not None:
         findings += phone_copy(path, source, code, lines, allowed, catalog_keys)
     if shared:
@@ -802,6 +812,164 @@ def sheet_shell(path, code_lines, lines, allowed, shells=('PaperSheet',)) -> lis
 
 # Calls whose first argument, written as a literal, is shown to the person
 # and looked up in the String Catalog.
+# ---------------------------------------------------------------- flicker
+
+# Two ways a page shows a wrong frame before the right one (docs/design/motion.md,
+# "防闪三问"). Both read whole closures, so they run on the file, not per line.
+IMAGE_STATE = (r'\w*(?:[iI]mage|[tT]humbnail|[pP]review|[cC]over|[pP]icture|[sS]harp|[pP]hase|[sS]napshot|'
+               r'[dD]ocument|[pP]oster|[fF]rame)')
+CLEAR_IMAGE = re.compile(r'(?:self\.)?(' + IMAGE_STATE + r')\s*=\s*(?:nil|\[\]|\.empty|\.loading|\.idle)\b')
+THUMB_LOADER = re.compile(r'\bawait\s+(?:\w+\.)*(?:thumbnails|ThumbnailCache\.shared)\.image\(')
+THUMB_FALLBACK = re.compile(r'\bbestCachedImage\b')
+VIEW_STRUCT = re.compile(r'\bstruct\s+(\w+)\s*(?:<[^>{]*>)?\s*:\s*[^{]*\bView\b[^{]*\{')
+CLOSURE_MODIFIER = re.compile(r'\.(task|onAppear)\b')
+DEFERRED = re.compile(r'\bDispatchQueue\.main\.async(?:After)?\b')
+STATE_WRITE = re.compile(r'(?<![=!<>+\-*/])([\w.?]+)\s*=(?!=)')
+
+THUMB_FALLBACK_MESSAGE = (
+    '缩略图在加载时会先露出底色再淡入（先清空了旧图，或没有任何尺寸的兜底）。按 已加载的图 → 这个尺寸的缓存 → '
+    'bestCachedImage（同一张照片任意尺寸的缓存）取图，换尺寸或编辑后不先清空，只有换成另一张照片时才清空，'
+    '加载失败保留旧图；Mac 和 iPhone 都可以用 ThumbnailSlot（Library/ThumbnailCache.swift）。新的加载器也走 '
+    'ThumbnailCache / PhoneThumbnails。见 docs/design/motion.md 的「防闪三问」。')
+DEFERRED_FIX_MESSAGE = (
+    '页面出现后才纠正位置或状态（onAppear 里 scrollTo，或 DispatchQueue.main.async 之后再写），'
+    '用户会先看到错的一帧再跳。在第一个布局里就给对：scrollPosition(id:)、defaultScrollAnchor 或状态的初始值。'
+    '只把焦点放到输入框上不算。见 docs/design/motion.md 的「防闪三问」。')
+
+
+def closing_brace(code: str, start: int) -> int:
+    """The index of the `}` that closes the `{` at start (or the end)."""
+    depth = 0
+    for i in range(start, len(code)):
+        if code[i] == '{':
+            depth += 1
+        elif code[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(code) - 1
+
+
+def modifier_closures(code: str, names: re.Pattern):
+    """(name, arguments, body start, body end) for `.task(id: x) { … }`,
+    `.onAppear { … }`, `.onAppear(perform: { … })` and the like."""
+    for match in names.finditer(code):
+        j, arguments = match.end(), ''
+        if code.startswith('(', j):
+            depth, k = 0, j
+            while k < len(code):
+                depth += {'(': 1, ')': -1}.get(code[k], 0)
+                if depth == 0:
+                    break
+                k += 1
+            arguments, j = code[j + 1:k], k + 1
+            inner = re.match(r'\s*perform\s*:\s*\{', arguments)
+            if inner:
+                b = match.end() + 1 + inner.end() - 1
+                yield match.group(1), '', b, closing_brace(code, b)
+                continue
+        lead = re.match(r'\s*\{', code[j:j + 200])
+        if lead:
+            b = j + lead.end() - 1
+            yield match.group(1), arguments, b, closing_brace(code, b)
+
+
+def line_at(code: str, index: int) -> int:
+    return code.count('\n', 0, index) + 1
+
+
+def flicker(path, code, lines, allowed) -> list[Finding]:
+    """`thumb-fallback` and `deferred-fix` (see their messages)."""
+    found = {}
+
+    def add(rule, index, message):
+        number = line_at(code, index)
+        if rule not in allowed.get(number, ()) and (rule, number) not in found:
+            found[(rule, number)] = Finding(rule, path, number, lines[number - 1].strip(), message)
+
+    for name, arguments, b, e in modifier_closures(code, CLOSURE_MODIFIER):
+        body = code[b + 1:e]
+        if name == 'task':
+            # An image cleared at the top of the closure, before the first
+            # await: every re-run (a new size, an edit) blanks the cell.
+            first = re.search(r'\bawait\b', body)
+            before = body if first is None else body[:first.start()]
+            depth = 0
+            for i, char in enumerate(before):
+                depth += {'{': 1, '}': -1}.get(char, 0)
+                if depth or (i and re.match(r'[\w.]', before[i - 1])):
+                    continue
+                if CLEAR_IMAGE.match(before, i) and (first is not None):
+                    add('thumb-fallback', b + 1 + i, THUMB_FALLBACK_MESSAGE)
+        for deferred in DEFERRED.finditer(body):
+            brace = body.find('{', deferred.end())
+            if brace < 0:
+                continue
+            later = body[brace:closing_brace(body, brace) + 1]
+            writes = [w for w in STATE_WRITE.findall(later) if not re.search(r'(?i)focus|field', w)]
+            if 'scrollTo(' in later or writes:
+                add('deferred-fix', b + 1 + deferred.start(), DEFERRED_FIX_MESSAGE)
+        if name == 'onAppear':
+            scroll = re.search(r'\bscrollTo\(', body)
+            if scroll and not DEFERRED.search(body[:scroll.start()]):
+                add('deferred-fix', b + 1 + scroll.start(), DEFERRED_FIX_MESSAGE)
+    # A cell that reloads per key (`.task(id:)`) from the shared thumbnail
+    # loader with no stand-in of any size while it loads.
+    for match in VIEW_STRUCT.finditer(code):
+        b = match.end() - 1
+        body = code[b + 1:closing_brace(code, b)]
+        if THUMB_LOADER.search(body) and re.search(r'\.task\(\s*id\s*:', body) and not THUMB_FALLBACK.search(body):
+            add('thumb-fallback', match.start(1), THUMB_FALLBACK_MESSAGE)
+    return sorted(found.values(), key=lambda f: (f.line, f.rule))
+
+
+# Hints for a person reviewing a new page by hand (`--advisory`), never a
+# failure: most of what they find is deliberate (docs/design/motion.md, "防闪三问").
+VOLATILE_KEY = re.compile(r'(?i)revision|version|edition|generation|\bsize\b|width|height|scale|count|buildkey')
+LOADING_CONDITION = re.compile(r'(?i)loading|isempty|==\s*nil|!\s*\w*(?:built|ready|loaded)|'
+                               r'\b(?:built|ready|loaded)\b|phase|isBuilding|waiting')
+PLACEHOLDER_VIEW = re.compile(r'\b(?:WaitingIndicator|PaperEmptyState|Paper\.canvas|ProgressView|Paper\.well|'
+                              r'PhoneTileLoadingView)\b')
+ADVISORY_NOTES = {
+    'task-key': '.task(id:) 的 key 里有 revision、尺寸或计数：它一变闭包就重跑。重跑时屏幕上的旧内容还在吗？视频、滚动、输入会不会被重置？',
+    'loading-branch': '加载或空的分支换掉了内容：数据已在内存时，第一帧会不会先走这个分支再换成内容？',
+}
+
+
+def advisory(path, code, lines) -> list[Finding]:
+    """Places worth a look when a page flickers; see ADVISORY_NOTES."""
+    found = []
+    for name, arguments, b, e in modifier_closures(code, re.compile(r'\.(task)\b')):
+        if re.match(r'\s*id\s*:', arguments) and VOLATILE_KEY.search(arguments):
+            number = line_at(code, b)
+            found.append(Finding('task-key', path, number, lines[number - 1].strip(), ADVISORY_NOTES['task-key']))
+    for match in re.finditer(r'(?m)^\s*(?:\}\s*else\s+)?if\s+([^{\n]+)\{', code):
+        if not LOADING_CONDITION.search(match.group(1)):
+            continue
+        b = match.end() - 1
+        e = closing_brace(code, b)
+        if PLACEHOLDER_VIEW.search(code[b + 1:e]) and e - b < 1200 and re.match(r'\s*else\b', code[e + 1:e + 40]):
+            number = line_at(code, b)
+            found.append(Finding('loading-branch', path, number, lines[number - 1].strip(),
+                                 ADVISORY_NOTES['loading-branch']))
+    return found
+
+
+def run_advisory(root: Path) -> int:
+    found = []
+    for path in tracked(root):
+        if path.endswith('.swift') and path.startswith((APP, PHONE)) and not path.startswith((DESIGN, PHONE_DESIGN)):
+            source = (root / path).read_text(encoding='utf-8')
+            found += advisory(path, code_only(source), source.split('\n'))
+    for kind, note in ADVISORY_NOTES.items():
+        cases = [f for f in found if f.rule == kind]
+        print(f'[{kind}] {len(cases)} 处。{note}')
+        for f in cases:
+            print(f'  {f.path}:{f.line}: {f.text}')
+    print('只是提示，不算错，guard 不跑这一项；多数是有意的写法。')
+    return 0
+
+
 SHOWN_TEXT = re.compile(
     r'(?:\b(?:Text|Button|Label|Toggle|Section|NavigationLink|Link|Menu|TextField|SecureField|Picker|'
     r'LabeledContent|Tab|LocalizedStringKey|LocalizedStringResource|'
@@ -1065,7 +1233,8 @@ def known_rules() -> list[str]:
 
 def ui_rules() -> list[str]:
     """The rules about how the app looks; docs/design/ui.md lists each one."""
-    return sorted({r.id for r in LINE_RULES if r.scope in ('app-ui', 'mac-ui', 'ui-colour', 'phone-ui')} | {'sheet-shell'})
+    return sorted({r.id for r in LINE_RULES if r.scope in ('app-ui', 'mac-ui', 'ui-colour', 'phone-ui')} |
+                  {'sheet-shell', 'thumb-fallback', 'deferred-fix'})
 
 
 def write_baseline(root: Path, table) -> None:
@@ -1232,6 +1401,8 @@ def main(argv=None, root: Path = ROOT) -> int:
     parser.add_argument('--base', help='the branch a pull request merges into, e.g. origin/main')
     parser.add_argument('--update', action='store_true', help='lower the list to what is left')
     parser.add_argument('--list', metavar='RULE', help='print every case of one rule')
+    parser.add_argument('--advisory', action='store_true',
+                        help='print places worth a look for flicker (never fails; not run by the guard)')
     parser.add_argument('--add-rule', metavar='RULE', action='append', default=[],
                         help='list the cases of a rule just added to the check (implies --update)')
     args = parser.parse_args(argv)
@@ -1243,6 +1414,8 @@ def main(argv=None, root: Path = ROOT) -> int:
 
 
 def run(args, root: Path) -> int:
+    if args.advisory:
+        return run_advisory(root)
     findings = scan(root)
     if args.list:
         known = known_rules()

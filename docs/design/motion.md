@@ -102,6 +102,19 @@ iPhone 代码里：
 - `Motion`、`WaitingIndicator`、`InkRevealText`、`TransientCheckmark` 和 Mac 共用（`Paper.swift` 两端都编）。
 - 写完回忆的纸飞机用 `PhonePaperPlaneSent`，两处轻震用 `phoneFeedback`，都在 `macos/Sources/MomentsPhone/Design/`（`docs/design/ui.md` 的 iPhone 一节）。
 
+### 防闪三问
+
+新页面、新弹窗、新卡片的 PR，作者在描述里用一两句话回答这三问。
+这是建议，不强制，guard 不查（maple 12-12 定）。
+
+1. **首帧**：页面、卡片或格子第一次出现时，数据已在内存（缓存、上次的结果）的话，是不是同一帧就画出来，不先出现等待或空白再换掉？
+2. **刷新**：每个 `.task(id:)` 的 key 里，每一项变了屏幕会怎样？刷新（revision、同步、保存）期间旧内容是不是一直留着，视频、滚动位置和输入不被重置？
+3. **动画归属**：这次状态变化由谁播动画（系统转场、`withAnimation`、`.animation`），是不是只有一个？
+
+两类闪动已经交给检查，不用再问：缩略图换尺寸或编辑后先露底色（规则 `thumb-fallback`），页面出现后再纠正位置或状态（规则 `deferred-fix`），见第 13 节。
+回答第 1、2 问时可以手动跑 `python3 scripts/check_design.py --advisory`：它列出 key 里有 revision、尺寸或计数的 `.task(id:)`，和用等待、空状态替换内容的分支。
+这些多数是有意的写法，只当提示看，guard 不跑它。
+
 ## 6. 各场景
 
 下面「Mac」是现在代码里的做法；「iPhone」是定稿的设计，手机版实现时照做，实现后把新加的固定数补进第 4 节的表。时间从点击（手指松开）算起，单位秒。
@@ -250,4 +263,5 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 
 - `scripts/check_docs.py`（每个 PR，约 1 秒）：第 3 节的表要和 `MotionTempo.swift` 的每一档、每个平台的时长和回弹一致，「Mac 里写」一列要和 `Paper.swift` 的 `Motion` 一致，`Animation.tempo(_:)` 要原样把档位变成弹簧，`Motion` 里的淡入淡出要取 `MotionTiming` 里同名的数，Mac 版要播 Mac 那一列；第 4 节的表要和代码里的数一致，`MotionTiming`、`RemovalMotion`、`ViewerZoomPath` 新加的常量要补一行。改了 `MotionTempo.swift` 而没改这份文档也报红；确实不用改，就在 PR 描述里写一行 `Docs-not-needed: <原因>`。
 - `scripts/check_design.py`：App 代码在 `Design/` 外不许写自己的时长和曲线，不许另写转圈。
+  还拦两类闪动：缩略图格子重新加载时先清空旧图、或没有同一张照片任意尺寸的兜底（`thumb-fallback`，照 `ThumbnailSlot` 写：只有换成另一张照片才清空，加载失败保留旧图）；页面出现后才在 `onAppear` 里 `scrollTo`，或 `DispatchQueue.main.async` 之后再写状态（`deferred-fix`，只放焦点不算）。
 - 其余的规矩（转场不自带 `.animation`、不做大面积模糊、错开不超过 6 样……）现在没有自动检查，靠写代码的人读这份规范、靠审查和界面测试。能写成检查的，以后补进上面两个脚本。
