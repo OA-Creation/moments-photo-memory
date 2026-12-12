@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Moments
 
@@ -150,5 +151,52 @@ final class LibraryGridInteractionTests: XCTestCase {
         defaults.set(2, forKey: LibraryThumbnailSize.legacyLevelKey)
         LibraryThumbnailSize.migrateLegacyLevel(in: defaults)
         XCTAssertEqual(defaults.integer(forKey: LibraryThumbnailSize.storageKey), 12)
+    }
+
+    func testZoomSliderDoesNotWriteWhenValueIsUnchanged() throws {
+        let suite = "moments.tests.zoomSlider.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(4, forKey: LibraryThumbnailSize.storageKey)
+
+        var bindingWrites = 0
+        var didChangeNotifications = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            didChangeNotifications += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let chosenBinding = Binding<Int>(
+            get: { defaults.integer(forKey: LibraryThumbnailSize.storageKey) },
+            set: { newValue in
+                bindingWrites += 1
+                defaults.set(newValue, forKey: LibraryThumbnailSize.storageKey)
+            }
+        )
+        // Window width 900 -> steps reversed for slider: [8, 6, 5, 4, 3], chosen 4 is at position 3.
+        let steps = LibraryThumbnailSize.steps(windowWidth: 900).reversed().map { $0 }
+        let slider = LibraryZoomControl.sliderBinding(steps: steps, position: 3, chosen: chosenBinding)
+
+        // Repeatedly setting values that resolve to the current step (4 columns) must not write.
+        for candidate in [3.0, 2.7, 3.4, 3.0, 3.0] {
+            slider.wrappedValue = candidate
+        }
+        XCTAssertEqual(bindingWrites, 0)
+        XCTAssertEqual(didChangeNotifications, 0)
+        XCTAssertEqual(defaults.integer(forKey: LibraryThumbnailSize.storageKey), 4)
+
+        // Moving across steps writes once per distinct change.
+        slider.wrappedValue = 4.0 // -> 3 columns
+        slider.wrappedValue = 4.0 // unchanged -> skipped
+        slider.wrappedValue = 2.0 // -> 5 columns
+        slider.wrappedValue = 0.0 // -> 8 columns
+        slider.wrappedValue = -1.0 // clamped to 0 -> 8 columns (unchanged -> skipped)
+        XCTAssertEqual(bindingWrites, 3)
+        XCTAssertEqual(didChangeNotifications, 3)
+        XCTAssertEqual(defaults.integer(forKey: LibraryThumbnailSize.storageKey), 8)
     }
 }

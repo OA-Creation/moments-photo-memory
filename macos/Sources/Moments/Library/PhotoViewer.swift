@@ -1510,11 +1510,37 @@ struct ViewerOriginalNote: Equatable {
 final class PhotoViewerImageCache {
     static let shared = PhotoViewerImageCache()
 
+    struct DecodedImage {
+        let image: NSImage
+        let shouldCache: Bool
+    }
+
+    private struct InFlightKey: Hashable {
+        let id: String
+        let allowDownload: Bool
+    }
+
+    private struct InFlightEntry {
+        let token: UInt64
+        let task: Task<NSImage?, Never>
+    }
+
     private let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 8
         return cache
     }()
+    private var inFlight: [InFlightKey: InFlightEntry] = [:]
+    private var nextToken: UInt64 = 0
+    private let decodeImage: @MainActor (MediaItem, Bool) async -> DecodedImage?
+
+    convenience init() {
+        self.init(decodeImage: Self.defaultDecode)
+    }
+
+    init(decodeImage: @escaping @MainActor (MediaItem, Bool) async -> DecodedImage?) {
+        self.decodeImage = decodeImage
+    }
 
     func image(for id: String) -> NSImage? {
         cache.object(forKey: id as NSString)
@@ -1522,14 +1548,45 @@ final class PhotoViewerImageCache {
 
     /// Photos edited in Apple Photos are read again when opened.
     func forget(_ ids: Set<String>) {
-        for id in ids { cache.removeObject(forKey: id as NSString) }
+        for id in ids {
+            cache.removeObject(forKey: id as NSString)
+            inFlight.removeValue(forKey: InFlightKey(id: id, allowDownload: false))
+            inFlight.removeValue(forKey: InFlightKey(id: id, allowDownload: true))
+        }
     }
 
     /// Without `allowDownload` a photo kept in iCloud comes from the smaller
     /// copy on this Mac; that one is not kept, so opening the photo still
     /// downloads it in full.
     func load(_ item: MediaItem, allowDownload: Bool) async -> NSImage? {
-        if let cached = image(for: item.id) { return cached }
+        let id = item.id
+        if let cached = image(for: id) { return cached }
+        let key = InFlightKey(id: id, allowDownload: allowDownload)
+        if let existing = inFlight[key] {
+            return await existing.task.value
+        }
+        nextToken &+= 1
+        let token = nextToken
+        let decode = decodeImage
+        let task = Task<NSImage?, Never> { [weak self] in
+            let decoded = await decode(item, allowDownload)
+            guard let self else { return decoded?.image }
+            let stillCurrent = self.inFlight[key]?.token == token
+            if stillCurrent {
+                self.inFlight.removeValue(forKey: key)
+            }
+            guard let decoded else { return nil }
+            if stillCurrent, decoded.shouldCache {
+                self.cache.setObject(decoded.image, forKey: id as NSString)
+            }
+            return decoded.image
+        }
+        inFlight[key] = InFlightEntry(token: token, task: task)
+        return await task.value
+    }
+
+    private static func defaultDecode(_ item: MediaItem, allowDownload: Bool) async -> DecodedImage? {
+        let mediaID = item.id
         if let preview = SharedPreviewFiles.previewURL(for: item) {
             // A photo from the other person's Mac: its preview is all there
             // is. Read and decoded off the main thread, so drawing it later
@@ -1539,15 +1596,17 @@ final class PhotoViewerImageCache {
             }.value
             guard let cgImage else { return nil }
             let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            cache.setObject(image, forKey: item.id as NSString)
-            return image
+            return DecodedImage(image: image, shouldCache: true)
         }
         var descriptor = PeopleMediaDescriptor(item)
         let isOwnPhoto = SyncModelCoding.isOwnPhoto(item)
+        let isFromZone = SyncModelCoding.isFromZone(item)
+        let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pixelSize = max(item.width, item.height)
         if descriptor.photosLocalIdentifier == nil,
            isOwnPhoto,
            ThumbnailCache.shared.canReadPhotos,
-           let cloudID = item.photosCloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let cloudID,
            !cloudID.isEmpty,
            let localID = await ThumbnailCache.shared.resolveLocalIdentifier(forCloudIdentifier: cloudID) {
             descriptor = PeopleMediaDescriptor(
@@ -1556,17 +1615,16 @@ final class PhotoViewerImageCache {
                 photosLocalIdentifier: localID
             )
         }
-        let pixelSize = max(item.width, item.height)
         let resolvedDescriptor = descriptor
         var cgImage = await Task.detached(priority: .userInitiated) {
             await PeopleImageLoader.load(resolvedDescriptor, allowDownload: allowDownload)
         }.value
         if cgImage == nil,
            isOwnPhoto,
-           SyncModelCoding.isFromZone(item) || (descriptor.photosLocalIdentifier == nil && descriptor.bookmarkData == nil) {
-            var previewURL = SharedPreviewFiles.presence.validatedURL(mediaID: item.id, in: .standard)
+           isFromZone || (descriptor.photosLocalIdentifier == nil && descriptor.bookmarkData == nil) {
+            var previewURL = SharedPreviewFiles.presence.validatedURL(mediaID: mediaID, in: .standard)
             if previewURL == nil, allowDownload {
-                previewURL = await ThumbnailCache.shared.fetchOwnPreview?(item.id)
+                previewURL = await ThumbnailCache.shared.fetchOwnPreview?(mediaID)
             }
             if let previewURL {
                 cgImage = await Task.detached(priority: .userInitiated) {
@@ -1576,10 +1634,8 @@ final class PhotoViewerImageCache {
         }
         guard let cgImage else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        if allowDownload || Self.isFullSize(width: cgImage.width, height: cgImage.height, photoPixels: pixelSize) {
-            cache.setObject(image, forKey: item.id as NSString)
-        }
-        return image
+        let shouldCache = allowDownload || Self.isFullSize(width: cgImage.width, height: cgImage.height, photoPixels: pixelSize)
+        return DecodedImage(image: image, shouldCache: shouldCache)
     }
 
     /// As large as the viewer asks for (2,000 pixels), or the photo itself
