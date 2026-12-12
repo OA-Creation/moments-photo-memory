@@ -16,18 +16,21 @@ struct MomentsPage: View {
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.calendar) private var calendar
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var searchText = ""
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
     @State private var inputsCache = MomentsInputsCache()
+    @State private var sectionsCache = MomentsGridSectionsCache<MomentsGridSectionsSnapshot>()
     @State private var zoomTier: MomentsGridZoomTier
     @State private var pinchSession: MomentsPinchSession
     @State private var pinchAnchorPoint: UnitPoint = .center
     @State private var lastPinchEndedAt: Date = .distantPast
     @State private var zoomHapticTrigger = 0
     @State private var visibleTracker = MomentsVisiblePhotoTracker()
+    @State private var prefetchController = MomentsGridPrefetchController()
     @State private var anchorScrollTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
 
@@ -39,8 +42,16 @@ struct MomentsPage: View {
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
-        let hasSearch: Bool = !MomentsGridProjection.searchTokens(from: searchText).isEmpty
-        let cacheKey: Int = inputsCacheKey(shelfState: shelfState)
+        let normalizedSearch: String = MomentsGridSearchQuery.normalized(from: searchText)
+        let hasSearch: Bool = !normalizedSearch.isEmpty
+        let cacheKey = MomentsInputsCacheKey(
+            shelfRevision: shelf.revision,
+            cardCount: shelf.cards.count,
+            commentsRevision: actions.commentsRevision,
+            favoritesRevision: actions.favoritesRevision,
+            peopleRevision: people?.revision ?? 0,
+            noSharedChapters: shelfState == .noSharedChapters
+        )
         let inputs: [MomentsSectionInput] = inputsCache.inputs(key: cacheKey) {
             shelfState == .noSharedChapters
                 ? []
@@ -51,18 +62,27 @@ struct MomentsPage: View {
                     includeComments: true
                 )
         }
-        let totalLibraryPhotos: Int = inputs.reduce(0) { (sum: Int, input: MomentsSectionInput) -> Int in
-            sum + input.photos.count
-        }
-        let sections: [MomentsGridSection] = MomentsGridProjection.sections(
-            from: inputs,
+        let totalLibraryPhotos: Int = inputsCache.totalPhotoCount
+        let sectionsKey = MomentsGridSectionsCacheKey(
+            inputVersion: inputsCache.buildCount,
             filter: filter,
-            searchQuery: searchText,
-            calendar: calendar
+            normalizedSearchQuery: normalizedSearch,
+            calendarKey: MomentsGridCalendarKey(calendar)
         )
-        let displayedCount: Int = sections.reduce(0) { (sum: Int, section: MomentsGridSection) -> Int in
-            sum + section.totalCount
+        let sectionsSnapshot: MomentsGridSectionsSnapshot = sectionsCache.value(for: sectionsKey) {
+            let built: [MomentsGridSection] = MomentsGridProjection.sections(
+                from: inputs,
+                filter: filter,
+                searchQuery: searchText,
+                calendar: calendar
+            )
+            let count: Int = built.reduce(0) { (sum: Int, section: MomentsGridSection) -> Int in
+                sum + section.totalCount
+            }
+            return MomentsGridSectionsSnapshot(sections: built, displayedCount: count)
         }
+        let sections: [MomentsGridSection] = sectionsSnapshot.sections
+        let displayedCount: Int = sectionsSnapshot.displayedCount
         let hasActiveQuery: Bool = filter.isActive || hasSearch
         let hasPeople: Bool = !(people?.people.isEmpty ?? true)
 
@@ -128,21 +148,21 @@ struct MomentsPage: View {
             )
             .presentationDetents([hasPeople ? .fraction(0.75) : .fraction(0.62), .large])
         }
+        .onChange(of: zoomTier) {
+            prefetchController.schedule(
+                sections: sections,
+                sectionsVersion: sectionsCache.computeCount,
+                visibleTracker: visibleTracker,
+                tier: zoomTier,
+                scale: displayScale,
+                thumbnails: thumbnails
+            )
+        }
         .onDisappear {
             anchorScrollTask?.cancel()
             anchorScrollTask = nil
+            prefetchController.cancel()
         }
-    }
-
-    private func inputsCacheKey(shelfState: ChaptersShelfState) -> Int {
-        var hasher = Hasher()
-        hasher.combine(shelf.revision)
-        hasher.combine(shelf.cards.count)
-        hasher.combine(actions.commentsRevision)
-        hasher.combine(actions.favoritesRevision)
-        hasher.combine(people?.revision ?? 0)
-        hasher.combine(shelfState == .noSharedChapters)
-        return hasher.finalize()
     }
 
     @ViewBuilder
@@ -204,6 +224,14 @@ struct MomentsPage: View {
                                         } else {
                                             visibleTracker.markHidden(photoID)
                                         }
+                                        prefetchController.schedule(
+                                            sections: sections,
+                                            sectionsVersion: sectionsCache.computeCount,
+                                            visibleTracker: visibleTracker,
+                                            tier: zoomTier,
+                                            scale: displayScale,
+                                            thumbnails: thumbnails
+                                        )
                                     }
                                 )
                             }
@@ -443,22 +471,138 @@ struct MomentsPage: View {
     }
 }
 
+/// Exact invalidation key for `MomentsInputsCache`.
+private struct MomentsInputsCacheKey: Equatable, Hashable {
+    let shelfRevision: Int
+    let cardCount: Int
+    let commentsRevision: Int
+    let favoritesRevision: Int
+    let peopleRevision: Int
+    let noSharedChapters: Bool
+}
+
 /// Caches projected `MomentsSectionInput` across search keystrokes so typing
 /// filters in-memory entries with zero SwiftData fetches per character.
 @MainActor
 final class MomentsInputsCache {
-    private var lastKey: Int?
+    private var lastKey: AnyHashable?
     private var cached: [MomentsSectionInput] = []
+    private(set) var totalPhotoCount = 0
     private(set) var buildCount = 0
 
-    func inputs(key: Int, build: () -> [MomentsSectionInput]) -> [MomentsSectionInput] {
-        if lastKey == key {
+    func inputs<Key: Hashable>(key: Key, build: () -> [MomentsSectionInput]) -> [MomentsSectionInput] {
+        let wrapped = AnyHashable(key)
+        if lastKey == wrapped {
             return cached
         }
         let built: [MomentsSectionInput] = build()
-        lastKey = key
+        lastKey = wrapped
         cached = built
+        totalPhotoCount = built.reduce(0) { (sum: Int, input: MomentsSectionInput) -> Int in
+            sum + input.photos.count
+        }
         buildCount += 1
         return built
+    }
+}
+
+/// Non-observable bounded prefetch coordinator for `MomentsPage`. Coalesces
+/// per-tile visibility callbacks within a runloop turn, computes only the
+/// +/-2-row offscreen window via `MomentsGridPrefetchPolicy`, cancels stale
+/// offscreen work when the viewport moves or disappears, and never triggers
+/// SwiftUI body recomputations or PhotoKit preheating.
+@MainActor
+final class MomentsGridPrefetchController {
+    private var coalesceTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+    private var cachedSectionsVersion = -1
+    private var cachedSectionPhotoIDs: [[String]] = []
+    private var activeCandidates: [String] = []
+    private var activePixelSize: (width: Int, height: Int) = (0, 0)
+    private(set) var scheduledRunCount = 0
+    private(set) var cancelledRunCount = 0
+
+    func schedule(
+        sections: [MomentsGridSection],
+        sectionsVersion: Int,
+        visibleTracker: MomentsVisiblePhotoTracker,
+        tier: MomentsGridZoomTier,
+        scale: CGFloat,
+        thumbnails: PhoneThumbnails
+    ) {
+        let side = CGFloat(tier.thumbnailTargetSidePoints)
+        let pixelSize: (width: Int, height: Int) = PhoneThumbnails.pixelSize(
+            for: CGSize(width: side, height: side),
+            scale: scale
+        )
+        guard pixelSize.width > 0, pixelSize.height > 0, !sections.isEmpty else {
+            cancel()
+            return
+        }
+        if cachedSectionsVersion != sectionsVersion {
+            cachedSectionsVersion = sectionsVersion
+            cachedSectionPhotoIDs = sections.map { (section: MomentsGridSection) -> [String] in
+                section.photos.map(\.id)
+            }
+        }
+        let columnCount: Int = tier.columnCount
+
+        coalesceTask?.cancel()
+        coalesceTask = Task { @MainActor [weak self, weak visibleTracker, weak thumbnails] in
+            await Task.yield()
+            guard !Task.isCancelled, let self, let visibleTracker, let thumbnails else { return }
+            let visibleIDs: Set<String> = visibleTracker.visibleIDs
+            guard !visibleIDs.isEmpty else {
+                self.cancelPrefetchOnly()
+                return
+            }
+            let candidates: [String] = MomentsGridPrefetchPolicy.candidatePhotoIDs(
+                sectionPhotoIDs: self.cachedSectionPhotoIDs,
+                visiblePhotoIDs: visibleIDs,
+                columnCount: columnCount
+            )
+            guard !candidates.isEmpty else {
+                self.cancelPrefetchOnly()
+                return
+            }
+            if candidates == self.activeCandidates
+                && pixelSize.width == self.activePixelSize.width
+                && pixelSize.height == self.activePixelSize.height {
+                return
+            }
+            if self.prefetchTask != nil {
+                self.prefetchTask?.cancel()
+                self.cancelledRunCount += 1
+            }
+            self.activeCandidates = candidates
+            self.activePixelSize = pixelSize
+            self.scheduledRunCount += 1
+            self.prefetchTask = Task { @MainActor [weak self, weak thumbnails] in
+                guard let thumbnails else { return }
+                await thumbnails.prefetch(
+                    photoIDs: candidates,
+                    pixelSize: pixelSize,
+                    maxConcurrency: MomentsGridPrefetchPolicy.defaultConcurrency
+                )
+                guard !Task.isCancelled else { return }
+                self?.prefetchTask = nil
+            }
+        }
+    }
+
+    func cancel() {
+        coalesceTask?.cancel()
+        coalesceTask = nil
+        cancelPrefetchOnly()
+    }
+
+    private func cancelPrefetchOnly() {
+        if prefetchTask != nil {
+            prefetchTask?.cancel()
+            prefetchTask = nil
+            cancelledRunCount += 1
+        }
+        activeCandidates = []
+        activePixelSize = (0, 0)
     }
 }

@@ -98,6 +98,14 @@ struct MomentsGridSection: Identifiable, Equatable, Sendable {
     var photoCount: Int { totalCount - videoCount }
 }
 
+/// Cached projection output for `MomentsPage` combining the projected sections
+/// and their total displayed photo count so repeated body evaluations skip both
+/// section projection and count reduction.
+struct MomentsGridSectionsSnapshot: Equatable, Sendable {
+    let sections: [MomentsGridSection]
+    let displayedCount: Int
+}
+
 /// Pure grouping, sorting, searching, filtering, and routing helpers for the
 /// Moments tab so every behaviour can be verified deterministically in tests.
 enum MomentsGridProjection {
@@ -259,17 +267,13 @@ enum MomentsGridProjection {
 
     /// Splits a raw search string into normalized non-empty query tokens.
     static func searchTokens(from query: String) -> [String] {
-        query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-            .filter { !$0.isEmpty }
+        MomentsGridSearchQuery.tokens(from: query)
     }
 
     /// Normalizes a string for diacritic- and case-insensitive search so
     /// `"betonnage"` matches `"Bétonnage"` and `"cafe"` matches `"Café"`.
     static func foldForSearch(_ text: String) -> String {
-        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        MomentsGridSearchQuery.fold(text)
     }
 
     /// True when every search token matches at least one searchable field of
