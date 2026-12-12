@@ -399,9 +399,10 @@ struct WritingPage: View {
                 .frame(width: viewportSize.width, height: viewportSize.height)
                 .onAppear {
                     // Pages holding a UIKit zoom container keep the lazy pager
-                    // from honouring its initial scroll position, so land on the
-                    // active page explicitly once the pager is laid out.
-                    DispatchQueue.main.async { pagerProxy.scrollTo(activeID, anchor: .leading) }
+                    // from always honouring its initial scroll position, so
+                    // land on the active page explicitly. Scrolling here, in
+                    // the same update, shows that page from the first frame.
+                    pagerProxy.scrollTo(activeID, anchor: .leading)
                 }
             }
         } else {
@@ -449,7 +450,7 @@ struct WritingPage: View {
             .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: typingPhotoOffsetY)
             .scaleEffect(cellScale)
             .offset(y: cellOffsetY)
-            .simultaneousGesture(verticalDismissGesture(containerSize: viewportSize))
+            .gesture(verticalDismissGesture(containerSize: viewportSize))
 
             if isActive, videoController.isLoading {
                 WaitingIndicator(
@@ -1428,33 +1429,39 @@ struct WritingPage: View {
         }
     }
 
-    private func verticalDismissGesture(containerSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { (value: DragGesture.Value) in
+    /// The pull-down that closes a fitted photo. It begins only for a
+    /// downward drag away from the leading edge, so a sideways drag reaches
+    /// the pager and the back swipe instead (`PhotoDismissPanGesture`).
+    private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
+        PhotoDismissPanGesture(
+            canBegin: { (start: CGPoint, translation: CGSize) -> Bool in
+                guard !isZoomed else { return false }
+                let leadingDistance: CGFloat = layoutDirection == .rightToLeft
+                    ? max(0, containerSize.width - start.x)
+                    : start.x
+                return PhoneInteractivePopPolicy.lockPhotoDismissDrag(
+                    leadingEdgeDistance: leadingDistance,
+                    translation: translation
+                ) == .verticalDismiss
+            },
+            onChanged: { (translation: CGSize) in
                 guard !isZoomed else { return }
                 if !isDraggingVertically {
-                    let leadingDistance: CGFloat = layoutDirection == .rightToLeft
-                        ? max(0, containerSize.width - value.startLocation.x)
-                        : value.startLocation.x
-                    let axis = PhoneInteractivePopPolicy.lockPhotoDismissDrag(
-                        leadingEdgeDistance: leadingDistance,
-                        translation: value.translation
-                    )
-                    guard axis == .verticalDismiss else { return }
                     isDraggingVertically = true
                 }
-                let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
+                let down = CGFloat(PhotoDismissDrag.clampedTranslationY(Double(translation.height)))
                 dragTranslationY = down
                 crossedCloseThreshold = PhotoDismissDrag.crossedThreshold(for: Double(down))
-            }
-            .onEnded { (value: DragGesture.Value) in
-                guard !isZoomed, isDraggingVertically else { return }
+            },
+            onEnded: { (translation: CGSize, velocity: CGSize, cancelled: Bool) in
+                let wasDragging: Bool = isDraggingVertically
                 isDraggingVertically = false
                 crossedCloseThreshold = false
+                guard !isZoomed, wasDragging || dragTranslationY != 0 else { return }
 
-                let down = Double(PhotoDismissDrag.clampedTranslationY(Double(value.translation.height)))
-                let velocityY = Double(value.velocity.height)
-                if PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: velocityY) {
+                let down = Double(PhotoDismissDrag.clampedTranslationY(Double(translation.height)))
+                if !cancelled, wasDragging,
+                   PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: Double(velocity.height)) {
                     videoController.stop()
                     livePhotoLoader.stop()
                     actions.leaveWriting(for: ownWritingTargetID)
@@ -1465,6 +1472,7 @@ struct WritingPage: View {
                     }
                 }
             }
+        )
     }
 
     private func playEntrance() async {

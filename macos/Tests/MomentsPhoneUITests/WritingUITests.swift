@@ -268,6 +268,56 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// A fitted photo pages sideways (Item 127): a drag to the left shows the
+    /// next photo of the chapter and a drag to the right the one before, while
+    /// the pull-down that closes the photo still works. The pull-down used to
+    /// take every drag, sideways ones included, so the pager never moved.
+    func testFittedPhotoSwipesSidewaysToItsNeighboursAndPullDownStillCloses() {
+        launch(open: "chapter/journeyC")
+        let photos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let photo: XCUIElement = photos.element(boundBy: 1)
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "the chapter's second photo should show")
+        settle(0.6)
+        photo.tap()
+
+        _ = expect("writing.panel.reading", "a written photo should open in reading mode")
+        let back: XCUIElement = expect("writing.back", "the photo page should open")
+        settle(0.8)
+        let opened: String = currentPhotoLine()
+        XCTAssertFalse(opened.isEmpty)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let right = window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let left = window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        right.press(forDuration: 0.02, thenDragTo: left, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { currentPhotoLine() != opened },
+            "a drag to the left on the fitted photo should page to the next photo"
+        )
+        let next: String = currentPhotoLine()
+        XCTAssertTrue(back.exists, "paging should keep the photo page open")
+        settle(0.6)
+        let suffix: String = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
+        captureVerificationScreenshot(named: "page-next-\(suffix)")
+
+        settle(0.6)
+        left.press(forDuration: 0.02, thenDragTo: right, withVelocity: .default, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 4) { currentPhotoLine() == opened },
+            "a drag to the right should page back to the photo first opened (was on \(next))"
+        )
+        XCTAssertTrue(back.exists, "paging back should keep the photo page open")
+
+        settle(0.6)
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.86))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !back.exists && photo.isHittable },
+            "pulling the fitted photo down should still close it"
+        )
+    }
+
     /// The writing panel's first line (place and time), which names the photo
     /// on screen.
     private func currentPhotoLine() -> String {
