@@ -3996,6 +3996,8 @@ private struct TripDetailView: View {
     @State private var filmSetupPopover = ClampedPopoverState()
     @State private var around: [TripNearbyDay] = []
     @State private var isPickingCover = false
+    /// The picker opened from More while the cover is scrolled away.
+    @State private var isPickingCoverFromMore = false
     @State private var isRepositioningCover = false
     /// True while `dateHeading` has scrolled into the transparent titlebar strip,
     /// so `trips.dates` never steals clicks from `window.back`.
@@ -4036,25 +4038,25 @@ private struct TripDetailView: View {
                 onPick: { item in
                     actions.setCover(trip.id, item.id)
                     isPickingCover = false
+                    isPickingCoverFromMore = false
                 },
                 onReset: {
                     actions.resetCover(trip.id)
                     isPickingCover = false
+                    isPickingCoverFromMore = false
                 }
             )
         )
     }
 
-    private func openCoverPicker(scrollingWith proxy: ScrollViewProxy) {
+    /// With the cover in view, the picker opens from the cover's own button;
+    /// read down the page, it opens in place under More and the page stays
+    /// where it was (maple 2026-12-12, item 128).
+    private func openCoverPicker() {
         if isRepositioningCover || flight?.coverUnderTitleBar == trip.id {
             isPickingCover = true
         } else {
-            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                proxy.scrollTo(trip.id, anchor: .top)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                isPickingCover = true
-            }
+            isPickingCoverFromMore = true
         }
     }
 
@@ -4588,7 +4590,7 @@ private struct TripDetailView: View {
                                     title: String(localized: "Change Cover…"),
                                     identifier: "trips.more.changeCover"
                                 ) {
-                                    openCoverPicker(scrollingWith: scrollProxy)
+                                    openCoverPicker()
                                 }
                             }
                             if actions.hasManualCover(trip.id) {
@@ -4660,6 +4662,9 @@ private struct TripDetailView: View {
                         }
                     } label: {
                         Label(String(localized: "More"), systemImage: "ellipsis.circle")
+                    }
+                    .popover(isPresented: $isPickingCoverFromMore, arrowEdge: .bottom) {
+                        coverPickerView()
                     }
                 }
             }

@@ -66,7 +66,7 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 | `MotionTiming.chapterBodyRise` | 36 点 | 篇章正文入场时往上走的距离 |
 | `MotionTiming.chapterBodyDelay` | 0.10 秒 | 正文比点击晚多久开始上移 |
 | `MotionTiming.chapterTitleRise` | 10 点 | 封面上的篇章名和日期入场时往上走的距离 |
-| `MotionTiming.chapterTitleDelay` | 0.22 秒 | 篇章名和日期比点击晚多久开始淡入 |
+| `MotionTiming.chapterTitleDelay` | 0.05 秒 | 篇章名和日期比点击晚多久开始淡入（maple 2026-12-12 拍板从 0.22 秒缩短，几乎和照片一起落定） |
 | `MotionTiming.chapterSharpNotBefore` | 0.18 秒 | 封面的清晰图最早什么时候淡入 |
 | `RemovalMotion.maximumCells` | 3 张 | 一次删掉或移走不超过这些张，才做淡出和补位 |
 | `RemovalMotion.leavingScale` | 0.7 | 离开的那格一边淡出一边缩到多大 |
@@ -145,13 +145,14 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 | 篇章列表 | 0 | 0.2 秒淡出，同时缩到 0.97 |
 | 返回键 | 0.14 | 淡入（iPhone 是玻璃，`glass`） |
 | 正文 | 0.10 | 上移 36 点并淡入，`move` |
-| 封面上的篇章名和日期 | 0.22 | 0.28 秒淡入，上移 10 点 |
+| 封面上的篇章名和日期 | 0.05 | 0.28 秒淡入，上移 10 点（maple 2026-12-12 定，原来 0.22） |
 | 封面的清晰图 | 到达时，不早于 0.18 | 淡入 |
 
 - 关闭原路返回：标题和返回键先淡出，正文 `close` 落下，封面 `close` 缩回篇章卡，列表稍晚淡入，垫着的两张再晚一点用 `move` 回到原位。
 - 只在点开、关上篇章时播。侧栏切进篇章页不播（见第 5 节，转场不自带 `.animation`）。
 - iPhone 往下读时封面收起、标题缩到顶栏都跟着手指一比一走，用系统的。
-- Mac 的写法（`Timeline/ChapterFlight.swift`）：飞的是篇章卡上照片的副本，画在篇章页上面一层（`ChapterFlightLayer`），从卡上那张的位置长到封面（`ChapterCover`）的位置；两头先在同一次更新里藏起来，下一次更新才换页，所以离开的那页不会在副本底下再露一份。Mac 篇章页照手机样稿（maple 12-06 定，`docs/design/approved/chapter-open.md`）：封面从窗口最上沿开始，高度是页面（连标题栏）的四成，在 200 到 360 点之间，标题栏这时透明、按钮浮在照片上，不写篇章名；往下滚时照片比页面慢三成（`ChapterCoverMetrics.parallax`），封面滚过标题栏以后标题栏变回纸色，写篇章名和日期 · 天数，双击改名照旧；滚回顶上又透明。垫着的两张淡出用 `quick`，篇章名和日期淡入用 `move`（Mac 没有单独的 0.22、0.28 秒档）。从地图上的足迹点开、或卡片不在眼前时，不飞，照常淡入。关上时封面已经滚出视野，也不飞。
+- Mac 的写法（`Timeline/ChapterFlight.swift`）：飞的是篇章卡上照片的副本，画在篇章页上面一层（`ChapterFlightLayer`），从卡上那张的位置长到封面（`ChapterCover`）的位置；两头先在同一次更新里藏起来，下一次更新才换页，所以离开的那页不会在副本底下再露一份。Mac 篇章页照手机样稿（maple 12-06 定，`docs/design/approved/chapter-open.md`）：封面从窗口最上沿开始，高度是页面（连标题栏）的四成，在 200 到 360 点之间，标题栏这时透明、按钮浮在照片上，不写篇章名；往下滚时照片比页面慢三成（`ChapterCoverMetrics.parallax`），封面滚过标题栏以后标题栏变回纸色，写篇章名和日期 · 天数，双击改名照旧；滚回顶上又透明。垫着的两张淡出用 `quick`，篇章名和日期淡入用 `move`，晚点击 `chapterTitleDelay`（Mac 没有单独的 0.28 秒档）。从地图上的足迹点开、或卡片不在眼前时，不飞，照常淡入。关上时封面已经滚出视野，也不飞。
+- Mac 篇章页换封面（maple 2026-12-12 定）：封面在眼前时，选封面的小窗从封面上的按钮弹出；往下读了以后从「更多」点「更换封面…」，小窗原地从「更多」按钮下面弹出，页面不滚回顶部、不等。
 
 ### 6.3 删除、移走照片
 

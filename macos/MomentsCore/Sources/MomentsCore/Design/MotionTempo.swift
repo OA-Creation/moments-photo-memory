@@ -120,7 +120,7 @@ public enum MotionTiming {
     /// The chapter's name and dates on the cover rise this far, in points,
     /// starting this much after the click.
     public static let chapterTitleRise: Double = 10
-    public static let chapterTitleDelay: Double = 0.22
+    public static let chapterTitleDelay: Double = 0.05
     /// The cover's sharp image fades in no earlier than this after the click.
     public static let chapterSharpNotBefore: Double = 0.18
 
