@@ -111,25 +111,22 @@ struct ContentView: View {
             .navigationTitle("Moments")
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
         } detail: {
-            Group {
-                if shared.mapScope != nil {
-                    // The large map: a small map somewhere was clicked. It
-                    // stands in front of the page until Back.
-                    MapScreen()
-                        .transition(MapZoom.mapTransition(reduceMotion: reduceMotion))
-                } else {
-                    switch selection ?? .library {
-                    case .library:
-                        LibraryView(state: libraryState, firstLaunchCompleted: $firstLaunchCompleted)
-                    case .trips:
-                        TripsScreen()
-                    case .recentlyDeleted:
-                        RecentlyDeletedScreen()
-                    }
+            // The large map, or the page; with the sheet growing from a small
+            // map into the large one over both (`MapZoomStack`).
+            MapZoomStack(showsMap: shared.mapScope != nil, reduceMotion: reduceMotion) {
+                // The large map: a small map somewhere was clicked. It
+                // stands in front of the page until Back.
+                MapScreen()
+            } page: {
+                switch selection ?? .library {
+                case .library:
+                    LibraryView(state: libraryState, firstLaunchCompleted: $firstLaunchCompleted)
+                case .trips:
+                    TripsScreen()
+                case .recentlyDeleted:
+                    RecentlyDeletedScreen()
                 }
             }
-            // Over the page: a small map growing into the large one.
-            .overlay { MapZoomLayer() }
             // After a correction to dates, places or people: what changed, and
             // Undo. In the detail column, not over the whole split view, where
             // it is drawn but does not get clicks; the viewer shows its own.
