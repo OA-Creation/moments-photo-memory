@@ -262,4 +262,46 @@ final class PhoneInteractivePopTests: XCTestCase {
             XCTAssertTrue(contentPop?.delegate is PhoneInteractivePopCoordinator)
         }
     }
+
+    /// The sideways-swipe guard takes the same drags the tab swipe calls
+    /// sideways, in either direction, and leaves scrolling to the page.
+    func testSidewaysSwipeGuardTakesOnlySidewaysDrags() {
+        XCTAssertTrue(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: -600, y: 40), translation: .zero))
+        XCTAssertTrue(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: 600, y: -40), translation: .zero))
+        XCTAssertTrue(PhoneSidewaysSwipePolicy.isSideways(velocity: .zero, translation: CGPoint(x: -14, y: 2)))
+        XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: 20, y: -900), translation: .zero))
+        XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: 300, y: 300), translation: .zero))
+        XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: .zero, translation: .zero))
+        XCTAssertFalse(PhoneSidewaysSwipePolicy.isSideways(velocity: CGPoint(x: .nan, y: 0), translation: .zero))
+    }
+
+    /// The guard waits for the tab swipe and the back-swipe, and never stops
+    /// a pinch or a long-press menu.
+    func testSidewaysSwipeGuardWaitsForTabAndBackSwipes() {
+        let page = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        PhoneSidewaysSwipeGuard.attach(to: page)
+        PhoneSidewaysSwipeGuard.attach(to: page)
+        let guards: [UIGestureRecognizer] = (page.gestureRecognizers ?? []).filter { $0.name == "moments.sidewaysSwipeGuard" }
+        XCTAssertEqual(guards.count, 1, "attaching twice must add one guard")
+        guard let pan = guards.first as? UIPanGestureRecognizer,
+              let delegate = pan.delegate as? PhoneSidewaysSwipeGuard else {
+            return XCTFail("the guard is not a pan with its own delegate")
+        }
+        XCTAssertEqual(pan.maximumNumberOfTouches, 1)
+        XCTAssertTrue(pan.cancelsTouchesInView, "the guard must cancel the tap under it")
+
+        let nav = UINavigationController(rootViewController: UIViewController())
+        nav.pushViewController(UIViewController(), animated: false)
+        PhoneInteractivePopCoordinator.attach(to: nav)
+        if let pop = nav.interactivePopGestureRecognizer {
+            XCTAssertTrue(delegate.gestureRecognizer(pan, shouldRequireFailureOf: pop), "the guard must wait for the back-swipe")
+        }
+        let other = UIPanGestureRecognizer()
+        XCTAssertFalse(delegate.gestureRecognizer(pan, shouldRequireFailureOf: other))
+        XCTAssertTrue(delegate.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: UIPinchGestureRecognizer()))
+        let menuDriver = UILongPressGestureRecognizer()
+        menuDriver.name = "com.apple.UIKit.longPressClickDriverPrimary"
+        XCTAssertTrue(delegate.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: menuDriver))
+        XCTAssertFalse(delegate.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: other))
+    }
 }

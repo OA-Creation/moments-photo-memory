@@ -105,6 +105,27 @@ class PhoneUITestCase: XCTestCase {
         return false
     }
 
+    /// A point given in the window's points, as a coordinate of `window`.
+    func point(x: CGFloat, y: CGFloat, in window: XCUIElement) -> XCUICoordinate {
+        let frame: CGRect = window.frame
+        return window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: x - frame.minX, dy: y - frame.minY))
+    }
+
+    /// The hittable element with `identifier` nearest the middle of the
+    /// window, so a swipe from it has room on both sides and stays clear of
+    /// the bars.
+    func middlePhoto(identifier: String) -> XCUIElement {
+        let window: CGRect = app.windows.firstMatch.frame
+        let middle = CGPoint(x: window.midX, y: window.midY)
+        let all: [XCUIElement] = app.descendants(matching: .any).matching(identifier: identifier).allElementsBoundByIndex
+        let hittable: [XCUIElement] = all.filter { $0.exists && $0.isHittable }
+        let nearest: XCUIElement? = hittable.min { (a: XCUIElement, b: XCUIElement) -> Bool in
+            hypot(a.frame.midX - middle.x, a.frame.midY - middle.y) < hypot(b.frame.midX - middle.x, b.frame.midY - middle.y)
+        }
+        return nearest ?? app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
     func settle(_ seconds: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
