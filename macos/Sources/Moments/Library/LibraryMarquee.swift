@@ -121,6 +121,22 @@ final class LibraryMarquee {
         framesChanged = true
     }
 
+    /// The photo the grid shows now that is at `point` (content
+    /// coordinates), or the nearest one when the point is between photos,
+    /// with its frame: the anchor a trackpad pinch keeps under the pointer.
+    func photo(near point: CGPoint) -> (id: String, frame: CGRect)? {
+        var best: (id: String, frame: CGRect, distance: CGFloat)?
+        for id in live.keys {
+            guard let frame = frames[id], frame.layout == layout else { continue }
+            let dx = max(frame.rect.minX - point.x, 0, point.x - frame.rect.maxX)
+            let dy = max(frame.rect.minY - point.y, 0, point.y - frame.rect.maxY)
+            let distance = dx * dx + dy * dy
+            if let current = best, current.distance <= distance { continue }
+            best = (id, frame.rect, distance)
+        }
+        return best.map { ($0.id, $0.frame) }
+    }
+
     // MARK: Drag
 
     /// Called for every change of the background's drag gesture, from the

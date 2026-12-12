@@ -980,6 +980,8 @@ struct LibraryView: View {
                 }),
                 anchor: .top
             )
+            // Pinching the trackpad zooms the grid like − and + (LibraryPinch).
+            .libraryPinchZoom(state: state, proxy: proxy, scrollID: LibraryScrollTarget.item)
             .libraryGridInteraction(state: state, proxy: proxy)
             .environment(\.photoDeletionScope, deletionScope)
             .onChange(of: selection.focusedItemID) { _, _ in
