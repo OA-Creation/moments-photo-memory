@@ -98,6 +98,21 @@ struct PhoneMediaPlaybackInfo: Equatable, Sendable {
     var isLivePhoto: Bool { kind == .live }
 }
 
+/// Key for the writing page's playback-resolving task. It follows the photo and
+/// the fields that change the media itself, never the shelf revision: an iCloud
+/// sync refresh bumps the revision without touching the media, and re-running
+/// the task would reset a video or Live Photo that is playing.
+enum PhoneMediaPlaybackTaskKey {
+    static func make(photoID: String, info: PhoneMediaPlaybackInfo?) -> String {
+        guard let info else { return "\(photoID)|none" }
+        let duration: String = info.duration.map { String($0) } ?? ""
+        return [
+            photoID, "\(info.kind)", duration, info.isOwnPhoto ? "own" : "partner",
+            info.photosLocalIdentifier ?? "", info.photosCloudIdentifier ?? "",
+        ].joined(separator: "|")
+    }
+}
+
 /// Compact badge metadata (kind + duration) for grid tiles.
 struct PhoneMediaBadge: Equatable, Sendable {
     let kind: MediaKind

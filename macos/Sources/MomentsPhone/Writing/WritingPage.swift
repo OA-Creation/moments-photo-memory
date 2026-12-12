@@ -189,7 +189,7 @@ struct WritingPage: View {
                     .frame(width: fullViewportSize.width, height: fullViewportSize.height, alignment: .topLeading)
                 }
                 .ignoresSafeArea(.all)
-                .task(id: "\(currentID)|\(shelf.revision)") {
+                .task(id: PhoneMediaPlaybackTaskKey.make(photoID: currentID, info: actions.mediaPlaybackInfo(for: currentID))) {
                     await resolveMediaPlayback(for: currentID, screenSize: fullViewportSize)
                 }
                 .task(id: "\(currentID)|\(chapterPhotoIDs.count)|\(quantizedLongEdge)") {
