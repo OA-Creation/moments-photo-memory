@@ -632,6 +632,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
             "APPLE_ID": "release@example.invalid",
             "APPLE_PASSWORD": "stub-notary-password",
             "MOMENTS_FEEDBACK_HOST": "",
+            "SPARKLE_ED_PRIVATE_KEY": "stub-sparkle-key",
             "GITHUB_REPOSITORY": "OA-Creation/Moments",
         }
         cases = (
@@ -641,6 +642,8 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
             ("dispatch_invalid_release_tag_rejected", "workflow_dispatch", "branch", "main", "true", "false", "not-a-tag", 1, "stable vX.Y.Z tag"),
             ("dispatch_build_only_without_release_tag", "workflow_dispatch", "branch", "main", "false", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "false"}),
             ("tag_push_valid", "push", "tag", "v0.11.0", "", "", "", 0, {"tag": "v0.11.0", "create_release": "true", "notarize": "true"}),
+            ("tag_push_without_sparkle_key_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "SPARKLE_ED_PRIVATE_KEY (Sparkle EdDSA private key"),
+            ("dispatch_build_only_without_sparkle_key", "workflow_dispatch", "branch", "main", "true", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "true"}),
         )
         for label, event, ref_type, ref_name, in_notarize, in_create, in_tag, expected_rc, expected in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
@@ -668,6 +671,8 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     "INPUT_RELEASE_TAG": in_tag,
                     **base_secrets,
                 }
+                if "without_sparkle_key" in label:
+                    env["SPARKLE_ED_PRIVATE_KEY"] = ""
                 result = subprocess.run(
                     [self.SYSTEM_BASH, "-c", script],
                     cwd=repo,
@@ -833,6 +838,8 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                 dmg_path = stage / "Moments_macOS_arm64_0.11.0.dmg"
                 sha_path = stage / "Moments_macOS_arm64_0.11.0.dmg.sha256"
                 info_path = stage / "BUILD-INFO.txt"
+                appcast_path = stage / "appcast.xml"
+                appcast_path.write_text("<rss/>\n", encoding="utf-8")
                 dmg_path.write_bytes(b"dmg")
                 sha_path.write_text("deadbeef  Moments_macOS_arm64_0.11.0.dmg\n", encoding="utf-8")
                 info_path.write_text("artifact: Moments_macOS_arm64_0.11.0.dmg\nsha256: deadbeef\n", encoding="utf-8")
@@ -900,6 +907,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     self.assertIn("--draft", create_calls[0])
                     self.assertIn(str(dmg_path), create_calls[0])
                     self.assertIn(str(sha_path), create_calls[0])
+                    self.assertIn(str(appcast_path), create_calls[0])
                     self.assertNotIn("BUILD-INFO.txt", create_calls[0])
                 else:
                     upload_calls = [c for c in calls if c.startswith("release upload ")]
@@ -907,6 +915,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     self.assertIn("--clobber", upload_calls[0])
                     self.assertIn(str(dmg_path), upload_calls[0])
                     self.assertIn(str(sha_path), upload_calls[0])
+                    self.assertIn(str(appcast_path), upload_calls[0])
                     self.assertNotIn("BUILD-INFO.txt", upload_calls[0])
 
                     edit_calls = [c for c in calls if c.startswith("release edit ")]

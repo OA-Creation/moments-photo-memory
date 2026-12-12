@@ -28,6 +28,12 @@ settings:
 packages:
   MomentsCore:
     path: MomentsCore
+  # Built-in updates for the Mac app (Settings/AppUpdates.swift). Mac only:
+  # the iPhone app updates through TestFlight and never links it. Pinned to
+  # one release; a newer one comes in its own PR.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 
 targets:
   Moments:
@@ -40,6 +46,7 @@ targets:
       - path: Sources/Moments
     dependencies:
       - package: MomentsCore
+      - package: Sparkle
       # Linked explicitly: the large viewer plays videos with AVPlayerView.
       - sdk: AVKit.framework
     resources:

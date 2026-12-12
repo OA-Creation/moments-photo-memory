@@ -146,6 +146,7 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let sharing = SharingController()
         let backups = BackupController()
+        let updates = AppUpdates(updater: StandInUpdater())
         let snapshotDir = ProcessInfo.processInfo.environment["MOMENTS_SETTINGS_SNAPSHOT_DIR"]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
 
@@ -174,6 +175,7 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
             .modelContainer(container)
             .environment(sharing)
             .environment(backups)
+            .environment(updates)
             .preferredColorScheme(Self.snapshotDark ? .dark : .light)
 
             let size = NSSize(width: SettingsLayout.width, height: SettingsLayout.height)

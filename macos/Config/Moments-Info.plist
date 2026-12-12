@@ -15,5 +15,20 @@
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>
+	<!-- Built-in updates (Sparkle 2, Settings/AppUpdates.swift). The feed is
+	     the appcast.xml that release-mac.yml attaches to each published
+	     release; GitHub's latest/download never points at a draft or a
+	     pre-release. Every update must be signed with the EdDSA key whose
+	     public half is below (the private half is the repository secret
+	     SPARKLE_ED_PRIVATE_KEY, kept in the owner's login keychain).
+	     Automatic checks start on, at Sparkle's own interval (one day); the
+	     person turns them off in Settings › About. No system profile is
+	     sent, and nothing installs without the person's click. -->
+	<key>SUFeedURL</key>
+	<string>https://github.com/OA-Creation/moments-photo-memory/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>SPARKLE_PUBLIC_KEY_PENDING</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
 </dict>
 </plist>
