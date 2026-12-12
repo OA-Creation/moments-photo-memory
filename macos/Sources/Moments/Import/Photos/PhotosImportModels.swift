@@ -221,6 +221,8 @@ public protocol PhotosAssetSource: AnyObject {
     /// Local identifiers on this Mac for Photos' cloud identifiers; the ones
     /// Photos cannot find are left out.
     func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String]
+    /// Releases any cached PhotoKit asset handles held from an import pass.
+    func clearAssetCache()
 }
 
 public extension PhotosAssetSource {
@@ -294,6 +296,7 @@ public extension PhotosAssetSource {
         return Set(try await fetchAssets(selection: .identifiers(identifiers)).map(\.localIdentifier))
     }
     func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String] { [:] }
+    func clearAssetCache() {}
 }
 
 public struct PhotosMappedAsset: Equatable, Sendable {

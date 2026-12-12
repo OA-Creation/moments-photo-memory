@@ -14,10 +14,44 @@ enum ChunkedFetch {
     }
 
     /// `items(withIDs:context:)` for a caller that must know a query failed.
-    static func itemsOrThrow<S: Sequence>(withIDs ids: S, context: ModelContext) throws -> [MediaItem] where S.Element == String {
+    static func itemsOrThrow<S: Sequence>(
+        withIDs ids: S,
+        propertiesToFetch: [PartialKeyPath<MediaItem>] = [],
+        context: ModelContext
+    ) throws -> [MediaItem] where S.Element == String {
         var found: [MediaItem] = []
         for chunk in chunks(ids) {
-            found += try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) }))
+            let predicate: Predicate<MediaItem> = #Predicate<MediaItem> { item in
+                chunk.contains(item.id)
+            }
+            var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
+            if !propertiesToFetch.isEmpty {
+                descriptor.propertiesToFetch = propertiesToFetch
+            }
+            found += try context.fetch(descriptor)
+        }
+        return found
+    }
+
+    /// Apple Photos rows by their Photos local identifier, in chunks, so a
+    /// change event reads only the matching rows instead of the whole table.
+    static func photosItemsOrThrow<S: Sequence>(
+        withLocalIdentifiers localIdentifiers: S,
+        propertiesToFetch: [PartialKeyPath<MediaItem>] = [],
+        context: ModelContext
+    ) throws -> [MediaItem] where S.Element == String {
+        let photos = MediaSource.photos.rawValue
+        var found: [MediaItem] = []
+        for rawChunk in chunks(localIdentifiers) {
+            let chunk: [String?] = rawChunk.map(Optional.some)
+            let predicate: Predicate<MediaItem> = #Predicate<MediaItem> { item in
+                item.sourceRaw == photos && chunk.contains(item.photosLocalIdentifier)
+            }
+            var descriptor = FetchDescriptor<MediaItem>(predicate: predicate)
+            if !propertiesToFetch.isEmpty {
+                descriptor.propertiesToFetch = propertiesToFetch
+            }
+            found += try context.fetch(descriptor)
         }
         return found
     }

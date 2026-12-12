@@ -650,6 +650,26 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         return assets
     }
 
+    public func clearAssetCache() {
+        lock.lock()
+        assetCache.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+
+    var cachedAssetCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return assetCache.count
+    }
+
+    #if DEBUG
+    func storeCachedAssetsForTesting(_ assets: [String: PHAsset]) {
+        lock.lock()
+        assetCache = assets
+        lock.unlock()
+    }
+    #endif
+
     private func cachedAsset(for localIdentifier: String) -> PHAsset? {
         lock.lock()
         defer { lock.unlock() }
