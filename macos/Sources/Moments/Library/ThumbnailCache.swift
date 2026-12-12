@@ -1232,6 +1232,53 @@ final class ThumbnailEditions {
     }
 }
 
+/// Which picture a thumbnail cell shows while it loads (pure, so it is
+/// unit-tested without a window).
+///
+/// A cell keeps the last picture it loaded for its photo, tagged with that
+/// photo's id. When the cell's size or the photo's edition changes, that
+/// picture stays until the new one fades in, instead of the cell going back
+/// to its grey tint; only a different photo clears it, and a failed load
+/// keeps it.
+struct ThumbnailSlot<Picture> {
+    private(set) var photoID: String?
+    private(set) var picture: Picture?
+
+    init(photoID: String? = nil, picture: Picture? = nil) {
+        self.photoID = photoID
+        self.picture = picture
+    }
+
+    /// What to draw for `photoID`: the picture this cell loaded for it, else
+    /// the exact size in memory, else any size of the same photo in memory.
+    func shown(for photoID: String, exact: Picture?, best: Picture?) -> Picture? {
+        if self.photoID == photoID, let picture { return picture }
+        return exact ?? best
+    }
+
+    /// Whether a quick preview may stand in: only while nothing of this
+    /// photo is shown yet.
+    func acceptsPreview(for photoID: String) -> Bool {
+        self.photoID != photoID || picture == nil
+    }
+
+    /// A load for `photoID` starts. A different photo clears the picture;
+    /// the same photo at another size or edition keeps it.
+    mutating func begin(_ photoID: String) {
+        guard self.photoID != photoID else { return }
+        self.photoID = photoID
+        picture = nil
+    }
+
+    /// A load for `photoID` ended. A picture replaces the old one; a failure
+    /// keeps what is shown.
+    mutating func finish(_ photoID: String, loaded: Picture?) {
+        guard let loaded else { return }
+        self.photoID = photoID
+        picture = loaded
+    }
+}
+
 struct ThumbnailView: View {
     let source: ThumbnailSource
     let width: Int
@@ -1241,7 +1288,7 @@ struct ThumbnailView: View {
     /// a delayed result into the next phase.
     let probeToken: UInt64?
 
-    @State private var image: ThumbnailImage?
+    @State private var slot = ThumbnailSlot<ThumbnailImage>()
 
     init(item: MediaItem, width: Int, height: Int, probeToken: UInt64? = nil) {
         self.init(source: ThumbnailSource(item: item), width: width, height: height, probeToken: probeToken)
@@ -1256,8 +1303,15 @@ struct ThumbnailView: View {
 
     var body: some View {
         // A thumbnail already in memory is drawn in the first frame, so cells
-        // that scroll back into view do not blink through the placeholder.
-        let shown = image ?? ThumbnailCache.shared.cachedImage(for: source.id, width: width, height: height)
+        // that scroll back into view do not blink through the placeholder;
+        // after a size change or an edit, the same photo's picture at any
+        // size stands in until the sharp one fades in.
+        let cache = ThumbnailCache.shared
+        let shown = slot.shown(
+            for: source.id,
+            exact: cache.cachedImage(for: source.id, width: width, height: height),
+            best: cache.bestCachedImage(for: source.id)
+        )
         // A still tint, not a spinner per cell: spinners animate every frame
         // and make fast scrolling heavier. The image sits in an overlay so a
         // wide or tall photo fills the frame it is given instead of growing
@@ -1276,22 +1330,23 @@ struct ThumbnailView: View {
             // Clipping hides the overflow but not its clicks.
             .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             .task(id: "\(source.id)#\(ThumbnailCache.shared.editions.count(of: source.id))-\(width)x\(height)") {
-                if let cached = ThumbnailCache.shared.cachedImage(for: source.id, width: width, height: height) {
-                    image = cached
+                let id = source.id
+                slot.begin(id)
+                if let cached = ThumbnailCache.shared.cachedImage(for: id, width: width, height: height) {
+                    slot.finish(id, loaded: cached)
                     #if DEBUG
                     if let probeToken { PageProbe.thumbnailReady(token: probeToken) }
                     #endif
                     return
                 }
-                image = nil
                 let loaded = await ThumbnailCache.shared.image(
                     for: source,
                     width: width,
                     height: height,
                     allowNetworkAccess: true,
                     onOpportunisticPreview: { preview in
-                        if image == nil {
-                            image = preview
+                        if slot.acceptsPreview(for: id) {
+                            slot.finish(id, loaded: preview)
                         }
                     }
                 )
@@ -1299,10 +1354,8 @@ struct ThumbnailView: View {
                 guard !Task.isCancelled else { return }
                 if let loaded {
                     withAnimation(Motion.fadeIn) {
-                        image = loaded
+                        slot.finish(id, loaded: loaded)
                     }
-                } else {
-                    image = nil
                 }
                 #if DEBUG
                 if loaded != nil, let probeToken { PageProbe.thumbnailReady(token: probeToken) }
