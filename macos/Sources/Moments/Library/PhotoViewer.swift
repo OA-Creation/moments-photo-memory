@@ -65,9 +65,10 @@ struct PhotoViewer: View {
     @State private var isPressingLivePhoto = false
     @State private var liveHoldTask: Task<Void, Never>?
     @State private var isHovering = false
-    @State private var zoom = ViewerZoom()
-    /// The zoom at the start of a pinch, and the offset at the start of a drag.
-    @State private var gestureBase: ViewerZoom?
+    /// The photo's zoom lives in the system zoom container (`PhotoZoomView`);
+    /// SwiftUI only hears whether it is at fit, zoomed or at the most.
+    @State private var zoomController = PhotoZoomController()
+    @State private var zoomState = PhotoZoomState.fit
     @State private var hoverLocation: CGPoint?
     @State private var areaSize: CGSize = .zero
     @State private var eventMonitor: Any?
@@ -156,7 +157,7 @@ struct PhotoViewer: View {
 
     var body: some View {
         viewerShell
-            .onChange(of: zoom.isZoomed) { _, zoomed in
+            .onChange(of: zoomState.isZoomed) { _, zoomed in
                 if zoomed, isPlayingLivePhoto {
                     stopLivePhotoPlayback()
                 }
@@ -388,7 +389,7 @@ struct PhotoViewer: View {
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
-                if currentLivePhotoSource != nil, player == nil, image != nil, pageOffset == 0, !zoom.isZoomed {
+                if currentLivePhotoSource != nil, player == nil, image != nil, pageOffset == 0, !zoomState.isZoomed {
                     livePhotoPill
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(16)
@@ -407,7 +408,6 @@ struct PhotoViewer: View {
                         .onAppear { areaSize = geometry.size }
                         .onChange(of: geometry.size) { _, size in
                             areaSize = size
-                            zoom.clampOffset(fitted: fittedSize, area: size)
                         }
                 }
             }
@@ -438,9 +438,9 @@ struct PhotoViewer: View {
     /// A small floating bar under the photo, like Claude's file preview.
     private var zoomBar: some View {
         HStack(spacing: 2) {
-            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoom.isZoomed) { zoomStep(1 / 1.5) }
+            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoomState.isZoomed) { zoomController.zoom(by: 1 / 1.5) }
                 .keyboardShortcut("-", modifiers: .command)
-            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoom.scale < ViewerZoom.maximum) { zoomStep(1.5) }
+            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoomState != .maximum) { zoomController.zoom(by: 1.5) }
                 .keyboardShortcut("=", modifiers: .command)
         }
         .padding(4)
@@ -471,50 +471,33 @@ struct PhotoViewer: View {
         return Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 2 * Self.photoInset, height: areaSize.height - 2 * Self.photoInset))
     }
 
-    private var areaCenter: CGPoint {
-        CGPoint(x: areaSize.width / 2, y: areaSize.height / 2)
+    /// A new photo, or the same one shown again, starts at fit.
+    private func resetZoom() {
+        zoomController.fit()
+        zoomState = .fit
     }
 
-    /// The zoom buttons and ⌘− / ⌘= zoom around the centre of what is shown.
-    private func zoomStep(_ factor: CGFloat) {
-        animateZoom { $0.zoom(to: $0.scale * factor, anchor: areaCenter, fitted: fittedSize, area: areaSize) }
-    }
-
-    private func animateZoom(_ change: (inout ViewerZoom) -> Void) {
-        var next = zoom
-        change(&next)
-        if reduceMotion {
-            zoom = next
+    /// Pressing and holding a Live Photo at fit plays it, as in Photos.
+    private func pressLivePhoto(_ pressing: Bool) {
+        guard currentLivePhotoSource != nil, !zoomState.isZoomed else { return }
+        if pressing {
+            liveHoldTask?.cancel()
+            liveHoldTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, currentLivePhotoSource != nil, !zoomState.isZoomed else { return }
+                isPressingLivePhoto = true
+                startLivePhotoPlayback()
+            }
         } else {
-            withAnimation(Motion.quick) { zoom = next }
+            liveHoldTask?.cancel()
+            liveHoldTask = nil
+            if isPressingLivePhoto {
+                isPressingLivePhoto = false
+                if !isHoveringLivePill {
+                    stopLivePhotoPlayback()
+                }
+            }
         }
-    }
-
-    /// Pinch on the trackpad zooms around the fingers.
-    private var magnify: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                let base = gestureBase ?? zoom
-                if gestureBase == nil { gestureBase = zoom }
-                var next = base
-                next.zoom(to: base.scale * value.magnification, anchor: value.startLocation, fitted: fittedSize, area: areaSize)
-                zoom = next
-            }
-            .onEnded { _ in gestureBase = nil }
-    }
-
-    /// Dragging a zoomed photo moves it.
-    private var pan: some Gesture {
-        DragGesture(minimumDistance: 2)
-            .onChanged { value in
-                guard zoom.isZoomed else { return }
-                let base = gestureBase ?? zoom
-                if gestureBase == nil { gestureBase = zoom }
-                var next = base
-                next.pan(by: value.translation, fitted: fittedSize, area: areaSize)
-                zoom = next
-            }
-            .onEnded { _ in gestureBase = nil }
     }
 
     /// Esc closes the viewer wherever the keyboard is, unless a text field
@@ -547,25 +530,20 @@ struct PhotoViewer: View {
             close()
             return true
         }
-        guard let location = hoverLocation else { return false }
+        guard hoverLocation != nil else { return false }
         let wheel = !event.hasPreciseScrollingDeltas || (event.phase.isEmpty && event.momentumPhase.isEmpty)
         let canZoom = player == nil && image != nil
         if event.modifierFlags.contains(.command) {
             guard canZoom else { return false }
             let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
             guard delta != 0 else { return true }
-            var next = zoom
-            next.zoom(to: zoom.scale * exp(delta / 120), anchor: location, fitted: fittedSize, area: areaSize)
-            zoom = next
+            zoomController.zoom(byScrolling: Double(delta), at: event.locationInWindow)
             return true
         }
-        if zoom.isZoomed, canZoom {
-            // A zoomed photo moves under two fingers or the wheel.
-            let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
-            var next = zoom
-            next.pan(by: CGSize(width: event.scrollingDeltaX * factor, height: event.scrollingDeltaY * factor), fitted: fittedSize, area: areaSize)
-            zoom = next
-            return true
+        if zoomState.isZoomed || zoomController.isZoomed, canZoom {
+            // A zoomed photo moves under two fingers or the wheel: the system
+            // zoom container pans it, with momentum and the edges' rubber-band.
+            return false
         }
         return wheel ? wheelPage(event) : swipe(event)
     }
@@ -678,7 +656,7 @@ struct PhotoViewer: View {
                 previousImage = upcomingFallback
             }
             pageOffset = 0
-            zoom = ViewerZoom()
+            resetZoom()
             _ = step(direction)
         }
     }
@@ -775,83 +753,57 @@ struct PhotoViewer: View {
                 .accessibilityIdentifier("viewer.video")
         } else if let image {
             let fitted = fittedSize
+            let hidden = flight?.hidesViewerPhoto == true
             ZStack {
-                if let softImage {
-                    Image(nsImage: softImage)
-                        .resizable()
-                        .interpolation(.high)
-                }
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .opacity(sharpOpacity)
-                    .id(revealID)
-                if isPlayingLivePhoto {
-                    if let liveVideoPlayer {
-                        LivePhotoAVPlayerView(player: liveVideoPlayer)
-                            .allowsHitTesting(false)
-                    } else if let livePhoto {
-                        LivePhotoKitView(
-                            livePhoto: livePhoto,
-                            isPlaying: isPlayingLivePhoto,
-                            isMuted: isLivePhotoMuted
-                        ) {
-                            stopLivePhotoPlayback()
-                        }
-                        .allowsHitTesting(false)
+                // The photo's place at fit: the flight out of and back into
+                // its cell goes by it, and it casts the photo's shadow.
+                Rectangle()
+                    .fill(Paper.raised)
+                    .frame(width: fitted.width, height: fitted.height)
+                    .shadow(color: Paper.shadow.opacity(0.12), radius: 10, y: 4)
+                    .opacity(hidden || zoomState.isZoomed ? 0 : 1)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .global)
+                    } action: { rect in
+                        flight?.photoMoved(rect, by: viewerID)
                     }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                // Pinch, double click, two-finger and mouse panning, ⌘-scroll.
+                PhotoZoomView(
+                    controller: zoomController,
+                    photoID: live.itemID,
+                    image: image,
+                    softImage: softImage,
+                    sharpOpacity: sharpOpacity,
+                    fittedSize: fitted,
+                    hidesPhoto: hidden,
+                    reduceMotion: reduceMotion,
+                    title: title,
+                    canPressForLivePhoto: currentLivePhotoSource != nil,
+                    onZoomStateChange: { zoomState = $0 },
+                    onPressAtFit: { pressLivePhoto($0) }
+                )
+                if isPlayingLivePhoto, !zoomState.isZoomed {
+                    Group {
+                        if let liveVideoPlayer {
+                            LivePhotoAVPlayerView(player: liveVideoPlayer)
+                        } else if let livePhoto {
+                            LivePhotoKitView(
+                                livePhoto: livePhoto,
+                                isPlaying: isPlayingLivePhoto,
+                                isMuted: isLivePhotoMuted
+                            ) {
+                                stopLivePhotoPlayback()
+                            }
+                        }
+                    }
+                    .frame(width: fitted.width, height: fitted.height)
+                    .allowsHitTesting(false)
                 }
             }
-            .frame(width: fitted.width, height: fitted.height)
-            // Where the photo is, for the flight out of and back into its cell.
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .global)
-            } action: { rect in
-                flight?.photoMoved(rect, by: viewerID)
-            }
-            .opacity(flight?.hidesViewerPhoto == true ? 0 : 1)
-            .shadow(color: Paper.shadow.opacity(zoom.isZoomed ? 0 : 0.12), radius: 10, y: 4)
-            .scaleEffect(zoom.scale)
-            .offset(zoom.offset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            // Double click zooms to twice the size at that point, and back to fit.
-            .gesture(SpatialTapGesture(count: 2).onEnded { value in
-                animateZoom { zoom in
-                    if zoom.isZoomed {
-                        zoom.reset()
-                    } else {
-                        zoom.zoom(to: 2, anchor: value.location, fitted: fitted, area: areaSize)
-                    }
-                }
-            })
-            .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 12, pressing: { pressing in
-                guard currentLivePhotoSource != nil, !zoom.isZoomed else { return }
-                if pressing {
-                    liveHoldTask?.cancel()
-                    liveHoldTask = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(250))
-                        guard !Task.isCancelled, currentLivePhotoSource != nil, !zoom.isZoomed else { return }
-                        isPressingLivePhoto = true
-                        startLivePhotoPlayback()
-                    }
-                } else {
-                    liveHoldTask?.cancel()
-                    liveHoldTask = nil
-                    if isPressingLivePhoto {
-                        isPressingLivePhoto = false
-                        if !isHoveringLivePill {
-                            stopLivePhotoPlayback()
-                        }
-                    }
-                }
-            }, perform: {})
-            .simultaneousGesture(magnify)
-            .simultaneousGesture(pan)
             .clipped()
-            .accessibilityLabel(title)
-            .accessibilityIdentifier("viewer.image")
-            .accessibilityValue(String(format: "%.0f%%", zoom.scale * 100))
         } else if originalProblem == nil {
             WaitingIndicator()
                 .id(live.itemID)
@@ -1061,7 +1013,7 @@ struct PhotoViewer: View {
         // The photos ready either side were the old shot's neighbours.
         nextImage = nil
         previousImage = nil
-        zoom = ViewerZoom()
+        resetZoom()
         show(id)
     }
 
@@ -1113,7 +1065,7 @@ struct PhotoViewer: View {
     }
 
     private func close() {
-        flight?.close(live.itemID, into: gridCell(live.itemID, in: paging), by: viewerID, image: image, reduceMotion: reduceMotion, isZoomed: zoom.isZoomed)
+        flight?.close(live.itemID, into: gridCell(live.itemID, in: paging), by: viewerID, image: image, reduceMotion: reduceMotion, isZoomed: zoomState.isZoomed)
         selection.viewerRequest = nil
     }
 
@@ -1133,7 +1085,7 @@ struct PhotoViewer: View {
         PageProbe.contentReady(token: probeToken)
         #endif
         loadStackMembers()
-        zoom = ViewerZoom()
+        resetZoom()
         if let cached = PhotoViewerImageCache.shared.image(for: id) {
             image = cached
             #if DEBUG
@@ -1349,7 +1301,7 @@ struct PhotoViewer: View {
     }
 
     private func startLivePhotoPlayback() {
-        guard !zoom.isZoomed, let item, let source = Self.livePhotoSource(for: item) else { return }
+        guard !zoomState.isZoomed, let item, let source = Self.livePhotoSource(for: item) else { return }
         isPlayingLivePhoto = true
         switch source {
         case .pairedBookmark(let bookmark):

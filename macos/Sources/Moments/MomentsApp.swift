@@ -163,6 +163,7 @@ struct MomentsApp: App {
         ScrollProbe.startIfRequested()
         ResizeProbe.startIfRequested()
         PageProbe.startIfRequested()
+        UITestGestures.startIfRequested()
         StressLibrary.prepareIfRequested()
         SharingLab.restartHelperIfAsked()
         #endif

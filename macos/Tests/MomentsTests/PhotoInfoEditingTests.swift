@@ -132,42 +132,4 @@ final class PhotoInfoEditingTests: XCTestCase {
         // Nothing past the last photo.
         XCTAssertEqual(ViewerSwipe.direction(offset: -300, width: 600, lastStep: -12, hasPrevious: true, hasNext: false), 0)
     }
-
-    // A 400×300 photo fitted into a 400×300 area.
-    private let fitted = CGSize(width: 400, height: 300)
-    private let area = CGSize(width: 400, height: 300)
-
-    func testZoomKeepsThePointUnderThePointer() {
-        var zoom = ViewerZoom()
-        let anchor = CGPoint(x: 300, y: 150)
-        zoom.zoom(to: 2, anchor: anchor, fitted: fitted, area: area)
-        XCTAssertEqual(zoom.scale, 2)
-        // The point 100 to the right of centre stays under the pointer.
-        XCTAssertEqual(zoom.offset.width, -100, accuracy: 0.001)
-        XCTAssertEqual(zoom.offset.height, 0, accuracy: 0.001)
-    }
-
-    func testZoomIsClampedAndFittingCentres() {
-        var zoom = ViewerZoom()
-        zoom.zoom(to: 40, anchor: .zero, fitted: fitted, area: area)
-        XCTAssertEqual(zoom.scale, ViewerZoom.maximum)
-        zoom.zoom(to: 0.2, anchor: .zero, fitted: fitted, area: area)
-        XCTAssertEqual(zoom.scale, 1)
-        XCTAssertEqual(zoom.offset, .zero)
-        XCTAssertFalse(zoom.isZoomed)
-    }
-
-    func testPanStopsAtThePhotosEdges() {
-        var zoom = ViewerZoom()
-        zoom.zoom(to: 2, anchor: CGPoint(x: 200, y: 150), fitted: fitted, area: area)
-        zoom.pan(by: CGSize(width: 1000, height: -1000), fitted: fitted, area: area)
-        XCTAssertEqual(zoom.offset.width, 200, accuracy: 0.001)
-        XCTAssertEqual(zoom.offset.height, -150, accuracy: 0.001)
-        // A tall photo narrower than the area stays centred across.
-        var tall = ViewerZoom()
-        let narrow = CGSize(width: 150, height: 300)
-        tall.zoom(to: 2, anchor: CGPoint(x: 200, y: 150), fitted: narrow, area: area)
-        tall.pan(by: CGSize(width: 500, height: 0), fitted: narrow, area: area)
-        XCTAssertEqual(tall.offset.width, 0, accuracy: 0.001)
-    }
 }

@@ -127,54 +127,6 @@ enum PhotoInfoEditing {
     }
 }
 
-/// Zoom and pan for the viewer's photo, kept apart from the view so the
-/// arithmetic can be tested. `offset` moves the photo's centre away from the
-/// centre of the area that shows it.
-struct ViewerZoom: Equatable {
-    static let maximum: CGFloat = 5
-
-    var scale: CGFloat = 1
-    var offset: CGSize = .zero
-
-    var isZoomed: Bool { scale > 1.001 }
-
-    /// Zooms to `newScale` keeping the point under `anchor` (in the area's own
-    /// coordinates) where it is, as a pinch or ⌘-scroll does.
-    mutating func zoom(to newScale: CGFloat, anchor: CGPoint, fitted: CGSize, area: CGSize) {
-        let clamped = min(max(newScale, 1), Self.maximum)
-        let center = CGPoint(x: area.width / 2, y: area.height / 2)
-        let pointX = anchor.x - center.x
-        let pointY = anchor.y - center.y
-        let ratio = clamped / scale
-        offset = CGSize(
-            width: pointX - (pointX - offset.width) * ratio,
-            height: pointY - (pointY - offset.height) * ratio
-        )
-        scale = clamped
-        clampOffset(fitted: fitted, area: area)
-    }
-
-    mutating func pan(by delta: CGSize, fitted: CGSize, area: CGSize) {
-        offset.width += delta.width
-        offset.height += delta.height
-        clampOffset(fitted: fitted, area: area)
-    }
-
-    mutating func reset() {
-        scale = 1
-        offset = .zero
-    }
-
-    /// Keeps the photo's edges from coming inside the area: a photo smaller
-    /// than the area in one direction stays centred in that direction.
-    mutating func clampOffset(fitted: CGSize, area: CGSize) {
-        let limitX = max(0, (fitted.width * scale - area.width) / 2)
-        let limitY = max(0, (fitted.height * scale - area.height) / 2)
-        offset.width = min(max(offset.width, -limitX), limitX)
-        offset.height = min(max(offset.height, -limitY), limitY)
-    }
-}
-
 enum SwipeAxis {
     case undecided, horizontal, vertical
 }
