@@ -84,8 +84,10 @@ struct PhoneFilterApplyFooter: View {
     }
 }
 
-/// Warm-paper segmented control shared by Memory and Media Type filter rows.
-/// Stacks vertically at Accessibility Dynamic Type sizes so labels never clip.
+/// The system segmented control shared by the Memory and Media Type filter
+/// rows (maple 2026-12-12: native, not the drawn warm-paper capsule). At
+/// Accessibility Dynamic Type sizes, where the system control would clip its
+/// labels, the options stack vertically as warm-paper buttons instead.
 struct PhoneFilterSegmentBar<Option: Hashable>: View {
     let options: [Option]
     @Binding var selection: Option
@@ -109,20 +111,23 @@ struct PhoneFilterSegmentBar<Option: Hashable>: View {
 
     var body: some View {
         let isAccessibility: Bool = dynamicTypeSize.isAccessibilitySize
-        Group {
-            if isAccessibility {
-                VStack(spacing: 4) {
-                    segmentButtons(isAccessibility: true)
-                }
-                .padding(4)
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-            } else {
-                HStack(spacing: 4) {
-                    segmentButtons(isAccessibility: false)
-                }
-                .padding(4)
-                .background(Paper.well, in: Capsule())
+        if isAccessibility {
+            VStack(spacing: 4) {
+                segmentButtons(isAccessibility: true)
             }
+            .padding(4)
+            .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+        } else {
+            Picker(selection: $selection) {
+                ForEach(options, id: \.self) { (option: Option) in
+                    Text(label(option))
+                        .tag(option)
+                }
+            } label: {
+                EmptyView()
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
         }
     }
 

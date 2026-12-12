@@ -172,7 +172,7 @@ iPhone 上是系统文字档的衬线版，跟着系统的字号设置走；页�
 | `outline` | 用 `Paper.line` 给东西描边 | `paperCard`、`PaperBanner`、`paperWell` |
 | `shadow` | 不是 `Paper.shadow` 的阴影 | `paperCard` 等，或 `Paper.shadow` 加透明度 |
 | `empty-state` | 系统的 `ContentUnavailableView` | `PaperEmptyState` |
-| `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet`；iPhone 用 `PhoneSheet` |
+| `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet`；iPhone 用 `PhoneSheet`，行能推出子页的用 `PhoneNavigationSheet` |
 | `rounded-field` | 系统圆角输入框 | `.textFieldStyle(.paper)` |
 | `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator`，一行字里用 `WaitingLine` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
@@ -255,6 +255,10 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |
 | 提示卡 | `PhoneNotice` | 强调色图标和一句话、灰色说明、回答按钮（`PhoneActionButton` 的 `.small`），磨砂玻璃、圆角 26 |
 | 弹出面板 | `PhoneSheet` | 52 高的标题栏：衬线标题在中间，两头是圆的玻璃按钮（左边取消或返回，右边确定）；内容能滚。面板自己的玻璃、把手和高度档用系统的 `.sheet`，玻璃上再铺 0.75 的 `Paper.raised`，和样稿一样是暖的磨砂（不用 `presentationBackground`，那样系统的玻璃就没了）。里面成组的行用 `phoneGroup()`：浮在页面上的面板里是更亮、半透明、带细边的一组。只会占满屏的面板（样稿的设置）加 `.phoneSheetFillsScreen()`：底是实的 `Paper.raised`，组是 well 色。`sheet-shell` 也认 `PaperSheet`，但 iPhone 上用 `PhoneSheet` |
+| 能推出子页的弹出面板 | `PhoneNavigationSheet`、`PhoneSheetPage` | maple 2026-12-12 拍板改用系统原生组件：筛选面板的人物、日期、地点在面板里推入子页，能从左边缘滑回。面板里是系统的 `NavigationStack`，标题栏是系统的（行内标题、返回键，关闭用 `Button(role: .close)`）；每一页用 `PhoneSheetPage` 排（能滚，边距和 `PhoneSheet` 一样），底和 `PhoneSheet` 一样是系统的玻璃上铺 0.75 的 `Paper.raised` |
+| 页面搜索 | 系统的 `.searchable` | maple 2026-12-12 拍板改用系统原生组件：「篇章」「时刻」的搜索是系统的搜索栏（在导航栏里、大标题上面），不再画纸色胶囊 |
+| 几选一 | 系统的分段控件（`Picker` 加 `.pickerStyle(.segmented)`，`PhoneFilterSegmentBar`） | maple 2026-12-12 拍板改用系统原生组件：筛选面板「全部 / 还没写的 / 写过的」和类型一行。辅助功能大字号下系统控件会截字，这时改成竖排的纸色按钮 |
+| 长按菜单 | 系统的 `contextMenu` 带浮起预览：`phonePhotoContextMenu`（照片）、`chapterCardContextMenu`（篇章卡片） | maple 2026-12-12 拍板改用系统原生组件，和相册一样：长按照片浮起整张照片（按它自己的长宽比），长按篇章卡片浮起封面大图和日期、名字、城市、张数。预览不在页面里，`PhoneThumbnails`、`ChapterShelf` 要显式传给它，否则会崩 |
 | 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 和样稿一样打开时是绿色，不跟强调色。用调色板里的绿（`Paper.positive`），是最接近样稿那个绿（#4F9A5E）的，不为开关另加颜色。`PhoneSheet` 里自动用它 |
 | 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」顶上 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
 | 谁写过 | `writerDot(_:)`（`PhoneWriterDot`） | 照片左下角往里 8 点的 10 点小圆点，带白边：赤陶色是我，紫色是对方，一半一半是两个人都写了 |

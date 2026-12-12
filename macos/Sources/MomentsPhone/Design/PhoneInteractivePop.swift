@@ -48,21 +48,42 @@ enum PhoneInteractivePopPolicy {
     /// the leading-edge pop recognizer take priority over the full-content pop
     /// recognizer, while never blocking other recognizers owned by `nav.view`
     /// (such as iOS 26 zoom transition dismissal gestures).
+    ///
+    /// The system context menu's own recognizers (`otherIsContextMenuDriver`,
+    /// see `isContextMenuRecognizer(named:)`) never wait: a pop recognizer
+    /// fails only when the finger lifts, so a long press would turn into a
+    /// tap that opens the photo instead of its menu. A back-swipe moves the
+    /// finger before the menu's press duration, which fails the menu, so
+    /// swiping back still wins.
     static func shouldRequireFailure(
         viewControllerCount: Int,
         hasPresentedViewController: Bool,
         isEdgePopRecognizer: Bool = true,
         otherIsContentPopRecognizer: Bool = false,
+        otherIsContextMenuDriver: Bool = false,
         otherRecognizerOnNavView: Bool
     ) -> Bool {
         guard viewControllerCount > 1,
-              !hasPresentedViewController else {
+              !hasPresentedViewController,
+              !otherIsContextMenuDriver else {
             return false
         }
         if isEdgePopRecognizer && otherIsContentPopRecognizer {
             return true
         }
         return !otherRecognizerOnNavView
+    }
+
+    /// Whether a gesture recognizer belongs to UIKit's context menu (the
+    /// long-press driver and the click presentation's relationship
+    /// recognizers that `UIContextMenuInteraction` installs), told by the
+    /// names UIKit gives them (iOS 26: `com.apple.UIKit.longPressClickDriverPrimary`,
+    /// `com.apple.UIKit.clickPresentationFailure`,
+    /// `com.apple.UIKit.clickPresentationExclusion`).
+    static func isContextMenuRecognizer(named name: String?) -> Bool {
+        guard let name else { return false }
+        return name.hasPrefix("com.apple.UIKit.longPressClickDriver")
+            || name.hasPrefix("com.apple.UIKit.clickPresentation")
     }
 
     /// Decides whether an interactive pop recognizer should receive a touch.
@@ -342,6 +363,7 @@ final class PhoneInteractivePopCoordinator: NSObject, UIGestureRecognizerDelegat
             hasPresentedViewController: nav.presentedViewController != nil,
             isEdgePopRecognizer: isEdge,
             otherIsContentPopRecognizer: otherIsContent,
+            otherIsContextMenuDriver: PhoneInteractivePopPolicy.isContextMenuRecognizer(named: otherGestureRecognizer.name),
             otherRecognizerOnNavView: otherOnNavView
         )
     }

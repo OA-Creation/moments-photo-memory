@@ -2,6 +2,8 @@
 
 maple 12-03 23:14 认可手机样稿 v2，12-04 00:24 全部定稿（含写完回忆那段的新版）。样稿：/mnt/project-files/design/iphone-mock-2026-12-03/v2/iphone-mock-v2.html。封面头部与 Mac 的 `docs/design/approved/chapter-open.md` 保持一致，文案以 `docs/design/copy.md` 第 4 节的现行叫法为准。
 
+2026-12-12 maple 拍板改为系统原生组件：篇章里的筛选面板和长按照片的菜单都用系统的（`.native-` 开头的几行）。面板底色不在其中，仍是玻璃上铺纸色。
+
 <!-- approved: macos/Sources/MomentsPhone/ChapterRead/*.swift -->
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
@@ -10,3 +12,5 @@ maple 12-03 23:14 认可手机样稿 v2，12-04 00:24 全部定稿（含写完�
 | iphone-chapter-read.days | 阶段 1 · 往下读 | 封面下先是整个篇章的回忆（「— 名字 · 整趟旅行」），再按天：「11月29日 周日」+ 小字「地点 · N 张」、这一天的回忆（「— 我」），然后照片大图和每张下面两个人的回忆；地图那一块阶段 3 才有 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A4-chapter-read.png | 04-01 | `MomentsPhoneUITests/ChapterReadUITests/testChapterReadCoverDaysScrollAndOpensPhoto` |
 | iphone-chapter-read.scrolled | 阶段 1 · 往下滑的时候 | 封面收起、篇章名缩到顶上小标题；每张照片下「地点 时间」、我的回忆、对方的留言（缩进、带名字和日期）和「回复」；底栏缩成左下角一个小圆，空出来的地方是一条「写下 某月某日…」，读到哪天写哪天；往回一滑恢复 | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/A4b-chapter-read-scrolled.png | 04-02 | `MomentsPhoneUITests/ChapterReadUITests/testChapterReadCoverDaysScrollAndOpensPhoto` |
 | iphone-chapter-read.dark | 阶段 1 · 深色 | 封面照片不变暗；地图深色底、路线仍是赤陶色（调亮） | 2026-12-04 | /mnt/project-files/design/approved-mockups/iphone/screens/N3-dark-chapter-read.png | 04-01 | — 外观颜色需在深色巡检截图中人工对照 |
+| iphone-chapter-read.native-photo-menu | 2026-12-12 · 长按照片 | 长按照片不进写作页，出系统菜单：「收藏」或「取消收藏」，「设为封面」（是封面时灰色「当前封面」，有手动封面时还有「用自动封面」），连拍的展开或收起；菜单上方浮起整张照片，按它自己的长宽比；点按照样进写作页，从左边缘滑照样返回 | 2026-12-12 | Item 126 原生组件对比页（改前改后截图，协调线程 2026-12-12 交给 maple）：d6_chapter_card_after_light.png（照片那张对比页没出图，按卡片同样的做法） | 04-04 | `MomentsPhoneUITests/ChapterReadUITests/testLongPressOnChapterPhotoShowsMenuAndTapStillOpensPhoto` |
+| iphone-chapter-read.native-filter | 2026-12-12 · 篇章筛选面板 | 和「篇章」的筛选面板一样：系统标题栏（左上关闭、中间「筛选」、有筛选时右上「重置」），「回忆」「类型」是系统分段控件，人物、日期、地点在面板里推入子页、能从左边缘滑回；底仍是玻璃上铺纸色 | 2026-12-12 | Item 126 原生组件对比页（改前改后截图，协调线程 2026-12-12 交给 maple）：d3_filter_main_after_light.png | 04-03 | `MomentsPhoneUITests/ChapterReadUITests/testChapterReadFilterSheetFiltersPhotos` |

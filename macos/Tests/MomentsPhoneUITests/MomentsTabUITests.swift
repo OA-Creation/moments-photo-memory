@@ -43,6 +43,34 @@ final class MomentsTabUITests: PhoneUITestCase {
         expect("chapter.photo", "Tapping a Moments section header did not open ChapterReadPage")
     }
 
+    /// Search is the system search field and a long press on a photo opens
+    /// its menu with the photo lifted above it, favorite first (maple
+    /// 2026-12-12).
+    func testMomentsSystemSearchAndLongPressFavoriteMenu() {
+        launch()
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        let photo: XCUIElement = expect("moments.photo", "Moments photo grid tile is missing")
+        XCTAssertNil(find("moments.search", timeout: 0.5), "the drawn search capsule is still on the page")
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: timeout), "Moments has no system search field")
+
+        photo.press(forDuration: 1.2)
+        let favorite: XCUIElement = app.buttons["Favorite"].firstMatch
+        XCTAssertTrue(favorite.waitForExistence(timeout: timeout), "a long press on a Moments photo did not open its menu")
+        XCTAssertNil(find("writing.back", timeout: 0.5), "a long press on a Moments photo opened the photo page")
+        favorite.tap()
+        XCTAssertTrue(favorite.waitForNonExistence(timeout: timeout), "the photo menu did not close after Favorite")
+
+        photo.press(forDuration: 1.2)
+        let unfavorite: XCUIElement = app.buttons["Unfavorite"].firstMatch
+        XCTAssertTrue(unfavorite.waitForExistence(timeout: timeout), "Favorite from the menu did not mark the photo")
+        unfavorite.tap()
+        XCTAssertTrue(unfavorite.waitForNonExistence(timeout: timeout), "the photo menu did not close after Unfavorite")
+
+        settle(0.4)
+        photo.tap()
+        expect("writing.back", "a plain tap on a Moments photo no longer opens the photo page")
+    }
+
     func testMomentsTabEmptyLibraryShowsWarmEmptyState() {
         launch(scenario: "empty")
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")

@@ -149,7 +149,9 @@ struct MomentsGridSectionView: View {
 
 /// Interactive grid cell wrapping `MomentsPhotoTile` so `9 列` taps step down to
 /// `5 列` anchored on `photo.id` while `5 / 3 / 1 列` taps open `WritingPage`
-/// directly and register any loaded bitmap as a Frame-0 hot texture.
+/// directly and register any loaded bitmap as a Frame-0 hot texture. A long
+/// press opens the photo's menu (favorite) with the photo lifted above it, as
+/// in Photos (maple 2026-12-12).
 private struct MomentsPhotoTileCell: View {
     let photo: MomentsPhotoEntry
     let tier: MomentsGridZoomTier
@@ -161,6 +163,7 @@ private struct MomentsPhotoTileCell: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PhoneActions.self) private var actions: PhoneActions?
+    @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @State private var image: ThumbnailImage?
 
     private var targetSide: CGFloat {
@@ -197,6 +200,20 @@ private struct MomentsPhotoTileCell: View {
             }
         }
         .buttonStyle(MomentsTileButtonStyle())
+        .phonePhotoContextMenu(photoID: photo.id) {
+            if let actions {
+                let favoriteKey: LocalizedStringKey = photo.isFavorite ? "Unfavorite" : "Favorite"
+                Button {
+                    actions.toggleFavorite(
+                        for: photo.id,
+                        foldedIDs: shelf?.foldedPhotoIDs(for: photo.id) ?? [photo.id]
+                    )
+                } label: {
+                    Label(favoriteKey, systemImage: photo.isFavorite ? "heart.slash" : "heart")
+                }
+                .accessibilityIdentifier("moments.photo.favorite")
+            }
+        }
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityIdentifier("moments.photo")
         .onAppear {

@@ -1,11 +1,12 @@
 import MomentsCore
 import SwiftUI
 
-/// The Chapters tab: every shared chapter, newest first, with native
-/// pull-to-reveal search, light chapter management (rename & reset cover), and
-/// a glass filter sheet (approved mock-ups A3, A6, N2 and N7). Its data comes
-/// from the shared `ChapterShelf` and `PhoneActions`; iCloud state comes from
-/// `PhoneStatus`.
+/// The Chapters tab: every shared chapter, newest first, with the system
+/// search field (`.searchable`, maple 2026-12-12), light chapter management
+/// (rename & reset cover, in the long-press menu with the chapter lifted
+/// above it), and a glass filter sheet (approved mock-ups A3, A6, N2 and
+/// N7). Its data comes from the shared `ChapterShelf` and `PhoneActions`;
+/// iCloud state comes from `PhoneStatus`.
 struct ChaptersPage: View {
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
@@ -18,7 +19,6 @@ struct ChaptersPage: View {
     @State private var isShowingFilter = false
     @State private var searchText = ""
     @State private var renamingTarget: ChapterRenameTarget?
-    @FocusState private var isSearchFocused: Bool
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -38,6 +38,13 @@ struct ChaptersPage: View {
                     .background(Paper.canvas.ignoresSafeArea())
             } else {
                 chaptersBody(state: state, displayedCards: displayedCards, filterResult: filterResult)
+                    // Always shown: a drawer that hides would collapse on the way back
+                    // from a photo and make the page jump.
+                    .searchable(
+                        text: $searchText,
+                        placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: Text("Search")
+                    )
             }
         }
         .navigationTitle("Chapters")
@@ -103,11 +110,6 @@ struct ChaptersPage: View {
             VStack(alignment: .leading, spacing: 16) {
                 pageHeader(count: displayedCards.count)
 
-                if !shelf.cards.isEmpty || !searchText.isEmpty {
-                    searchBar
-                        .padding(.horizontal, PhoneMetrics.screenInset)
-                }
-
                 if state == .joining {
                     JoiningBanner()
                 }
@@ -131,7 +133,7 @@ struct ChaptersPage: View {
                                     )
                                 }
                                 .buttonStyle(ChapterCardButtonStyle())
-                                .contextMenu {
+                                .chapterCardContextMenu(card: card) {
                                     Button {
                                         renamingTarget = ChapterRenameTarget(id: card.id, currentName: card.name)
                                     } label: {
@@ -241,43 +243,6 @@ struct ChaptersPage: View {
             }
             .accessibilityIdentifier("chapters.empty")
         }
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline)
-                .foregroundStyle(Paper.muted)
-                .accessibilityHidden(true)
-
-            TextField("Search", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.body)
-                .foregroundStyle(Paper.ink)
-                .submitLabel(.search)
-                .focused($isSearchFocused)
-                .accessibilityAddTraits(.isSearchField)
-                .accessibilityIdentifier("chapters.search")
-
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.body)
-                        .foregroundStyle(Paper.muted)
-                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear")
-                .accessibilityIdentifier("chapters.search.clear")
-            }
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, searchText.isEmpty ? 14 : 4)
-        .frame(minHeight: PhoneMetrics.control)
-        .background(Paper.well, in: Capsule())
     }
 
     private var filterButtonTitle: String {

@@ -113,6 +113,38 @@ final class PhoneInteractivePopTests: XCTestCase {
         ))
     }
 
+    /// The system context menu's recognizers never wait for the pop
+    /// recognizers, or a long press on a photo in a pushed page becomes a tap
+    /// (maple 2026-12-12); SwiftUI's own taps still wait.
+    func testContextMenuRecognizersNeverWaitForInteractivePop() {
+        for name in [
+            "com.apple.UIKit.longPressClickDriverPrimary",
+            "com.apple.UIKit.clickPresentationFailure",
+            "com.apple.UIKit.clickPresentationExclusion",
+        ] {
+            XCTAssertTrue(PhoneInteractivePopPolicy.isContextMenuRecognizer(named: name), name)
+        }
+        for name in [nil, "Button<ResolvedButtonStyleBody<PlainButtonStyleBase>>", "com.apple.UIKit.ZoomInteractiveDismissPinch"] {
+            XCTAssertFalse(PhoneInteractivePopPolicy.isContextMenuRecognizer(named: name), name ?? "nil")
+        }
+        for isEdge in [true, false] {
+            XCTAssertFalse(PhoneInteractivePopPolicy.shouldRequireFailure(
+                viewControllerCount: 2,
+                hasPresentedViewController: false,
+                isEdgePopRecognizer: isEdge,
+                otherIsContextMenuDriver: true,
+                otherRecognizerOnNavView: false
+            ))
+            XCTAssertTrue(PhoneInteractivePopPolicy.shouldRequireFailure(
+                viewControllerCount: 2,
+                hasPresentedViewController: false,
+                isEdgePopRecognizer: isEdge,
+                otherIsContextMenuDriver: false,
+                otherRecognizerOnNavView: false
+            ))
+        }
+    }
+
     func testPhotoDismissDragAxisDisambiguatesVerticalPullFromEdgeSwipe() {
         XCTAssertEqual(
             PhoneInteractivePopPolicy.lockPhotoDismissDrag(

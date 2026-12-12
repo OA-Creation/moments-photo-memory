@@ -991,8 +991,10 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(phone_rules(PHONE_PAGE, sheet), ["sheet-shell"])
         self.assertEqual(phone_rules(PHONE_PAGE, sheet + "let s = PhoneSheet(title: t) { }\n"), [])
         self.assertEqual(phone_rules(PHONE_PAGE, sheet + "let s = PaperSheet(title: t) { }\n"), [])
+        self.assertEqual(phone_rules(PHONE_PAGE, sheet + "let s = PhoneNavigationSheet(path: $p) { }\n"), [])
         # The Mac still needs PaperSheet itself.
         self.assertIn("sheet-shell", rules(SCREEN, sheet + "let s = PhoneSheet(title: t) { }\n"))
+        self.assertIn("sheet-shell", rules(SCREEN, sheet + "let s = PhoneNavigationSheet(path: $p) { }\n"))
 
     def test_the_new_rules_are_named_for_the_ui_spec(self):
         self.assertIn("ui-alert", MODULE.ui_rules())

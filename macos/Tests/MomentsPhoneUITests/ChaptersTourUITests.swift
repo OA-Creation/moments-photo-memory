@@ -1,7 +1,7 @@
 import XCTest
 
 /// Release tour, Chapters (package U1): the list of chapters, the filter
-/// sheet, and the empty state.
+/// sheet, the long-press menu on a card, and the empty state.
 final class ChaptersTourUITests: PhoneTourCase {
     func test03Chapters() {
         begin("03", "篇章")
@@ -16,9 +16,17 @@ final class ChaptersTourUITests: PhoneTourCase {
             } else {
                 missing("03", "筛选面板", "「篇章」右上角没有筛选按钮")
             }
+            if let card = find("chapters.card", timeout: 5) {
+                card.press(forDuration: 1.2)
+                shot("04", "长按篇章卡片", when: "chapters.card.preview", else: "长按篇章卡片后没有浮起预览和菜单")
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+            } else {
+                missing("04", "长按篇章卡片", "「篇章」里没有篇章卡")
+            }
         } else {
             missing("01", "篇章（三个篇章）", "底栏没有「篇章」")
             missing("03", "筛选面板", "底栏没有「篇章」")
+            missing("04", "长按篇章卡片", "底栏没有「篇章」")
         }
         relaunch(scenario: "empty")
         if openTab("tab.chapters") {
