@@ -442,7 +442,7 @@ enum PageProbe {
         guard arguments.contains("-MomentsUITestPageProbe"), arguments.contains("-MomentsUITestStressLibrary"),
               arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory"),
               let defaults = UserDefaults(suiteName: probePhotosDefaultsSuite) else {
-            return PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource()))
+            return PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource.shared))
         }
         defaults.removePersistentDomain(forName: probePhotosDefaultsSuite)
         let importer = PhotosImporter(source: newPhotosSource, geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))

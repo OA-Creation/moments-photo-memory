@@ -219,14 +219,14 @@ final class ThumbnailCache {
     #if os(macOS)
     static let shared = ThumbnailCache(
         directory: ThumbnailCache.defaultDirectory,
-        photos: PhotoKitAssetSource(),
+        photos: PhotoKitAssetSource.shared,
         fetchOwnPreview: { @Sendable mediaID in
             let transport = await MainActor.run { SharingController.current?.ownPreviewTransport }
             return await transport?.fetchPreview(mediaID: mediaID)
         }
     )
     #else
-    static let shared = ThumbnailCache(directory: ThumbnailCache.defaultDirectory, photos: PhotoKitAssetSource())
+    static let shared = ThumbnailCache(directory: ThumbnailCache.defaultDirectory, photos: PhotoKitAssetSource.shared)
     #endif
     /// Maximum disk budget for cached thumbnails before background LRU eviction
     /// trims the oldest-accessed files.

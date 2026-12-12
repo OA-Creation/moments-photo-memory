@@ -1778,8 +1778,12 @@ public final class Tag {
 
     public static func lookup(normalizedName: String, in context: ModelContext) throws -> Tag? {
         let normalized = normalize(normalizedName)
-        return try context.fetch(FetchDescriptor<Tag>())
-            .first(where: { $0.normalizedName == normalized })
+        let predicate: Predicate<Tag> = #Predicate<Tag> { tag in
+            tag.normalizedName == normalized
+        }
+        var descriptor = FetchDescriptor<Tag>(predicate: predicate)
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
     }
 
     public static func lookupOrCreate(displayName: String, in context: ModelContext) throws -> Tag {
@@ -1862,8 +1866,12 @@ public final class Favorite {
 
     public static func lookup(mediaID: String, accountID: String, in context: ModelContext) throws -> Favorite? {
         let id = recordID(mediaID: mediaID, accountID: accountID)
-        return try context.fetch(FetchDescriptor<Favorite>())
-            .first(where: { $0.id == id })
+        let predicate: Predicate<Favorite> = #Predicate<Favorite> { favorite in
+            favorite.id == id
+        }
+        var descriptor = FetchDescriptor<Favorite>(predicate: predicate)
+        descriptor.fetchLimit = 1
+        return try context.fetch(descriptor).first
     }
 }
 

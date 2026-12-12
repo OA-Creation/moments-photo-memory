@@ -95,6 +95,9 @@ public struct PhotosImporter {
     ) async throws -> ImportSummary {
         let status = await requestAccess()
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
+        // Release any PHAsset handles fetched during this import pass whether
+        // the import finishes, returns early, fails, or is cancelled.
+        defer { source.clearAssetCache() }
         // Screenshots are left out before anything else, so they are neither
         // imported, refreshed, brought back from Recently Deleted nor counted
         // as already present, unless the person ticked "Also import
@@ -471,10 +474,13 @@ public struct PhotosImporter {
     public func markMissing(localIdentifiers: [String], in container: ModelContainer) throws -> Int {
         guard !localIdentifiers.isEmpty else { return 0 }
         let context = ModelContext(container)
-        let ids = Set(localIdentifiers)
-        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        let items = try ChunkedFetch.photosItemsOrThrow(
+            withLocalIdentifiers: localIdentifiers,
+            propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier, \MediaItem.photosAssetMissing],
+            context: context
+        )
         var count = 0
-        for item in items where item.source == .photos && item.photosLocalIdentifier.map(ids.contains) == true {
+        for item in items {
             item.photosAssetMissing = true
             item.updatedAt = .now
             count += 1

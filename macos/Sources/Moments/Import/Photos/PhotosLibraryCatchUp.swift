@@ -34,11 +34,15 @@ enum PhotosLibraryStore {
         guard !plan.isEmpty else { return false }
         let missing = Set(plan.newlyMissing)
         let found = Set(plan.foundAgain)
+        let targetIDs = Array(plan.relinked.keys) + plan.newlyMissing + plan.foundAgain
         let context = ModelContext(container)
-        let photos = MediaSource.photos.rawValue
-        let items = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos }))
+        let items = try ChunkedFetch.itemsOrThrow(
+            withIDs: targetIDs,
+            propertiesToFetch: [\MediaItem.id, \MediaItem.sourceRaw, \MediaItem.photosLocalIdentifier, \MediaItem.photosAssetMissing],
+            context: context
+        )
         var changed = false
-        for item in items {
+        for item in items where item.source == .photos {
             if let local = plan.relinked[item.id] {
                 item.photosLocalIdentifier = local
                 item.photosAssetMissing = false
@@ -60,13 +64,14 @@ enum PhotosLibraryStore {
     @discardableResult
     static func markMissing(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> Int {
         guard !localIdentifiers.isEmpty else { return 0 }
-        let ids = Set(localIdentifiers)
         let context = ModelContext(container)
-        let photos = MediaSource.photos.rawValue
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos })
-        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosAssetMissing]
+        let items = try ChunkedFetch.photosItemsOrThrow(
+            withLocalIdentifiers: localIdentifiers,
+            propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier, \MediaItem.photosAssetMissing],
+            context: context
+        )
         var count = 0
-        for item in try context.fetch(descriptor) where item.photosLocalIdentifier.map(ids.contains) == true {
+        for item in items {
             guard item.photosAssetMissing != true else { continue }
             item.photosAssetMissing = true
             item.updatedAt = now
@@ -111,14 +116,13 @@ enum PhotosLibraryStore {
     @discardableResult
     static func followDeletions(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> [String] {
         guard !localIdentifiers.isEmpty else { return [] }
-        let ids = Set(localIdentifiers)
         let context = ModelContext(container)
-        let photos = MediaSource.photos.rawValue
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos })
-        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosAssetMissing, \.ownerAccountID, \.deletedAt]
-        let items = try context.fetch(descriptor).filter { item in
-            item.photosLocalIdentifier.map(ids.contains) == true
-                && (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID
+        let items = try ChunkedFetch.photosItemsOrThrow(
+            withLocalIdentifiers: localIdentifiers,
+            propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier, \MediaItem.photosAssetMissing, \MediaItem.ownerAccountID, \MediaItem.deletedAt],
+            context: context
+        ).filter { item in
+            (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID
         }
         guard !items.isEmpty else { return [] }
         let withWords = try idsWithWords(items, context: context)
@@ -159,8 +163,11 @@ enum PhotosLibraryStore {
         let ids = Set(localIdentifiers).intersection(followed)
         guard !ids.isEmpty else { return [] }
         let context = ModelContext(container)
-        let photos = MediaSource.photos.rawValue
-        let items = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos }))
+        let items = try ChunkedFetch.photosItemsOrThrow(
+            withLocalIdentifiers: ids,
+            propertiesToFetch: [\MediaItem.id, \MediaItem.photosLocalIdentifier, \MediaItem.photosAssetMissing, \MediaItem.ownerAccountID, \MediaItem.deletedAt],
+            context: context
+        )
         var restored: [String] = []
         var changed = false
         for item in items {

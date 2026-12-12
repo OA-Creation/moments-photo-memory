@@ -27,7 +27,7 @@ struct MomentsApp: App {
     #if DEBUG
     @State private var photosImportController = PageProbe.makePhotosImportController()
     #else
-    @State private var photosImportController = PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource()))
+    @State private var photosImportController = PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource.shared))
     #endif
     @State private var showingPhotosImport = false
     @State private var sharing = SharingController()
