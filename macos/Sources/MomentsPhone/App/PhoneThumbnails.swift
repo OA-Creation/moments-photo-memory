@@ -336,6 +336,42 @@ final class PhoneThumbnails {
         )
     }
 
+    /// How long a grid tile that got no picture waits before asking again:
+    /// an iCloud download that failed or timed out is tried once more after
+    /// each wait while the tile stays on screen, instead of leaving it gray
+    /// until the next sync pass or network change.
+    nonisolated static let tileRetryDelays: [Duration] = [.seconds(1), .seconds(4)]
+
+    /// Loads a grid tile's thumbnail like `image(for:size:scale:)`, and
+    /// tries again after each of `retryDelays` while nothing came back and
+    /// the tile's task is still running (cancelled once it scrolls away).
+    /// `onOpportunisticPreview` gets the smaller copy already on this phone
+    /// while the sharp one comes from iCloud.
+    func tileImage(
+        for photoID: String,
+        size: CGSize,
+        scale: CGFloat,
+        retryDelays: [Duration] = PhoneThumbnails.tileRetryDelays,
+        onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
+    ) async -> ThumbnailImage? {
+        var delays = retryDelays[...]
+        while true {
+            let loaded: ThumbnailImage? = await image(
+                for: photoID,
+                size: size,
+                scale: scale,
+                onOpportunisticPreview: onOpportunisticPreview
+            )
+            if let loaded { return loaded }
+            guard !Task.isCancelled, liveItem(id: photoID) != nil, let delay = delays.popFirst() else { return nil }
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return nil
+            }
+        }
+    }
+
     /// Loads a high-resolution photo keyed by its quantized screen long edge
     /// so bar/panel/keyboard height changes never re-key or cancel the decode.
     func image(for photoID: String, longEdgePixels: Int) async -> ThumbnailImage? {

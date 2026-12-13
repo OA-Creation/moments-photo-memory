@@ -227,7 +227,21 @@ private struct MomentsPhotoTileCell: View {
                 image = immediate
                 return
             }
-            let loaded: ThumbnailImage? = await thumbnails.image(for: photo.id, size: target, scale: displayScale)
+            // While iCloud sends the sharp copy (Optimize iPhone Storage), the
+            // smaller copy already on this phone stands in on a gray tile, as
+            // in Photos; it never replaces a picture already shown.
+            let loaded: ThumbnailImage? = await thumbnails.tileImage(
+                for: photo.id,
+                size: target,
+                scale: displayScale,
+                onOpportunisticPreview: { (preview: ThumbnailImage) in
+                    let best: ThumbnailImage? = thumbnails.bestCachedImage(for: photo.id)
+                    guard image == nil, best == nil || best === preview else { return }
+                    withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                        image = preview
+                    }
+                }
+            )
             guard !Task.isCancelled, let loaded else { return }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 image = loaded
