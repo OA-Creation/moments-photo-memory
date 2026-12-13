@@ -49,7 +49,9 @@ final class LaunchAndPagesPerfTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        LibrarySearchIndex.reset()
+        // Waits for the off-main reads a warm-up started, so none reads the
+        // store after its folder is removed below.
+        await LibrarySearchIndex.resetAndWaitForReadsForTests()
         LibraryPhotoFactsCache.shared.reset()
         PhotoReplica.isEnabled = savedReplica.enabled
         PhotoReplica.usesSnapshot = savedReplica.snapshot

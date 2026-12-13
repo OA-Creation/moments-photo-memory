@@ -40,7 +40,9 @@ final class Item85PerfRegressionFixTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        LibrarySearchIndex.reset()
+        // Waits for the off-main reads a warm-up started, so none reads the
+        // store after its folder is removed below.
+        await LibrarySearchIndex.resetAndWaitForReadsForTests()
         PhotoReplica.isEnabled = savedReplica.enabled
         PhotoReplica.usesSnapshot = savedReplica.snapshot
         PhotoReplica.snapshotQuietSeconds = savedReplica.quiet
