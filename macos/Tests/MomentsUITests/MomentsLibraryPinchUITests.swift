@@ -191,20 +191,23 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         return Double(debug.value as? String ?? "") ?? .nan
     }
 
-    /// Step changes cross-faded since launch, and the longest frame of the
-    /// last pinch in ms (`debug.libraryPinchFrames`); logged as `label`.
-    private func pinchFrames(_ app: XCUIApplication, _ label: String) -> (crossfades: Int, longest: Double) {
+    /// Step changes cross-faded since launch, and the longest frame and the
+    /// main thread's longest stall in the last pinch, in ms
+    /// (`debug.libraryPinchFrames`); logged as `label`.
+    private func pinchFrames(_ app: XCUIApplication, _ label: String) -> (crossfades: Int, longest: Double, busy: Double) {
         let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchFrames").firstMatch
         XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchFrames (a DEBUG build is needed)")
         let parts = (debug.value as? String ?? "").split(separator: " ")
         let crossfades = parts.first.flatMap { Int($0) } ?? 0
         let longest = parts.count > 1 ? Double(parts[1]) ?? .nan : .nan
-        print("PINCH-FRAMES \(label): crossfades \(crossfades), longest frame \(longest) ms")
-        let note = XCTAttachment(string: "\(label): crossfades \(crossfades), longest frame \(longest) ms")
+        let busy = parts.count > 2 ? Double(parts[2]) ?? .nan : .nan
+        let line = "\(label): crossfades \(crossfades), longest frame \(longest) ms, main-thread stall \(busy) ms"
+        print("PINCH-FRAMES " + line)
+        let note = XCTAttachment(string: line)
         note.name = "library-pinch-frames-\(label)"
         note.lifetime = .keepAlways
         add(note)
-        return (crossfades, longest)
+        return (crossfades, longest, busy)
     }
 
     private func hover(_ app: XCUIApplication, at point: CGPoint) {

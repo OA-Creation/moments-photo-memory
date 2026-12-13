@@ -59,8 +59,9 @@ private struct LibraryPinch: ViewModifier {
     @State private var crossfade = PinchCrossfade()
     #if DEBUG
     @State private var frameClock = PinchFrameClock()
-    /// The last pinch, for tests: cross-fades so far, and its longest frame.
-    @State private var report = "0 0.0"
+    /// The last pinch, for tests: cross-fades so far, its longest frame and
+    /// the main thread's longest stall.
+    @State private var report = "0 0.0 0.0"
     #endif
 
     private struct Session {
@@ -123,7 +124,8 @@ private struct LibraryPinch: ViewModifier {
             }
             .background(alignment: .topLeading) {
                 // How many step changes cross-faded, and the longest frame
-                // (ms) of the last pinch, from the fingers down to settled.
+                // and the main thread's longest stall (ms) of the last pinch,
+                // from the fingers down to settled.
                 Text(verbatim: report)
                     .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                     .foregroundStyle(.clear)
@@ -262,7 +264,8 @@ private struct LibraryPinch: ViewModifier {
             guard self.session == nil else { return }
             state.pinchFadesInNewPhotos = false
             #if DEBUG
-            report = String(format: "%d %.1f", PinchCrossfade.count, frameClock.stop())
+            let longest = frameClock.stop()
+            report = String(format: "%d %.1f %.1f", PinchCrossfade.count, longest.frame, longest.busy)
             #endif
         }
     }
@@ -367,33 +370,67 @@ private struct PinchCrossfadeAnchor: NSViewRepresentable {
 }
 
 #if DEBUG
-/// The longest frame while a pinch runs, from the fingers down until the
-/// grid has settled: how long the main thread held up the screen when the
-/// grid changed step (the Mac's limit is 100 ms, `docs/design/motion.md` 10).
+/// While a pinch runs, from the fingers down until the grid has settled:
+/// the longest frame (the gap between two display frames, which a busy
+/// main thread or a slow window server makes) and the main thread's
+/// longest stall, one piece of work between two steps of its run loop
+/// (an event, SwiftUI's update, Core Animation's commit), not counting the
+/// time it sleeps (the Mac's limit for a stall is 100 ms,
+/// `docs/design/motion.md` 10).
 @MainActor
 final class PinchFrameClock {
     private var link: CADisplayLink?
     private var target: Target?
+    private var observer: CFRunLoopObserver?
     private var last: CFTimeInterval = 0
     private var longest: CFTimeInterval = 0
+    private var lastStep: CFTimeInterval = 0
+    private var lastActivity: CFRunLoopActivity = .entry
+    private var longestBusy: CFTimeInterval = 0
 
     func start(on view: NSView?) {
         guard link == nil, let view else { return }
         last = 0
         longest = 0
+        lastStep = CACurrentMediaTime()
+        lastActivity = .entry
+        longestBusy = 0
         let target = Target(clock: self)
         let link = view.displayLink(target: target, selector: #selector(Target.tick(_:)))
         link.add(to: .main, forMode: .common)
         self.target = target
         self.link = link
+        // Every step of the main run loop; last of the observers, so the
+        // step before sleeping includes Core Animation's commit (which draws
+        // SwiftUI's changes).
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.allActivities.rawValue, true, CFIndex.max
+        ) { [weak self] _, activity in
+            MainActor.assumeIsolated { self?.observe(activity) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = observer
     }
 
-    /// Stops and gives the longest frame, in ms.
-    func stop() -> Double {
+    /// Stops and gives the longest frame and the main thread's longest
+    /// stall, in ms.
+    func stop() -> (frame: Double, busy: Double) {
         link?.invalidate()
         link = nil
         target = nil
-        return longest * 1000
+        if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        observer = nil
+        return (longest * 1000, longestBusy * 1000)
+    }
+
+    private func observe(_ activity: CFRunLoopActivity) {
+        let now = CACurrentMediaTime()
+        // From going to sleep to waking is not work.
+        if lastActivity != .beforeWaiting {
+            longestBusy = max(longestBusy, now - lastStep)
+        }
+        lastStep = now
+        lastActivity = activity
     }
 
     fileprivate func tick(_ link: CADisplayLink) {
