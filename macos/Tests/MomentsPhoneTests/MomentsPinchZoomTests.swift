@@ -139,6 +139,7 @@ final class MomentsPinchZoomTests: XCTestCase {
         let menuRecognizers: [UIGestureRecognizer] = (scroll.gestureRecognizers ?? []).filter {
             !before.contains(ObjectIdentifier($0))
         }
+        XCTAssertFalse(menuRecognizers.isEmpty, "the context-menu interaction added no recognizers to test")
         for other in [menuDriver, tap, otherPan] + menuRecognizers {
             XCTAssertTrue(other.view === scroll)
             XCTAssertFalse(

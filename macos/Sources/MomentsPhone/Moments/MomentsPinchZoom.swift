@@ -430,14 +430,16 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
         CATransaction.commit()
     }
 
-    /// Lets the drawing go back to unscaled, from where it is now.
+    /// Lets the drawing go back to unscaled, from the drawing just set
+    /// (`draw` runs right before; its matrix is not on screen yet, so the
+    /// presentation layer would still hold the one before the last scroll).
     private func spring() {
         guard let scrollView else {
             run(session.springEnded())
             return
         }
         let layer: CALayer = scrollView.layer
-        let from: CATransform3D = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+        let from: CATransform3D = layer.sublayerTransform
         startSpring(on: layer, from: from)
     }
 
