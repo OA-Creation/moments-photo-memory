@@ -787,6 +787,10 @@ final class LibraryViewState {
     var gridColumns = LibraryThumbnailSize.defaultColumns
     /// The window's width, for how many photos per row it has room for.
     var windowWidth: CGFloat = 0
+    /// While a trackpad pinch reflows the grid (`LibraryPinch`): a photo the
+    /// grid builds now fades in instead of appearing at once. Read only when
+    /// a photo is first built, never observed, so it redraws nothing.
+    @ObservationIgnored var pinchFadesInNewPhotos = false
     /// Rubber-band selection on the grid; its rectangle redraws on its own.
     let marquee = LibraryMarquee()
 

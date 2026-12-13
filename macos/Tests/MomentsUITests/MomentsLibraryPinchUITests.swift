@@ -90,6 +90,30 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
     }
 
+    /// maple 12-13, "it flickers": between two steps the grid was drawn
+    /// smaller than the window, showing an empty edge round it that jumped
+    /// away at the next step. Pinching now lays the grid out in the denser
+    /// step and draws it larger, so the scale stays at 1 or above (less a
+    /// hair at the very start, before the first reflow).
+    func testPinchingInNeverShowsAnEmptyEdgeRoundTheGrid() throws {
+        let app = launch()
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+        // A slow pinch across a few steps: read the grid while the fingers
+        // are down.
+        send("pinch -0.5 200 \(finger.x) \(finger.y)")
+        var lowest = Double.infinity
+        for _ in 0..<6 {
+            settle(0.5)
+            lowest = min(lowest, pinchScale(app))
+        }
+        capture(app, "library-pinch-05-pinching-in")
+        XCTAssertGreaterThanOrEqual(lowest, 0.97, "The grid was drawn smaller than the window while pinching in")
+        settle(2.5)
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+    }
+
     func testThePinchIsTheViewersWhileAPhotoIsOpen() throws {
         let app = launch()
         let slider = app.sliders["library.zoom"]

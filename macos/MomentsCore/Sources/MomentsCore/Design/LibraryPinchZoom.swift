@@ -1,80 +1,89 @@
 import Foundation
 
 /// Pinching the Mac Library grid on a trackpad, like Photos (maple
-/// 2026-12-12): spreading the fingers shows fewer, larger photos per row,
-/// pinching shows more, smaller ones.
+/// 2026-12-12, 12-13): spreading the fingers shows fewer, larger photos per
+/// row, pinching shows more, smaller ones.
 ///
 /// The pinch drives the same photos-per-row the toolbar's slider and its −
-/// and + buttons set, so they move with it. While the fingers move, the count
-/// follows them step by step through the slider's steps, and between two
-/// steps the grid is scaled about the pointer so the photos grow and shrink
-/// with the fingers. The photo under the pointer stays under it when the
-/// count changes. When the fingers lift, the scale settles back to 1 on the
-/// step the grid already shows, the nearest one.
+/// and + buttons set, so they move with it. The photos are as wide as the
+/// fingers ask, all the time: the grid is laid out in the denser of the two
+/// steps around that width and drawn a little larger, so it never shrinks
+/// below the window and shows no empty edges (as the iPhone's grid does,
+/// `MomentsGridPinch`). When the fingers cross a step the grid reflows to it
+/// with every photo gliding from its old place to its new one, and the photo
+/// under the pointer stays under it. When the fingers lift, the grid settles
+/// on the nearest step.
 ///
 /// Everything here is plain arithmetic in points, so Linux checks it.
 public enum LibraryPinchZoom {
-    /// A count changes only once the pinch is this far (as a ratio of photo
-    /// sizes) past the point halfway between two steps, so fingers resting
-    /// near the middle do not flip the grid back and forth.
-    public static let hysteresis: Double = 0.04
     /// How much further than the largest or smallest step the grid may be
-    /// stretched while pinching; it settles back when the fingers lift.
+    /// stretched while pinching, as a share of that step's photo width; it
+    /// settles back when the fingers lift.
     public static let overshoot: Double = 0.08
+    /// How far (a share of the photo width) the fingers may close before the
+    /// grid is laid out in a denser step: until then the layout it has is
+    /// drawn a little smaller, so a pinch that barely closes, or wavers about
+    /// a step, never reflows the grid. The iPhone's grid waits as long
+    /// (`MomentsGridPinchPolicy.denserLayoutDamping`).
+    public static let denserLayoutDamping: Double = 0.03
 
-    /// The photos per row a pinch asks for, before it is matched to a step:
-    /// spreading the fingers to twice the distance asks for half as many.
-    public static func wantedColumns(start: Int, magnification: Double) -> Double {
-        Double(max(start, 1)) / max(magnification, 0.01)
+    /// The width of one photo's cell in a grid `gridWidth` wide with
+    /// `columns` equal columns. The gaps are the Library grid's
+    /// (`LibraryThumbnailSize`): 6 points in the dense grid (more than five
+    /// per row), 24 between prints.
+    public static func photoWidth(columns: Int, gridWidth: Double) -> Double {
+        let count = max(columns, 1)
+        let spacing: Double = count > 5 ? 6 : 24
+        return max((gridWidth - Double(count - 1) * spacing) / Double(count), 1)
     }
 
-    /// The step the grid shows for `wanted` photos per row, starting from
-    /// `current`: the nearest step by photo size (on a log scale, so 3 and 4
-    /// are as far apart as 30 and 40), with `hysteresis` around each midpoint.
-    /// `steps` are the steps the window has room for, in any order.
-    public static func step(for wanted: Double, current: Int, steps: [Int]) -> Int {
+    /// The photo width the fingers ask for: the width at the start of the
+    /// pinch times its magnification (twice the distance between the
+    /// fingers, twice as wide). Past the largest or smallest step it gives
+    /// at most `overshoot` more, ever more stiffly.
+    public static func fingerWidth(startColumns: Int, magnification: Double, steps: [Int], gridWidth: Double) -> Double {
+        let start = photoWidth(columns: startColumns, gridWidth: gridWidth)
+        let raw = start * max(magnification, 0.01)
+        guard let fewest = steps.min(), let most = steps.max() else { return raw }
+        let largest = photoWidth(columns: fewest, gridWidth: gridWidth)
+        let smallest = photoWidth(columns: most, gridWidth: gridWidth)
+        if raw > largest {
+            return largest * rubberBand(raw / largest)
+        }
+        if raw < smallest {
+            return smallest / rubberBand(smallest / raw)
+        }
+        return raw
+    }
+
+    /// The step the grid is laid out in while the fingers ask for photos
+    /// `width` wide, starting from `current`: the step with the largest
+    /// photos that are still no wider than that, so the grid is only ever
+    /// drawn larger than its layout. Moving to a denser step waits until the
+    /// fingers are `denserLayoutDamping` past the current one. `steps` are
+    /// the steps the window has room for, in any order.
+    public static func layoutStep(forWidth width: Double, current: Int, steps: [Int], gridWidth: Double) -> Int {
         let sorted = Array(Set(steps)).sorted()
-        guard !sorted.isEmpty, wanted > 0 else { return current }
-        let target = log(wanted)
-        guard let index = sorted.firstIndex(of: current) else {
-            return sorted.min { abs(log(Double($0)) - target) < abs(log(Double($1)) - target) } ?? current
+        guard !sorted.isEmpty, width > 0, gridWidth > 0 else { return current }
+        // Fewest photos per row first: the first whose photos fit is the one.
+        let fitting = sorted.first { photoWidth(columns: $0, gridWidth: gridWidth) <= width * (1 + 1e-9) } ?? sorted.last!
+        if fitting > current, sorted.contains(current),
+           width >= photoWidth(columns: current, gridWidth: gridWidth) * (1 - denserLayoutDamping) {
+            return current
         }
-        // Leave `current` only once the pinch is clearly past the midpoint
-        // towards each neighbour it crosses.
-        let margin = log(1 + hysteresis)
-        func midpoint(_ lower: Int) -> Double {
-            (log(Double(sorted[lower])) + log(Double(sorted[lower + 1]))) / 2
-        }
-        var shown = index
-        while shown + 1 < sorted.count, target > midpoint(shown) + margin {
-            shown += 1
-        }
-        if shown == index {
-            while shown > 0, target < midpoint(shown - 1) - margin {
-                shown -= 1
-            }
-        }
-        return sorted[shown]
+        return fitting
     }
 
-    /// How much the grid is scaled while pinching, about the pointer: the
-    /// photo size the fingers ask for over the size the step `shown` draws,
-    /// so photos grow and shrink smoothly between steps. Past the largest or
-    /// smallest step it stretches at most `overshoot` further, ever more
-    /// stiffly.
-    public static func liveScale(wanted: Double, shown: Int, steps: [Int]) -> Double {
-        guard let fewest = steps.min(), let most = steps.max(), wanted > 0 else { return 1 }
-        let lo = Double(fewest)
-        let hi = Double(most)
-        let effective: Double
-        if wanted < lo {
-            effective = lo / rubberBand(lo / wanted)
-        } else if wanted > hi {
-            effective = hi * rubberBand(wanted / hi)
-        } else {
-            effective = wanted
+    /// The step the grid settles on when the fingers lift with the photos
+    /// `width` wide: the nearest by ratio, so 1.3 times wider and 1.3 times
+    /// narrower are as far.
+    public static func restingStep(forWidth width: Double, steps: [Int], gridWidth: Double) -> Int? {
+        guard width > 0, gridWidth > 0 else { return nil }
+        return Set(steps).min { a, b in
+            let da = abs(log(width / photoWidth(columns: a, gridWidth: gridWidth)))
+            let db = abs(log(width / photoWidth(columns: b, gridWidth: gridWidth)))
+            return da == db ? a < b : da < db
         }
-        return Double(max(shown, 1)) / effective
     }
 
     /// A stretch of `ratio` (at least 1) past an end, eased so it never goes
@@ -89,11 +98,8 @@ public enum LibraryPinchZoom {
     /// otherwise a 4:3 print on a mat `mat` wide. The numbers are the Library
     /// grid's (`LibraryThumbnailSize` and `LibraryPhotoCell`).
     public static func thumbnailHeight(columns: Int, gridWidth: Double, mat: Double = 5) -> Double {
-        let count = max(columns, 1)
-        let compact = count > 5
-        let spacing: Double = compact ? 6 : 24
-        let width = max((gridWidth - Double(count - 1) * spacing) / Double(count), 1)
-        return compact ? width : (width - 2 * mat) / 1.33 + 2 * mat
+        let width = photoWidth(columns: columns, gridWidth: gridWidth)
+        return columns > 5 ? width : (width - 2 * mat) / 1.33 + 2 * mat
     }
 
     /// The vertical unit point to scroll a photo to (as SwiftUI's
