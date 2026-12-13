@@ -53,30 +53,34 @@ final class MomentsVisiblePhotoTracker {
 
 /// Where the Moments tiles are while a pinch is on: each tile reports its
 /// frame (window coordinates, as laid out, before the pinch's scale) only
-/// while `isMeasuring` is true, so scrolling never pays for it.
+/// while `isMeasuring` is true, so scrolling never pays for it. The pinch
+/// keeps the frames it can use (`MomentsGridPinchSession`).
 @MainActor
 @Observable
 final class MomentsPinchFrames {
     /// Whether the tiles report their frames (a pinch is on).
     private(set) var isMeasuring = false
-    /// The latest frame of each tile that reported one during this pinch.
-    @ObservationIgnored private(set) var frames: [String: CGRect] = [:]
+    /// Changed to have every tile on screen report its frame again.
+    private(set) var generation = 0
     /// Told about each frame as it is reported.
     @ObservationIgnored var onReport: ((String, CGRect) -> Void)?
 
     func start() {
-        frames = [:]
         if !isMeasuring { isMeasuring = true }
     }
 
     func stop() {
         if isMeasuring { isMeasuring = false }
-        frames = [:]
+    }
+
+    /// Has every tile on screen report its frame again (SwiftUI does not
+    /// always report a tile's last move after the grid is laid out again).
+    func remeasure() {
+        generation &+= 1
     }
 
     func report(_ id: String, frame: CGRect) {
         guard isMeasuring else { return }
-        frames[id] = frame
         onReport?(id, frame)
     }
 }
@@ -96,6 +100,7 @@ struct MomentsTileFrameProbe: View {
                 } action: { (frame: CGRect) in
                     pinchFrames.report(photoID, frame: frame)
                 }
+                .id(pinchFrames.generation)
         } else {
             Color.clear
         }
@@ -106,13 +111,18 @@ struct MomentsTileFrameProbe: View {
 enum MomentsPinchEvent {
     /// Two fingers came down on the grid.
     case began
+    /// The fingers began closing: warm the denser tiers' pictures, nearest
+    /// `anchorPhotoID` (the photo under the fingers) first.
+    case warm(anchorPhotoID: String?)
     /// Lay the grid out in `tier` and scroll `anchorPhotoID` (the photo
     /// under the fingers) to about `anchorY` (0 top, 1 bottom of the scroll
     /// view), so it is laid out on screen and reports where it is; the
     /// pinch then corrects the rest. Without animation.
-    case layout(tier: MomentsGridZoomTier, anchorPhotoID: String?, anchorY: CGFloat)
-    /// The fingers lifted and the grid has settled in `tier`.
-    case settled(tier: MomentsGridZoomTier, startTier: MomentsGridZoomTier)
+    case layout(tier: MomentsGridZoomTier, anchorPhotoID: String, anchorY: CGFloat)
+    /// The pinch is over and the grid rests in `tier` (the tier it was
+    /// last laid out in). When `anchorPhotoID` is set, its place in `tier`
+    /// was never reported: scroll it to about `anchorY`, without animation.
+    case settled(tier: MomentsGridZoomTier, startTier: MomentsGridZoomTier, anchorPhotoID: String?, anchorY: CGFloat)
 }
 
 extension View {
@@ -227,29 +237,23 @@ private final class MomentsPinchInstallerController: UIViewController {
 }
 
 /// The pinch on the Moments grid and everything it moves (see
-/// `View.momentsPinchZoom`).
+/// `View.momentsPinchZoom`); what it decides is `MomentsGridPinchSession`,
+/// which this carries out.
 ///
 /// While the fingers move, the grid's scroll view is drawn scaled and
 /// shifted (its layer's `sublayerTransform`, on the render server, so a
 /// frame of the pinch costs SwiftUI nothing) so that the point under the
-/// fingers when they came down stays under them (`MomentsGridPinch`,
-/// `MomentsGridPinchGeometry`). When the scale passes into another tier the
-/// page lays the grid out in that tier; the tile under the fingers reports
-/// where it now is (`MomentsPinchFrames`), and the scroll position and the
-/// scale are corrected in the same update, so nothing jumps. When the
-/// fingers lift, the grid is laid out in the nearest tier with the photo
-/// under the fingers where they lifted, and the scale springs back to 1
-/// (`move`; at once with Reduce Motion).
+/// fingers when they came down stays under them. When the scale passes
+/// into another tier the page lays the grid out in that tier; the tile
+/// under the fingers reports where it now is (`MomentsPinchFrames`), and the
+/// scroll position and the scale are corrected in the same update, so
+/// nothing jumps. When the fingers lift, the grid is laid out in the
+/// nearest tier with the photo under the fingers where they lifted, and the
+/// scale springs back to 1 (`move`; at once with Reduce Motion).
 @MainActor
 final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
-    private enum Phase {
-        case idle
-        case following
-        case settling
-    }
-
     private static var associationKey: UInt8 = 0
-    private static let settleTimeout: Duration = .milliseconds(300)
+    private static let springKey = "moments.gridPinch.settle"
 
     private weak var hostView: UIView?
     private weak var navigationController: UINavigationController?
@@ -257,22 +261,10 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
     private weak var scrollView: UIScrollView?
     var hooks: MomentsPinchHooks
 
-    private var phase: Phase = .idle
-    private var pinch: MomentsGridPinch?
-    /// The tier the grid is laid out in now.
-    private var layoutTier: MomentsGridZoomTier = .defaultTier
-    /// The tier the page was asked to lay out, until the anchor reports it.
-    private var requestedTier: MomentsGridZoomTier?
-    /// The photo under the fingers and where in it they are.
-    private var anchor: (id: String, fraction: CGPoint)?
-    /// Where the point under the fingers is laid out (window).
-    private var focus: CGPoint = .zero
-    /// Where the fingers are (window).
-    private var fingers: CGPoint = .zero
+    private var session = MomentsGridPinchSession()
     private var settleTask: Task<Void, Never>?
-    private var isSpringing = false
-    private var springCorrections = 0
-    private static let maxSpringCorrections = 4
+    /// Counts springs, so the end of one replaced by another is ignored.
+    private var springGeneration = 0
 
     private init(hostView: UIView, navigationController: UINavigationController?, hooks: MomentsPinchHooks) {
         self.hostView = hostView
@@ -316,18 +308,19 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
         case .began:
             begin(at: location, in: recognizer)
         case .changed:
-            follow(scale: recognizer.scale, at: location)
+            run(session.follow(scale: Double(recognizer.scale), at: location))
         case .ended:
-            settle(velocity: recognizer.velocity)
+            run(session.release(velocity: Double(recognizer.velocity), scroll: scrollRange()))
         case .cancelled, .failed:
-            settle(velocity: 0)
+            run(session.release(velocity: 0, scroll: scrollRange()))
         default:
             break
         }
     }
 
     private func begin(at location: CGPoint, in recognizer: UIPinchGestureRecognizer) {
-        finishSettling()
+        // A pinch still settling ends at once, in the tier the page has.
+        run(session.interrupt())
         guard let scrollView = gridScrollView(at: recognizer) else { return }
         self.scrollView = scrollView
         // Stop a scroll the fingers had started, and its momentum.
@@ -336,194 +329,126 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
             scrollView.panGestureRecognizer.isEnabled = false
             scrollView.panGestureRecognizer.isEnabled = true
         }
-        layoutTier = hooks.currentTier()
-        requestedTier = nil
-        pinch = MomentsGridPinch(tier: layoutTier, gridWidth: Double(scrollView.bounds.width))
-        anchor = nil
-        focus = location
-        fingers = location
-        phase = .following
         hooks.frames.start()
-        hooks.onEvent(.began)
-        applyTransform()
-    }
-
-    private func follow(scale: CGFloat, at location: CGPoint) {
-        guard phase == .following, var pinch else { return }
-        fingers = location
-        pinch.update(pinchScale: Double(scale))
-        self.pinch = pinch
-        // The grid is laid out again only once the photo under the fingers
-        // is known (the tiles report where they are a frame or two after the
-        // pinch begins); until then the current layout is only scaled.
-        if pinch.displayedTier != (requestedTier ?? layoutTier) {
-            ensureAnchor()
-            if anchor != nil {
-                requestLayout(pinch.displayedTier)
-            }
-        }
-        applyTransform()
-    }
-
-    private func settle(velocity: CGFloat) {
-        guard phase == .following, let pinch else {
-            return
-        }
-        phase = .settling
-        let target: MomentsGridZoomTier = pinch.settledTier(velocity: Double(velocity))
-        if target != layoutTier {
-            requestLayout(target)
-            settleTask?.cancel()
-            settleTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: Self.settleTimeout)
-                guard !Task.isCancelled else { return }
-                self?.springBack()
-            }
-            return
-        }
-        requestedTier = nil
-        ensureAnchor()
-        if let anchor, let frame = hooks.frames.frames[anchor.id] {
-            realign(anchorFrame: frame, targetY: fingers.y)
-        }
-        springBack()
-    }
-
-    // MARK: Layout and the anchor
-
-    private func requestLayout(_ tier: MomentsGridZoomTier) {
-        ensureAnchor()
-        requestedTier = tier
-        hooks.onEvent(.layout(tier: tier, anchorPhotoID: anchor?.id, anchorY: anchorY()))
-    }
-
-    private func anchorY() -> CGFloat {
-        var anchorY: CGFloat = 0.5
-        if let scrollView {
-            let frame: CGRect = scrollView.convert(scrollView.bounds, to: nil)
-            if frame.height > 0 {
-                anchorY = min(max((focus.y - frame.minY) / frame.height, 0), 1)
-            }
-        }
-        return anchorY
-    }
-
-    private func ensureAnchor() {
-        guard anchor == nil else { return }
-        anchor = MomentsGridPinchGeometry.anchor(at: focus, frames: hooks.frames.frames)
+        run(session.begin(
+            tier: hooks.currentTier(),
+            gridWidth: Double(scrollView.bounds.width),
+            viewport: scrollView.convert(scrollView.bounds, to: nil),
+            at: location
+        ))
     }
 
     private func frameReported(_ id: String, frame: CGRect) {
-        guard phase != .idle, let pinch else { return }
-        if anchor == nil, requestedTier == nil, frame.contains(focus) {
-            anchor = MomentsGridPinchGeometry.anchor(at: focus, frames: [id: frame])
-        }
-        guard let anchor, anchor.id == id else { return }
-        // Right after the grid is laid out again, SwiftUI can report a tile
-        // once at a place between the two layouts (outside the grid's
-        // width); the next report is the real one.
-        guard frame.width > 0, frame.minX >= -1, frame.maxX <= CGFloat(pinch.gridWidth) + 1 else { return }
-        let reportedTier: MomentsGridZoomTier = MomentsGridPinchPolicy.nearestTier(
-            toTileSide: Double(frame.width),
-            gridWidth: pinch.gridWidth
-        )
-        if let requestedTier, reportedTier == requestedTier {
-            // The grid is now laid out in the tier asked for.
-            layoutTier = requestedTier
-            self.requestedTier = nil
-            let settling: Bool = phase == .settling
-            realign(anchorFrame: frame, targetY: settling ? fingers.y : focus.y)
-            if settling {
-                springBack()
-            } else {
-                applyTransform()
-            }
-        } else if requestedTier == nil, reportedTier == layoutTier {
-            if isSpringing {
-                // The lazy grid settles its estimated heights as rows come
-                // in: keep the photo where the fingers lifted (a few times
-                // at most, so two estimates can never chase each other).
-                if springCorrections < Self.maxSpringCorrections {
-                    springCorrections += 1
-                    realign(anchorFrame: frame, targetY: fingers.y)
-                }
-            } else {
-                focus = MomentsGridPinchGeometry.point(at: anchor.fraction, in: frame)
-                if phase == .following {
-                    applyTransform()
-                }
-            }
-        }
+        guard session.isActive else { return }
+        run(session.frameReported(id, frame: frame, scroll: scrollRange()))
     }
 
-    /// Scrolls so the anchor's point is laid out at `targetY` (as near as
-    /// the scroll range allows), and notes where it now is.
-    private func realign(anchorFrame: CGRect, targetY: CGFloat) {
-        guard let anchor else { return }
-        let laidOut: CGPoint = MomentsGridPinchGeometry.point(at: anchor.fraction, in: anchorFrame)
-        guard let scrollView else {
-            focus = laidOut
-            return
-        }
+    private func scrollRange() -> MomentsGridScrollRange {
+        guard let scrollView else { return MomentsGridScrollRange(offset: 0, minOffset: 0, maxOffset: 0) }
         let insets: UIEdgeInsets = scrollView.adjustedContentInset
-        let delta: CGFloat = MomentsGridPinchGeometry.scrollAdjustment(
-            focusY: laidOut.y,
-            targetY: targetY,
-            offset: scrollView.contentOffset.y,
-            minOffset: -insets.top,
-            maxOffset: scrollView.contentSize.height - scrollView.bounds.height + insets.bottom
+        return MomentsGridScrollRange(
+            offset: Double(scrollView.contentOffset.y),
+            minOffset: Double(-insets.top),
+            maxOffset: Double(scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
         )
-        if delta != 0 {
-            scrollView.contentOffset.y += delta
+    }
+
+    // MARK: Carrying out what the session decides
+
+    /// Carries out `effects` in order. One of them can lead straight back
+    /// here (the page lays the grid out during `layout` and the photo
+    /// reports its place at once); the session has already moved on by
+    /// then, and `draw` always draws the session as it is now.
+    private func run(_ effects: [MomentsGridPinchSession.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .began:
+                hooks.onEvent(.began)
+            case .warm(let anchorPhotoID):
+                hooks.onEvent(.warm(anchorPhotoID: anchorPhotoID))
+            case .layout(let tier, let anchorPhotoID, let anchorY):
+                hooks.onEvent(.layout(tier: tier, anchorPhotoID: anchorPhotoID, anchorY: CGFloat(anchorY)))
+            case .remeasure:
+                hooks.frames.remeasure()
+            case .scroll(let delta):
+                scrollView?.contentOffset.y += CGFloat(delta)
+            case .draw:
+                draw()
+            case .shiftSpring(let delta):
+                shiftSpring(by: CGFloat(delta))
+            case .spring:
+                spring()
+            case .resetDrawing:
+                if let layer = scrollView?.layer {
+                    setIdentity(on: layer)
+                }
+            case .startTimeout:
+                settleTask?.cancel()
+                settleTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(MomentsGridPinchSession.settleTimeout))
+                    guard !Task.isCancelled, let self else { return }
+                    self.run(self.session.timeout())
+                }
+            case .cancelTimeout:
+                settleTask?.cancel()
+                settleTask = nil
+            case .settled(let tier, let startTier, let anchorPhotoID, let anchorY):
+                settleTask?.cancel()
+                settleTask = nil
+                hooks.frames.stop()
+                hooks.onEvent(.settled(
+                    tier: tier,
+                    startTier: startTier,
+                    anchorPhotoID: anchorPhotoID,
+                    anchorY: CGFloat(anchorY)
+                ))
+            }
         }
-        focus = CGPoint(x: laidOut.x, y: laidOut.y - delta)
     }
 
-    // MARK: Drawing
-
-    private var currentScale: CGFloat {
-        guard let pinch else { return 1 }
-        return CGFloat(pinch.scale(for: layoutTier))
-    }
-
-    private func applyTransform() {
-        guard let scrollView else { return }
+    private func matrix(for drawing: MomentsGridPinchSession.Drawing, in scrollView: UIScrollView) -> CATransform3D {
         let bounds: CGRect = scrollView.bounds
         let center: CGPoint = scrollView.convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil)
-        let t = MomentsGridPinchGeometry.transform(focus: focus, target: fingers, scale: currentScale, center: center)
-        let matrix: CATransform3D = CATransform3DConcat(
+        let t = MomentsGridPinchGeometry.transform(
+            focus: drawing.focus,
+            target: drawing.fingers,
+            scale: CGFloat(drawing.scale),
+            center: center
+        )
+        return CATransform3DConcat(
             CATransform3DMakeScale(t.scale, t.scale, 1),
             CATransform3DMakeTranslation(t.translation.x, t.translation.y, 0)
         )
+    }
+
+    private func draw() {
+        guard let scrollView else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         scrollView.layer.removeAnimation(forKey: Self.springKey)
-        scrollView.layer.sublayerTransform = matrix
+        scrollView.layer.sublayerTransform = matrix(for: session.drawing, in: scrollView)
         CATransaction.commit()
     }
 
-    private static let springKey = "moments.gridPinch.settle"
-
-    /// Lets the scale go back to 1 around where the photo under the fingers
-    /// is laid out, then ends the pinch.
-    private func springBack() {
-        settleTask?.cancel()
-        settleTask = nil
-        requestedTier = nil
-        guard let scrollView, phase == .settling else {
-            finish()
+    /// Lets the drawing go back to unscaled, from where it is now.
+    private func spring() {
+        guard let scrollView else {
+            run(session.springEnded())
             return
         }
-        applyTransform()
-        isSpringing = true
-        springCorrections = 0
         let layer: CALayer = scrollView.layer
-        let from: CATransform3D = layer.sublayerTransform
+        let from: CATransform3D = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+        startSpring(on: layer, from: from)
+    }
+
+    private func startSpring(on layer: CALayer, from: CATransform3D) {
+        springGeneration += 1
+        let generation: Int = springGeneration
         guard !hooks.reduceMotion,
               !CATransform3DIsIdentity(from),
               let tempo: MotionTempo = MotionStep.move.tempo(on: .phone) else {
             setIdentity(on: layer)
-            finish()
+            run(session.springEnded())
             return
         }
         let spring = CASpringAnimation(perceptualDuration: tempo.duration, bounce: tempo.bounce)
@@ -534,47 +459,33 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         CATransaction.setCompletionBlock { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.phase == .settling else { return }
-                self.finish()
+                guard let self, self.springGeneration == generation else { return }
+                self.run(self.session.springEnded())
             }
         }
+        layer.removeAnimation(forKey: Self.springKey)
         layer.sublayerTransform = CATransform3DIdentity
         layer.add(spring, forKey: Self.springKey)
         CATransaction.commit()
     }
 
+    /// The grid was scrolled down by `delta` while springing back: the
+    /// spring goes on from where the photos are drawn now, moved back by
+    /// `delta`, so nothing on screen jumps.
+    private func shiftSpring(by delta: CGFloat) {
+        guard let layer = scrollView?.layer else { return }
+        var from: CATransform3D = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+        from.m42 += delta
+        startSpring(on: layer, from: from)
+    }
+
     private func setIdentity(on layer: CALayer) {
+        springGeneration += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: Self.springKey)
         layer.sublayerTransform = CATransform3DIdentity
         CATransaction.commit()
-    }
-
-    /// Ends a settle still running (a new pinch began) at once.
-    private func finishSettling() {
-        guard phase != .idle else { return }
-        if let layer = scrollView?.layer {
-            setIdentity(on: layer)
-        }
-        finish()
-    }
-
-    private func finish() {
-        settleTask?.cancel()
-        settleTask = nil
-        let start: MomentsGridZoomTier = pinch?.startTier ?? layoutTier
-        let settledTier: MomentsGridZoomTier = layoutTier
-        let wasActive: Bool = phase != .idle
-        phase = .idle
-        isSpringing = false
-        pinch = nil
-        anchor = nil
-        requestedTier = nil
-        hooks.frames.stop()
-        if wasActive {
-            hooks.onEvent(.settled(tier: settledTier, startTier: start))
-        }
     }
 
     // MARK: Which pinches are the grid's
@@ -615,15 +526,22 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
         canRecognizeAtCurrentDepth() && gridScrollView(at: gestureRecognizer) != nil
     }
 
-    /// The grid's scroll pan may run with it (the pinch stops it when it
-    /// begins) and so may the sideways-swipe guard; the long-press menu,
-    /// a tap, the tab swipe and the back swipe may not.
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        otherGestureRecognizer.view is UIScrollView
-            || otherGestureRecognizer.delegate is PhoneSidewaysSwipeGuard
+        Self.mayRecognizeSimultaneously(with: otherGestureRecognizer)
+    }
+
+    /// Only a scroll view's own scrolling pan (the pinch stops it when it
+    /// begins) and the sideways-swipe guard may run with the pinch; the
+    /// long-press menu, a tap, the tab swipe and the back swipe may not,
+    /// even when they sit on the grid's scroll view.
+    static func mayRecognizeSimultaneously(with other: UIGestureRecognizer) -> Bool {
+        if let scrollView = other.view as? UIScrollView, other === scrollView.panGestureRecognizer {
+            return true
+        }
+        return other.delegate is PhoneSidewaysSwipeGuard
     }
 
     private static func isInsideExcludedControl(_ view: UIView?) -> Bool {

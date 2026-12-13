@@ -157,7 +157,11 @@ final class MomentsGridZoomPolicyTests: XCTestCase {
         for scale in stride(from: 0.2, through: 4.0, by: 0.05) {
             pinch.update(pinchScale: scale)
             if pinch.displayedTier != .nineColumns {
-                XCTAssertGreaterThanOrEqual(pinch.displayScale, 1 - 1e-9, "no empty edges at \(scale)")
+                XCTAssertGreaterThanOrEqual(
+                    pinch.displayScale,
+                    1 - MomentsGridPinchPolicy.denserLayoutDamping - 1e-9,
+                    "at most a sliver of empty edge at \(scale)"
+                )
             }
         }
     }
@@ -212,6 +216,38 @@ final class MomentsGridZoomPolicyTests: XCTestCase {
         pinch.update(pinchScale: 0.92)
         XCTAssertEqual(pinch.settledTier(velocity: -2), .fiveColumns, "quick close: five columns")
         XCTAssertEqual(pinch.settledTier(velocity: .nan), .threeColumns)
+    }
+
+    /// A quick pinch goes on one tier, never two (motion.md 6.4, PR #583
+    /// review S6): a quick spread from nine columns stops at five even
+    /// when it would carry past it.
+    func testAQuickPinchNeverSkipsATier() {
+        var dense = MomentsGridPinch(tier: .nineColumns, gridWidth: width)
+        dense.update(pinchScale: 1.05)
+        XCTAssertEqual(dense.settledTier(velocity: 3), .fiveColumns)
+        XCTAssertEqual(dense.settledTier(velocity: -3), .nineColumns, "nothing past nine")
+        var wide = MomentsGridPinch(tier: .oneColumn, gridWidth: width)
+        wide.update(pinchScale: 0.95)
+        XCTAssertEqual(wide.settledTier(velocity: -3), .threeColumns)
+        // A slow pinch may still carry a long way: it rests where it is.
+        var slow = MomentsGridPinch(tier: .nineColumns, gridWidth: width)
+        slow.update(pinchScale: 2.8)
+        XCTAssertEqual(slow.settledTier(velocity: 0.3), .threeColumns)
+    }
+
+    /// Closing barely, or wavering about a tier, only draws the current
+    /// layout a little smaller; the denser layout comes past the damping.
+    func testClosingBarelyKeepsTheLayout() {
+        var pinch = MomentsGridPinch(tier: .threeColumns, gridWidth: width)
+        XCTAssertFalse(pinch.update(pinchScale: 0.98))
+        XCTAssertEqual(pinch.displayedTier, .threeColumns)
+        XCTAssertEqual(pinch.displayScale, 0.98, accuracy: 0.0001)
+        XCTAssertTrue(pinch.update(pinchScale: 0.96))
+        XCTAssertEqual(pinch.displayedTier, .fiveColumns)
+        XCTAssertFalse(pinch.update(pinchScale: 0.99), "back within the damping keeps five, scaled up")
+        XCTAssertGreaterThan(pinch.displayScale, 1)
+        XCTAssertTrue(pinch.update(pinchScale: 1.0))
+        XCTAssertEqual(pinch.displayedTier, .threeColumns)
     }
 
     func testNearestTierIsByRatio() {
@@ -340,5 +376,17 @@ final class MomentsGridZoomPolicyTests: XCTestCase {
         XCTAssertTrue(MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs(
             sectionPhotoIDs: sections, visiblePhotoIDs: [], startColumns: 3
         ).isEmpty)
+
+        // Nearest the photo under the fingers first (the last visible one).
+        let aroundFingers: [String] = MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs(
+            sectionPhotoIDs: sections,
+            visiblePhotoIDs: visible,
+            startColumns: 3,
+            centerPhotoID: "b15"
+        )
+        XCTAssertEqual(Array(aroundFingers.prefix(4)), ["b16", "b17", "b18", "b19"])
+        XCTAssertGreaterThanOrEqual(aroundFingers.count, 6 * 8)
+        XCTAssertLessThanOrEqual(aroundFingers.count, MomentsGridPrefetchPolicy.pinchPrefetchLimit)
+        XCTAssertTrue(visible.isDisjoint(with: aroundFingers))
     }
 }

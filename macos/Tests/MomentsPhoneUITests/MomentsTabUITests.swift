@@ -232,10 +232,10 @@ final class MomentsTabUITests: PhoneUITestCase {
     }
 
     /// Pinching a library of 4,000 synthetic photos in and out across every
-    /// tier (maple 2026-12-12) opens nothing and keeps the app running. The
-    /// system's hitch metric records on a device; the simulator leaves it
-    /// empty.
-    func testPinchingALargeLibraryHitchMetric() {
+    /// tier (maple 2026-12-12) opens nothing and keeps the app running. A
+    /// smoke test: one launch, one pass; how smooth it is is measured with
+    /// a frame probe on a device, not here (the simulator records no hitches).
+    func testPinchingALargeLibraryOpensNothing() {
         launch(more: ["-MomentsPhoneBulkPhotos", "4000"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
         let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing", timeout: 60)
@@ -244,15 +244,12 @@ final class MomentsTabUITests: PhoneUITestCase {
             app.windows.firstMatch.swipeUp(velocity: .fast)
         }
         settle(1.5)
-        let options = XCTMeasureOptions()
-        options.iterationCount = 3
-        measure(metrics: [XCTHitchMetric(application: app)], options: options) {
-            pinchMiddle(withScale: 0.45, velocity: -1)
-            pinchMiddle(withScale: 0.6, velocity: -1)
-            pinchMiddle(withScale: 2.4, velocity: 1)
-            pinchMiddle(withScale: 2.4, velocity: 1)
-            pinchMiddle(withScale: 0.4, velocity: -1)
-        }
+        pinchMiddle(withScale: 0.45, velocity: -1)
+        pinchMiddle(withScale: 0.6, velocity: -1)
+        pinchMiddle(withScale: 2.4, velocity: 1)
+        pinchMiddle(withScale: 2.4, velocity: 1)
+        pinchMiddle(withScale: 0.4, velocity: -1)
+        XCTAssertNotNil(columns(of: grid), "the grid is gone after pinching")
         XCTAssertNil(find("writing.back", timeout: 0.5), "pinching opened a photo")
     }
 

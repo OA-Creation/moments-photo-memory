@@ -114,14 +114,16 @@ public enum MomentsGridPrefetchPolicy {
 
     /// The photos a pinch that began at `startColumns` may bring on screen
     /// once the grid is at nine columns: the photos around the visible ones,
-    /// as many as nine columns show in the same height, nearest first,
-    /// leaving out the visible ones (they are loaded already). Warmed when a
-    /// pinch begins so they show their pictures, not the empty well, as the
-    /// grid shrinks.
+    /// as many as nine columns show in the same height, nearest first
+    /// (nearest `centerPhotoID`, the photo under the fingers, when given),
+    /// leaving out the visible ones (they are loaded already). Warmed when
+    /// the fingers begin closing so they show their pictures, not the empty
+    /// well, as the grid shrinks.
     public static func pinchCandidatePhotoIDs(
         sectionPhotoIDs: [[String]],
         visiblePhotoIDs: Set<String>,
         startColumns: Int,
+        centerPhotoID: String? = nil,
         limit: Int = pinchPrefetchLimit
     ) -> [String] {
         let ordered: [String] = sectionPhotoIDs.flatMap { $0 }
@@ -139,6 +141,20 @@ public enum MomentsGridPrefetchPolicy {
         let spare: Int = max(0, wanted - visibleCount)
         var result: [String] = []
         result.reserveCapacity(min(spare, limit))
+        if let centerPhotoID, let center = ordered.firstIndex(of: centerPhotoID) {
+            // Nearest the photo under the fingers first.
+            let wantedCount: Int = min(2 * spare, limit)
+            var step = 1
+            while result.count < wantedCount {
+                let after: Int = center + step
+                let before: Int = center - step
+                if after >= ordered.count && before < 0 { break }
+                if after < ordered.count, !visiblePhotoIDs.contains(ordered[after]) { result.append(ordered[after]) }
+                if result.count < wantedCount, before >= 0, !visiblePhotoIDs.contains(ordered[before]) { result.append(ordered[before]) }
+                step += 1
+            }
+            return result
+        }
         var step = 1
         while result.count < limit, step <= spare {
             let after: Int = last + step

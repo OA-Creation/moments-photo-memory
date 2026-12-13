@@ -296,7 +296,11 @@ struct MomentsPage: View {
             isPinching = true
             anchorScrollTask?.cancel()
             anchorScrollTask = nil
-            warmForPinch(sections: sections)
+            pinchPrefetchTask?.cancel()
+            pinchPrefetchTask = nil
+
+        case .warm(let anchorPhotoID):
+            warmForPinch(sections: sections, around: anchorPhotoID)
 
         case .layout(let tier, let anchorPhotoID, let anchorY):
             // The pinch holds the grid in place while it is laid out again,
@@ -305,16 +309,29 @@ struct MomentsPage: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 zoomTier = tier
+                scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
+            }
+
+        case .settled(let tier, let startTier, let anchorPhotoID, let anchorY):
+            isPinching = false
+            lastPinchEndedAt = Date()
+            // The grid rests in the tier it was last laid out in; when the
+            // photo under the fingers never reported its place there, it is
+            // brought under them here.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if zoomTier != tier {
+                    zoomTier = tier
+                }
                 if let anchorPhotoID {
                     scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
                 }
             }
-
-        case .settled(let tier, let startTier):
-            isPinching = false
-            lastPinchEndedAt = Date()
-            if zoomTier != tier {
-                zoomTier = tier
+            if tier != .nineColumns {
+                // Only the nine-column grid shows the photos warmed for it.
+                pinchPrefetchTask?.cancel()
+                pinchPrefetchTask = nil
             }
             if tier != startTier {
                 zoomHapticTrigger += 1
@@ -323,13 +340,15 @@ struct MomentsPage: View {
         }
     }
 
-    /// Warms the photos a pinch may bring on screen, at the nine-column
-    /// size, so they arrive with their pictures as the grid shrinks.
-    private func warmForPinch(sections: [MomentsGridSection]) {
+    /// Warms the photos a closing pinch may bring on screen, at the
+    /// nine-column size and nearest the photo under the fingers first, so
+    /// they arrive with their pictures as the grid shrinks.
+    private func warmForPinch(sections: [MomentsGridSection], around anchorPhotoID: String?) {
         let candidates: [String] = MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs(
             sectionPhotoIDs: sections.map { (section: MomentsGridSection) -> [String] in section.photos.map(\.id) },
             visiblePhotoIDs: visibleTracker.visibleIDs,
-            startColumns: zoomTier.columnCount
+            startColumns: zoomTier.columnCount,
+            centerPhotoID: anchorPhotoID
         )
         guard !candidates.isEmpty else { return }
         let side = CGFloat(MomentsGridZoomTier.nineColumns.thumbnailTargetSidePoints)

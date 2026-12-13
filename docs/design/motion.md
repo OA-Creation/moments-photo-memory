@@ -192,11 +192,14 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
   用系统的 `UIPinchGestureRecognizer`，挂在「时刻」根页上；单指上下滚动、点开照片、长按浮起菜单、底栏横滑切页、横滑守卫（`phoneSidewaysSwipeGuard`）照旧，捏合一旦认出来就取消手指下那张照片的点按，捏合不会打开照片。
   手指在动时一比一跟手：两指刚落下时中点下的那张照片一直留在两指中点下，大小随手指连续变化。
   网格总按两档里更密的那一档排、再整体放大到手指的大小，所以缩放中不露空白边；过了 1 列、9 列只能多拉一点点（`MomentsGridPinchPolicy.overshoot`）。
+  刚开始往小里捏、缩小不到 3% 时，先把现在的排法画小一点（边上露出一条细缝），不重排；过了这一点才换更密的一档（`MomentsGridPinchPolicy.denserLayoutDamping`），这样手指一抖或捏一下又松开不会白白重排两次。
   换档时那张照片报回它在新排法里的位置，滚动位置和缩放在同一次更新里改好，不跳。
-  松手时停在最近的一档（按大小的比例算）；松手时还在快速捏的，顺着方向进下一档。网格在这一档排好、那张照片排在松手的位置，缩放用 `move` 收回到 1；「减弱动态效果」下直接收回。
+  松手时停在最近的一档（按大小的比例算）；松手时还在快速捏的，顺着方向进下一档，最多一档。网格在这一档排好、那张照片排在松手的位置，缩放用 `move` 收回到 1；「减弱动态效果」下直接收回。
+  网格最后停的总是最后一次让页面排的那一档，不会退回旧档：那张照片 0.35 秒内没报回新位置（大图库里懒加载排得慢），就直接收回缩放，由页面把它滚到手指下；回弹中又捏，上一次立刻停在那一档。回弹中懒加载修正行高要滚动时，回弹跟着平移，画面不跳。
   缩放画在滚动视图的图层上（`sublayerTransform`），手指每动一帧 SwiftUI 不重算页面。
-  缩放中缩略图不换回占位：换小格子时留着已有的清晰图，不另解小图；捏合开始时先把 9 列会露出来的照片按小图预热（`MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs`）。
-  档位、锚点、换算的算法在 `MomentsCore` 的 `MomentsGridZoomPolicy.swift`（`MomentsGridPinch`、`MomentsGridPinchGeometry`），界面在 `MomentsPhone/Moments/MomentsPinchZoom.swift`。
+  缩放中缩略图不换回占位：换小格子时留着已有的清晰图，不另解小图，缓存里更小的图也不顶掉它；格子变大才另解清晰图。
+  开始往小里捏时，先把 9 列会露出来的照片按小图预热，离手指近的先（`MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs`）；往大里捏不预热，松手停在 9 列以外就停止预热。
+  档位、锚点、换算的算法在 `MomentsCore` 的 `MomentsGridZoomPolicy.swift`（`MomentsGridPinch`、`MomentsGridPinchGeometry`），一次捏合从落指到停稳的全部决定在 `MomentsGridPinchSession.swift`，界面在 `MomentsPhone/Moments/MomentsPinchZoom.swift`。
 
 ### 6.5 AI 整理和墨水落纸
 

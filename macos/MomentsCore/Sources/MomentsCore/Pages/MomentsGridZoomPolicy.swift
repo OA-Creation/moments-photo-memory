@@ -194,6 +194,11 @@ public enum MomentsGridPinchPolicy {
     /// How far past the largest (one column) and smallest (nine columns)
     /// tile the fingers can still stretch the grid, as a share of that tile.
     public static let overshoot: Double = 0.15
+    /// How far (a share of the tile) the fingers may close before the grid
+    /// is laid out in a denser tier: until then the layout it has is drawn
+    /// a little smaller, so a pinch that barely closes, or wavers about a
+    /// tier, never lays the grid out again.
+    public static let denserLayoutDamping: Double = 0.03
     /// A pinch still moving at least this fast (scale per second) when the
     /// fingers lift goes on to the next tier in its direction.
     public static let flickVelocity: Double = 0.6
@@ -275,19 +280,29 @@ public struct MomentsGridPinch: Equatable, Sendable {
         }
         let next: MomentsGridZoomTier = Self.denserTier(around: tileSide, gridWidth: gridWidth)
         guard next != displayedTier else { return false }
+        if next.columnCount > displayedTier.columnCount,
+           tileSide >= displayedTier.tileSide(gridWidth: gridWidth) * (1 - MomentsGridPinchPolicy.denserLayoutDamping) {
+            return false
+        }
         displayedTier = next
         return true
     }
 
     /// The tier the grid settles on when the fingers lift, moving at
-    /// `velocity` (scale per second, more than 0 when spreading).
+    /// `velocity` (scale per second, more than 0 when spreading): the
+    /// nearest one, or, when the pinch is still moving quickly, the next
+    /// one in its direction (never two tiers on).
     public func settledTier(velocity: Double) -> MomentsGridZoomTier {
-        var projected: Double = tileSide
-        if velocity.isFinite, abs(velocity) >= MomentsGridPinchPolicy.flickVelocity {
-            let clamped: Double = min(max(velocity, -3), 3)
-            projected = tileSide * exp(clamped * MomentsGridPinchPolicy.flickProjection)
-        }
-        return MomentsGridPinchPolicy.nearestTier(toTileSide: projected, gridWidth: gridWidth)
+        let resting: MomentsGridZoomTier = MomentsGridPinchPolicy.nearestTier(toTileSide: tileSide, gridWidth: gridWidth)
+        guard velocity.isFinite, abs(velocity) >= MomentsGridPinchPolicy.flickVelocity else { return resting }
+        let clamped: Double = min(max(velocity, -3), 3)
+        let projected: Double = tileSide * exp(clamped * MomentsGridPinchPolicy.flickProjection)
+        let flicked: MomentsGridZoomTier = MomentsGridPinchPolicy.nearestTier(toTileSide: projected, gridWidth: gridWidth)
+        // `allCases` runs from the biggest tiles (one column) to the smallest.
+        let tiers: [MomentsGridZoomTier] = MomentsGridZoomTier.allCases
+        guard let from = tiers.firstIndex(of: resting), let to = tiers.firstIndex(of: flicked) else { return resting }
+        let step: Int = min(max(to - from, -1), 1)
+        return tiers[from + step]
     }
 
     /// The tier with the largest tiles that are still no bigger than

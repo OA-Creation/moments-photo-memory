@@ -166,6 +166,10 @@ private struct MomentsPhotoTileCell: View {
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @State private var image: ThumbnailImage?
     @State private var imageEdition: Int?
+    /// Bumped when the tile grows past the picture it has, to load a
+    /// sharper one (the tile's size is not part of its load key, so a
+    /// pinch that lays the grid out again restarts no loads).
+    @State private var reloadToken = 0
 
     private var targetSide: CGFloat {
         CGFloat(tier.thumbnailTargetSidePoints)
@@ -183,9 +187,15 @@ private struct MomentsPhotoTileCell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: tileCornerRadius, style: .continuous)
         let target = CGSize(width: targetSide, height: targetSide)
-        let exactCached: ThumbnailImage? = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale)
-        let picture: ThumbnailImage? = exactCached ?? image ?? thumbnails.bestCachedImage(for: photo.id)
-        let loadKey: String = "\(photo.id)|\(thumbnails.edition(of: photo.id))|\(Int(displayScale))|\(Int(targetSide))"
+        let edition: Int = thumbnails.edition(of: photo.id)
+        // A picture the tile has at least as sharp as its size comes first:
+        // a smaller one the cache holds for this size never replaces it.
+        let sharpEnough: ThumbnailImage? = imageEdition == edition && isSharpEnough(image, side: targetSide) ? image : nil
+        let picture: ThumbnailImage? = sharpEnough
+            ?? thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale)
+            ?? image
+            ?? thumbnails.bestCachedImage(for: photo.id)
+        let loadKey: String = "\(photo.id)|\(edition)|\(Int(displayScale))|\(reloadToken)"
 
         Group {
             if let onTap {
@@ -227,17 +237,21 @@ private struct MomentsPhotoTileCell: View {
         .onDisappear {
             onVisibilityChange?(photo.id, false)
         }
+        .onChange(of: targetSide) { (_: CGFloat, newSide: CGFloat) in
+            if !isSharpEnough(image, side: newSide) {
+                reloadToken &+= 1
+            }
+        }
         .task(id: loadKey) {
             let edition: Int = thumbnails.edition(of: photo.id)
+            // Smaller tiles (a pinch or a tap to more columns) keep the
+            // sharper picture they have rather than take a smaller one.
+            if imageEdition == edition, isSharpEnough(image, side: targetSide) {
+                return
+            }
             if let immediate = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale) {
                 image = immediate
                 imageEdition = edition
-                return
-            }
-            // Smaller tiles (a pinch or a tap to fewer columns) keep the
-            // sharper picture they have rather than decode a smaller one.
-            if let image, imageEdition == edition,
-               image.size.width * image.scale >= targetSide * displayScale * 0.98 {
                 return
             }
             // While iCloud sends the sharp copy (Optimize iPhone Storage), the
@@ -261,6 +275,13 @@ private struct MomentsPhotoTileCell: View {
                 imageEdition = edition
             }
         }
+    }
+
+    /// Whether `image` has at least the pixels a tile `side` points wide
+    /// shows.
+    private func isSharpEnough(_ image: ThumbnailImage?, side: CGFloat) -> Bool {
+        guard let image else { return false }
+        return image.size.width * image.scale >= side * displayScale * 0.98
     }
 
     @ViewBuilder

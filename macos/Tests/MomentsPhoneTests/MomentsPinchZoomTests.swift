@@ -73,28 +73,25 @@ final class MomentsPinchZoomTests: XCTestCase {
 
     /// Tiles report where they are only while a pinch is on, so scrolling
     /// never pays for it (maple 2026-12-12).
-    func testTileFramesAreKeptOnlyWhileAPinchIsOn() {
+    func testTileFramesAreReportedOnlyWhileAPinchIsOn() {
         let frames = MomentsPinchFrames()
         var told: [String] = []
         frames.onReport = { (id: String, _: CGRect) in told.append(id) }
 
         frames.report("p1", frame: CGRect(x: 0, y: 0, width: 120, height: 120))
         XCTAssertFalse(frames.isMeasuring)
-        XCTAssertTrue(frames.frames.isEmpty, "no pinch: nothing is kept")
-        XCTAssertTrue(told.isEmpty)
+        XCTAssertTrue(told.isEmpty, "no pinch: nothing is reported")
 
         frames.start()
         XCTAssertTrue(frames.isMeasuring)
         frames.report("p1", frame: CGRect(x: 0, y: 0, width: 120, height: 120))
         frames.report("p1", frame: CGRect(x: 0, y: 40, width: 78, height: 78))
-        XCTAssertEqual(frames.frames["p1"], CGRect(x: 0, y: 40, width: 78, height: 78))
         XCTAssertEqual(told, ["p1", "p1"])
 
         frames.stop()
         XCTAssertFalse(frames.isMeasuring)
-        XCTAssertTrue(frames.frames.isEmpty)
-        frames.start()
-        XCTAssertTrue(frames.frames.isEmpty, "a new pinch starts from no frames")
+        frames.report("p2", frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        XCTAssertEqual(told, ["p1", "p1"])
     }
 
     /// The grid's pinch is a system pinch that cancels the tap under it, may
@@ -127,9 +124,28 @@ final class MomentsPinchZoomTests: XCTestCase {
         let sideways = try XCTUnwrap(guardView.gestureRecognizers?.first { $0.name == "moments.sidewaysSwipeGuard" })
         XCTAssertTrue(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: sideways))
 
+        // What SwiftUI hangs on the grid's own scroll view (PR #583 review
+        // S1): the long-press menu's driver, a tile's tap, any other pan,
+        // and a real context-menu interaction's recognizers.
         let menuDriver = UILongPressGestureRecognizer()
         menuDriver.name = "com.apple.UIKit.longPressClickDriverPrimary"
-        XCTAssertFalse(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: menuDriver))
+        scroll.addGestureRecognizer(menuDriver)
+        let tap = UITapGestureRecognizer()
+        scroll.addGestureRecognizer(tap)
+        let otherPan = UIPanGestureRecognizer()
+        scroll.addGestureRecognizer(otherPan)
+        let before: Set<ObjectIdentifier> = Set((scroll.gestureRecognizers ?? []).map(ObjectIdentifier.init))
+        scroll.addInteraction(UIContextMenuInteraction(delegate: MenuDelegate()))
+        let menuRecognizers: [UIGestureRecognizer] = (scroll.gestureRecognizers ?? []).filter {
+            !before.contains(ObjectIdentifier($0))
+        }
+        for other in [menuDriver, tap, otherPan] + menuRecognizers {
+            XCTAssertTrue(other.view === scroll)
+            XCTAssertFalse(
+                coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: other),
+                "the pinch must not run with \(other) on the grid's scroll view"
+            )
+        }
         XCTAssertFalse(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: UIPanGestureRecognizer()))
         XCTAssertFalse(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: UITapGestureRecognizer()))
     }
@@ -189,5 +205,14 @@ final class MomentsPinchZoomTests: XCTestCase {
                 )
             }
         )
+    }
+}
+
+private final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        nil
     }
 }
