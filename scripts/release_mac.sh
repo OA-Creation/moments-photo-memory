@@ -240,6 +240,31 @@ run xcodebuild -exportArchive \
   -exportOptionsPlist "$export_options" \
   -allowProvisioningUpdates
 
+if [[ $dry_run -eq 1 ]]; then
+  signing_identity="Developer ID Application"
+else
+  signing_identity="$(security find-identity -v -p codesigning | awk -F '"' -v team="($team)" '/Developer ID Application/ && index($2, team) {print $2; exit}')"
+  if [[ -z "$signing_identity" ]]; then
+    echo "release: no 'Developer ID Application' signing identity found for team $team" >&2
+    exit 1
+  fi
+fi
+
+# Sparkle's helpers (built-in updates) get their own Developer ID signature
+# with the hardened runtime and a timestamp, innermost first, as Sparkle's
+# documentation lays out; then the app is sealed again over them, keeping
+# the entitlements export gave it. Never --deep. Same as release-mac.yml.
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+sign_sparkle() {
+  run codesign --force --sign "$signing_identity" --timestamp --options runtime "$@"
+}
+sign_sparkle "$sparkle/Versions/B/XPCServices/Installer.xpc"
+sign_sparkle --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+sign_sparkle "$sparkle/Versions/B/Autoupdate"
+sign_sparkle "$sparkle/Versions/B/Updater.app"
+sign_sparkle "$sparkle"
+sign_sparkle --preserve-metadata=entitlements,requirements "$app"
+
 # Checks on the exported app: signature, Developer ID, hardened runtime,
 # entitlements, Apple silicon only, and the Date symbols that crash on
 # some macOS seeds.
@@ -273,6 +298,18 @@ if [[ $dry_run -eq 0 ]]; then
     echo "release: the signed app uses push environment $signed_aps_env, expected $aps_env" >&2
     exit 1
   fi
+  # Every piece of Sparkle: Developer ID, hardened runtime, timestamp.
+  for part in XPCServices/Installer.xpc XPCServices/Downloader.xpc Autoupdate Updater.app ""; do
+    target="$sparkle/Versions/B${part:+/$part}"
+    codesign --verify --strict "$target"
+    part_signature="$(codesign -dvv "$target" 2>&1)"
+    grep -q '^Authority=Developer ID Application' <<<"$part_signature" \
+      || { echo "release: Sparkle ${part:-framework} is not signed with Developer ID" >&2; exit 1; }
+    grep -q 'flags=.*runtime' <<<"$part_signature" \
+      || { echo "release: Sparkle ${part:-framework} has no hardened runtime" >&2; exit 1; }
+    grep -q '^Timestamp=' <<<"$part_signature" \
+      || { echo "release: Sparkle ${part:-framework} has no secure timestamp" >&2; exit 1; }
+  done
   built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
   [[ "$built_id" == "$bundle_id" ]] \
     || { echo "release: built bundle identifier $built_id, expected $bundle_id" >&2; exit 1; }
@@ -290,15 +327,6 @@ run ln -s /Applications "$dmg_root/Applications"
 run hdiutil create -volname "Moments" -srcfolder "$dmg_root" -ov -format UDZO "$package"
 run rm -rf "$dmg_root"
 
-if [[ $dry_run -eq 1 ]]; then
-  signing_identity="Developer ID Application"
-else
-  signing_identity="$(security find-identity -v -p codesigning | awk -F '"' -v team="($team)" '/Developer ID Application/ && index($2, team) {print $2; exit}')"
-  if [[ -z "$signing_identity" ]]; then
-    echo "release: no 'Developer ID Application' signing identity found for team $team" >&2
-    exit 1
-  fi
-fi
 run codesign --force --sign "$signing_identity" --timestamp "$package"
 run codesign --verify --verbose=2 "$package"
 

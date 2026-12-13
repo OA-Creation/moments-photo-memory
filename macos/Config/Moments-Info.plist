@@ -27,7 +27,7 @@
 	<key>SUFeedURL</key>
 	<string>https://github.com/OA-Creation/moments-photo-memory/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>SPARKLE_PUBLIC_KEY_PENDING</string>
+	<string>nJS2GNKt+aoNagAhcRo0ArxP+4macxFqPG1W3w1cBJA=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 </dict>

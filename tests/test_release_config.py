@@ -185,6 +185,16 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertIn("--keychain-profile moments-notary", plan)
             self.assertIn("stapler staple", plan)
             self.assertIn("stapler validate", plan)
+            # Sparkle's helpers, innermost first, after export and before the DMG; never --deep.
+            sparkle = "Contents/Frameworks/Sparkle.framework/Versions/B"
+            parts = [f"{sparkle}/XPCServices/Installer.xpc", f"{sparkle}/XPCServices/Downloader.xpc",
+                     f"{sparkle}/Autoupdate", f"{sparkle}/Updater.app"]
+            positions = [plan.index(part) for part in parts]
+            self.assertEqual(positions, sorted(positions))
+            self.assertLess(plan.index("xcodebuild -exportArchive"), positions[0])
+            self.assertLess(positions[-1], plan.index("hdiutil create"))
+            self.assertIn("--timestamp --options runtime --preserve-metadata=entitlements", plan)
+            self.assertNotRegex(plan, r"codesign --force[^\n]*--deep")
             self.assertLess(plan.index("hdiutil create"), plan.index("notarytool submit"))
             self.assertLess(plan.index("notarytool submit"), plan.index("stapler staple"))
             self.assertNotIn("git tag", plan)
