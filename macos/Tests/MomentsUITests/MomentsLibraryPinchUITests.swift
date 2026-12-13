@@ -43,6 +43,9 @@ final class MomentsLibraryPinchUITests: XCTestCase {
             "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterSpread.frame)"
         )
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001, "The grid did not settle back to a step after the fingers lifted")
+        // As Photos: the step change cross-faded (PinchCrossfade), it did
+        // not fall back to gliding.
+        XCTAssertGreaterThan(pinchFrames(app, "spread").crossfades, 0, "Changing step did not cross-fade")
         capture(app, "library-pinch-02-spread")
 
         // Pinch back a little: more, smaller photos, still under the pointer.
@@ -88,6 +91,75 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertGreaterThan(live, 1.0, "The grid did not grow with the fingers between steps")
         settle(2.5)
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+    }
+
+    /// maple 12-13, "it flickers": between two steps the grid was drawn
+    /// smaller than the window, showing an empty edge round it that jumped
+    /// away at the next step. Pinching now lays the grid out in the denser
+    /// step and draws it larger, so the scale stays at 1 or above (less a
+    /// hair before each change to a denser step, which waits until the
+    /// fingers are 3% past the step the grid has).
+    func testPinchingInNeverShowsAnEmptyEdgeRoundTheGrid() throws {
+        let app = launch()
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+        // A slow pinch across a few steps: read the grid while the fingers
+        // are down.
+        send("pinch -0.5 200 \(finger.x) \(finger.y)")
+        var lowest = Double.infinity
+        for _ in 0..<6 {
+            settle(0.5)
+            lowest = min(lowest, pinchScale(app))
+        }
+        capture(app, "library-pinch-05-pinching-in")
+        XCTAssertGreaterThanOrEqual(lowest, 0.97, "The grid was drawn smaller than the window while pinching in")
+        settle(2.5)
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+        // How long the longest frame of a pinch across several steps was
+        // (the limit is 100 ms, docs/design/motion.md 10): recorded for the
+        // run's log, not judged here, as a VM is slower than a Mac.
+        _ = pinchFrames(app, "pinching in")
+    }
+
+    /// Independent review 12-13: when the fingers lifted nearer a sparser
+    /// step than the one the grid was laid out in, it was laid out in that
+    /// step at once while still drawn at the fingers' smaller size, so the
+    /// page shrank to 0.85 to 0.96 of the window, showing an empty edge
+    /// round it, and grew back. It now grows to that step's size in the
+    /// layout it has and changes step after. The app keeps the smallest
+    /// scale the grid was drawn at, frame by frame, from the fingers
+    /// lifting until it settled (which takes in the moment 0.1 s after).
+    func testLiftingTheFingersNeverShowsAnEmptyEdgeRoundTheGrid() throws {
+        let app = launch()
+        let slider = app.sliders["library.zoom"]
+        XCTAssertTrue(slider.waitForExistence(timeout: timeout))
+        let start = sliderValue(slider)
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+
+        // Pinch in a little, past the damping: laid out in the next, denser
+        // step; lifting goes back to the step it started on.
+        var before = pinchReport(app)
+        pinch(total: -0.045, steps: 10, at: finger)
+        let back = pinchFrames(app, "lift back", after: before)
+        XCTAssertEqual(sliderValue(slider), start, accuracy: 0.001, "Lifting after a small pinch did not go back to the step it started on")
+        XCTAssertGreaterThanOrEqual(back.smallest, 0.999, "The grid was drawn smaller than the window after the fingers lifted (back to the step it started on)")
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+        capture(app, "library-pinch-06-lifted-back")
+
+        // Spread most of the way to the next, sparser step: still laid out
+        // in this one; lifting goes on to that one.
+        before = pinchReport(app)
+        pinch(total: 0.28, steps: 20, at: finger)
+        let on = pinchFrames(app, "lift on", after: before)
+        XCTAssertGreaterThan(sliderValue(slider), start, "Lifting nearer the sparser step did not go on to it")
+        XCTAssertGreaterThanOrEqual(on.smallest, 0.999, "The grid was drawn smaller than the window after the fingers lifted (on to the sparser step)")
+        XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+        // The fade found the page and not the whole window (sidebar and all).
+        XCTAssertFalse(on.wholeWindow, "The cross-fade found no page of its own and faded the whole window")
+        capture(app, "library-pinch-07-lifted-on")
     }
 
     func testThePinchIsTheViewersWhileAPhotoIsOpen() throws {
@@ -158,6 +230,45 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchScale").firstMatch
         XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchScale (a DEBUG build is needed)")
         return Double(debug.value as? String ?? "") ?? .nan
+    }
+
+    /// The app's report on the last pinch (`debug.libraryPinchFrames`).
+    private func pinchReport(_ app: XCUIApplication) -> String {
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchFrames").firstMatch
+        XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchFrames (a DEBUG build is needed)")
+        return debug.value as? String ?? ""
+    }
+
+    /// Step changes cross-faded since launch; the longest frame and the
+    /// main thread's longest stall in the last pinch, in ms; the smallest
+    /// scale the grid was drawn at after the fingers lifted (not a number
+    /// when nothing was drawn); and whether the cross-fade had only the
+    /// whole window to fade. Waits, when given the report from before the
+    /// pinch, until the pinch's own is in. Logged as `label`.
+    private func pinchFrames(_ app: XCUIApplication, _ label: String, after previous: String? = nil)
+        -> (crossfades: Int, longest: Double, busy: Double, smallest: Double, wholeWindow: Bool) {
+        var report = pinchReport(app)
+        if let previous {
+            let deadline = Date().addingTimeInterval(timeout)
+            while report == previous, Date() < deadline {
+                settle(0.2)
+                report = pinchReport(app)
+            }
+            XCTAssertNotEqual(report, previous, "The pinch did not report (\(label))")
+        }
+        let parts = report.split(separator: " ")
+        func number(_ index: Int) -> Double { parts.count > index ? Double(parts[index]) ?? .nan : .nan }
+        let crossfades = parts.first.flatMap { Int($0) } ?? 0
+        let longest = number(1), busy = number(2), smallest = number(3)
+        let wholeWindow = parts.count > 4 && parts[4] == "1"
+        let line = "\(label): crossfades \(crossfades), longest frame \(longest) ms, main-thread stall \(busy) ms, "
+            + "smallest after lifting \(smallest), whole window \(wholeWindow)"
+        print("PINCH-FRAMES " + line)
+        let note = XCTAttachment(string: line)
+        note.name = "library-pinch-frames-\(label)"
+        note.lifetime = .keepAlways
+        add(note)
+        return (crossfades, longest, busy, smallest, wholeWindow)
     }
 
     private func hover(_ app: XCUIApplication, at point: CGPoint) {

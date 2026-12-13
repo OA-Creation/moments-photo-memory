@@ -2712,30 +2712,29 @@ private struct LibraryPhotoCell: View {
                 Button {
                     click()
                 } label: {
-                    if isCompact {
-                        ThumbnailView(item: item, width: 280, height: 280, probeToken: probeToken)
-                            .aspectRatio(1, contentMode: .fit)
-                            .viewerZoomSource(item.id)
-                            .stackedPaper(stackCount, isCompact: true, cornerRadius: PaperRadius.photo)
-                            .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: PaperRadius.photo) }
-                    } else {
-                        ThumbnailView(item: item, width: 560, height: 420, probeToken: probeToken)
-                            .aspectRatio(1.33, contentMode: .fit)
-                            .viewerZoomSource(item.id)
-                            .padding(5)
-                            // A print's white mat, lifted by a warm two-layer shadow.
-                            // The mat casts it, not the photo: a shadow over the
-                            // whole cell is redrawn offscreen while the grid scrolls.
-                            .background(
-                                Paper.printPaper
-                                    .shadow(.drop(color: Paper.shadow.opacity(0.08), radius: 1, y: 1))
-                                    .shadow(.drop(color: Paper.shadow.opacity(0.10), radius: 8, y: 5))
-                            )
-                            .stackedPaper(stackCount, isCompact: false)
-                            // Selected photos get an accent frame, like Photos.
-                            // design-allow: corner-radius 冲印的白边是直角
-                            .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: 0) }
-                    }
+                    // One thumbnail in the dense grid and as a print, so when
+                    // a pinch crosses from one to the other the picture stays
+                    // and only its frame and mat change.
+                    ThumbnailView(item: item, width: isCompact ? 280 : 560, height: isCompact ? 280 : 420, probeToken: probeToken)
+                        .aspectRatio(isCompact ? 1 : 1.33, contentMode: .fit)
+                        .viewerZoomSource(item.id)
+                        .padding(isCompact ? 0 : 5)
+                        // A print's white mat, lifted by a warm two-layer shadow.
+                        // The mat casts it, not the photo: a shadow over the
+                        // whole cell is redrawn offscreen while the grid scrolls.
+                        .background {
+                            if !isCompact {
+                                Rectangle().fill(
+                                    Paper.printPaper
+                                        .shadow(.drop(color: Paper.shadow.opacity(0.08), radius: 1, y: 1))
+                                        .shadow(.drop(color: Paper.shadow.opacity(0.10), radius: 8, y: 5))
+                                )
+                            }
+                        }
+                        .stackedPaper(stackCount, isCompact: isCompact, cornerRadius: isCompact ? PaperRadius.photo : 0)
+                        // Selected photos get an accent frame, like Photos.
+                        // design-allow: corner-radius 冲印的白边是直角
+                        .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: isCompact ? PaperRadius.photo : 0) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("library.photo.\(item.id)")
