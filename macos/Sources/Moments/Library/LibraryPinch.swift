@@ -12,25 +12,17 @@ extension View {
     /// around that width and drawn larger about the pointer, so it never
     /// shows an empty edge. When the fingers cross a step the grid is laid
     /// out in the new step at once, drawn at the same size, while what it
-    /// showed until then fades out over it, as in Photos (`PinchCrossfade`);
-    /// should there be no layer to fade, every photo glides to its new place
-    /// instead and the ones the new layout brings in fade in. The photo under
-    /// the pointer stays under it. When the fingers lift, the grid settles on
-    /// the nearest step. The rules are `LibraryPinchZoom`'s.
+    /// showed until then fades out over it, as in Photos (`PinchCrossfade`;
+    /// should there be no layer to fade, the new step simply replaces the
+    /// old). The photo under the pointer stays under it. When the fingers
+    /// lift, the grid settles on the nearest step. The rules are
+    /// `LibraryPinchZoom`'s.
     ///
     /// On the grid's scroll view, with SwiftUI's own `MagnifyGesture` beside
     /// the photos' clicks, drags and two-finger scrolling. Not while the
     /// large viewer is open: its pinch zooms the photo.
     func libraryPinchZoom(state: LibraryViewState, proxy: ScrollViewProxy, scrollID: @escaping (String) -> String) -> some View {
         modifier(LibraryPinch(state: state, proxy: proxy, scrollID: scrollID))
-    }
-
-    /// A photo the grid builds while a pinch glides it to another step
-    /// fades in
-    /// (`LibraryViewState.pinchFadesInNewPhotos`); at any other time it is
-    /// simply there, as scrolling never animates the photos it brings in.
-    func libraryPinchFadeIn(state: LibraryViewState) -> some View {
-        modifier(LibraryPinchFadeIn(fades: state.pinchFadesInNewPhotos))
     }
 }
 
@@ -48,7 +40,8 @@ private struct LibraryPinch: ViewModifier {
     @State private var session: Session?
     /// How wide the photos are drawn (as the fingers ask) and how wide the
     /// layout has them, in points. The grid is drawn `drawn / laidOut`
-    /// times its size; both animate, each on its own (`PinchScale`).
+    /// times its size (`PinchScale`); the layout's changes at once with the
+    /// step, the fingers' animates back when they lift.
     @State private var drawn: Double = 1
     @State private var laidOut: Double = 1
     /// The width both are measured against (the step's at the start of the
@@ -96,9 +89,9 @@ private struct LibraryPinch: ViewModifier {
                 geometry.size = now.size
                 geometry.insets = EdgeInsets(top: now.top, leading: 0, bottom: now.bottom, trailing: 0)
             }
-            // Two effects, each animating on its own: the layout's width
-            // animates with the grid's reflow, the fingers' only when the
-            // grid settles. Scales about one point multiply.
+            // Two effects: the correction for the layout's width, which
+            // changes at once with the step, and the fingers' width, which
+            // animates back when they lift. Scales about one point multiply.
             .modifier(PinchScale(width: laidOut, reference: reference, inverted: true, anchor: anchor))
             .modifier(PinchScale(width: drawn, reference: reference, inverted: false, anchor: anchor))
             .clipped()
@@ -161,8 +154,8 @@ private struct LibraryPinch: ViewModifier {
         )
         let current = shownColumns
         let next = LibraryPinchZoom.layoutStep(forWidth: width, current: current, steps: steps, gridWidth: gridWidth)
-        if next != current, !crossfaded(into: next, session: session) {
-            glide(into: next, session: session)
+        if next != current {
+            step(to: next, session: session)
         }
         // The fingers' size, at once.
         drawn = width
@@ -196,27 +189,15 @@ private struct LibraryPinch: ViewModifier {
 
     /// Photos' change of step: the grid is laid out in `columns` at once,
     /// drawn at the fingers' size with the photo under the pointer still
-    /// under it, while what it showed until now fades out over it. False,
-    /// with nothing changed, when there is no layer to fade.
-    private func crossfaded(into columns: Int, session: Session) -> Bool {
-        guard crossfade.fade() else { return false }
-        // The fade covers the change: no photo fades in on its own.
-        state.pinchFadesInNewPhotos = false
+    /// under it, while what it showed until now fades out over it. Never an
+    /// animated layout: animating the grid's frames while the scroll view
+    /// kept the photo under the pointer sent AppKit's constraint passes
+    /// round and round until the app was stopped (Tart, 3 runs in 3).
+    private func step(to columns: Int, session: Session) {
+        crossfade.fade()
         var instant = Transaction()
         instant.disablesAnimations = true
         withTransaction(instant) { lay(out: columns, session: session) }
-        return true
-    }
-
-    /// The fallback, as a collection view changes its layout: one
-    /// transaction in which the photos glide from their places to their
-    /// places in the new step, the scroll keeps the photo under the pointer,
-    /// and the drawing's correction shrinks as the photos grow, so what is on
-    /// screen keeps the fingers' size throughout. Photos the new layout
-    /// brings in fade in.
-    private func glide(into columns: Int, session: Session) {
-        state.pinchFadesInNewPhotos = true
-        withAnimation(motion) { lay(out: columns, session: session) }
     }
 
     /// Lays the grid out in `columns` per row and scrolls so the photo
@@ -248,22 +229,19 @@ private struct LibraryPinch: ViewModifier {
         self.session = nil
         let resting = LibraryPinchZoom.restingStep(forWidth: drawn, steps: steps, gridWidth: gridWidth) ?? shownColumns
         let width = LibraryPinchZoom.photoWidth(columns: resting, gridWidth: gridWidth)
-        // The grid settles on the nearest step, laid out there if it is not
-        // the step it has (cross-fading, or else gliding), and is drawn back
-        // at its own size.
-        let glides = resting != shownColumns && !crossfaded(into: resting, session: session)
+        // The grid settles on the nearest step, laid out there at once (as
+        // when the fingers cross one) if it is not the step it has, and is
+        // drawn back at its own size.
+        if resting != shownColumns {
+            step(to: resting, session: session)
+        }
+        // The layout is the step's already; only the fingers' size returns.
         withAnimation(motion, completionCriteria: .logicallyComplete) {
-            if glides {
-                state.pinchFadesInNewPhotos = true
-                lay(out: resting, session: session)
-            }
-            laidOut = width
             drawn = width
-        } completion: { [state] in
+        } completion: {
+            #if DEBUG
             // A pinch may have begun again meanwhile.
             guard self.session == nil else { return }
-            state.pinchFadesInNewPhotos = false
-            #if DEBUG
             let longest = frameClock.stop()
             report = String(format: "%d %.1f %.1f", PinchCrossfade.count, longest.frame, longest.busy)
             #endif
@@ -272,9 +250,7 @@ private struct LibraryPinch: ViewModifier {
 }
 
 /// Draws the grid `width / reference` (or, `inverted`, `reference / width`)
-/// times its size about `anchor`, the width animating in points as the
-/// grid's frames do: the layout's photos and the correction for them change
-/// together, so the product stays the fingers' size throughout a reflow.
+/// times its size about `anchor`, the width animating in points.
 private struct PinchScale: GeometryEffect {
     var width: Double
     let reference: Double
@@ -319,11 +295,8 @@ final class PinchCrossfade {
 
     /// Starts the fade; the grid's next change is what it fades into. False
     /// when there is no page layer to fade.
+    @discardableResult
     func fade() -> Bool {
-        #if DEBUG
-        // Glide instead, to compare the two frame by frame.
-        if ProcessInfo.processInfo.arguments.contains("-MomentsPinchGlide") { return false }
-        #endif
         guard let layer = page()?.layer else { return false }
         let fade = CATransition()
         fade.type = .fade
@@ -451,23 +424,3 @@ final class PinchFrameClock {
     }
 }
 #endif
-
-/// See `View.libraryPinchFadeIn(state:)`.
-private struct LibraryPinchFadeIn: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown: Bool
-
-    init(fades: Bool) {
-        _shown = State(initialValue: !fades)
-    }
-
-    func body(content: Content) -> some View {
-        content
-            // With Reduce Motion it is simply there.
-            .opacity(shown || reduceMotion ? 1 : 0)
-            .onAppear {
-                guard !shown else { return }
-                withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) { shown = true }
-            }
-    }
-}

@@ -2780,8 +2780,6 @@ private struct LibraryPhotoCell: View {
         // trip heading scrolling in under a held rubber band sent SwiftUI's
         // layout round and round and the app stopped answering.
         .modifier(LibraryPhotoMenu(item: item, state: state, stackCount: stackCount, open: open))
-        // Built while a pinch reflows the grid: fades in (LibraryPinch).
-        .libraryPinchFadeIn(state: state)
     }
 
     @ViewBuilder
