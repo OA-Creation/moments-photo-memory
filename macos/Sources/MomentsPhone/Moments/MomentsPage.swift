@@ -16,8 +16,9 @@ struct MomentsPage: View {
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneTabBarMinimizeController.self) private var tabBar: PhoneTabBarMinimizeController?
     @Environment(\.calendar) private var calendar
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var searchText = ""
@@ -26,14 +27,7 @@ struct MomentsPage: View {
     @State private var inputsCache = MomentsInputsCache()
     @State private var sectionsCache = MomentsGridSectionsCache<MomentsGridSectionsSnapshot>()
     @State private var zoomTier: MomentsGridZoomTier
-    @State private var isPinching = false
-    @State private var pinchFrames = MomentsPinchFrames()
-    @State private var pinchPrefetchTask: Task<Void, Never>?
-    @State private var lastPinchEndedAt: Date = .distantPast
     @State private var zoomHapticTrigger = 0
-    @State private var visibleTracker = MomentsVisiblePhotoTracker()
-    @State private var prefetchController = MomentsGridPrefetchController()
-    @State private var anchorScrollTask: Task<Void, Never>?
 
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
@@ -95,6 +89,7 @@ struct MomentsPage: View {
                 momentsBody(
                     state: shelfState,
                     sections: sections,
+                    sectionsVersion: sectionsCache.computeCount,
                     totalLibraryPhotos: totalLibraryPhotos,
                     displayedCount: displayedCount,
                     hasActiveQuery: hasActiveQuery
@@ -155,34 +150,42 @@ struct MomentsPage: View {
             )
             .presentationDetents([hasPeople ? .fraction(0.75) : .fraction(0.62), .large])
         }
-        .onChange(of: zoomTier) {
-            prefetchController.schedule(
-                sections: sections,
-                sectionsVersion: sectionsCache.computeCount,
-                visibleTracker: visibleTracker,
-                tier: zoomTier,
-                scale: displayScale,
-                thumbnails: thumbnails
-            )
-        }
-        .onDisappear {
-            anchorScrollTask?.cancel()
-            anchorScrollTask = nil
-            pinchPrefetchTask?.cancel()
-            pinchPrefetchTask = nil
-            prefetchController.cancel()
-        }
     }
 
     @ViewBuilder
     private func momentsBody(
         state: ChaptersShelfState,
         sections: [MomentsGridSection],
+        sectionsVersion: Int,
         totalLibraryPhotos: Int,
         displayedCount: Int,
         hasActiveQuery: Bool
     ) -> some View {
-        ScrollViewReader { (scrollProxy: ScrollViewProxy) in
+        if totalLibraryPhotos > 0 && !sections.isEmpty {
+            MomentsGridView(
+                sections: sections,
+                sectionsVersion: sectionsVersion,
+                tier: zoomTier,
+                header: AnyView(gridHeader(state: state, count: displayedCount)),
+                headerKey: gridHeaderKey(state: state, count: displayedCount),
+                isPinchEnabled: !isShowingFilter,
+                reduceMotion: reduceMotion,
+                locale: locale,
+                calendar: calendar,
+                thumbnails: thumbnails,
+                actions: actions,
+                shelf: shelf,
+                router: router,
+                tabBar: tabBar,
+                onTierChange: { (next: MomentsGridZoomTier, _: MomentsGridZoomTier) in
+                    zoomTier = next
+                    zoomHapticTrigger += 1
+                    MomentsGridZoomPersistence.save(next)
+                }
+            )
+            .ignoresSafeArea()
+            .background(Paper.canvas.ignoresSafeArea())
+        } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     pageHeader(count: displayedCount)
@@ -205,45 +208,10 @@ struct MomentsPage: View {
                         .frame(maxWidth: .infinity, minHeight: 240)
                         .padding(.horizontal, PhoneMetrics.screenInset)
                         .accessibilityIdentifier("moments.empty")
-                    } else if sections.isEmpty {
+                    } else {
                         filteredEmptyState(hasActiveQuery: hasActiveQuery)
                             .frame(maxWidth: .infinity, minHeight: 240)
                             .padding(.horizontal, PhoneMetrics.screenInset)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: CGFloat(zoomTier.sectionSpacing)) {
-                            ForEach(sections) { (section: MomentsGridSection) in
-                                MomentsGridSectionView(
-                                    section: section,
-                                    tier: zoomTier,
-                                    onPhotoTap: { (photo: MomentsPhotoEntry, preview: ThumbnailImage?) in
-                                        handlePhotoTap(
-                                            photo,
-                                            preview: preview,
-                                            scrollProxy: scrollProxy
-                                        )
-                                    },
-                                    onPhotoVisibilityChange: { (photoID: String, isVisible: Bool) in
-                                        if isVisible {
-                                            visibleTracker.markVisible(photoID)
-                                        } else {
-                                            visibleTracker.markHidden(photoID)
-                                        }
-                                        prefetchController.schedule(
-                                            sections: sections,
-                                            sectionsVersion: sectionsCache.computeCount,
-                                            visibleTracker: visibleTracker,
-                                            tier: zoomTier,
-                                            scale: displayScale,
-                                            thumbnails: thumbnails
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                        .environment(pinchFrames)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("moments.grid")
-                        .accessibilityValue(Text(verbatim: "\(zoomTier.columnCount)"))
                     }
                 }
                 .padding(.top, 8)
@@ -252,145 +220,32 @@ struct MomentsPage: View {
             .scrollDismissesKeyboard(.interactively)
             .phoneTabBarScrollTracking(for: .moments)
             .background(Paper.canvas.ignoresSafeArea())
-            .momentsPinchZoom(
-                frames: pinchFrames,
-                currentTier: { zoomTier },
-                isEnabled: { !sections.isEmpty && !isShowingFilter },
-                reduceMotion: reduceMotion,
-                onEvent: { (event: MomentsPinchEvent) in
-                    handlePinchEvent(event, sections: sections, scrollProxy: scrollProxy)
-                }
-            )
         }
     }
 
-    private func handlePhotoTap(
-        _ photo: MomentsPhotoEntry,
-        preview: ThumbnailImage?,
-        scrollProxy: ScrollViewProxy
-    ) {
-        guard !isPinching,
-              Date().timeIntervalSince(lastPinchEndedAt) >= MomentsGridPinchPolicy.postPinchTapSuppressionInterval else {
-            return
-        }
-        switch zoomTier.tapAction(for: photo.id) {
-        case .stepDownToFiveColumns(let anchorPhotoID):
-            applyTierChange(.fiveColumns, anchorPhotoID: anchorPhotoID, scrollProxy: scrollProxy)
-        case .openPhoto(let photoID):
-            if let preview {
-                thumbnails.registerHotTexture(for: photoID, image: preview)
-            }
-            if let router {
-                MomentsGridProjection.openPhoto(photoID, on: router)
+    /// What the grid shows above its photos, scrolled with them: the
+    /// page's title and count, and the banner while joining.
+    private func gridHeader(state: ChaptersShelfState, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            pageHeader(count: count)
+            if state == .joining {
+                JoiningBanner()
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(Paper.ink)
+        .tint(Paper.accent)
+        .environment(\.locale, locale)
+        .environment(\.calendar, calendar)
     }
 
-    private func handlePinchEvent(
-        _ event: MomentsPinchEvent,
-        sections: [MomentsGridSection],
-        scrollProxy: ScrollViewProxy
-    ) {
-        switch event {
-        case .began:
-            isPinching = true
-            anchorScrollTask?.cancel()
-            anchorScrollTask = nil
-            pinchPrefetchTask?.cancel()
-            pinchPrefetchTask = nil
-
-        case .warm(let anchorPhotoID):
-            warmForPinch(sections: sections, around: anchorPhotoID)
-
-        case .layout(let tier, let anchorPhotoID, let anchorY):
-            // The pinch holds the grid in place while it is laid out again,
-            // so nothing here animates.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                zoomTier = tier
-                scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
-            }
-
-        case .settled(let tier, let startTier, let anchorPhotoID, let anchorY):
-            isPinching = false
-            lastPinchEndedAt = Date()
-            // The grid rests in the tier it was last laid out in; when the
-            // photo under the fingers never reported its place there, it is
-            // brought under them here.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                if zoomTier != tier {
-                    zoomTier = tier
-                }
-                if let anchorPhotoID {
-                    scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
-                }
-            }
-            if tier != .nineColumns {
-                // Only the nine-column grid shows the photos warmed for it.
-                pinchPrefetchTask?.cancel()
-                pinchPrefetchTask = nil
-            }
-            if tier != startTier {
-                zoomHapticTrigger += 1
-                MomentsGridZoomPersistence.save(tier)
-            }
-        }
-    }
-
-    /// Warms the photos a closing pinch may bring on screen, at the
-    /// nine-column size and nearest the photo under the fingers first, so
-    /// they arrive with their pictures as the grid shrinks.
-    private func warmForPinch(sections: [MomentsGridSection], around anchorPhotoID: String?) {
-        let candidates: [String] = MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs(
-            sectionPhotoIDs: sections.map { (section: MomentsGridSection) -> [String] in section.photos.map(\.id) },
-            visiblePhotoIDs: visibleTracker.visibleIDs,
-            startColumns: zoomTier.columnCount,
-            centerPhotoID: anchorPhotoID
-        )
-        guard !candidates.isEmpty else { return }
-        let side = CGFloat(MomentsGridZoomTier.nineColumns.thumbnailTargetSidePoints)
-        let pixelSize: (width: Int, height: Int) = PhoneThumbnails.pixelSize(
-            for: CGSize(width: side, height: side),
-            scale: displayScale
-        )
-        pinchPrefetchTask?.cancel()
-        pinchPrefetchTask = Task { @MainActor [thumbnails] in
-            await thumbnails.prefetch(
-                photoIDs: candidates,
-                pixelSize: pixelSize,
-                maxConcurrency: MomentsGridPrefetchPolicy.defaultConcurrency
-            )
-        }
-    }
-
-    private func applyTierChange(
-        _ nextTier: MomentsGridZoomTier,
-        anchorPhotoID: String?,
-        scrollProxy: ScrollViewProxy
-    ) {
-        guard nextTier != zoomTier else { return }
-        zoomHapticTrigger += 1
-        MomentsGridZoomPersistence.save(nextTier)
-        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-            zoomTier = nextTier
-            if let anchorPhotoID {
-                scrollProxy.scrollTo(anchorPhotoID, anchor: .center)
-            }
-        }
-        guard let anchorPhotoID else { return }
-        schedulePostLayoutAnchorScroll(anchorPhotoID, scrollProxy: scrollProxy)
-    }
-
-    private func schedulePostLayoutAnchorScroll(_ photoID: String, scrollProxy: ScrollViewProxy) {
-        anchorScrollTask?.cancel()
-        anchorScrollTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            scrollProxy.scrollTo(photoID, anchor: .center)
-        }
+    private func gridHeaderKey(state: ChaptersShelfState, count: Int) -> Int {
+        var hasher = Hasher()
+        hasher.combine(count)
+        hasher.combine(shelf.isBuilt)
+        hasher.combine(state == .joining)
+        hasher.combine(locale.identifier)
+        return hasher.finalize()
     }
 
     private func pageHeader(count: Int) -> some View {
@@ -503,106 +358,5 @@ final class MomentsInputsCache {
         }
         buildCount += 1
         return built
-    }
-}
-
-/// Non-observable bounded prefetch coordinator for `MomentsPage`. Coalesces
-/// per-tile visibility callbacks within a runloop turn, computes only the
-/// +/-2-row offscreen window via `MomentsGridPrefetchPolicy`, cancels stale
-/// offscreen work when the viewport moves or disappears, and never triggers
-/// SwiftUI body recomputations or PhotoKit preheating.
-@MainActor
-final class MomentsGridPrefetchController {
-    private var coalesceTask: Task<Void, Never>?
-    private var prefetchTask: Task<Void, Never>?
-    private var cachedSectionsVersion = -1
-    private var cachedSectionPhotoIDs: [[String]] = []
-    private var activeCandidates: [String] = []
-    private var activePixelSize: (width: Int, height: Int) = (0, 0)
-    private(set) var scheduledRunCount = 0
-    private(set) var cancelledRunCount = 0
-
-    func schedule(
-        sections: [MomentsGridSection],
-        sectionsVersion: Int,
-        visibleTracker: MomentsVisiblePhotoTracker,
-        tier: MomentsGridZoomTier,
-        scale: CGFloat,
-        thumbnails: PhoneThumbnails
-    ) {
-        let side = CGFloat(tier.thumbnailTargetSidePoints)
-        let pixelSize: (width: Int, height: Int) = PhoneThumbnails.pixelSize(
-            for: CGSize(width: side, height: side),
-            scale: scale
-        )
-        guard pixelSize.width > 0, pixelSize.height > 0, !sections.isEmpty else {
-            cancel()
-            return
-        }
-        if cachedSectionsVersion != sectionsVersion {
-            cachedSectionsVersion = sectionsVersion
-            cachedSectionPhotoIDs = sections.map { (section: MomentsGridSection) -> [String] in
-                section.photos.map(\.id)
-            }
-        }
-        let columnCount: Int = tier.columnCount
-
-        coalesceTask?.cancel()
-        coalesceTask = Task { @MainActor [weak self, weak visibleTracker, weak thumbnails] in
-            await Task.yield()
-            guard !Task.isCancelled, let self, let visibleTracker, let thumbnails else { return }
-            let visibleIDs: Set<String> = visibleTracker.visibleIDs
-            guard !visibleIDs.isEmpty else {
-                self.cancelPrefetchOnly()
-                return
-            }
-            let candidates: [String] = MomentsGridPrefetchPolicy.candidatePhotoIDs(
-                sectionPhotoIDs: self.cachedSectionPhotoIDs,
-                visiblePhotoIDs: visibleIDs,
-                columnCount: columnCount
-            )
-            guard !candidates.isEmpty else {
-                self.cancelPrefetchOnly()
-                return
-            }
-            if candidates == self.activeCandidates
-                && pixelSize.width == self.activePixelSize.width
-                && pixelSize.height == self.activePixelSize.height {
-                return
-            }
-            if self.prefetchTask != nil {
-                self.prefetchTask?.cancel()
-                self.cancelledRunCount += 1
-            }
-            self.activeCandidates = candidates
-            self.activePixelSize = pixelSize
-            self.scheduledRunCount += 1
-            self.prefetchTask = Task { @MainActor [weak self, weak thumbnails] in
-                guard let thumbnails else { return }
-                await thumbnails.prefetch(
-                    photoIDs: candidates,
-                    pixelSize: pixelSize,
-                    maxConcurrency: MomentsGridPrefetchPolicy.defaultConcurrency
-                )
-                guard !Task.isCancelled else { return }
-                self?.prefetchTask = nil
-            }
-        }
-    }
-
-    func cancel() {
-        coalesceTask?.cancel()
-        coalesceTask = nil
-        cancelPrefetchOnly()
-    }
-
-    private func cancelPrefetchOnly() {
-        if prefetchTask != nil {
-            prefetchTask?.cancel()
-            prefetchTask = nil
-            cancelledRunCount += 1
-        }
-        activeCandidates = []
-        activePixelSize = (0, 0)
     }
 }

@@ -199,18 +199,19 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
   这时又捏下去，网格先换到那一档，再从那一档开始跟手。
   「减弱动态效果」下不放大，直接收回或直接换档。
   档位换算和锚点的算法在 `MomentsCore` 的 `LibraryPinchZoom`，界面在 `Library/LibraryPinch.swift`。
-- **iPhone「时刻」页的照片网格可以双指捏合缩放**（2026-12-12 maple 提出，照 Apple「照片」）：捏开每行照片变少变大，捏合每行变多变小，四档 1、3、5、9 张一行，和 9 列时点一下退到 5 列是同一个档位（`MomentsPage` 的 `zoomTier`，记在本机）。
-  用系统的 `UIPinchGestureRecognizer`，挂在「时刻」根页上；单指上下滚动、点开照片、长按浮起菜单、底栏横滑切页、横滑守卫（`phoneSidewaysSwipeGuard`）照旧，捏合一旦认出来就取消手指下那张照片的点按，捏合不会打开照片。
-  手指在动时一比一跟手：两指刚落下时中点下的那张照片一直留在两指中点下，大小随手指连续变化。
-  网格总按两档里更密的那一档排、再整体放大到手指的大小，所以缩放中不露空白边；过了 1 列、9 列只能多拉一点点（`MomentsGridPinchPolicy.overshoot`）。
-  刚开始往小里捏、缩小不到 3% 时，先把现在的排法画小一点（边上露出一条细缝），不重排；过了这一点才换更密的一档（`MomentsGridPinchPolicy.denserLayoutDamping`），这样手指一抖或捏一下又松开不会白白重排两次。
-  换档时那张照片报回它在新排法里的位置，滚动位置和缩放在同一次更新里改好，不跳。
-  松手时停在最近的一档（按大小的比例算）；松手时还在快速捏的，顺着方向进下一档，最多一档。网格在这一档排好、那张照片排在松手的位置，缩放用 `move` 收回到 1；「减弱动态效果」下直接收回。
-  网格最后停的总是最后一次让页面排的那一档，不会退回旧档：那张照片 0.35 秒内没报回新位置（大图库里懒加载排得慢），就直接收回缩放，由页面把它滚到手指下；回弹中又捏，上一次立刻停在那一档。回弹中懒加载修正行高要滚动时，回弹跟着平移，画面不跳。
-  缩放画在滚动视图的图层上（`sublayerTransform`），手指每动一帧 SwiftUI 不重算页面。
-  缩放中缩略图不换回占位：换小格子时留着已有的清晰图，不另解小图，缓存里更小的图也不顶掉它；格子变大才另解清晰图。
-  开始往小里捏时，先把 9 列会露出来的照片按小图预热，离手指近的先（`MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs`）；往大里捏不预热，松手停在 9 列以外就停止预热。
-  档位、锚点、换算的算法在 `MomentsCore` 的 `MomentsGridZoomPolicy.swift`（`MomentsGridPinch`、`MomentsGridPinchGeometry`），一次捏合从落指到停稳的全部决定在 `MomentsGridPinchSession.swift`，界面在 `MomentsPhone/Moments/MomentsPinchZoom.swift`。
+- **iPhone「时刻」页的照片网格可以双指捏合缩放**（2026-12-12 maple 提出，2026-12-13 照 Apple「照片」逐帧对过重做）：捏开每行照片变少变大，捏合每行变多变小，四档 1、3、5、9 张一行，和 9 列时点一下退到 5 列是同一个档位（`MomentsPage` 的 `zoomTier`，记在本机）。
+  网格是系统的 `UICollectionView`，捏合是挂在它身上的系统 `UIPinchGestureRecognizer`，所以两指落在照片上、照片之间、页头上都能捏；单指上下滚动、点开照片、长按浮起菜单（`UIContextMenuInteraction`，照片浮起）、底栏横滑切页、横滑守卫（`phoneSidewaysSwipeGuard`）照旧，捏合一旦认出来就取消手指下那张照片的点按，松开第二根手指也不会打开照片。
+  手指在动时一比一跟手：两指刚落下时中点下的那张照片一直留在两指中点下，整个网格像一张图一样缩放，不重排；捏合时两边露出页面底色、上下露出更多行，和「照片」一样。
+  两档之间两种排法都画出来，各自缩放到那张照片一样大、在同一个位置，更密的一档随手指捏合渐渐显出来、捏开渐渐退掉（`MomentsGridPinchBlend`），所以换档是一段跟着手指走、可以往回走的交叉淡化，不是某一帧突然重排；过了 1 列、9 列只能多拉一点点（`MomentsGridPinchPolicy.overshoot`）。
+  淡化时稀的一档在底下保持不透明，到更密的一档快盖满时才退掉（`baseOpacity`），每一档整体淡化，格子的灰底不会透过照片，页面底色最多透出 5%。
+  捏合画在网格上面的一块画布上，只画屏幕上的那些格子，格子图片和网格共用同一份缓存，不换回占位。
+  开始往小里捏时，先把 9 列会露出来、现在屏幕上没有的照片按 9 列的小图预热，离手指近的先（`MomentsGridController.warmForPinch`），缩小时新露出的行带着图出来，不先出灰格；往大里捏不预热。
+  捏合和回弹中途数据变了（iCloud 同步、筛选），等停稳后再换上，画布上不会串图、锚点不会错位。
+  松手时停在最近的一档（按大小的比例算）；松手时还在快速捏的，顺着方向进下一档，最多一档。
+  松手那一刻网格在画布下面直接按那一档排好、那张照片排在两指的高度（排法只算屏幕上那一屏，和图库大小无关，`MomentsGridGeometry`），画布再用 `move` 的弹簧滑到它的位置后让开，滑行这一下网格不跟着滚；「减弱动态效果」下直接让开，不播动画。
+  滑行中又捏，上一次立刻停在它要去的那一档。
+  档位、排法、锚点、渐变和回弹曲线的算法在 `MomentsCore` 的 `MomentsGridZoomPolicy.swift` 和 `MomentsGridGeometry.swift`，界面在 `MomentsPhone/Moments/MomentsGridView.swift`（网格）和 `MomentsGridPinchDriver.swift`（捏合）。
+  保持锚点、算出停下时滚动位置的做法参考了 TLLayoutTransitioning（MIT 协议），没有照搬代码。
 
 ### 6.5 AI 整理和墨水落纸
 

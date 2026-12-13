@@ -1,0 +1,603 @@
+import MomentsCore
+import QuartzCore
+import UIKit
+
+// The pinch on the Moments grid, as in Photos (maple 2026-12-13, studied
+// frame by frame on the simulator):
+// - two fingers anywhere, on a photo too, hold the photo between them and
+//   it stays under them;
+// - while they move, the whole grid scales like one picture (no reflow):
+//   closing shows margins at the sides and more rows above and below;
+// - between two tiers both layouts are drawn, each scaled so that photo is
+//   the same size in the same place, and the denser one fades in as the
+//   fingers close (out as they open), so changing tier is a crossfade that
+//   follows the fingers and goes back when they do;
+// - past one and nine columns the grid gives only a little, and when the
+//   fingers lift it glides to the nearest tier (or the next one, flicked).
+//
+// The anchor math (keep one point of the content under the fingers while
+// the layout changes, and work out the scroll offset that ends there) is
+// the idea of TLLayoutTransitioning's `toContentOffsetForLayout:` placement
+// (https://github.com/SwiftKickMobile/TLLayoutTransitioning, MIT License,
+// Copyright (c) 2013 wtmoose); no code is taken from it. Photos crossfades
+// rather than moving each photo, so the drawing is our own.
+
+/// Drives one pinch, and the 9 → 5 tap, on the Moments grid: follows the
+/// fingers on a canvas over the collection view, then lays the collection
+/// view out in the settled tier under the canvas and glides the canvas
+/// there before it steps aside.
+@MainActor
+final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
+    private struct Session {
+        let startTier: MomentsGridZoomTier
+        var pinch: MomentsGridPinch
+        let anchor: MomentsGridAnchor
+        /// Where the fingers are, in the canvas (the collection view's
+        /// visible rectangle).
+        var fingers: CGPoint
+        var tileSide: Double
+        /// The photos a closing pinch brings on screen are being warmed.
+        var isWarming = false
+    }
+
+    private struct Settle {
+        let target: MomentsGridZoomTier
+        let fromSide: Double
+        let toSide: Double
+        let fromFingers: CGPoint
+        let toFingers: CGPoint
+        let start: CFTimeInterval
+        let duration: Double
+    }
+
+    private weak var controller: MomentsGridController?
+    private(set) var recognizer: UIPinchGestureRecognizer?
+    let canvas = MomentsGridPinchCanvas()
+    var isEnabled = true
+    private var session: Session?
+    private var settle: Settle?
+    private var geometries: [MomentsGridZoomTier: MomentsGridGeometry] = [:]
+    private var displayLink: CADisplayLink?
+    private var lastEndedAt: Date = .distantPast
+
+    init(controller: MomentsGridController) {
+        self.controller = controller
+        super.init()
+    }
+
+    /// A pinch (or a 9 → 5 tap) is being drawn.
+    var isActive: Bool { session != nil }
+
+    /// Taps open photos only when no pinch is on, nor ended a moment ago
+    /// (lifting the second finger never opens a photo).
+    var acceptsTaps: Bool {
+        session == nil
+            && Date().timeIntervalSince(lastEndedAt) >= MomentsGridPinchPolicy.postPinchTapSuppressionInterval
+    }
+
+    func attach(to collectionView: UICollectionView) {
+        guard recognizer == nil else { return }
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.name = "moments.gridPinch"
+        // Once it is a pinch, the photo under the fingers is not tapped.
+        pinch.cancelsTouchesInView = true
+        pinch.delaysTouchesBegan = false
+        pinch.delaysTouchesEnded = false
+        pinch.delegate = self
+        collectionView.addGestureRecognizer(pinch)
+        recognizer = pinch
+    }
+
+    /// Keeps the canvas over the collection view, on top.
+    func layoutCanvas(in view: UIView) {
+        guard let controller else { return }
+        if canvas.superview !== view {
+            canvas.isHidden = true
+            view.addSubview(canvas)
+        }
+        canvas.frame = controller.collectionView.frame
+        view.bringSubviewToFront(canvas)
+    }
+
+    // MARK: The gesture
+
+    @objc
+    private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            guard let collectionView = controller?.collectionView else { return }
+            pinchBegan(at: recognizer.location(in: collectionView), fingers: recognizer.location(in: canvas))
+        case .changed:
+            pinchChanged(scale: Double(recognizer.scale), fingers: recognizer.location(in: canvas))
+        case .ended:
+            pinchEnded(velocity: Double(recognizer.velocity))
+        case .cancelled, .failed:
+            pinchEnded(velocity: 0)
+        default:
+            break
+        }
+    }
+
+    /// Two fingers came down and moved apart or together, around
+    /// `contentPoint` in the grid's content (`fingers` in the canvas).
+    func pinchBegan(at contentPoint: CGPoint, fingers: CGPoint) {
+        // A pinch still settling ends at once, where it was going.
+        finish()
+        guard let controller else { return }
+        let collectionView: UICollectionView = controller.collectionView
+        // Stop a scroll the fingers had started, and its momentum, and keep
+        // the fingers from scrolling until they lift: the grid is placed
+        // under them when they do.
+        collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+        collectionView.panGestureRecognizer.isEnabled = false
+        guard let anchor = controller.layout.geometry.anchor(at: contentPoint) else {
+            collectionView.panGestureRecognizer.isEnabled = true
+            return
+        }
+        start(anchor: anchor, fingers: fingers)
+    }
+
+    private func start(anchor: MomentsGridAnchor, fingers: CGPoint) {
+        guard let controller else { return }
+        let geometry: MomentsGridGeometry = controller.layout.geometry
+        geometries = [geometry.tier: geometry]
+        session = Session(
+            startTier: geometry.tier,
+            pinch: MomentsGridPinch(tier: geometry.tier, gridWidth: geometry.width),
+            anchor: anchor,
+            fingers: fingers,
+            tileSide: geometry.tileSide
+        )
+        canvas.begin(controller: controller)
+        draw()
+    }
+
+    /// The fingers moved: `scale` is the recognizer's (1 when they came down).
+    func pinchChanged(scale: Double, fingers: CGPoint) {
+        guard var session, settle == nil else { return }
+        session.pinch.update(pinchScale: scale)
+        session.tileSide = session.pinch.tileSide
+        session.fingers = fingers
+        if !session.isWarming, scale < 0.98 {
+            // The fingers began closing: the photos about to come on screen
+            // are warmed before they show.
+            session.isWarming = true
+            controller?.warmForPinch(around: session.anchor, fingersY: fingers.y)
+        }
+        self.session = session
+        draw()
+    }
+
+    /// The fingers lifted, still moving at `velocity` (scale per second).
+    func pinchEnded(velocity: Double) {
+        guard let session, settle == nil else { return }
+        glide(to: session.pinch.settledTier(velocity: velocity))
+    }
+
+    /// A tap in the nine-column grid opens it out to five, around the photo
+    /// tapped, the way a pinch would.
+    func step(to tier: MomentsGridZoomTier, around indexPath: IndexPath) {
+        guard session == nil, let controller else { return }
+        let collectionView: UICollectionView = controller.collectionView
+        let frame: CGRect = controller.layout.geometry.itemFrame(section: indexPath.section, item: indexPath.item)
+        let anchor = MomentsGridAnchor(section: indexPath.section, item: indexPath.item, fraction: CGPoint(x: 0.5, y: 0.5))
+        let fingers: CGPoint = collectionView.convert(CGPoint(x: frame.midX, y: frame.midY), to: canvas)
+        start(anchor: anchor, fingers: fingers)
+        glide(to: tier)
+    }
+
+    /// Lays the collection view out in `target` under the canvas, with the
+    /// photo under the fingers where they are (within the content), and
+    /// glides the canvas there.
+    private func glide(to target: MomentsGridZoomTier) {
+        guard let session, let controller else { return }
+        let collectionView: UICollectionView = controller.collectionView
+        // Scrolling stays off until the canvas steps aside (`finish`): a
+        // scroll during the glide would move the grid out from under it.
+        controller.adoptTier(target)
+        collectionView.layoutIfNeeded()
+        let restingY: CGFloat = controller.place(session.anchor, atViewportY: session.fingers.y)
+        collectionView.layoutIfNeeded()
+        controller.refreshVisible()
+        let geometry: MomentsGridGeometry = controller.layout.geometry
+        geometries[target] = geometry
+        // The canvas covers the collection view's visible rectangle, so a
+        // point in it is the content point less the scroll offset.
+        let resting = CGPoint(
+            x: geometry.point(of: session.anchor).x - collectionView.contentOffset.x,
+            y: restingY
+        )
+        let reduceMotion: Bool = controller.inputs?.reduceMotion ?? false
+        guard !reduceMotion, let tempo = MotionStep.move.tempo(on: .phone) else {
+            settle = Settle(
+                target: target,
+                fromSide: geometry.tileSide,
+                toSide: geometry.tileSide,
+                fromFingers: resting,
+                toFingers: resting,
+                start: CACurrentMediaTime(),
+                duration: 0
+            )
+            finish()
+            return
+        }
+        settle = Settle(
+            target: target,
+            fromSide: session.tileSide,
+            toSide: geometry.tileSide,
+            fromFingers: session.fingers,
+            toFingers: resting,
+            start: CACurrentMediaTime(),
+            duration: tempo.duration
+        )
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc
+    private func tick(_ link: CADisplayLink) {
+        guard let settle, var session else {
+            finish()
+            return
+        }
+        let elapsed: Double = CACurrentMediaTime() - settle.start
+        let progress: Double = MomentsGridSettleCurve.progress(elapsed: elapsed, duration: settle.duration)
+        session.tileSide = MomentsGridSettleCurve.tileSide(from: settle.fromSide, to: settle.toSide, progress: progress)
+        session.fingers = CGPoint(
+            x: settle.fromFingers.x + (settle.toFingers.x - settle.fromFingers.x) * progress,
+            y: settle.fromFingers.y + (settle.toFingers.y - settle.fromFingers.y) * progress
+        )
+        self.session = session
+        draw()
+        if MomentsGridSettleCurve.isDone(elapsed: elapsed, duration: settle.duration) {
+            finish()
+        }
+    }
+
+    /// Ends the pinch where it was going: the collection view (already in
+    /// the settled tier and place) shows again.
+    private func finish() {
+        displayLink?.invalidate()
+        displayLink = nil
+        controller?.collectionView.panGestureRecognizer.isEnabled = true
+        guard let session else {
+            settle = nil
+            return
+        }
+        let target: MomentsGridZoomTier? = settle?.target
+        self.session = nil
+        settle = nil
+        geometries = [:]
+        canvas.end()
+        lastEndedAt = Date()
+        guard let controller else { return }
+        if let target {
+            controller.settled(on: target, from: session.startTier)
+        } else if controller.tier != session.startTier {
+            controller.settled(on: controller.tier, from: session.startTier)
+        }
+        controller.applyPendingInputs()
+    }
+
+    // MARK: Drawing
+
+    private func geometry(for tier: MomentsGridZoomTier) -> MomentsGridGeometry? {
+        if let known = geometries[tier] {
+            return known
+        }
+        guard let controller else { return nil }
+        let made: MomentsGridGeometry = controller.makeGeometry(
+            tier: tier,
+            width: controller.collectionView.bounds.width
+        )
+        geometries[tier] = made
+        return made
+    }
+
+    private func draw() {
+        guard let session, let controller else { return }
+        let width: Double = controller.layout.geometry.width
+        let blend = MomentsGridPinchBlend(tileSide: session.tileSide, gridWidth: width)
+        guard let base = geometry(for: blend.base) else { return }
+        var layers: [MomentsGridPinchCanvas.Layer] = [
+            .init(
+                geometry: base,
+                scale: CGFloat(session.tileSide / base.tileSide),
+                anchorPoint: base.point(of: session.anchor),
+                opacity: CGFloat(blend.baseOpacity)
+            ),
+        ]
+        if let overlayTier = blend.overlay, blend.overlayOpacity > 0, let overlay = geometry(for: overlayTier) {
+            layers.append(.init(
+                geometry: overlay,
+                scale: CGFloat(session.tileSide / overlay.tileSide),
+                anchorPoint: overlay.point(of: session.anchor),
+                opacity: CGFloat(blend.overlayOpacity)
+            ))
+        }
+        canvas.draw(layers, fingers: session.fingers)
+    }
+
+    // MARK: Which pinches are the grid's
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isEnabled, let controller, !controller.sections.isEmpty,
+              controller.viewIfLoaded?.window != nil,
+              controller.presentedViewController == nil else { return false }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        Self.mayRecognizeSimultaneously(with: otherGestureRecognizer)
+    }
+
+    /// Only a scroll view's own scrolling pan (the pinch stops it when it
+    /// begins) and the sideways-swipe guard may run with the pinch; the
+    /// long-press menu, a tap, the tab swipe and the back swipe may not.
+    static func mayRecognizeSimultaneously(with other: UIGestureRecognizer) -> Bool {
+        if let scrollView = other.view as? UIScrollView, other === scrollView.panGestureRecognizer {
+            return true
+        }
+        return other.delegate is PhoneSidewaysSwipeGuard
+    }
+}
+
+/// What a pinch draws over the collection view: the grid in one or two
+/// tiers, each scaled about the photo under the fingers, from the same
+/// tiles as the collection view's cells.
+@MainActor
+final class MomentsGridPinchCanvas: UIView {
+    struct Layer {
+        let geometry: MomentsGridGeometry
+        /// How much the tier's layout is scaled.
+        let scale: CGFloat
+        /// The point under the fingers, in the tier's content.
+        let anchorPoint: CGPoint
+        let opacity: CGFloat
+    }
+
+    private let drawings: [MomentsGridDrawing] = [MomentsGridDrawing(), MomentsGridDrawing()]
+    private weak var controller: MomentsGridController?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(Paper.canvas)
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        for drawing in drawings {
+            addSubview(drawing)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for drawing in drawings {
+            drawing.frame = bounds
+        }
+    }
+
+    func begin(controller: MomentsGridController) {
+        self.controller = controller
+        let top: UIView? = controller.collectionView.supplementaryView(
+            forElementKind: MomentsGridTopView.kind,
+            at: IndexPath(item: 0, section: 0)
+        )
+        for drawing in drawings {
+            drawing.begin(top: top?.snapshotView(afterScreenUpdates: false), headerHeight: controller.headerHeight)
+        }
+        isHidden = false
+    }
+
+    /// Draws `layers` (the first underneath), each holding its anchor point
+    /// under `fingers`.
+    func draw(_ layers: [Layer], fingers: CGPoint) {
+        guard let controller else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Each tier keeps the drawing that already shows it, so crossing
+        // from one pair of tiers to the next lays out only the new one.
+        var free: [MomentsGridDrawing] = drawings
+        var assigned: [(MomentsGridDrawing, Layer)] = []
+        for sheet in layers {
+            if let index = free.firstIndex(where: { $0.tier == sheet.geometry.tier }) {
+                assigned.append((free.remove(at: index), sheet))
+            }
+        }
+        for sheet in layers where !assigned.contains(where: { $0.1.geometry.tier == sheet.geometry.tier }) {
+            guard !free.isEmpty else { break }
+            assigned.append((free.removeFirst(), sheet))
+        }
+        for drawing in free {
+            drawing.isHidden = true
+        }
+        for sheet in layers {
+            guard let pair = assigned.first(where: { $0.1.geometry.tier == sheet.geometry.tier }) else { continue }
+            let drawing: MomentsGridDrawing = pair.0
+            bringSubviewToFront(drawing)
+            drawing.isHidden = false
+            drawing.alpha = sheet.opacity
+            drawing.draw(sheet, fingers: fingers, viewport: bounds, controller: controller)
+        }
+        CATransaction.commit()
+    }
+
+    /// The tiers drawn now, bottom first, with their opacity.
+    var shownLayers: [(tier: MomentsGridZoomTier, opacity: CGFloat, tiles: Int)] {
+        guard !isHidden else { return [] }
+        return subviews.compactMap { (view: UIView) -> (tier: MomentsGridZoomTier, opacity: CGFloat, tiles: Int)? in
+            guard let drawing = view as? MomentsGridDrawing, !drawing.isHidden, let tier = drawing.tier else { return nil }
+            return (tier: tier, opacity: drawing.alpha, tiles: drawing.tileCount)
+        }
+    }
+
+    func end() {
+        isHidden = true
+        for drawing in drawings {
+            drawing.end()
+        }
+        controller = nil
+    }
+}
+
+/// The grid in one tier, drawn for a pinch: only the tiles and headers on
+/// screen, kept and reused while the fingers move.
+@MainActor
+final class MomentsGridDrawing: UIView {
+    private let content = UIView()
+    private(set) var tier: MomentsGridZoomTier?
+    private var tiles: [IndexPath: MomentsPhotoTileView] = [:]
+    private var spareTiles: [MomentsPhotoTileView] = []
+    private var headers: [Int: MomentsSectionHeaderView] = [:]
+    private var spareHeaders: [MomentsSectionHeaderView] = []
+    private var top: UIView?
+    private var headerHeight: CGFloat = 0
+
+    var tileCount: Int { tiles.count }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        // Fades as one picture (group opacity, the default): each tile's
+        // grey well sits under its photo, and fading them one by one would
+        // let the grey show through the photo.
+        content.layer.anchorPoint = .zero
+        addSubview(content)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func begin(top: UIView?, headerHeight: CGFloat) {
+        self.top?.removeFromSuperview()
+        self.top = top
+        self.headerHeight = headerHeight
+        if let top {
+            content.addSubview(top)
+        }
+    }
+
+    func draw(
+        _ sheet: MomentsGridPinchCanvas.Layer,
+        fingers: CGPoint,
+        viewport: CGRect,
+        controller: MomentsGridController
+    ) {
+        let geometry: MomentsGridGeometry = sheet.geometry
+        if tier != geometry.tier {
+            recycleAll()
+            tier = geometry.tier
+        }
+        let scale: CGFloat = max(sheet.scale, 0.01)
+        let origin = CGPoint(x: fingers.x - scale * sheet.anchorPoint.x, y: fingers.y - scale * sheet.anchorPoint.y)
+        content.transform = .identity
+        content.bounds = CGRect(x: 0, y: 0, width: geometry.width, height: geometry.contentHeight)
+        content.layer.position = origin
+        content.transform = CGAffineTransform(scaleX: scale, y: scale)
+        top?.frame = CGRect(x: 0, y: 0, width: geometry.width, height: Double(headerHeight))
+
+        let minY = Double((viewport.minY - origin.y) / scale)
+        let maxY = Double((viewport.maxY - origin.y) / scale)
+        var shownTiles = Set<IndexPath>()
+        var shownHeaders = Set<Int>()
+        guard let inputs = controller.inputs else { return }
+        for section in geometry.sections(meeting: minY, maxY) {
+            let headerFrame: CGRect = geometry.headerFrame(section: section)
+            if Double(headerFrame.maxY) >= minY, Double(headerFrame.minY) <= maxY {
+                shownHeaders.insert(section)
+                let header: MomentsSectionHeaderView
+                if let shown = headers[section] {
+                    header = shown
+                } else {
+                    header = spareHeaders.popLast() ?? makeHeader()
+                    let text = controller.headerTitle(section: section)
+                    header.configure(title: text.title, subtitle: text.subtitle, showsDisclosure: text.opensChapter)
+                    header.isHidden = false
+                    headers[section] = header
+                }
+                header.frame = headerFrame
+            }
+            for item in geometry.items(inSection: section, meeting: minY, maxY) {
+                let indexPath = IndexPath(item: item, section: section)
+                shownTiles.insert(indexPath)
+                guard tiles[indexPath] == nil, let photo = controller.photo(at: indexPath) else { continue }
+                let tile: MomentsPhotoTileView = spareTiles.popLast() ?? makeTile()
+                tile.isHidden = false
+                tile.frame = geometry.itemFrame(section: section, item: item)
+                tile.configure(
+                    photo: photo,
+                    tier: geometry.tier,
+                    thumbnails: inputs.thumbnails,
+                    actions: inputs.actions,
+                    displayScale: controller.displayScale,
+                    reduceMotion: inputs.reduceMotion
+                )
+                tiles[indexPath] = tile
+            }
+        }
+        for (indexPath, tile) in tiles where !shownTiles.contains(indexPath) {
+            recycle(tile)
+            tiles[indexPath] = nil
+        }
+        for (section, header) in headers where !shownHeaders.contains(section) {
+            header.isHidden = true
+            spareHeaders.append(header)
+            headers[section] = nil
+        }
+    }
+
+    private func makeTile() -> MomentsPhotoTileView {
+        let tile = MomentsPhotoTileView()
+        content.addSubview(tile)
+        return tile
+    }
+
+    private func makeHeader() -> MomentsSectionHeaderView {
+        let header = MomentsSectionHeaderView()
+        content.addSubview(header)
+        return header
+    }
+
+    private func recycle(_ tile: MomentsPhotoTileView) {
+        tile.cancelLoad()
+        tile.isHidden = true
+        spareTiles.append(tile)
+    }
+
+    private func recycleAll() {
+        for tile in tiles.values {
+            recycle(tile)
+        }
+        tiles = [:]
+        for header in headers.values {
+            header.isHidden = true
+            spareHeaders.append(header)
+        }
+        headers = [:]
+    }
+
+    func end() {
+        recycleAll()
+        // The spare tiles let go of their pictures (memory the cache can
+        // free); the next pinch configures them afresh.
+        for tile in spareTiles {
+            tile.reset()
+        }
+        tier = nil
+        top?.removeFromSuperview()
+        top = nil
+        isHidden = true
+    }
+}

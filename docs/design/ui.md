@@ -253,14 +253,14 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 回答页面的按钮 | `PhoneActionButton` | 主回答是强调色玻璃、白字；第二个回答是不带玻璃的强调色字（`.plain`）。`.large` 占满宽、52 高，放页面或弹出面板底部；`.small` 40 高，放提示卡和卡片里 |
 | 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像 |
 | 照片上的面板 | `phoneGlassPanel()` | 写回忆、读回忆时压在全屏照片上的玻璃，圆角 34；`solid: true` 更实，长字好读 |
-| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来 |
+| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来。在页面上横滑切到相邻的标签，快滑和慢滑一样（maple 2026-12-13）：快滑时起手读不到的距离和速度用允许起手那一刻看到的补上（`PhoneNativeTabSwipeStart`），手指在系统开始切页动画之前就抬起时，松手等动画开始后再交给它（`PhoneTabSwipeInteraction`） |
 | 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |
 | 提示卡 | `PhoneNotice` | 强调色图标和一句话、灰色说明、回答按钮（`PhoneActionButton` 的 `.small`），磨砂玻璃、圆角 26 |
 | 弹出面板 | `PhoneSheet` | 52 高的标题栏：衬线标题在中间，两头是圆的玻璃按钮（左边取消或返回，右边确定）；内容能滚。面板自己的玻璃、把手和高度档用系统的 `.sheet`，玻璃上再铺 0.75 的 `Paper.raised`，和样稿一样是暖的磨砂（不用 `presentationBackground`，那样系统的玻璃就没了）。里面成组的行用 `phoneGroup()`：浮在页面上的面板里是更亮、半透明、带细边的一组。只会占满屏的面板（样稿的设置）加 `.phoneSheetFillsScreen()`：底是实的 `Paper.raised`，组是 well 色。`sheet-shell` 也认 `PaperSheet`，但 iPhone 上用 `PhoneSheet` |
 | 能推出子页的弹出面板 | `PhoneNavigationSheet`、`PhoneSheetPage` | maple 2026-12-12 拍板改用系统原生组件：筛选面板的人物、日期、地点在面板里推入子页，能从左边缘滑回。面板里是系统的 `NavigationStack`，标题栏是系统的（行内标题、返回键，关闭用 `Button(role: .close)`）；每一页用 `PhoneSheetPage` 排（能滚，边距和 `PhoneSheet` 一样），底和 `PhoneSheet` 一样是系统的玻璃上铺 0.75 的 `Paper.raised` |
 | 页面搜索 | 系统的 `.searchable` | maple 2026-12-12 拍板改用系统原生组件：「篇章」「时刻」的搜索是系统的搜索栏（在导航栏里、大标题上面），不再画纸色胶囊 |
 | 几选一 | 系统的分段控件（`Picker` 加 `.pickerStyle(.segmented)`，`PhoneFilterSegmentBar`） | maple 2026-12-12 拍板改用系统原生组件：筛选面板「全部 / 还没写的 / 写过的」和类型一行。辅助功能大字号下系统控件会截字，这时改成竖排的纸色按钮 |
-| 长按菜单 | 系统的 `contextMenu` 带浮起预览：`phonePhotoContextMenu`（照片）、`chapterCardContextMenu`（篇章卡片） | maple 2026-12-12 拍板改用系统原生组件，和相册一样：长按照片浮起整张照片（按它自己的长宽比），长按篇章卡片浮起封面大图和日期、名字、城市、张数。预览不在页面里，`PhoneThumbnails`、`ChapterShelf` 要显式传给它，否则会崩 |
+| 长按菜单 | 系统的 `contextMenu` 带浮起预览：`phonePhotoContextMenu`（照片）、`chapterCardContextMenu`（篇章卡片）；「时刻」网格是 `UICollectionView`，用它自己的长按菜单，浮起的是同一个 `PhonePhotoContextPreview`，菜单项也相同 | maple 2026-12-12 拍板改用系统原生组件，和相册一样：长按照片浮起整张照片（按它自己的长宽比），长按篇章卡片浮起封面大图和日期、名字、城市、张数。预览不在页面里，`PhoneThumbnails`、`ChapterShelf` 要显式传给它，否则会崩 |
 | 从照片上起手的横滑 | `phoneSidewaysSwipeGuard()`（`PhoneSidewaysSwipeGuard`） | 横滑先给底栏切页和滑回上一页；两者都不要的（最右一页往左、最左一页往右、根页从左边缘起手、推入页往左），由它接住、什么也不做，起手那张照片或卡片不会被当成点按打开（maple 2026-12-12）。三个标签的根页和篇章阅读页都装；看大图页自己有翻页，不装 |
 | 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 和样稿一样打开时是绿色，不跟强调色。用调色板里的绿（`Paper.positive`），是最接近样稿那个绿（#4F9A5E）的，不为开关另加颜色。`PhoneSheet` 里自动用它 |
 | 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」顶上 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
