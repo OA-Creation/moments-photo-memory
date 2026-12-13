@@ -43,6 +43,9 @@ final class MomentsLibraryPinchUITests: XCTestCase {
             "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterSpread.frame)"
         )
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001, "The grid did not settle back to a step after the fingers lifted")
+        // As Photos: the step change cross-faded (PinchCrossfade), it did
+        // not fall back to gliding.
+        XCTAssertGreaterThan(pinchFrames(app, "spread").crossfades, 0, "Changing step did not cross-fade")
         capture(app, "library-pinch-02-spread")
 
         // Pinch back a little: more, smaller photos, still under the pointer.
@@ -112,6 +115,10 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(lowest, 0.97, "The grid was drawn smaller than the window while pinching in")
         settle(2.5)
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+        // How long the longest frame of a pinch across several steps was
+        // (the limit is 100 ms, docs/design/motion.md 10): recorded for the
+        // run's log, not judged here, as a VM is slower than a Mac.
+        _ = pinchFrames(app, "pinching in")
     }
 
     func testThePinchIsTheViewersWhileAPhotoIsOpen() throws {
@@ -182,6 +189,22 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchScale").firstMatch
         XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchScale (a DEBUG build is needed)")
         return Double(debug.value as? String ?? "") ?? .nan
+    }
+
+    /// Step changes cross-faded since launch, and the longest frame of the
+    /// last pinch in ms (`debug.libraryPinchFrames`); logged as `label`.
+    private func pinchFrames(_ app: XCUIApplication, _ label: String) -> (crossfades: Int, longest: Double) {
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchFrames").firstMatch
+        XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchFrames (a DEBUG build is needed)")
+        let parts = (debug.value as? String ?? "").split(separator: " ")
+        let crossfades = parts.first.flatMap { Int($0) } ?? 0
+        let longest = parts.count > 1 ? Double(parts[1]) ?? .nan : .nan
+        print("PINCH-FRAMES \(label): crossfades \(crossfades), longest frame \(longest) ms")
+        let note = XCTAttachment(string: "\(label): crossfades \(crossfades), longest frame \(longest) ms")
+        note.name = "library-pinch-frames-\(label)"
+        note.lifetime = .keepAlways
+        add(note)
+        return (crossfades, longest)
     }
 
     private func hover(_ app: XCUIApplication, at point: CGPoint) {

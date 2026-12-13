@@ -1,4 +1,6 @@
+import AppKit
 import MomentsCore
+import QuartzCore
 import SwiftUI
 
 extension View {
@@ -8,12 +10,13 @@ extension View {
     /// toolbar's slider and − and +. The photos are as wide as the fingers
     /// ask all the time: the grid is laid out in the denser of the two steps
     /// around that width and drawn larger about the pointer, so it never
-    /// shows an empty edge. When the fingers cross a step the grid reflows
-    /// with SwiftUI's own layout animation, every photo gliding from its old
-    /// place to its new one while the drawing makes up the difference in
-    /// size, so nothing jumps; photos the new layout brings in fade in. The
-    /// photo under the pointer stays under it. When the fingers lift, the
-    /// grid settles on the nearest step. The rules are `LibraryPinchZoom`'s.
+    /// shows an empty edge. When the fingers cross a step the grid is laid
+    /// out in the new step at once, drawn at the same size, while what it
+    /// showed until then fades out over it, as in Photos (`PinchCrossfade`);
+    /// should there be no layer to fade, every photo glides to its new place
+    /// instead and the ones the new layout brings in fade in. The photo under
+    /// the pointer stays under it. When the fingers lift, the grid settles on
+    /// the nearest step. The rules are `LibraryPinchZoom`'s.
     ///
     /// On the grid's scroll view, with SwiftUI's own `MagnifyGesture` beside
     /// the photos' clicks, drags and two-finger scrolling. Not while the
@@ -22,7 +25,8 @@ extension View {
         modifier(LibraryPinch(state: state, proxy: proxy, scrollID: scrollID))
     }
 
-    /// A photo the grid builds while a pinch reflows it fades in
+    /// A photo the grid builds while a pinch glides it to another step
+    /// fades in
     /// (`LibraryViewState.pinchFadesInNewPhotos`); at any other time it is
     /// simply there, as scrolling never animates the photos it brings in.
     func libraryPinchFadeIn(state: LibraryViewState) -> some View {
@@ -51,6 +55,13 @@ private struct LibraryPinch: ViewModifier {
     /// pinch), so each effect's own scale stays near 1.
     @State private var reference: Double = 1
     @State private var anchor: UnitPoint = .center
+    /// Fades what the grid showed into the next step.
+    @State private var crossfade = PinchCrossfade()
+    #if DEBUG
+    @State private var frameClock = PinchFrameClock()
+    /// The last pinch, for tests: cross-fades so far, and its longest frame.
+    @State private var report = "0 0.0"
+    #endif
 
     private struct Session {
         var startColumns: Int
@@ -90,6 +101,9 @@ private struct LibraryPinch: ViewModifier {
             .modifier(PinchScale(width: laidOut, reference: reference, inverted: true, anchor: anchor))
             .modifier(PinchScale(width: drawn, reference: reference, inverted: false, anchor: anchor))
             .clipped()
+            // Beside the grid, outside its scale: where the cross-fade
+            // finds the page to fade.
+            .background { PinchCrossfadeAnchor(crossfade: crossfade) }
             .simultaneousGesture(
                 MagnifyGesture(minimumScaleDelta: 0)
                     .onChanged { value in changed(value) }
@@ -106,6 +120,16 @@ private struct LibraryPinch: ViewModifier {
                     .allowsHitTesting(false)
                     .accessibilityValue(String(format: "%.3f", scale))
                     .accessibilityIdentifier("debug.libraryPinchScale")
+            }
+            .background(alignment: .topLeading) {
+                // How many step changes cross-faded, and the longest frame
+                // (ms) of the last pinch, from the fingers down to settled.
+                Text(verbatim: report)
+                    .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
+                    .foregroundStyle(.clear)
+                    .allowsHitTesting(false)
+                    .accessibilityValue(report)
+                    .accessibilityIdentifier("debug.libraryPinchFrames")
             }
             #endif
     }
@@ -135,15 +159,8 @@ private struct LibraryPinch: ViewModifier {
         )
         let current = shownColumns
         let next = LibraryPinchZoom.layoutStep(forWidth: width, current: current, steps: steps, gridWidth: gridWidth)
-        if next != current {
-            // One transaction, as a collection view changes its layout: the
-            // photos glide from their places to their places in the new
-            // step, the scroll keeps the photo under the pointer, and the
-            // drawing's correction shrinks as the photos grow, so what is on
-            // screen keeps the fingers' size throughout. Photos the new
-            // layout brings in fade in.
-            state.pinchFadesInNewPhotos = true
-            withAnimation(motion) { lay(out: next, session: session) }
+        if next != current, !crossfaded(into: next, session: session) {
+            glide(into: next, session: session)
         }
         // The fingers' size, at once.
         drawn = width
@@ -170,6 +187,34 @@ private struct LibraryPinch: ViewModifier {
         reference = width
         laidOut = width
         drawn = width
+        #if DEBUG
+        frameClock.start(on: crossfade.anchor)
+        #endif
+    }
+
+    /// Photos' change of step: the grid is laid out in `columns` at once,
+    /// drawn at the fingers' size with the photo under the pointer still
+    /// under it, while what it showed until now fades out over it. False,
+    /// with nothing changed, when there is no layer to fade.
+    private func crossfaded(into columns: Int, session: Session) -> Bool {
+        guard crossfade.fade() else { return false }
+        // The fade covers the change: no photo fades in on its own.
+        state.pinchFadesInNewPhotos = false
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { lay(out: columns, session: session) }
+        return true
+    }
+
+    /// The fallback, as a collection view changes its layout: one
+    /// transaction in which the photos glide from their places to their
+    /// places in the new step, the scroll keeps the photo under the pointer,
+    /// and the drawing's correction shrinks as the photos grow, so what is on
+    /// screen keeps the fingers' size throughout. Photos the new layout
+    /// brings in fade in.
+    private func glide(into columns: Int, session: Session) {
+        state.pinchFadesInNewPhotos = true
+        withAnimation(motion) { lay(out: columns, session: session) }
     }
 
     /// Lays the grid out in `columns` per row and scrolls so the photo
@@ -201,10 +246,12 @@ private struct LibraryPinch: ViewModifier {
         self.session = nil
         let resting = LibraryPinchZoom.restingStep(forWidth: drawn, steps: steps, gridWidth: gridWidth) ?? shownColumns
         let width = LibraryPinchZoom.photoWidth(columns: resting, gridWidth: gridWidth)
-        // The grid settles on the nearest step, gliding there if it is not
-        // the step it has, and is drawn back at its own size.
+        // The grid settles on the nearest step, laid out there if it is not
+        // the step it has (cross-fading, or else gliding), and is drawn back
+        // at its own size.
+        let glides = resting != shownColumns && !crossfaded(into: resting, session: session)
         withAnimation(motion, completionCriteria: .logicallyComplete) {
-            if resting != shownColumns {
+            if glides {
                 state.pinchFadesInNewPhotos = true
                 lay(out: resting, session: session)
             }
@@ -212,7 +259,11 @@ private struct LibraryPinch: ViewModifier {
             drawn = width
         } completion: { [state] in
             // A pinch may have begun again meanwhile.
-            if self.session == nil { state.pinchFadesInNewPhotos = false }
+            guard self.session == nil else { return }
+            state.pinchFadesInNewPhotos = false
+            #if DEBUG
+            report = String(format: "%d %.1f", PinchCrossfade.count, frameClock.stop())
+            #endif
         }
     }
 }
@@ -243,6 +294,126 @@ private struct PinchScale: GeometryEffect {
         return ProjectionTransform(transform)
     }
 }
+
+/// Photos' change of step, cross-faded by Core Animation itself
+/// (`CATransition`): added to the page's layer just before the grid is laid
+/// out in the new step, it keeps the frame the page showed and blends it
+/// into the new one as the window server draws, so nothing is drawn again
+/// for it on the main thread (a picture of the grid drawn by the app took
+/// 75 to 358 ms in a VM). The old frame keeps the size it was shown at
+/// while the new layout follows the fingers, and fades out in `settle`.
+/// With Reduce Motion it still fades: a fade moves nothing.
+@MainActor
+final class PinchCrossfade {
+    /// An empty view beside the grid, outside its scale
+    /// (`PinchCrossfadeAnchor`).
+    weak var anchor: NSView?
+
+    #if DEBUG
+    /// Step changes cross-faded since launch, for tests.
+    static var count = 0
+    #endif
+
+    /// Starts the fade; the grid's next change is what it fades into. False
+    /// when there is no page layer to fade.
+    func fade() -> Bool {
+        #if DEBUG
+        // Glide instead, to compare the two frame by frame.
+        if ProcessInfo.processInfo.arguments.contains("-MomentsPinchGlide") { return false }
+        #endif
+        guard let layer = page()?.layer else { return false }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = MotionTiming.settle
+        fade.timingFunction = CAMediaTimingFunction(name: CAMediaTimingFunctionName.easeOut)
+        // A step crossed while the last fade runs starts from what it
+        // shows now.
+        layer.add(fade, forKey: "moments.libraryPinch.step")
+        #if DEBUG
+        Self.count += 1
+        #endif
+        return true
+    }
+
+    /// The page the grid is on: the nearest hosting view holding the
+    /// anchor, so the fade sits above the grid's scale and keeps the old
+    /// frame at the size it was shown. Not the whole window when the page
+    /// has its own: the sidebar's material is drawn by the window server
+    /// and need not be faded.
+    private func page() -> NSView? {
+        var view = anchor?.superview
+        while let current = view {
+            if String(describing: type(of: current)).contains("HostingView") { return current }
+            view = current.superview
+        }
+        return nil
+    }
+}
+
+/// An empty view as big as the grid's scroll view that gives
+/// `PinchCrossfade` its place in the window.
+private struct PinchCrossfadeAnchor: NSViewRepresentable {
+    let crossfade: PinchCrossfade
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        crossfade.anchor = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        crossfade.anchor = view
+    }
+}
+
+#if DEBUG
+/// The longest frame while a pinch runs, from the fingers down until the
+/// grid has settled: how long the main thread held up the screen when the
+/// grid changed step (the Mac's limit is 100 ms, `docs/design/motion.md` 10).
+@MainActor
+final class PinchFrameClock {
+    private var link: CADisplayLink?
+    private var target: Target?
+    private var last: CFTimeInterval = 0
+    private var longest: CFTimeInterval = 0
+
+    func start(on view: NSView?) {
+        guard link == nil, let view else { return }
+        last = 0
+        longest = 0
+        let target = Target(clock: self)
+        let link = view.displayLink(target: target, selector: #selector(Target.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.target = target
+        self.link = link
+    }
+
+    /// Stops and gives the longest frame, in ms.
+    func stop() -> Double {
+        link?.invalidate()
+        link = nil
+        target = nil
+        return longest * 1000
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        if last > 0 { longest = max(longest, link.timestamp - last) }
+        last = link.timestamp
+    }
+
+    private final class Target: NSObject {
+        weak var clock: PinchFrameClock?
+
+        init(clock: PinchFrameClock) {
+            self.clock = clock
+        }
+
+        @objc func tick(_ link: CADisplayLink) {
+            MainActor.assumeIsolated { clock?.tick(link) }
+        }
+    }
+}
+#endif
 
 /// See `View.libraryPinchFadeIn(state:)`.
 private struct LibraryPinchFadeIn: ViewModifier {
