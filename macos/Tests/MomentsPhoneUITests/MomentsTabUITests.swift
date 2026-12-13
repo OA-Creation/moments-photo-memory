@@ -170,7 +170,9 @@ final class MomentsTabUITests: PhoneUITestCase {
         settle(0.5)
 
         // Afterwards: scrolling, the long-press menu, a sideways swipe and a tap.
-        let tracked: XCUIElement = centerPhoto()
+        // The photo followed is low on the screen, so it is still on screen
+        // (and in the accessibility tree) after the grid scrolls up.
+        let tracked: XCUIElement = photo(nearHeight: 0.75)
         let beforeY: CGFloat = tracked.frame.minY
         app.windows.firstMatch.swipeUp(velocity: .slow)
         settle(0.6)
@@ -253,6 +255,126 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.back", timeout: 0.5), "pinching opened a photo")
     }
 
+    /// Two fingers on a photo pinch the grid, the second landing a moment
+    /// after the first as real fingers do (maple 2026-12-13: on a photo a
+    /// pinch did nothing and lifting opened the photo; only the space above
+    /// the grid could be pinched). The photo stays under the fingers.
+    func testPinchingOnAPhotoChangesColumnsAndOpensNothing() throws {
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot play staggered fingers")
+        launch(more: ["-MomentsPhoneBulkPhotos", "300"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        XCTAssertEqual(columns(of: grid), 3, "the grid starts at three columns")
+        // Away from the top, so the grid has room to scroll either way.
+        for _ in 0..<3 {
+            app.windows.firstMatch.swipeUp(velocity: .default)
+        }
+        settle(1.2)
+
+        // Both fingers on one photo, closing.
+        var held: XCUIElement = centerPhoto()
+        let label: String = held.label
+        var frame: CGRect = held.frame
+        try playPinch(around: CGPoint(x: frame.midX, y: frame.midY), from: 90, to: 54, secondFingerDelay: 0.04)
+        XCTAssertTrue(waitForColumns(5, of: grid), "closing two fingers on a photo did not show five a row")
+        XCTAssertNil(find("writing.back", timeout: 1), "closing two fingers on a photo opened it")
+        settle(0.6)
+        held = photo(labelled: label)
+        XCTAssertTrue(held.exists, "the photo under the fingers left the screen")
+        XCTAssertEqual(held.frame.midY, frame.midY, accuracy: held.frame.height * 0.6, "the photo under the fingers moved away from them")
+
+        // And spreading again, the second finger later still.
+        frame = held.frame
+        try playPinch(around: CGPoint(x: frame.midX, y: frame.midY), from: 50, to: 100, secondFingerDelay: 0.08)
+        XCTAssertTrue(waitForColumns(3, of: grid), "spreading two fingers on a photo did not show three a row")
+        XCTAssertNil(find("writing.back", timeout: 1), "spreading two fingers on a photo opened it")
+
+        // A tap afterwards still opens the photo.
+        settle(0.5)
+        centerPhoto().tap()
+        expect("writing.back", "after a pinch on a photo a tap no longer opens it")
+    }
+
+    /// A quick sideways swipe that starts on a photo (maple 2026-12-13: a
+    /// slow one worked, a quick one did nothing): to the right it goes to
+    /// Chapters; to the left, Moments being the last tab, it does nothing;
+    /// neither opens the photo.
+    func testAQuickSidewaysSwipeFromAPhotoWorks() throws {
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot play a flick")
+        launch(more: ["-MomentsPhoneBulkPhotos", "300"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        settle(0.6)
+
+        for seconds in [0.06, 0.12] {
+            let y: CGFloat = centerPhoto().frame.midY
+            try flick(from: CGPoint(x: 90, y: y), to: CGPoint(x: 330, y: y + 4), seconds: seconds)
+            XCTAssertTrue(isShowing("chapters.card", within: timeout), "a quick swipe (\(seconds) s) to the right from a Moments photo did not go to Chapters")
+            XCTAssertNil(find("writing.back", timeout: 0.5), "a quick swipe to the right from a Moments photo opened it")
+            XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+            expect("moments.photo", "Moments did not come back")
+            settle(0.6)
+        }
+
+        let y: CGFloat = centerPhoto().frame.midY
+        try flick(from: CGPoint(x: 330, y: y), to: CGPoint(x: 90, y: y + 4), seconds: 0.06)
+        XCTAssertNil(find("writing.back", timeout: 1.5), "a quick swipe to the left from a Moments photo opened it")
+        XCTAssertFalse(isShowing("chapters.card", within: 0.5), "a quick swipe to the left on the last tab left Moments")
+        XCTAssertTrue(isShowing("moments.photo", within: timeout), "a quick swipe to the left on the last tab left Moments")
+    }
+
+    /// Whether an element with `identifier` is on screen (in the window and
+    /// hittable, not just kept in the tree by a tab out of sight), waiting
+    /// up to `wait` for it.
+    private func isShowing(_ identifier: String, within wait: TimeInterval) -> Bool {
+        let window: CGRect = app.windows.firstMatch.frame
+        let deadline: Date = Date().addingTimeInterval(wait)
+        repeat {
+            let element: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+            if element.exists, element.isHittable, window.intersects(element.frame) {
+                return true
+            }
+            settle(0.2)
+        } while Date() < deadline
+        return false
+    }
+
+    /// Two fingers on a diagonal through `center`, `from` points apart to
+    /// `to`, in about half a second; the second lands `secondFingerDelay`
+    /// after the first.
+    private func playPinch(around center: CGPoint, from start: Double, to end: Double, secondFingerDelay: Double) throws {
+        let step: Double = 1.0 / 60.0
+        let moves: Int = 30
+        let held: Int = Int((secondFingerDelay / step).rounded())
+        func finger(_ distance: Double, _ side: Double) -> CGPoint {
+            CGPoint(x: center.x + side * distance / 2 * 0.7071, y: center.y + side * distance / 2 * 0.7071)
+        }
+        var first: [CGPoint] = Array(repeating: finger(start, -1), count: held)
+        var second: [CGPoint] = []
+        for index in 0...moves {
+            let distance: Double = start + (end - start) * Double(index) / Double(moves)
+            first.append(finger(distance, -1))
+            second.append(finger(distance, 1))
+        }
+        for _ in 0..<6 {
+            first.append(finger(end, -1))
+            second.append(finger(end, 1))
+        }
+        try PhoneTouchSynth.playFingers([first, second], starts: [0, Double(held) * step], step: step)
+    }
+
+    /// One finger from `start` to `end` in `seconds`, lifting while moving.
+    private func flick(from start: CGPoint, to end: CGPoint, seconds: Double) throws {
+        let step: Double = 1.0 / 120.0
+        let moves: Int = max(Int((seconds / step).rounded()), 1)
+        let path: [CGPoint] = (0...moves).map { (index: Int) -> CGPoint in
+            let t = CGFloat(index) / CGFloat(moves)
+            return CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+        }
+        try PhoneTouchSynth.playFingers([path], starts: [0], step: step)
+    }
+
     /// Pinches around the photo nearest the middle of the screen, so both
     /// fingers start and end on the grid (not on the bars or search field).
     private func pinchMiddle(withScale scale: CGFloat, velocity: CGFloat) {
@@ -264,8 +386,14 @@ final class MomentsTabUITests: PhoneUITestCase {
     /// snapshot of the accessibility tree (asking each of hundreds of tiles
     /// in turn takes minutes at nine a row).
     private func centerPhoto() -> XCUIElement {
+        photo(nearHeight: 0.5)
+    }
+
+    /// The photo tile nearest the middle of the window's width, `share` of
+    /// the way down it.
+    private func photo(nearHeight share: CGFloat) -> XCUIElement {
         let window: CGRect = app.windows.firstMatch.frame
-        let middle = CGPoint(x: window.midX, y: window.midY)
+        let middle = CGPoint(x: window.midX, y: window.minY + window.height * share)
         var best: (label: String, distance: CGFloat)?
         if let root = try? app.snapshot() {
             var stack: [XCUIElementSnapshot] = [root]

@@ -12,9 +12,9 @@ import XCTest
 ///   memory/comment/favorite/draft saves while refreshing immediately on imported,
 ///   edited, or deleted `MediaItem` rows; `RecentPageDerivedCache` avoids rebuilding
 ///   derived inputs/feed/dayGroups on unchanged revisions.
-/// - I3: Bounded concurrent `PhoneThumbnails.prefetch` (2...4), +/-2 visible-row
-///   window via `MomentsGridPrefetchController`, offscreen cancellation, and
-///   9-column fast-scroll warm-hit measurement on iPhone simulator.
+/// - I3: Bounded concurrent `PhoneThumbnails.prefetch` (2...4) and offscreen
+///   cancellation (the Moments grid's collection view asks for the photos
+///   about to scroll in; `MomentsGridViewTests` covers its queue).
 @MainActor
 final class PhonePerfI123Tests: XCTestCase {
     private var tempDirs: [URL] = []
@@ -374,7 +374,7 @@ final class PhonePerfI123Tests: XCTestCase {
         XCTAssertLessThan(startedBeforeCancel, cancelIDs.count, "cancelling prefetch must stop before starting remaining offscreen photos")
     }
 
-    func testNineColumnFastScrollWithBoundedWindowPrefetchOnSimulator() async throws {
+    func testNineColumnPrefetchWarmsAWindowWithBoundedConcurrency() async throws {
         let previewDir = makeTempDir("i3-after-previews")
         let session = try PhoneSession.openInMemory(scenario: nil, startsStore: true)
         let context = session.container.mainContext
@@ -416,104 +416,6 @@ final class PhonePerfI123Tests: XCTestCase {
             XCTAssertNotNil(thumbsA.cachedImage(for: id, width: pixelSize.width, height: pixelSize.height))
         }
 
-        // Part B: 9-column fast scroll with +/-2-row bounded prefetch controller active.
-        // Viewport shows 16 rows (144 tiles). Scroll advances 2 rows (18 tiles) per step for 20 steps.
-        let cacheB = ThumbnailCache(directory: makeTempDir("i3-after-cache-b"), photos: nil)
-        let thumbsB = PhoneThumbnails(store: session.store, context: context, cache: cacheB)
-        let section = MomentsGridSection(
-            id: "ch-scroll",
-            chapterID: "ch-scroll",
-            title: "Scroll Benchmark",
-            startDate: nil,
-            endDate: nil,
-            isShared: true,
-            photos: photoIDs.map { id in
-                MomentsPhotoEntry(
-                    id: id,
-                    chapterID: "ch-scroll",
-                    chapterName: "Scroll Benchmark",
-                    title: "",
-                    date: nil,
-                    isVideo: false,
-                    isFavorite: false,
-                    writers: nil,
-                    placeNames: [],
-                    memoryTexts: [],
-                    commentTexts: []
-                )
-            }
-        )
-        let visibleTracker = MomentsVisiblePhotoTracker()
-        let controller = MomentsGridPrefetchController()
-
-        // Seed initial visible rows 0..<16 and warm its +/-2 row window (rows 16..17).
-        for idx in 0..<(16 * 9) {
-            visibleTracker.markVisible(photoIDs[idx])
-        }
-        controller.schedule(
-            sections: [section],
-            sectionsVersion: 1,
-            visibleTracker: visibleTracker,
-            tier: .nineColumns,
-            scale: 3,
-            thumbnails: thumbsB
-        )
-        // Wait for initial viewport's +2 row prefetch window (18 tiles) to warm before scroll starts.
-        try? await Task.sleep(for: .milliseconds(250))
-
-        var enteringTotal = 0
-        var enteringWarmHits = 0
-        let scrollStart = CFAbsoluteTimeGetCurrent()
-        for step in 0..<20 {
-            let leavingRowStart = step * 2
-            let enteringRowStart = 16 + step * 2
-            let startIdx = enteringRowStart * 9
-            let endIdx = min(totalPhotos, startIdx + 18)
-            let enteringIDs = Array(photoIDs[startIdx..<endIdx])
-
-            for id in enteringIDs {
-                enteringTotal += 1
-                if thumbsB.cachedImage(for: id, width: pixelSize.width, height: pixelSize.height) != nil {
-                    enteringWarmHits += 1
-                }
-            }
-
-            // Update visibility window (2 rows leave top, 2 rows enter bottom) and schedule +/-2 prefetch.
-            for idx in (leavingRowStart * 9)..<((leavingRowStart + 2) * 9) {
-                visibleTracker.markHidden(photoIDs[idx])
-            }
-            for id in enteringIDs {
-                visibleTracker.markVisible(id)
-            }
-            controller.schedule(
-                sections: [section],
-                sectionsVersion: 1,
-                visibleTracker: visibleTracker,
-                tier: .nineColumns,
-                scale: 3,
-                thumbnails: thumbsB
-            )
-
-            // Decode any cold entering tiles (warm hits return immediately) + simulate ~120ms scroll cadence.
-            await withTaskGroup(of: Void.self) { group in
-                for id in enteringIDs {
-                    if thumbsB.cachedImage(for: id, width: pixelSize.width, height: pixelSize.height) == nil {
-                        group.addTask { @MainActor in
-                            _ = await thumbsB.image(for: id, width: pixelSize.width, height: pixelSize.height)
-                        }
-                    }
-                }
-            }
-            // Give background +/-2 prefetch a realistic inter-step window (~120ms = ~16 rows/sec flick).
-            try? await Task.sleep(for: .milliseconds(120))
-        }
-        let scrollElapsedMs = (CFAbsoluteTimeGetCurrent() - scrollStart) * 1000.0
-        controller.cancel()
-
-        XCTAssertEqual(enteringTotal, 360)
-        XCTAssertGreaterThan(enteringWarmHits, 0, "+/-2 row bounded prefetch should warm entering 9-column tiles before appear")
-        XCTAssertGreaterThan(controller.scheduledRunCount, 0)
-
-        print("MEASURED_I3_AFTER: pixelSize=\(pixelSize.width)x\(pixelSize.height) concurrent3_36_ms=\(String(format: "%.2f", concurrent36Ms)) scroll_entering=\(enteringTotal) warm_hits=\(enteringWarmHits) cold_misses=\(enteringTotal - enteringWarmHits) scroll_total_ms=\(String(format: "%.2f", scrollElapsedMs)) scheduled=\(controller.scheduledRunCount) cancelled=\(controller.cancelledRunCount)")
+        print("MEASURED_I3_AFTER: pixelSize=\(pixelSize.width)x\(pixelSize.height) concurrent3_36_ms=\(String(format: "%.2f", concurrent36Ms))")
     }
 }

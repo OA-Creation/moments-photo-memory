@@ -194,11 +194,6 @@ public enum MomentsGridPinchPolicy {
     /// How far past the largest (one column) and smallest (nine columns)
     /// tile the fingers can still stretch the grid, as a share of that tile.
     public static let overshoot: Double = 0.15
-    /// How far (a share of the tile) the fingers may close before the grid
-    /// is laid out in a denser tier: until then the layout it has is drawn
-    /// a little smaller, so a pinch that barely closes, or wavers about a
-    /// tier, never lays the grid out again.
-    public static let denserLayoutDamping: Double = 0.03
     /// A pinch still moving at least this fast (scale per second) when the
     /// fingers lift goes on to the next tier in its direction.
     public static let flickVelocity: Double = 0.6
@@ -226,15 +221,14 @@ public enum MomentsGridPinchPolicy {
     }
 }
 
-/// One pinch on the iPhone Moments grid, from the fingers' scale to what the
-/// grid shows.
+/// One pinch on the iPhone Moments grid, from the fingers' scale to the
+/// size of the photo under them.
 ///
-/// The photo under the fingers grows and shrinks one to one with them. The
-/// grid is laid out in the denser of the two tiers around that size and
-/// scaled up to it, so it never shrinks below the screen and shows no empty
-/// edges while the fingers move; past the one- and nine-column tiers it only
-/// gives a little (`MomentsGridPinchPolicy.overshoot`). When the fingers
-/// lift, `settledTier(velocity:)` says which tier to settle on.
+/// The photo under the fingers grows and shrinks one to one with them; past
+/// the one- and nine-column tiers it only gives a little
+/// (`MomentsGridPinchPolicy.overshoot`). What is drawn at that size is
+/// `MomentsGridPinchBlend`; when the fingers lift, `settledTier(velocity:)`
+/// says which tier to settle on.
 public struct MomentsGridPinch: Equatable, Sendable {
     /// The tier when the pinch began.
     public let startTier: MomentsGridZoomTier
@@ -242,32 +236,17 @@ public struct MomentsGridPinch: Equatable, Sendable {
     public let gridWidth: Double
     /// The side, in points, the tile under the fingers has on screen now.
     public private(set) var tileSide: Double
-    /// The tier the grid is laid out in while the fingers move.
-    public private(set) var displayedTier: MomentsGridZoomTier
 
     public init(tier: MomentsGridZoomTier, gridWidth: Double) {
         startTier = tier
         self.gridWidth = gridWidth.isFinite && gridWidth > 0 ? gridWidth : 390
         tileSide = tier.tileSide(gridWidth: self.gridWidth)
-        displayedTier = tier
-    }
-
-    /// How much `tier`'s layout is scaled to show the tile at `tileSide`.
-    public func scale(for tier: MomentsGridZoomTier) -> Double {
-        tileSide / tier.tileSide(gridWidth: gridWidth)
-    }
-
-    /// The scale of the displayed tier's layout: 1 or more, a little less
-    /// only when stretched past the nine-column tier.
-    public var displayScale: Double {
-        scale(for: displayedTier)
     }
 
     /// Follows the fingers: `pinchScale` is the recognizer's scale, 1 when
-    /// the pinch began. Returns whether the displayed tier changed.
-    @discardableResult
-    public mutating func update(pinchScale: Double) -> Bool {
-        guard pinchScale.isFinite, pinchScale > 0 else { return false }
+    /// the pinch began.
+    public mutating func update(pinchScale: Double) {
+        guard pinchScale.isFinite, pinchScale > 0 else { return }
         let largest: Double = MomentsGridZoomTier.oneColumn.tileSide(gridWidth: gridWidth)
         let smallest: Double = MomentsGridZoomTier.nineColumns.tileSide(gridWidth: gridWidth)
         let raw: Double = startTier.tileSide(gridWidth: gridWidth) * pinchScale
@@ -278,14 +257,6 @@ public struct MomentsGridPinch: Equatable, Sendable {
         } else {
             tileSide = raw
         }
-        let next: MomentsGridZoomTier = Self.denserTier(around: tileSide, gridWidth: gridWidth)
-        guard next != displayedTier else { return false }
-        if next.columnCount > displayedTier.columnCount,
-           tileSide >= displayedTier.tileSide(gridWidth: gridWidth) * (1 - MomentsGridPinchPolicy.denserLayoutDamping) {
-            return false
-        }
-        displayedTier = next
-        return true
     }
 
     /// The tier the grid settles on when the fingers lift, moving at
@@ -303,84 +274,5 @@ public struct MomentsGridPinch: Equatable, Sendable {
         guard let from = tiers.firstIndex(of: resting), let to = tiers.firstIndex(of: flicked) else { return resting }
         let step: Int = min(max(to - from, -1), 1)
         return tiers[from + step]
-    }
-
-    /// The tier with the largest tiles that are still no bigger than
-    /// `tileSide` (nine columns when every tile is bigger).
-    static func denserTier(around tileSide: Double, gridWidth: Double) -> MomentsGridZoomTier {
-        let fitting: [MomentsGridZoomTier] = MomentsGridZoomTier.allCases.filter { (tier: MomentsGridZoomTier) -> Bool in
-            tier.tileSide(gridWidth: gridWidth) <= tileSide * (1 + 1e-9)
-        }
-        return fitting.min { (lhs: MomentsGridZoomTier, rhs: MomentsGridZoomTier) -> Bool in
-            lhs.columnCount < rhs.columnCount
-        } ?? .nineColumns
-    }
-}
-
-/// Where things are on screen while the Moments grid is pinched: which
-/// photo the fingers hold, and the scale and shift that keep it under them.
-/// All points are in the window's coordinates.
-public enum MomentsGridPinchGeometry {
-    /// The photo under `point` among `frames` (the photos' frames as laid
-    /// out, unscaled), else the nearest one; and where in it `point` falls,
-    /// as a share of its width and height.
-    public static func anchor(at point: CGPoint, frames: [String: CGRect]) -> (id: String, fraction: CGPoint)? {
-        var best: (id: String, frame: CGRect, distance: CGFloat)?
-        for (id, frame) in frames where frame.width > 0 && frame.height > 0 {
-            let dx: CGFloat = max(frame.minX - point.x, 0, point.x - frame.maxX)
-            let dy: CGFloat = max(frame.minY - point.y, 0, point.y - frame.maxY)
-            let distance: CGFloat = dx * dx + dy * dy
-            if let current = best {
-                if distance < current.distance || (distance == current.distance && id < current.id) {
-                    best = (id, frame, distance)
-                }
-            } else {
-                best = (id, frame, distance)
-            }
-        }
-        guard let best else { return nil }
-        let fraction = CGPoint(
-            x: (point.x - best.frame.minX) / best.frame.width,
-            y: (point.y - best.frame.minY) / best.frame.height
-        )
-        return (best.id, fraction)
-    }
-
-    /// The point at `fraction` of `frame`.
-    public static func point(at fraction: CGPoint, in frame: CGRect) -> CGPoint {
-        CGPoint(x: frame.minX + fraction.x * frame.width, y: frame.minY + fraction.y * frame.height)
-    }
-
-    /// How far to scroll (points down) to bring `focusY` to `targetY`, kept
-    /// within the scroll range `minOffset...maxOffset` from `offset`.
-    public static func scrollAdjustment(
-        focusY: CGFloat,
-        targetY: CGFloat,
-        offset: CGFloat,
-        minOffset: CGFloat,
-        maxOffset: CGFloat
-    ) -> CGFloat {
-        guard focusY.isFinite, targetY.isFinite, offset.isFinite else { return 0 }
-        let wanted: CGFloat = offset + (focusY - targetY)
-        let upper: CGFloat = max(minOffset, maxOffset)
-        let clamped: CGFloat = min(max(wanted, minOffset), upper)
-        return clamped - offset
-    }
-
-    /// The scale and shift, about `center`, that draw the point laid out at
-    /// `focus` at `target` and scale everything around it by `scale`.
-    /// A point `q` is drawn at `center + scale * (q - center) + translation`.
-    public static func transform(
-        focus: CGPoint,
-        target: CGPoint,
-        scale: CGFloat,
-        center: CGPoint
-    ) -> (scale: CGFloat, translation: CGPoint) {
-        guard scale.isFinite, scale > 0 else { return (1, .zero) }
-        let translation = CGPoint(
-            x: (target.x - center.x) - scale * (focus.x - center.x),
-            y: (target.y - center.y) - scale * (focus.y - center.y)
-        )
-        return (scale, translation)
     }
 }

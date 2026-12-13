@@ -4,6 +4,119 @@ import Observation
 import SwiftUI
 import UIKit
 
+/// How far and how fast a tab swipe had gone when it began.
+///
+/// After a quick swipe, UIKit can hand the pan to `.began` with its
+/// translation and velocity both read as zero, and even
+/// `gestureRecognizerShouldBegin` can read a distance with no velocity
+/// (maple 2026-12-13: a quick swipe did nothing, a slow one worked; seen on
+/// the simulator: `gestureRecognizerShouldBegin` read 150 points and no
+/// speed, `.began` read 0). What the pan showed when it was allowed to begin
+/// then stands in, the distance it had covered is carried into the slide,
+/// and its speed is worked out from the time since the finger came down.
+struct PhoneNativeTabSwipeStart: Equatable {
+    /// The horizontal and vertical motion that picks the target tab: the
+    /// velocity when there is one, else the translation.
+    let directionX: CGFloat
+    let directionY: CGFloat
+    /// Added to the pan's own translation from `.began` on.
+    let carriedTranslationX: CGFloat
+    /// The best known horizontal speed (points per second), for a release
+    /// that reads none; 0 when nothing is known.
+    let velocityX: CGFloat
+
+    static let none = PhoneNativeTabSwipeStart(directionX: 0, directionY: 0, carriedTranslationX: 0, velocityX: 0)
+
+    static func resolve(
+        beganTranslation: CGPoint,
+        beganVelocity: CGPoint,
+        seenTranslation: CGPoint?,
+        seenVelocity: CGPoint?,
+        secondsSinceTouchDown: TimeInterval?
+    ) -> PhoneNativeTabSwipeStart {
+        if abs(beganTranslation.x) > 0.5 || abs(beganVelocity.x) > 1 {
+            let useVelocity: Bool = abs(beganVelocity.x) > 1
+            return PhoneNativeTabSwipeStart(
+                directionX: useVelocity ? beganVelocity.x : beganTranslation.x,
+                directionY: useVelocity ? beganVelocity.y : beganTranslation.y,
+                carriedTranslationX: 0,
+                velocityX: useVelocity ? beganVelocity.x : 0
+            )
+        }
+        guard let seenTranslation else {
+            return .none
+        }
+        var velocity: CGPoint = seenVelocity ?? .zero
+        if abs(velocity.x) <= 1,
+           let seconds = secondsSinceTouchDown,
+           seconds > 0.001 {
+            velocity = CGPoint(x: seenTranslation.x / seconds, y: seenTranslation.y / seconds)
+        }
+        let useVelocity: Bool = abs(velocity.x) > 1
+        return PhoneNativeTabSwipeStart(
+            directionX: useVelocity ? velocity.x : seenTranslation.x,
+            directionY: useVelocity ? velocity.y : seenTranslation.y,
+            carriedTranslationX: seenTranslation.x,
+            velocityX: useVelocity ? velocity.x : 0
+        )
+    }
+}
+
+/// The tab slide's interaction. UIKit starts the interactive transition a
+/// moment after the tab is switched, and a quick flick can lift before it
+/// has: a `finish()` sent then is lost and the slide stays paused halfway
+/// for good (maple 2026-12-13, seen on the simulator after a quick swipe).
+/// Progress that comes before the start is applied when it starts; a
+/// release that comes before it is played one turn of the run loop later,
+/// once UIKit has finished starting the transition (finishing it from
+/// inside the start left it paused just the same).
+final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
+    private(set) var hasStarted = false
+    private var earlyProgress: CGFloat?
+    /// `true` to finish, `false` to go back.
+    private var earlyEnd: Bool?
+
+    override func startInteractiveTransition(_ transitionContext: any UIViewControllerContextTransitioning) {
+        super.startInteractiveTransition(transitionContext)
+        hasStarted = true
+        if let earlyProgress {
+            super.update(earlyProgress)
+        }
+        earlyProgress = nil
+        if let earlyEnd {
+            self.earlyEnd = nil
+            DispatchQueue.main.async { [weak self] in
+                if earlyEnd {
+                    self?.finish()
+                } else {
+                    self?.cancel()
+                }
+            }
+        }
+    }
+
+    override func update(_ percentComplete: CGFloat) {
+        guard hasStarted else {
+            earlyProgress = percentComplete
+            return
+        }
+        super.update(percentComplete)
+    }
+
+    /// The fingers lifted: finish the slide, or go back.
+    func end(finishing: Bool) {
+        guard hasStarted else {
+            earlyEnd = finishing
+            return
+        }
+        if finishing {
+            finish()
+        } else {
+            cancel()
+        }
+    }
+}
+
 /// Pure deterministic decision rules for genuine UIKit `UITabBarController`
 /// 1:1 interactive horizontal tab sliding (`Recent ↔ Chapters ↔ Moments`,
 /// Item 111 Route 1).
@@ -268,12 +381,23 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
     var isAtRoot: @MainActor () -> Bool
     var onTabCommitted: @MainActor (Int) -> Void
 
-    private(set) var interactionController: UIPercentDrivenInteractiveTransition?
+    private(set) var interactionController: PhoneTabSwipeInteraction?
     private var activeVisualSlideSign: CGFloat?
     private var pendingSourceIndex: Int?
     private var pendingTargetIndex: Int?
     private var transitionDidStart = false
     private var isFinishingTransition = false
+    /// What the pan showed when it was allowed to begin.
+    private var seenTranslation: CGPoint?
+    private var seenVelocity: CGPoint?
+    private var seenSecondsSinceTouchDown: TimeInterval?
+    /// When the first finger of the current touch came down.
+    private var touchDownTimestamp: TimeInterval?
+    /// Carried into the pan's own translation (`PhoneNativeTabSwipeStart`).
+    private var carriedTranslationX: CGFloat = 0
+    /// The last horizontal velocity the pan reported, for a release that
+    /// reads none.
+    private var lastVelocityX: CGFloat = 0
 
     private init(
         tabBarController: UITabBarController,
@@ -335,7 +459,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
     /// Exposed for deterministic unit tests verifying interactive transition
     /// animator selection vs non-interactive native `UITabBar` behavior.
     func beginTestInteractiveTransition(visualSlideSign: CGFloat, sourceIndex: Int, targetIndex: Int) {
-        let interaction = UIPercentDrivenInteractiveTransition()
+        let interaction = PhoneTabSwipeInteraction()
         interaction.completionCurve = UIView.AnimationCurve.easeOut
         interactionController = interaction
         activeVisualSlideSign = visualSlideSign
@@ -448,6 +572,9 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
               let hostView = tabBarController.view else {
             return false
         }
+        if gestureRecognizer.state == .possible, gestureRecognizer.numberOfTouches == 0 {
+            touchDownTimestamp = touch.timestamp
+        }
         let activeNav: UINavigationController? = activeNavigationController(in: tabBarController)
         let navAtRoot: Bool = (activeNav?.viewControllers.count ?? 1) <= 1
         let locationInHost: CGPoint = touch.location(in: hostView)
@@ -503,13 +630,17 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         let effectiveVX: CGFloat = abs(velocity.x) > 1 ? velocity.x : translation.x
         let effectiveVY: CGFloat = abs(velocity.x) > 1 ? velocity.y : translation.y
         let isRTL: Bool = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        return PhoneNativeTabSwipePolicy.targetTabIndex(
+        let allowed: Bool = PhoneNativeTabSwipePolicy.targetTabIndex(
             currentIndex: currentIndex,
             tabCount: tabCount,
             velocityX: effectiveVX,
             velocityY: effectiveVY,
             isRightToLeft: isRTL
         ) != nil
+        seenTranslation = allowed ? translation : nil
+        seenVelocity = allowed ? velocity : nil
+        seenSecondsSinceTouchDown = touchDownTimestamp.map { ProcessInfo.processInfo.systemUptime - $0 }
+        return allowed
     }
 
     func gestureRecognizer(
@@ -550,13 +681,23 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         case .began:
             let currentIndex: Int = tabBarController.selectedIndex
             let count: Int = tabCount(in: tabBarController)
-            let effectiveVX: CGFloat = abs(velocity.x) > 1 ? velocity.x : translation.x
-            let effectiveVY: CGFloat = abs(velocity.x) > 1 ? velocity.y : translation.y
+            let start = PhoneNativeTabSwipeStart.resolve(
+                beganTranslation: translation,
+                beganVelocity: velocity,
+                seenTranslation: seenTranslation,
+                seenVelocity: seenVelocity,
+                secondsSinceTouchDown: seenSecondsSinceTouchDown
+            )
+            seenTranslation = nil
+            seenVelocity = nil
+            seenSecondsSinceTouchDown = nil
+            carriedTranslationX = start.carriedTranslationX
+            lastVelocityX = start.velocityX
             guard let targetIndex = PhoneNativeTabSwipePolicy.targetTabIndex(
                 currentIndex: currentIndex,
                 tabCount: count,
-                velocityX: effectiveVX,
-                velocityY: effectiveVY,
+                velocityX: start.directionX,
+                velocityY: start.directionY,
                 isRightToLeft: isRTL
             ) else {
                 return
@@ -567,7 +708,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
                 toIndex: targetIndex,
                 isRightToLeft: isRTL
             )
-            let interaction = UIPercentDrivenInteractiveTransition()
+            let interaction = PhoneTabSwipeInteraction()
             interaction.completionCurve = UIView.AnimationCurve.easeOut
 
             interactionController = interaction
@@ -590,7 +731,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             }
 
             let initialProgress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
-                translationX: translation.x,
+                translationX: translation.x + carriedTranslationX,
                 containerWidth: width,
                 visualSlideSign: slideSign
             )
@@ -601,8 +742,11 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
                   let slideSign = activeVisualSlideSign else {
                 return
             }
+            if abs(velocity.x) > 1 {
+                lastVelocityX = velocity.x
+            }
             let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
-                translationX: translation.x,
+                translationX: translation.x + carriedTranslationX,
                 containerWidth: width,
                 visualSlideSign: slideSign
             )
@@ -614,24 +758,20 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
                 return
             }
             let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
-                translationX: translation.x,
+                translationX: translation.x + carriedTranslationX,
                 containerWidth: width,
                 visualSlideSign: slideSign
             )
             let shouldFinish: Bool = PhoneNativeTabSwipePolicy.shouldFinishTransition(
                 progress: progress,
-                velocityX: velocity.x,
+                velocityX: abs(velocity.x) > 1 ? velocity.x : lastVelocityX,
                 visualSlideSign: slideSign
             )
             isFinishingTransition = true
             interactionController = nil
             activeVisualSlideSign = nil
             interaction.completionSpeed = 1.0
-            if shouldFinish {
-                interaction.finish()
-            } else {
-                interaction.cancel()
-            }
+            interaction.end(finishing: shouldFinish)
 
         case .cancelled, .failed:
             guard let interaction = interactionController else {
@@ -641,7 +781,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             interactionController = nil
             activeVisualSlideSign = nil
             interaction.completionSpeed = 1.0
-            interaction.cancel()
+            interaction.end(finishing: false)
 
         default:
             break
@@ -659,6 +799,8 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         pendingTargetIndex = nil
         transitionDidStart = false
         isFinishingTransition = false
+        carriedTranslationX = 0
+        lastVelocityX = 0
         onTabCommitted(committed ? targetIndex : sourceIndex)
     }
 
