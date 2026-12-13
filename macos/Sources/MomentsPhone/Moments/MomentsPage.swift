@@ -26,8 +26,9 @@ struct MomentsPage: View {
     @State private var inputsCache = MomentsInputsCache()
     @State private var sectionsCache = MomentsGridSectionsCache<MomentsGridSectionsSnapshot>()
     @State private var zoomTier: MomentsGridZoomTier
-    @State private var pinchSession: MomentsPinchSession
-    @State private var pinchAnchorPoint: UnitPoint = .center
+    @State private var isPinching = false
+    @State private var pinchFrames = MomentsPinchFrames()
+    @State private var pinchPrefetchTask: Task<Void, Never>?
     @State private var lastPinchEndedAt: Date = .distantPast
     @State private var zoomHapticTrigger = 0
     @State private var visibleTracker = MomentsVisiblePhotoTracker()
@@ -37,7 +38,6 @@ struct MomentsPage: View {
     init() {
         let initialTier: MomentsGridZoomTier = MomentsGridZoomPersistence.loadInitialTier()
         _zoomTier = State(initialValue: initialTier)
-        _pinchSession = State(initialValue: MomentsPinchSession(tier: initialTier))
     }
 
     var body: some View {
@@ -168,6 +168,8 @@ struct MomentsPage: View {
         .onDisappear {
             anchorScrollTask?.cancel()
             anchorScrollTask = nil
+            pinchPrefetchTask?.cancel()
+            pinchPrefetchTask = nil
             prefetchController.cancel()
         }
     }
@@ -238,14 +240,7 @@ struct MomentsPage: View {
                                 )
                             }
                         }
-                        .scaleEffect(
-                            reduceMotion ? 1 : CGFloat(pinchSession.interactiveScale),
-                            anchor: pinchAnchorPoint
-                        )
-                        .animation(
-                            Motion.animation(Motion.move, reduceMotion: reduceMotion),
-                            value: zoomTier
-                        )
+                        .environment(pinchFrames)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("moments.grid")
                         .accessibilityValue(Text(verbatim: "\(zoomTier.columnCount)"))
@@ -258,7 +253,10 @@ struct MomentsPage: View {
             .phoneTabBarScrollTracking(for: .moments)
             .background(Paper.canvas.ignoresSafeArea())
             .momentsPinchZoom(
+                frames: pinchFrames,
+                currentTier: { zoomTier },
                 isEnabled: { !sections.isEmpty && !isShowingFilter },
+                reduceMotion: reduceMotion,
                 onEvent: { (event: MomentsPinchEvent) in
                     handlePinchEvent(event, sections: sections, scrollProxy: scrollProxy)
                 }
@@ -271,8 +269,8 @@ struct MomentsPage: View {
         preview: ThumbnailImage?,
         scrollProxy: ScrollViewProxy
     ) {
-        guard !pinchSession.isActive,
-              Date().timeIntervalSince(lastPinchEndedAt) >= MomentsGridZoomPolicy.postPinchTapSuppressionInterval else {
+        guard !isPinching,
+              Date().timeIntervalSince(lastPinchEndedAt) >= MomentsGridPinchPolicy.postPinchTapSuppressionInterval else {
             return
         }
         switch zoomTier.tapAction(for: photo.id) {
@@ -294,39 +292,62 @@ struct MomentsPage: View {
         scrollProxy: ScrollViewProxy
     ) {
         switch event {
-        case .began(let centroid):
-            let anchorID: String? = visibleTracker.anchorPhotoID(
-                in: sections,
-                tier: zoomTier,
-                normalizedCentroid: centroid
-            )
-            pinchAnchorPoint = UnitPoint(x: centroid.x, y: centroid.y)
-            pinchSession.begin(tier: zoomTier, anchorPhotoID: anchorID)
+        case .began:
+            isPinching = true
+            anchorScrollTask?.cancel()
+            anchorScrollTask = nil
+            warmForPinch(sections: sections)
 
-        case .changed(let scale, let centroid):
-            if !pinchSession.isActive {
-                let anchorID: String? = visibleTracker.anchorPhotoID(
-                    in: sections,
-                    tier: zoomTier,
-                    normalizedCentroid: centroid
-                )
-                pinchAnchorPoint = UnitPoint(x: centroid.x, y: centroid.y)
-                pinchSession.begin(tier: zoomTier, anchorPhotoID: anchorID)
-            }
-            let result: MomentsPinchStepResult = pinchSession.update(scale: Double(scale))
-            if !result.steppedTiers.isEmpty {
-                applyTierChange(
-                    result.tier,
-                    anchorPhotoID: pinchSession.anchorPhotoID,
-                    scrollProxy: scrollProxy
-                )
+        case .layout(let tier):
+            // The pinch holds the grid in place while it is laid out again,
+            // so nothing here animates.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                zoomTier = tier
             }
 
-        case .ended:
+        case .reveal(let anchorPhotoID, let anchorY):
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
+            }
+
+        case .settled(let tier, let startTier):
+            isPinching = false
             lastPinchEndedAt = Date()
-            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
-                pinchSession.end()
+            if zoomTier != tier {
+                zoomTier = tier
             }
+            if tier != startTier {
+                zoomHapticTrigger += 1
+                MomentsGridZoomPersistence.save(tier)
+            }
+        }
+    }
+
+    /// Warms the photos a pinch may bring on screen, at the nine-column
+    /// size, so they arrive with their pictures as the grid shrinks.
+    private func warmForPinch(sections: [MomentsGridSection]) {
+        let candidates: [String] = MomentsGridPrefetchPolicy.pinchCandidatePhotoIDs(
+            sectionPhotoIDs: sections.map { (section: MomentsGridSection) -> [String] in section.photos.map(\.id) },
+            visiblePhotoIDs: visibleTracker.visibleIDs,
+            startColumns: zoomTier.columnCount
+        )
+        guard !candidates.isEmpty else { return }
+        let side = CGFloat(MomentsGridZoomTier.nineColumns.thumbnailTargetSidePoints)
+        let pixelSize: (width: Int, height: Int) = PhoneThumbnails.pixelSize(
+            for: CGSize(width: side, height: side),
+            scale: displayScale
+        )
+        pinchPrefetchTask?.cancel()
+        pinchPrefetchTask = Task { @MainActor [thumbnails] in
+            await thumbnails.prefetch(
+                photoIDs: candidates,
+                pixelSize: pixelSize,
+                maxConcurrency: MomentsGridPrefetchPolicy.defaultConcurrency
+            )
         }
     }
 
@@ -340,7 +361,6 @@ struct MomentsPage: View {
         MomentsGridZoomPersistence.save(nextTier)
         withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             zoomTier = nextTier
-            pinchSession.syncTier(nextTier)
             if let anchorPhotoID {
                 scrollProxy.scrollTo(anchorPhotoID, anchor: .center)
             }

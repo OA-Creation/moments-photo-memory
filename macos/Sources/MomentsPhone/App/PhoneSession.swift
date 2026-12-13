@@ -720,6 +720,9 @@ final class PhoneSession {
         var demo: DemoSeeder.SharedChapters?
         if let scenario, scenario.hasChapters {
             demo = try DemoSeeder.seedSharedChapters(context: container.mainContext, unsent: scenario.unsentMemories)
+            if let bulk = DemoSeeder.requestedBulkPhotos(in: ProcessInfo.processInfo.arguments) {
+                try DemoSeeder.seedBulkPhotos(context: container.mainContext, count: bulk)
+            }
         }
         // Demo memories never go to a model unless a test supplies its own.
         let noteService: PhotoNoteService = notes ?? PhotoNoteService(makeOrganizers: { [] })

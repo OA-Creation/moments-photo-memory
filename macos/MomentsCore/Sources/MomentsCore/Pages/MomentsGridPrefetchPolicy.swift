@@ -108,4 +108,46 @@ public enum MomentsGridPrefetchPolicy {
         }
         return ordered
     }
+
+    /// Most photos warmed when a pinch begins.
+    public static let pinchPrefetchLimit = 360
+
+    /// The photos a pinch that began at `startColumns` may bring on screen
+    /// once the grid is at nine columns: the photos around the visible ones,
+    /// as many as nine columns show in the same height, nearest first,
+    /// leaving out the visible ones (they are loaded already). Warmed when a
+    /// pinch begins so they show their pictures, not the empty well, as the
+    /// grid shrinks.
+    public static func pinchCandidatePhotoIDs(
+        sectionPhotoIDs: [[String]],
+        visiblePhotoIDs: Set<String>,
+        startColumns: Int,
+        limit: Int = pinchPrefetchLimit
+    ) -> [String] {
+        let ordered: [String] = sectionPhotoIDs.flatMap { $0 }
+        guard !ordered.isEmpty, !visiblePhotoIDs.isEmpty, limit > 0, startColumns < 9 else { return [] }
+        var first: Int?
+        var last: Int?
+        for (index, id) in ordered.enumerated() where visiblePhotoIDs.contains(id) {
+            if first == nil { first = index }
+            last = index
+        }
+        guard let first, let last else { return [] }
+        let visibleCount: Int = last - first + 1
+        let growth: Double = pow(9 / Double(max(1, startColumns)), 2)
+        let wanted: Int = min(Int((Double(visibleCount) * growth).rounded(.up)), limit + visibleCount)
+        let spare: Int = max(0, wanted - visibleCount)
+        var result: [String] = []
+        result.reserveCapacity(min(spare, limit))
+        var step = 1
+        while result.count < limit, step <= spare {
+            let after: Int = last + step
+            let before: Int = first - step
+            if after < ordered.count, !visiblePhotoIDs.contains(ordered[after]) { result.append(ordered[after]) }
+            if result.count < limit, before >= 0, !visiblePhotoIDs.contains(ordered[before]) { result.append(ordered[before]) }
+            if after >= ordered.count && before < 0 { break }
+            step += 1
+        }
+        return result
+    }
 }

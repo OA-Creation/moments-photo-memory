@@ -165,6 +165,7 @@ private struct MomentsPhotoTileCell: View {
     @Environment(PhoneActions.self) private var actions: PhoneActions?
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @State private var image: ThumbnailImage?
+    @State private var imageEdition: Int?
 
     private var targetSide: CGFloat {
         CGFloat(tier.thumbnailTargetSidePoints)
@@ -214,6 +215,10 @@ private struct MomentsPhotoTileCell: View {
                 .accessibilityIdentifier("moments.photo.favorite")
             }
         }
+        .background {
+            MomentsTileFrameProbe(photoID: photo.id)
+                .accessibilityHidden(true)
+        }
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityIdentifier("moments.photo")
         .onAppear {
@@ -223,8 +228,16 @@ private struct MomentsPhotoTileCell: View {
             onVisibilityChange?(photo.id, false)
         }
         .task(id: loadKey) {
+            let edition: Int = thumbnails.edition(of: photo.id)
             if let immediate = thumbnails.cachedImage(for: photo.id, size: target, scale: displayScale) {
                 image = immediate
+                imageEdition = edition
+                return
+            }
+            // Smaller tiles (a pinch or a tap to fewer columns) keep the
+            // sharper picture they have rather than decode a smaller one.
+            if let image, imageEdition == edition,
+               image.size.width * image.scale >= targetSide * displayScale * 0.98 {
                 return
             }
             // While iCloud sends the sharp copy (Optimize iPhone Storage), the
@@ -245,6 +258,7 @@ private struct MomentsPhotoTileCell: View {
             guard !Task.isCancelled, let loaded else { return }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 image = loaded
+                imageEdition = edition
             }
         }
     }

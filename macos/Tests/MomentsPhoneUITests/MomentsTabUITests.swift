@@ -136,6 +136,179 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.back", timeout: 1), "a swipe to the right from a Moments photo opened it")
     }
 
+    /// Pinching the grid (maple 2026-12-12, as in Photos): spreading two
+    /// fingers makes fewer, bigger photos a row, closing them more, smaller
+    /// ones; the grid settles on a tier when they lift and a pinch never
+    /// opens the photo under it. Taps, the long-press menu, scrolling and
+    /// the sideways swipe work as before afterwards.
+    func testPinchingTheGridChangesColumnsAndNothingElse() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "300"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        XCTAssertEqual(columns(of: grid), 3, "the grid starts at three columns")
+        let window: XCUIElement = app.windows.firstMatch
+
+        pinchMiddle(withScale: 0.6, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(5, of: grid), "closing two fingers did not show five a row")
+        pinchMiddle(withScale: 0.5, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(9, of: grid), "closing two fingers did not show nine a row")
+        XCTAssertNil(find("writing.back", timeout: 0.8), "closing two fingers opened a photo")
+
+        // A small, slow pinch falls back to the tier it started from.
+        pinchMiddle(withScale: 1.15, velocity: 0.3)
+        settle(0.6)
+        XCTAssertEqual(columns(of: grid), 9, "a small slow pinch changed the tier")
+
+        pinchMiddle(withScale: 2.8, velocity: 0.5)
+        XCTAssertTrue(waitForColumns(3, of: grid), "spreading from nine did not reach three a row")
+        pinchMiddle(withScale: 3.2, velocity: 0.5)
+        XCTAssertTrue(waitForColumns(1, of: grid), "spreading two fingers did not show one photo a row")
+        XCTAssertNil(find("writing.back", timeout: 0.8), "spreading two fingers opened a photo")
+        pinchMiddle(withScale: 0.45, velocity: -0.5)
+        XCTAssertTrue(waitForColumns(3, of: grid), "closing two fingers did not go back from one to three a row")
+        settle(0.5)
+
+        // Afterwards: scrolling, the long-press menu, a sideways swipe and a tap.
+        let tracked: XCUIElement = centerPhoto()
+        let beforeY: CGFloat = tracked.frame.minY
+        app.windows.firstMatch.swipeUp(velocity: .slow)
+        settle(0.6)
+        XCTAssertLessThan(tracked.frame.minY, beforeY - 40, "after a pinch a swipe up no longer scrolls the grid")
+        XCTAssertNil(find("writing.back", timeout: 0.5), "scrolling after a pinch opened a photo")
+
+        centerPhoto().press(forDuration: 1.2)
+        let favorite: XCUIElement = app.buttons["Favorite"].firstMatch
+        XCTAssertTrue(favorite.waitForExistence(timeout: timeout), "after a pinch a long press no longer opens the menu")
+        favorite.tap()
+        XCTAssertTrue(favorite.waitForNonExistence(timeout: timeout), "the photo menu did not close after Favorite")
+        settle(0.4)
+
+        let photo: XCUIElement = centerPhoto()
+        let frame: CGRect = photo.frame
+        point(x: frame.midX, y: frame.midY, in: window)
+            .press(forDuration: 0.05, thenDragTo: point(x: frame.midX - 70, y: frame.midY + 4, in: window), withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertNil(find("writing.back", timeout: 1.5), "a swipe to the left after a pinch opened a photo")
+        XCTAssertEqual(columns(of: grid), 3, "a sideways swipe changed the tier")
+
+        centerPhoto().tap()
+        expect("writing.back", "after a pinch a tap no longer opens the photo").tap()
+        XCTAssertTrue(waitForColumns(3, of: grid), "the tier did not survive opening a photo")
+    }
+
+    /// The photo under the fingers stays under them: after a pinch from
+    /// three to five a row and back, it is still in the row under the
+    /// fingers (it moves only sideways, into its column in the new tier, as
+    /// in Photos; maple 2026-12-12).
+    func testPinchKeepsThePhotoUnderTheFingers() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "600"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        // Away from the top, so the grid has room to scroll either way.
+        for _ in 0..<3 {
+            app.windows.firstMatch.swipeUp(velocity: .default)
+        }
+        settle(1.2)
+
+        var held: XCUIElement = centerPhoto()
+        let label: String = held.label
+        var fingersY: CGFloat = held.frame.midY
+        held.pinch(withScale: 0.72, velocity: -0.4)
+        XCTAssertTrue(waitForColumns(5, of: grid), "closing two fingers slowly did not settle on five a row")
+        settle(0.6)
+        held = photo(labelled: label)
+        XCTAssertTrue(held.exists, "the photo under the fingers left the screen (3 to 5)")
+        XCTAssertEqual(held.frame.midY, fingersY, accuracy: held.frame.height * 0.6, "the photo under the fingers moved away from them (3 to 5)")
+
+        fingersY = held.frame.midY
+        held.pinch(withScale: 1.5, velocity: 0.4)
+        XCTAssertTrue(waitForColumns(3, of: grid), "spreading two fingers slowly did not settle on three a row")
+        settle(0.6)
+        held = photo(labelled: label)
+        XCTAssertTrue(held.exists, "the photo under the fingers left the screen (5 to 3)")
+        XCTAssertEqual(held.frame.midY, fingersY, accuracy: held.frame.height * 0.6, "the photo under the fingers moved away from them (5 to 3)")
+        XCTAssertNil(find("writing.back", timeout: 0.5), "a pinch opened a photo")
+    }
+
+    /// Frame hitches while pinching a library of 4,000 synthetic photos in
+    /// and out across every tier (maple 2026-12-12). Records the system's
+    /// hitch metric; the numbers go in the pull request.
+    func testPinchingALargeLibraryHitchMetric() {
+        launch(more: ["-MomentsPhoneBulkPhotos", "4000"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing", timeout: 60)
+        expect("moments.photo", "Moments photo grid tile is missing")
+        for _ in 0..<4 {
+            app.windows.firstMatch.swipeUp(velocity: .fast)
+        }
+        settle(1.5)
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTHitchMetric(application: app)], options: options) {
+            pinchMiddle(withScale: 0.45, velocity: -1)
+            pinchMiddle(withScale: 0.6, velocity: -1)
+            pinchMiddle(withScale: 2.4, velocity: 1)
+            pinchMiddle(withScale: 2.4, velocity: 1)
+            pinchMiddle(withScale: 0.4, velocity: -1)
+        }
+        XCTAssertNil(find("writing.back", timeout: 0.5), "pinching opened a photo")
+    }
+
+    /// Pinches around the photo nearest the middle of the screen, so both
+    /// fingers start and end on the grid (not on the bars or search field).
+    private func pinchMiddle(withScale scale: CGFloat, velocity: CGFloat) {
+        centerPhoto().pinch(withScale: scale, velocity: velocity)
+    }
+
+    /// The photo tile nearest the middle of the window, found from one
+    /// snapshot of the accessibility tree (asking each of hundreds of tiles
+    /// in turn takes minutes at nine a row).
+    private func centerPhoto() -> XCUIElement {
+        let window: CGRect = app.windows.firstMatch.frame
+        let middle = CGPoint(x: window.midX, y: window.midY)
+        var best: (label: String, distance: CGFloat)?
+        if let root = try? app.snapshot() {
+            var stack: [XCUIElementSnapshot] = [root]
+            while let node = stack.popLast() {
+                if node.identifier == "moments.photo", window.intersects(node.frame), !node.label.isEmpty {
+                    let distance: CGFloat = hypot(node.frame.midX - middle.x, node.frame.midY - middle.y)
+                    if best.map({ distance < $0.distance }) ?? true {
+                        best = (node.label, distance)
+                    }
+                }
+                stack.append(contentsOf: node.children)
+            }
+        }
+        guard let best else { return app.descendants(matching: .any).matching(identifier: "moments.photo").firstMatch }
+        return photo(labelled: best.label)
+    }
+
+    /// How many photos a row the grid shows, from the width of a photo
+    /// tile (the grid's own element is lazy and leaves the
+    /// accessibility tree once its top scrolls away).
+    private func columns(of grid: XCUIElement) -> Int? {
+        let tile: XCUIElement = app.descendants(matching: .any).matching(identifier: "moments.photo").firstMatch
+        let width: CGFloat = app.windows.firstMatch.frame.width
+        guard tile.exists, tile.frame.width > 1 else { return nil }
+        let estimate: Int = Int((width / tile.frame.width).rounded())
+        return [1, 3, 5, 9].min { abs($0 - estimate) < abs($1 - estimate) }
+    }
+
+    private func waitForColumns(_ count: Int, of grid: XCUIElement) -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if columns(of: grid) == count { return true }
+            settle(0.15)
+        }
+        return false
+    }
+
+    private func photo(labelled label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "moments.photo")
+            .matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
     func testMomentsTabEmptyLibraryShowsWarmEmptyState() {
         launch(scenario: "empty")
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
