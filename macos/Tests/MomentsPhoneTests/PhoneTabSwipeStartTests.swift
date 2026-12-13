@@ -100,55 +100,46 @@ final class PhoneTabSwipeStartTests: XCTestCase {
         XCTAssertEqual(start.velocityX, 0)
     }
 
-    /// A slow swipe held halfway and then released goes back: the release
-    /// reads no speed, and the speed seen while the finger still moved does
-    /// not stand in (review of #585).
+    /// A swipe held halfway and then released goes back: a finger that
+    /// rested before it lifted has no speed, even when UIKit still reads
+    /// the speed it had before it stopped (review of #585).
     func testASwipeThatStopsBeforeLiftingGoesByDistance() {
         let sign: CGFloat = PhoneNativeTabSwipePolicy.visualSlideSign(fromIndex: 2, toIndex: 1, isRightToLeft: false)
         let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
-            translationX: 80,
+            translationX: 110,
             containerWidth: 402,
             visualSlideSign: sign
         )
-        // A slow swipe: `.began` read its own movement.
-        let slow = PhoneNativeTabSwipeStart.resolve(
-            beganTranslation: CGPoint(x: 12, y: 0),
-            beganVelocity: CGPoint(x: 300, y: 0),
-            seenTranslation: CGPoint(x: 12, y: 0),
-            seenVelocity: CGPoint(x: 300, y: 0),
-            secondsSinceTouchDown: 0.2
-        )
-        XCTAssertFalse(slow.isMadeUp)
-        for pause in [0.0, 0.03, 0.5] {
+        for (read, madeUp) in [(CGFloat(730), false), (0, false), (0, true), (2_400, true)] {
             let released: CGFloat = PhoneNativeTabSwipeStart.releaseVelocityX(
-                read: 0,
-                lastSeen: 700,
-                startWasMadeUp: slow.isMadeUp,
-                secondsSinceLastMove: pause
+                read: read,
+                lastSeen: 2_400,
+                startWasMadeUp: madeUp,
+                stillBeforeLift: 0.5
             )
-            XCTAssertEqual(released, 0, "a slow swipe's release is judged by what it reads (pause \(pause))")
+            XCTAssertEqual(released, 0, "a finger that rested 0.5 s has no speed (read \(read))")
             XCTAssertFalse(PhoneNativeTabSwipePolicy.shouldFinishTransition(
                 progress: progress,
                 velocityX: released,
                 visualSlideSign: sign
             ))
         }
-        // A quick flick that stopped and then lifted: gone back too.
-        let held: CGFloat = PhoneNativeTabSwipeStart.releaseVelocityX(
-            read: 0,
-            lastSeen: 2_400,
-            startWasMadeUp: true,
-            secondsSinceLastMove: 0.4
+        // A slow swipe that lifts as it moves keeps what it reads.
+        XCTAssertEqual(
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: 0, lastSeen: 700, startWasMadeUp: false, stillBeforeLift: 0.01),
+            0
         )
-        XCTAssertEqual(held, 0)
-        XCTAssertFalse(PhoneNativeTabSwipePolicy.shouldFinishTransition(progress: progress, velocityX: held, visualSlideSign: sign))
+        XCTAssertEqual(
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: 300, lastSeen: 700, startWasMadeUp: false, stillBeforeLift: 0.01),
+            300
+        )
     }
 
     /// A quick flick that lifts as it moves keeps its speed when the
     /// release reads none, and a release that reads a speed keeps its own.
     func testAFlickThatLiftsWhileMovingKeepsItsSpeed() {
         XCTAssertEqual(
-            PhoneNativeTabSwipeStart.releaseVelocityX(read: 0, lastSeen: 2_400, startWasMadeUp: true, secondsSinceLastMove: 0.01),
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: 0, lastSeen: 2_400, startWasMadeUp: true, stillBeforeLift: 0.008),
             2_400
         )
         XCTAssertEqual(
@@ -156,12 +147,16 @@ final class PhoneTabSwipeStartTests: XCTestCase {
                 read: 0,
                 lastSeen: 2_400,
                 startWasMadeUp: true,
-                secondsSinceLastMove: PhoneNativeTabSwipeStart.flickReleaseWindow
+                stillBeforeLift: PhoneNativeTabSwipeStart.flickReleaseWindow
             ),
             2_400
         )
         XCTAssertEqual(
-            PhoneNativeTabSwipeStart.releaseVelocityX(read: -900, lastSeen: 2_400, startWasMadeUp: true, secondsSinceLastMove: 0.5),
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: 0, lastSeen: 2_400, startWasMadeUp: true, stillBeforeLift: nil),
+            2_400
+        )
+        XCTAssertEqual(
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: -900, lastSeen: 2_400, startWasMadeUp: true, stillBeforeLift: 0.01),
             -900
         )
         XCTAssertTrue(PhoneNativeTabSwipeStart.resolve(
