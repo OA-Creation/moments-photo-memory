@@ -298,20 +298,16 @@ struct MomentsPage: View {
             anchorScrollTask = nil
             warmForPinch(sections: sections)
 
-        case .layout(let tier):
+        case .layout(let tier, let anchorPhotoID, let anchorY):
             // The pinch holds the grid in place while it is laid out again,
             // so nothing here animates.
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 zoomTier = tier
-            }
-
-        case .reveal(let anchorPhotoID, let anchorY):
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
+                if let anchorPhotoID {
+                    scrollProxy.scrollTo(anchorPhotoID, anchor: UnitPoint(x: 0.5, y: anchorY))
+                }
             }
 
         case .settled(let tier, let startTier):

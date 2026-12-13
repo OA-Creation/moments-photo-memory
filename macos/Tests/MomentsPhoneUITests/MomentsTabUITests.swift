@@ -231,9 +231,10 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.back", timeout: 0.5), "a pinch opened a photo")
     }
 
-    /// Frame hitches while pinching a library of 4,000 synthetic photos in
-    /// and out across every tier (maple 2026-12-12). Records the system's
-    /// hitch metric; the numbers go in the pull request.
+    /// Pinching a library of 4,000 synthetic photos in and out across every
+    /// tier (maple 2026-12-12) opens nothing and keeps the app running. The
+    /// system's hitch metric records on a device; the simulator leaves it
+    /// empty.
     func testPinchingALargeLibraryHitchMetric() {
         launch(more: ["-MomentsPhoneBulkPhotos", "4000"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
@@ -258,6 +259,7 @@ final class MomentsTabUITests: PhoneUITestCase {
     /// Pinches around the photo nearest the middle of the screen, so both
     /// fingers start and end on the grid (not on the bars or search field).
     private func pinchMiddle(withScale scale: CGFloat, velocity: CGFloat) {
+        settle(0.6)
         centerPhoto().pinch(withScale: scale, velocity: velocity)
     }
 

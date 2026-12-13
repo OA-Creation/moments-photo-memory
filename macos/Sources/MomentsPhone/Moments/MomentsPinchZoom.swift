@@ -106,13 +106,11 @@ struct MomentsTileFrameProbe: View {
 enum MomentsPinchEvent {
     /// Two fingers came down on the grid.
     case began
-    /// Lay the grid out in `tier`, without animation: the pinch keeps the
-    /// photo under the fingers in place.
-    case layout(tier: MomentsGridZoomTier)
-    /// The photo under the fingers was not laid out near the screen in the
-    /// new tier: scroll it to about `anchorY` (0 top, 1 bottom of the
-    /// scroll view), without animation, so it reports where it is.
-    case reveal(anchorPhotoID: String, anchorY: CGFloat)
+    /// Lay the grid out in `tier` and scroll `anchorPhotoID` (the photo
+    /// under the fingers) to about `anchorY` (0 top, 1 bottom of the scroll
+    /// view), so it is laid out on screen and reports where it is; the
+    /// pinch then corrects the rest. Without animation.
+    case layout(tier: MomentsGridZoomTier, anchorPhotoID: String?, anchorY: CGFloat)
     /// The fingers lifted and the grid has settled in `tier`.
     case settled(tier: MomentsGridZoomTier, startTier: MomentsGridZoomTier)
 }
@@ -275,8 +273,6 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
     private var isSpringing = false
     private var springCorrections = 0
     private static let maxSpringCorrections = 4
-    private var revealTask: Task<Void, Never>?
-    private static let revealDelay: Duration = .milliseconds(50)
 
     private init(hostView: UIView, navigationController: UINavigationController?, hooks: MomentsPinchHooks) {
         self.hostView = hostView
@@ -398,16 +394,7 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func requestLayout(_ tier: MomentsGridZoomTier) {
         ensureAnchor()
         requestedTier = tier
-        hooks.onEvent(.layout(tier: tier))
-        // Usually the photo under the fingers reports its new place in the
-        // same update. If it was laid out far off screen it is not drawn and
-        // cannot: then it is scrolled to.
-        revealTask?.cancel()
-        revealTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.revealDelay)
-            guard !Task.isCancelled, let self, self.requestedTier == tier, let id = self.anchor?.id else { return }
-            self.hooks.onEvent(.reveal(anchorPhotoID: id, anchorY: self.anchorY()))
-        }
+        hooks.onEvent(.layout(tier: tier, anchorPhotoID: anchor?.id, anchorY: anchorY()))
     }
 
     private func anchorY() -> CGFloat {
@@ -444,8 +431,6 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
             // The grid is now laid out in the tier asked for.
             layoutTier = requestedTier
             self.requestedTier = nil
-            revealTask?.cancel()
-            revealTask = nil
             let settling: Bool = phase == .settling
             realign(anchorFrame: frame, targetY: settling ? fingers.y : focus.y)
             if settling {
@@ -578,8 +563,6 @@ final class MomentsPinchCoordinator: NSObject, UIGestureRecognizerDelegate {
     private func finish() {
         settleTask?.cancel()
         settleTask = nil
-        revealTask?.cancel()
-        revealTask = nil
         let start: MomentsGridZoomTier = pinch?.startTier ?? layoutTier
         let settledTier: MomentsGridZoomTier = layoutTier
         let wasActive: Bool = phase != .idle
