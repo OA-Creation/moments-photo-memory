@@ -120,22 +120,31 @@ final class PhoneTabSwipePan: UIPanGestureRecognizer {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         if let touch = touches.first {
-            let location: CGPoint = touch.location(in: nil)
-            if let lastLocation, hypot(location.x - lastLocation.x, location.y - lastLocation.y) < 0.5 {
-                // Resting: not a move.
-            } else {
-                lastMoveTimestamp = touch.timestamp
-                lastLocation = location
-            }
+            noteMoves(of: touch, in: event)
         }
         super.touchesMoved(touches, with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         if let touch = touches.first {
+            noteMoves(of: touch, in: event)
             liftTimestamp = touch.timestamp
         }
         super.touchesEnded(touches, with: event)
+    }
+
+    /// Goes through every sample the event holds: when the main thread is
+    /// busy, UIKit hands over the moves in one batch and the touch itself
+    /// carries only the latest sample's time.
+    private func noteMoves(of touch: UITouch, in event: UIEvent) {
+        for sample in event.coalescedTouches(for: touch) ?? [touch] {
+            let location: CGPoint = sample.location(in: nil)
+            if let lastLocation, hypot(location.x - lastLocation.x, location.y - lastLocation.y) < 0.5 {
+                continue
+            }
+            lastMoveTimestamp = sample.timestamp
+            lastLocation = location
+        }
     }
 
     override func reset() {
