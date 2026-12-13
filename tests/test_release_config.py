@@ -197,6 +197,9 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertLess(plan.index("notarytool submit"), plan.index("stapler staple"))
             self.assertNotIn("git tag", plan)
             self.assertNotIn("git push", plan)
+            # The fallback makes no appcast, and says its DMG is not for a Release.
+            self.assertIn("no Sparkle signature or appcast.xml: install it by hand, never attach it to a GitHub Release", plan)
+            self.assertIn("It makes no appcast.xml and no Sparkle signature", script)
             with open(out / "ExportOptions.plist", "rb") as handle:
                 options = plistlib.load(handle)
             self.assertEqual(options["method"], "developer-id")
@@ -640,7 +643,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
             "APPLE_ID": "release@example.invalid",
             "APPLE_PASSWORD": "stub-notary-password",
             "MOMENTS_FEEDBACK_HOST": "",
-            "SPARKLE_ED_PRIVATE_KEY": "stub-sparkle-key",
+            "HAS_SPARKLE_KEY": "true",
             "GITHUB_REPOSITORY": "OA-Creation/Moments",
         }
         cases = (
@@ -652,6 +655,11 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
             ("tag_push_valid", "push", "tag", "v0.11.0", "", "", "", 0, {"tag": "v0.11.0", "create_release": "true", "notarize": "true"}),
             ("tag_push_without_sparkle_key_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "SPARKLE_ED_PRIVATE_KEY (Sparkle EdDSA private key"),
             ("dispatch_build_only_without_sparkle_key", "workflow_dispatch", "branch", "main", "true", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "true"}),
+            # A release's notes are checked here, before the Mac build; a build-only run needs none.
+            ("tag_push_without_notes_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "No release notes at docs/release-notes/0.11.0.md"),
+            ("tag_push_with_one_language_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "needs a '## 中文' and a '## English' section"),
+            ("dispatch_release_tag_without_notes_rejected", "workflow_dispatch", "branch", "main", "true", "false", "v0.11.0", 1, "No release notes"),
+            ("dispatch_build_only_without_notes", "workflow_dispatch", "branch", "main", "true", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "true"}),
         )
         for label, event, ref_type, ref_name, in_notarize, in_create, in_tag, expected_rc, expected in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
@@ -666,6 +674,14 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     '    MARKETING_VERSION: "0.11.0"\n',
                     encoding="utf-8",
                 )
+                (repo / "scripts").mkdir()
+                shutil.copy(ROOT / "scripts" / "sparkle_appcast.py", repo / "scripts" / "sparkle_appcast.py")
+                notes = repo / "docs" / "release-notes" / "0.11.0.md"
+                notes.parent.mkdir(parents=True)
+                if "one_language" in label:
+                    notes.write_text("# Moments 0.11.0\n\n## 中文\n新版本。\n", encoding="utf-8")
+                elif "without_notes" not in label:
+                    notes.write_text("# Moments 0.11.0\n\n## 中文\n新版本。\n\n## English\nA new version.\n", encoding="utf-8")
                 gh_output = base / "github_output"
                 gh_output.write_text("", encoding="utf-8")
                 env = {
@@ -680,7 +696,7 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     **base_secrets,
                 }
                 if "without_sparkle_key" in label:
-                    env["SPARKLE_ED_PRIVATE_KEY"] = ""
+                    env["HAS_SPARKLE_KEY"] = "false"
                 result = subprocess.run(
                     [self.SYSTEM_BASH, "-c", script],
                     cwd=repo,

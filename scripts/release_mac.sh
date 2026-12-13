@@ -7,6 +7,13 @@ set -euo pipefail
 # notarized and stapled, with a matching .dmg.sha256 checksum. Local reference
 # fallback for .github/workflows/release-mac.yml.
 #
+# It makes no appcast.xml and no Sparkle signature, so its DMG is for
+# installing by hand only, never for a GitHub Release: installed copies read
+# their updates from the latest Release's appcast.xml, and a Release without
+# one breaks every copy's update check until the next proper release. Publish
+# only through the workflow (a v* tag), which signs the update and writes the
+# appcast (scripts/sparkle_appcast.py).
+#
 # Usage:
 #   scripts/release_mac.sh [--notarize] [--out DIR.noindex] [--preflight DIR] [--force] [--dry-run]
 #
@@ -358,9 +365,11 @@ if [[ $dry_run -eq 0 ]]; then
     echo "notarized: $notarized"
     echo "preflight: $preflight_note"
     echo "architectures: arm64"
+    echo "Sparkle appcast: none (install by hand only; publish through release-mac.yml)"
     echo "artifact: $dmg_name"
     echo "sha256: $sha256"
   } > "$out/BUILD-INFO.txt"
   cat "$out/BUILD-INFO.txt"
 fi
 echo "release: done: $package (notarized: $notarized)"
+echo "release: this DMG has no Sparkle signature or appcast.xml: install it by hand, never attach it to a GitHub Release (publish with a v* tag through release-mac.yml)."

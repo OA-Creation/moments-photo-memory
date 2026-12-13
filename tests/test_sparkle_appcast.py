@@ -15,6 +15,7 @@ import textwrap
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "sparkle_appcast.py"
@@ -79,7 +80,8 @@ class AppcastStepTests(unittest.TestCase):
         self.sign_update = base / "sign_update"
         self.sign_update.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
-            import base64, importlib.util, sys
+            import base64, importlib.util, os, sys
+            assert "SPARKLE_ED_PRIVATE_KEY" not in os.environ, "the key reached sign_update's environment"
             spec = importlib.util.spec_from_file_location("s", {str(SCRIPT)!r})
             s = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)
             open({str(self.argv_log)!r}, "w").write(repr(sys.argv))
@@ -147,7 +149,10 @@ class AppcastStepTests(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_the_key_goes_only_to_standard_input_and_is_never_printed(self):
-        code, output = self.run_step()
+        # In the workflow the key is in the step's environment; sign_update
+        # must not inherit it there either.
+        with mock.patch.dict(os.environ, {"SPARKLE_ED_PRIVATE_KEY": PRIVATE}):
+            code, output = self.run_step()
         self.assertEqual(code, 0, output)
         self.assertNotIn(PRIVATE, output)
         self.assertNotIn(PRIVATE, self.argv_log.read_text())
@@ -179,6 +184,61 @@ class AppcastStepTests(unittest.TestCase):
         code, output = self.run_step()
         self.assertEqual(code, 1)
         self.assertIn("'## English'", output)
+        self.assertFalse(self.out.exists())
+
+    def test_a_release_without_notes_fails(self):
+        self.notes.unlink()
+        code, output = self.run_step()
+        self.assertEqual(code, 1)
+        self.assertIn("No release notes at", output)
+        self.assertFalse(self.out.exists())
+
+    def test_a_build_only_run_without_notes_still_writes_a_signed_appcast(self):
+        for text in (None, "# Moments 1.1.0\n\n## 中文说明\n新版本。\n"):
+            with self.subTest(notes=text):
+                if text is None:
+                    self.notes.unlink(missing_ok=True)
+                else:
+                    self.notes.write_text(text, encoding="utf-8")
+                code, output = self.run_step(require=False)
+                self.assertEqual(code, 0, output)
+                self.assertIn("::warning::", output)
+                item = ET.parse(self.out).getroot().find("./channel/item")
+                self.assertEqual(item.findall("description"), [])
+                self.assertIsNotNone(item.find("enclosure").get(f"{SPARKLE}edSignature"))
+
+    def test_check_notes_is_what_the_validate_job_runs(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        import io
+        cases = (
+            (NOTES, 0, "Chinese and an English half"),
+            ("# Moments 1.1.0\n\n## 中文\n新版本。\n", 1, "'## English'"),
+            ("# Moments 1.1.0\n\n## 中文\n\n## English\nNew.\n", 1, "zh-Hans half"),
+            (None, 1, "No release notes"),
+        )
+        for text, expected, message in cases:
+            with self.subTest(notes=text):
+                if text is None:
+                    self.notes.unlink(missing_ok=True)
+                else:
+                    self.notes.write_text(text, encoding="utf-8")
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = appcast.main(["--check-notes", str(self.notes)], {})
+                self.assertEqual(code, expected)
+                self.assertIn(message, out.getvalue() + err.getvalue())
+
+    def test_the_feed_must_be_this_repositorys_latest_appcast(self):
+        info_path = self.app / "Contents" / "Info.plist"
+        with open(info_path, "rb") as handle:
+            info = plistlib.load(handle)
+        info["SUFeedURL"] = "https://github.com/someone/else/releases/latest/download/appcast.xml"
+        with open(info_path, "wb") as handle:
+            plistlib.dump(info, handle)
+        code, output = self.run_step()
+        self.assertEqual(code, 1)
+        self.assertIn("SUFeedURL", output)
+        self.assertFalse(self.out.exists())
 
     # --- the appcast ------------------------------------------------------------
 
@@ -226,10 +286,17 @@ class ReleaseWorkflowWiringTests(unittest.TestCase):
 
     def test_validate_requires_the_secret_for_every_release(self):
         validate = self.workflow.split("\n  release:\n", 1)[0]
-        self.assertIn("SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}", validate)
+        # Only whether the secret is set reaches the Linux job, never the key.
+        self.assertIn("HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}", validate)
+        self.assertNotIn("SPARKLE_ED_PRIVATE_KEY: ${{", validate)
         self.assertRegex(
             validate,
-            r'if \[\[ "\$create_release" == "true" \]\]; then\n\s+\[\[ -n "\$\{SPARKLE_ED_PRIVATE_KEY:-\}" \]\] \|\| missing\+=',
+            r'if \[\[ "\$create_release" == "true" \]\]; then\n\s+\[\[ "\$\{HAS_SPARKLE_KEY:-false\}" == "true" \]\] \|\| missing\+=',
+        )
+        # The notes are checked there too, before the Mac build, and only for a release.
+        self.assertRegex(
+            validate,
+            r'if \[\[ "\$create_release" == "true" \]\]; then\n\s+python3 scripts/sparkle_appcast.py --check-notes "docs/release-notes/\$\{mac_version\}.md"',
         )
 
     def test_the_appcast_is_made_after_notarizing_and_stapling(self):
@@ -274,10 +341,15 @@ class ReleaseWorkflowWiringTests(unittest.TestCase):
 class SparkleWiringTests(unittest.TestCase):
     def test_sparkle_is_pinned_and_linked_into_the_mac_app_only(self):
         project = (ROOT / "macos" / "project.yml").read_text(encoding="utf-8")
-        package = re.search(r"\n  Sparkle:\n    url: (\S+)\n    exactVersion: (\S+)\n", project)
-        self.assertIsNotNone(package, "Sparkle must be pinned with exactVersion")
+        # Pinned by commit, with the release it is beside it: a tag can be moved,
+        # and this code gets the key that signs updates.
+        package = re.search(r"\n  Sparkle:\n    url: (\S+)\n    revision: ([0-9a-f]{40}) # (\S+)\n", project)
+        self.assertIsNotNone(package, "Sparkle must be pinned with revision: <commit> # <version>")
         self.assertEqual(package.group(1), "https://github.com/sparkle-project/Sparkle")
-        self.assertRegex(package.group(2), r"^\d+\.\d+\.\d+$")
+        self.assertRegex(package.group(3), r"^\d+\.\d+\.\d+$")
+        # The comment above says how to check the commit against the tag.
+        self.assertIn(f"refs/tags/{package.group(3)}", project)
+        self.assertIn(package.group(2)[:7], project.split("\n  Sparkle:\n", 1)[0])
         targets = "\n" + project.split("\ntargets:\n", 1)[1]
         mac = targets.split("\n  Moments:\n", 1)[1].split("\n  MomentsTests:\n", 1)[0]
         self.assertIn("- package: Sparkle", mac)

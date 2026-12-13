@@ -30,10 +30,13 @@ packages:
     path: MomentsCore
   # Built-in updates for the Mac app (Settings/AppUpdates.swift). Mac only:
   # the iPhone app updates through TestFlight and never links it. Pinned to
-  # one release; a newer one comes in its own PR.
+  # one release by its commit, so a moved tag cannot swap the code that gets
+  # the signing key: ab7d712… is what tag 2.10.1 points to (check with
+  # `git ls-remote https://github.com/sparkle-project/Sparkle refs/tags/2.10.1`).
+  # A newer release comes in its own PR, changing both lines.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.1
+    revision: ab7d71291238df6e0492143b120c9b696a35f603 # 2.10.1
 
 targets:
   Moments:

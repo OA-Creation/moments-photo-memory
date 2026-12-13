@@ -96,14 +96,49 @@ final class AppUpdatesTests: XCTestCase {
                       "Only a separator may sit between About and Check for Updates…: \(titles)")
     }
 
-    // MARK: - Tests never start it
+    // MARK: - Only a release build starts it
 
     func testTestsAndProbesNeverStartTheUpdater() {
-        XCTAssertTrue(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:]))
-        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments"], environment: ["XCTestConfigurationFilePath": "/tmp/x"]))
-        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments", "-MomentsUITesting"], environment: [:]))
-        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments", "-MomentsUITestStoreDirectory", "/tmp/s"], environment: [:]))
-        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments", "-MomentsUITestPageProbe", "/tmp/p"], environment: [:]))
+        let release = (build: "812", signed: true)
+        XCTAssertTrue(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:],
+                                               buildNumber: release.build, signedWithDeveloperID: release.signed))
+        for (arguments, environment) in [
+            (["Moments"], ["XCTestConfigurationFilePath": "/tmp/x"]),
+            (["Moments", "-MomentsUITesting"], [:]),
+            (["Moments", "-MomentsUITestStoreDirectory", "/tmp/s"], [:]),
+            (["Moments", "-MomentsUITestPageProbe", "/tmp/p"], [:]),
+        ] as [([String], [String: String])] {
+            XCTAssertFalse(AppUpdates.startsUpdater(arguments: arguments, environment: environment,
+                                                    buildNumber: release.build, signedWithDeveloperID: release.signed),
+                           "\(arguments) \(environment)")
+        }
+    }
+
+    func testDevelopmentAndPreviewBuildsNeverStartTheUpdater() {
+        // Built from Xcode or by CI: the committed build number, 1.
+        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:],
+                                                buildNumber: "1", signedWithDeveloperID: true))
+        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:],
+                                                buildNumber: nil, signedWithDeveloperID: true))
+        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:],
+                                                buildNumber: "", signedWithDeveloperID: true))
+        // A real build number but not signed with Developer ID (ad hoc, a development certificate).
+        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:],
+                                                buildNumber: "812", signedWithDeveloperID: false))
+        // The signature is not even looked at for a development build number.
+        XCTAssertFalse(AppUpdates.startsUpdater(arguments: ["Moments"], environment: [:], buildNumber: "1",
+                                                signedWithDeveloperID: { XCTFail("signature checked"); return true }()))
+    }
+
+    func testThisTestBuildIsNotSignedWithDeveloperID() {
+        // The test host is built without signing (or ad hoc), like every
+        // build that is not a release; the real check must say so.
+        XCTAssertFalse(AppUpdates.isSignedWithDeveloperID())
+        XCTAssertFalse(AppUpdates.startsUpdater(
+            arguments: ["Moments"], environment: [:],
+            buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+            signedWithDeveloperID: AppUpdates.isSignedWithDeveloperID()
+        ))
     }
 
     private func drainMainQueue() async {

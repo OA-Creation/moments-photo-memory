@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Security
 import Sparkle
 import SwiftUI
 
@@ -53,18 +54,48 @@ final class AppUpdates {
         updater.checkForUpdates()
     }
 
-    /// The app's updater. Tests and UI tests never start it: no network, no
-    /// update window over a test.
+    /// The app's updater. Only a release build starts it: tests, UI tests and
+    /// builds from Xcode never check, so nothing reaches the network or opens
+    /// an update window over a test, and no development build is offered the
+    /// last release as an "update" (which would replace it).
     static func makeForApp(arguments: [String] = ProcessInfo.processInfo.arguments,
-                           environment: [String: String] = ProcessInfo.processInfo.environment) -> AppUpdates {
-        AppUpdates(updater: SparkleUpdater(starting: startsUpdater(arguments: arguments, environment: environment)))
+                           environment: [String: String] = ProcessInfo.processInfo.environment,
+                           bundle: Bundle = .main) -> AppUpdates {
+        let starts = startsUpdater(
+            arguments: arguments,
+            environment: environment,
+            buildNumber: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+            signedWithDeveloperID: isSignedWithDeveloperID()
+        )
+        return AppUpdates(updater: SparkleUpdater(starting: starts))
     }
 
-    /// False in a test host (unit tests) and in the app under a UI test or a
-    /// page probe, which pass `-MomentsUITest…` launch arguments.
-    nonisolated static func startsUpdater(arguments: [String], environment: [String: String]) -> Bool {
+    /// False in a test host (unit tests), in the app under a UI test or a page
+    /// probe (they pass `-MomentsUITest…` launch arguments), and in any build
+    /// that is not a release: the committed build number is 1 (a release's is
+    /// its commit count) and only a release is signed with Developer ID.
+    nonisolated static func startsUpdater(arguments: [String],
+                                          environment: [String: String],
+                                          buildNumber: String?,
+                                          signedWithDeveloperID: @autoclosure () -> Bool) -> Bool {
         if environment["XCTestConfigurationFilePath"] != nil { return false }
-        return !arguments.contains { $0.hasPrefix("-MomentsUITest") }
+        if arguments.contains(where: { $0.hasPrefix("-MomentsUITest") }) { return false }
+        guard let buildNumber, !buildNumber.isEmpty, buildNumber != "1" else { return false }
+        return signedWithDeveloperID()
+    }
+
+    /// Whether the running app carries a Developer ID Application signature
+    /// (Apple's anchor, the Developer ID intermediate and leaf). Checks the
+    /// running process, so it does not read the whole bundle at launch.
+    nonisolated static func isSignedWithDeveloperID() -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf(SecCSFlags(), &code) == errSecSuccess, let code else { return false }
+        var requirement: SecRequirement?
+        let developerID = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
+            + "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        guard SecRequirementCreateWithString(developerID as CFString, SecCSFlags(), &requirement) == errSecSuccess,
+              let requirement else { return false }
+        return SecCodeCheckValidity(code, SecCSFlags(), requirement) == errSecSuccess
     }
 }
 

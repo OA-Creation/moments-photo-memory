@@ -81,7 +81,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           MOMENTS_FEEDBACK_HOST: ${{ secrets.MOMENTS_FEEDBACK_HOST }}
-          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          # Only whether it is set: the key itself never reaches this job.
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
 
@@ -154,7 +155,7 @@ jobs:
           # A release reaches installed copies through Sparkle's appcast,
           # which only a signed DMG can join.
           if [[ "$create_release" == "true" ]]; then
-            [[ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ]] || missing+=("SPARKLE_ED_PRIVATE_KEY (Sparkle EdDSA private key from the owner's login keychain; without it installed copies are never offered this release)")
+            [[ "${HAS_SPARKLE_KEY:-false}" == "true" ]] || missing+=("SPARKLE_ED_PRIVATE_KEY (Sparkle EdDSA private key from the owner's login keychain; without it installed copies are never offered this release)")
           fi
 
           if [[ ${#missing[@]} -gt 0 ]]; then
@@ -165,6 +166,15 @@ jobs:
             echo ""
             echo "Set them with 'gh secret set <NAME> -R $GITHUB_REPOSITORY' and re-run."
             exit 1
+          fi
+
+          # 5. A release's notes go into the appcast, so they must be there,
+          # with a Chinese and an English half, before the Mac spends half an
+          # hour building and notarizing (and before the iPhone's TestFlight
+          # upload of the same tag gets ahead of it). A build-only run does not
+          # need them.
+          if [[ "$create_release" == "true" ]]; then
+            python3 scripts/sparkle_appcast.py --check-notes "docs/release-notes/${mac_version}.md"
           fi
 
           if [[ -n "$MOMENTS_FEEDBACK_HOST" ]]; then
@@ -572,7 +582,10 @@ jobs:
       # pinned Sparkle package the build resolved) signs it with the secret on
       # standard input; scripts/sparkle_appcast.py checks the tag against the
       # app's version and the signature against the app's SUPublicEDKey, then
-      # writes appcast.xml for the same Release.
+      # writes appcast.xml for the same Release. A build-only run (no Release)
+      # signs too, as a rehearsal: without the secret it only warns, and
+      # without release notes (checked for a release in validate) the appcast
+      # goes without them.
       - name: Sign the update and write appcast.xml
         if: env.NOTARIZE == 'true'
         env:

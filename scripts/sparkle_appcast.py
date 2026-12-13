@@ -5,6 +5,7 @@
         --tag vX.Y.Z --sign-update path/to/sign_update \\
         --notes docs/release-notes/X.Y.Z.md --repository OWNER/REPO \\
         --out appcast.xml [--require-key]
+    sparkle_appcast.py --check-notes docs/release-notes/X.Y.Z.md
 
 Run by .github/workflows/release-mac.yml after the DMG is notarized and
 stapled (stapling changes the file, so it is signed last). The private
@@ -24,8 +25,14 @@ pre-release's. The release notes are docs/release-notes/<version>.md, split
 into its Chinese and English halves; Sparkle shows the one in the person's
 language (xml:lang), English when neither matches.
 
-With --require-key (a release is being made) a missing secret is an error;
-without it (a build-only run) the script says so and writes nothing.
+With --require-key (a release is being made) a missing secret, or release
+notes that are missing or lack a half, is an error. Without it (a build-only
+run) a missing secret writes nothing and missing notes write the appcast
+without them, each with a warning, so a build of a commit whose notes are
+not written yet still finishes.
+
+--check-notes only checks a release's notes; the workflow's Linux validate
+job runs it before the Mac build starts.
 """
 import argparse
 import base64
@@ -182,6 +189,13 @@ def check_tag(tag, info):
         raise AppcastError(f"The build number must be a whole number for Sparkle to compare; got '{info['CFBundleVersion']}'.")
 
 
+def check_feed(info, repository):
+    """The app reads its updates where this release's appcast.xml will be."""
+    expected = f"https://github.com/{repository}/releases/latest/download/appcast.xml"
+    if info["SUFeedURL"] != expected:
+        raise AppcastError(f"SUFeedURL in the app is {info['SUFeedURL']}, not {expected}: installed copies would never read this appcast.")
+
+
 def public_key_of(info):
     try:
         key = base64.b64decode(info["SUPublicEDKey"], validate=True)
@@ -227,7 +241,16 @@ def markdown_to_html(markdown):
     return "\n".join(out)
 
 
-def split_notes(text):
+def read_notes(path):
+    """A release's notes, as HTML halves; an error says what is missing."""
+    path = Path(path)
+    if not path.is_file():
+        raise AppcastError(f"No release notes at {path}; every release that updates people needs them "
+                           "(a '## 中文' and a '## English' half).")
+    return split_notes(path.read_text(encoding="utf-8"), path)
+
+
+def split_notes(text, path="the release notes"):
     """{'zh-Hans': ..., 'en': ...} from the '## 中文' and '## English' halves."""
     halves, current = {}, None
     for line in text.splitlines():
@@ -243,12 +266,12 @@ def split_notes(text):
         if current:
             halves[current].append(line)
     if set(halves) != {"zh-Hans", "en"}:
-        raise AppcastError("The release notes need a '## 中文' and a '## English' section.")
+        raise AppcastError(f"{path} needs a '## 中文' and a '## English' section, headed exactly so.")
     result = {}
     for language, lines in halves.items():
         body = "\n".join(lines).strip()
         if not body:
-            raise AppcastError(f"The {language} release notes are empty.")
+            raise AppcastError(f"The {language} half of {path} is empty.")
         result[language] = markdown_to_html(body)
     return result
 
@@ -264,6 +287,8 @@ def sign(sign_update, dmg, private_key):
             capture_output=True,
             text=True,
             check=False,
+            # The key goes in on standard input only, not in sign_update's environment.
+            env={name: value for name, value in os.environ.items() if name != KEY_ENV},
         )
     except OSError as error:
         raise AppcastError(f"Cannot run sign_update ({sign_update}): {error}")
@@ -297,7 +322,7 @@ def build_appcast(*, info, url, length, signature, notes, published):
         f"      <sparkle:minimumSystemVersion>{escape(minimum)}</sparkle:minimumSystemVersion>",
     ]
     # English first: Sparkle falls back to it for a language with no notes.
-    for language in ("en", "zh-Hans"):
+    for language in ("en", "zh-Hans") if notes else ():
         lines.append(f'      <description sparkle:format="html" xml:lang="{language}"><![CDATA[{notes[language]}]]></description>')
     lines += [
         f"      <enclosure url={quoteattr(url)} length=\"{length}\" type=\"application/octet-stream\" sparkle:edSignature={quoteattr(signature)}/>",
@@ -306,8 +331,6 @@ def build_appcast(*, info, url, length, signature, notes, published):
         "</rss>",
         "",
     ]
-    if "]]>" in "".join(notes.values()):
-        raise AppcastError("The release notes contain ']]>', which cannot go into the appcast.")
     return "\n".join(lines)
 
 
@@ -332,10 +355,14 @@ def make_appcast(args, environ):
     dmg = Path(args.dmg)
     if not dmg.is_file():
         raise AppcastError(f"No DMG at {dmg}.")
-    notes_path = Path(args.notes)
-    if not notes_path.is_file():
-        raise AppcastError(f"No release notes at {notes_path}; every release that updates people needs them.")
-    notes = split_notes(notes_path.read_text(encoding="utf-8"))
+    check_feed(info, args.repository)
+    try:
+        notes = read_notes(args.notes)
+    except AppcastError as error:
+        if args.require_key:
+            raise
+        print(f"::warning::{error} This run makes no release, so the appcast goes without notes.")
+        notes = None
 
     signature, raw = sign(args.sign_update, dmg, private_key)
     data = dmg.read_bytes()
@@ -371,12 +398,25 @@ def parse(argv):
     parser.add_argument("--repository", required=True, help="OWNER/REPO the release lives in")
     parser.add_argument("--out", required=True, help="where to write appcast.xml")
     parser.add_argument("--published", help="RFC 2822 date (default: now)")
-    parser.add_argument("--require-key", action="store_true", help="a missing secret is an error")
+    parser.add_argument("--require-key", action="store_true",
+                        help="a release is being made: a missing secret or missing notes is an error")
     return parser.parse_args(argv)
 
 
 def main(argv=None, environ=None):
-    args = parse(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--check-notes"]:
+        if len(argv) != 2:
+            print("usage: sparkle_appcast.py --check-notes docs/release-notes/X.Y.Z.md", file=sys.stderr)
+            return 2
+        try:
+            read_notes(argv[1])
+        except AppcastError as error:
+            print(f"::error::{error}", file=sys.stderr)
+            return 1
+        print(f"Release notes {argv[1]} have a Chinese and an English half.")
+        return 0
+    args = parse(argv)
     try:
         make_appcast(args, os.environ if environ is None else environ)
     except AppcastError as error:

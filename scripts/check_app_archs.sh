@@ -88,4 +88,8 @@ if [[ "$failed" -ne 0 ]]; then
   exit 1
 fi
 
-echo "arch check: $checked binaries, all arm64 only${prebuilt:+}$( [[ $prebuilt -gt 0 ]] && echo " (besides $prebuilt in Sparkle's prebuilt universal framework, which holds arm64)" )"
+if [[ "$prebuilt" -gt 0 ]]; then
+  echo "arch check: $checked binaries: $((checked - prebuilt)) arm64 only, $prebuilt in Sparkle's prebuilt universal framework (holds arm64)"
+else
+  echo "arch check: $checked binaries, all arm64 only"
+fi
