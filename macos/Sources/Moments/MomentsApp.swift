@@ -32,6 +32,9 @@ struct MomentsApp: App {
     @State private var showingPhotosImport = false
     @State private var sharing = SharingController()
     @State private var backups = BackupController()
+    /// Built-in updates (Sparkle): Moments › Check for Updates… and the
+    /// switch in Settings › About.
+    @State private var updates = AppUpdates.makeForApp()
 
     #if DEBUG
     private var isUITestSmallWindow: Bool {
@@ -548,6 +551,7 @@ struct MomentsApp: App {
                 Button("Import from Apple Photos…") { showingPhotosImport = true }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
             }
+            CheckForUpdatesCommand(updates: updates)
         }
 
         Settings {
@@ -563,6 +567,7 @@ struct MomentsApp: App {
             .environment(photosImportController)
             .environment(sharing)
             .environment(backups)
+            .environment(updates)
             .preferredColorScheme(.light)
         }
         .windowResizability(.contentSize)

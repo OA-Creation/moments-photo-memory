@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct AboutSettingsSection: View {
     var hasStore: Bool
     @Environment(BackupController.self) private var backups
+    @Environment(AppUpdates.self) private var updates
 
     var body: some View {
         Section {
@@ -18,6 +19,7 @@ struct AboutSettingsSection: View {
                     .textSelection(.enabled)
                     .accessibilityIdentifier("settings.about-version")
             }
+            AutomaticUpdatesToggle(updates: updates)
             LabeledContent(String(localized: "Library location")) {
                 Button(String(localized: "Show in Finder")) {
                     if let url = backups.location?.storeURL {

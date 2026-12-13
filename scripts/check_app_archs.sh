@@ -8,6 +8,11 @@ set -euo pipefail
 # Every Mach-O file the bundle can load is checked: the executables in
 # Contents/MacOS, any dylib, and the binary inside every framework.
 #
+# One exception: a framework that comes prebuilt and signed by its makers
+# (PREBUILT below) is universal by design and cannot be thinned without
+# re-signing it by hand; it must still hold arm64, and only it may also hold
+# x86_64. The app's own code stays arm64 only, so it never runs on Intel.
+#
 # Usage: scripts/check_app_archs.sh <path-to-.app>
 
 if [[ $# -ne 1 ]]; then
@@ -16,6 +21,8 @@ if [[ $# -ne 1 ]]; then
 fi
 
 app="${1%/}"
+# Sparkle 2 (built-in updates): shipped universal by the Sparkle project.
+PREBUILT="/Contents/Frameworks/Sparkle.framework/"
 if [[ ! -d "$app" ]]; then
   echo "arch check: no app bundle at $app" >&2
   exit 2
@@ -35,7 +42,7 @@ collect_binaries() {
   while IFS= read -r framework; do
     name="$(basename "$framework" .framework)"
     for candidate in "$framework/$name" "$framework"/Versions/*/"$name"; do
-      if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+      if [[ -f "$candidate" && ! -L "$candidate" && ! -L "$(dirname "$candidate")" ]]; then
         printf '%s\n' "$candidate"
       fi
     done
@@ -49,6 +56,7 @@ done < <(collect_binaries | sort -u)
 
 failed=0
 checked=0
+prebuilt=0
 # `${binaries[@]+...}` keeps `set -u` quiet on macOS's bash 3.2 when the
 # bundle holds no binary at all.
 for binary in ${binaries[@]+"${binaries[@]}"}; do
@@ -61,6 +69,10 @@ for binary in ${binaries[@]+"${binaries[@]}"}; do
   # A lipo that cannot read the file leaves archs empty, which fails the
   # comparison below rather than passing silently.
   archs="$(lipo -archs "$binary" 2>/dev/null || true)"
+  if [[ "$binary" == *"$PREBUILT"* && ( "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ) ]]; then
+    prebuilt=$((prebuilt + 1))
+    continue
+  fi
   if [[ "$archs" != "arm64" ]]; then
     echo "arch check: $binary has $archs, expected arm64 only" >&2
     failed=1
@@ -76,4 +88,8 @@ if [[ "$failed" -ne 0 ]]; then
   exit 1
 fi
 
-echo "arch check: $checked binaries, all arm64 only"
+if [[ "$prebuilt" -gt 0 ]]; then
+  echo "arch check: $checked binaries: $((checked - prebuilt)) arm64 only, $prebuilt in Sparkle's prebuilt universal framework (holds arm64)"
+else
+  echo "arch check: $checked binaries, all arm64 only"
+fi

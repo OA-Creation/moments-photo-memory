@@ -14,6 +14,10 @@ name: Release Mac
 #   APPLE_TEAM_ID                Apple Developer Team ID
 #   APPLE_ID                     Apple Developer account email (for notarytool)
 #   APPLE_PASSWORD               App-specific password (for notarytool)
+#   SPARKLE_ED_PRIVATE_KEY       Sparkle's EdDSA private key (what generate_keys
+#                                keeps in the owner's login keychain); signs
+#                                the DMG for the built-in updates. Required
+#                                whenever a GitHub Release is made.
 #
 # Optional repository secret:
 #   MOMENTS_FEEDBACK_HOST        Diagnostics relay host name (no https://)
@@ -77,6 +81,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           MOMENTS_FEEDBACK_HOST: ${{ secrets.MOMENTS_FEEDBACK_HOST }}
+          # Only whether it is set: the key itself never reaches this job.
+          HAS_SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
 
@@ -146,6 +152,11 @@ jobs:
             [[ -n "$APPLE_ID" ]] || missing+=("APPLE_ID (Apple Developer account email for notarytool)")
             [[ -n "$APPLE_PASSWORD" ]] || missing+=("APPLE_PASSWORD (app-specific password for notarytool)")
           fi
+          # A release reaches installed copies through Sparkle's appcast,
+          # which only a signed DMG can join.
+          if [[ "$create_release" == "true" ]]; then
+            [[ "${HAS_SPARKLE_KEY:-false}" == "true" ]] || missing+=("SPARKLE_ED_PRIVATE_KEY (Sparkle EdDSA private key from the owner's login keychain; without it installed copies are never offered this release)")
+          fi
 
           if [[ ${#missing[@]} -gt 0 ]]; then
             echo "::error::Missing required GitHub Secrets for cloud Mac release:"
@@ -155,6 +166,15 @@ jobs:
             echo ""
             echo "Set them with 'gh secret set <NAME> -R $GITHUB_REPOSITORY' and re-run."
             exit 1
+          fi
+
+          # 5. A release's notes go into the appcast, so they must be there,
+          # with a Chinese and an English half, before the Mac spends half an
+          # hour building and notarizing (and before the iPhone's TestFlight
+          # upload of the same tag gets ahead of it). A build-only run does not
+          # need them.
+          if [[ "$create_release" == "true" ]]; then
+            python3 scripts/sparkle_appcast.py --check-notes "docs/release-notes/${mac_version}.md"
           fi
 
           if [[ -n "$MOMENTS_FEEDBACK_HOST" ]]; then
@@ -448,6 +468,27 @@ jobs:
           test -f "$app/Contents/Resources/Assets.car" \
             || { echo "::error::Compiled Assets.car (AppIcon) is missing from app bundle."; exit 1; }
 
+          # Sparkle (built-in updates) ships its helpers ad hoc with the
+          # hardened runtime; the Developer ID export re-signs each of them,
+          # as Sparkle's documentation recommends (never --deep). Every piece:
+          # Developer ID, hardened runtime, timestamp.
+          sparkle="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
+          for part in XPCServices/Installer.xpc XPCServices/Downloader.xpc Autoupdate Updater.app ""; do
+            target="$sparkle${part:+/$part}"
+            codesign --verify --strict --verbose=2 "$target"
+            part_signature="$(codesign -dvv "$target" 2>&1)"
+            grep -q '^Authority=Developer ID Application' <<<"$part_signature" \
+              || { echo "::error::Sparkle ${part:-framework} is not signed with Developer ID Application."; exit 1; }
+            grep -q 'flags=.*runtime' <<<"$part_signature" \
+              || { echo "::error::Sparkle ${part:-framework} has no hardened runtime."; exit 1; }
+            grep -q '^Timestamp=' <<<"$part_signature" \
+              || { echo "::error::Sparkle ${part:-framework} has no secure timestamp."; exit 1; }
+          done
+          for key in SUFeedURL SUPublicEDKey; do
+            /usr/libexec/PlistBuddy -c "Print :$key" "$app/Contents/Info.plist" >/dev/null \
+              || { echo "::error::Info.plist has no $key; built-in updates would not work."; exit 1; }
+          done
+
           codesign -d --entitlements - --xml "$app" > "$RELEASE_OUT/entitlements.plist"
           entitlement() {
             /usr/libexec/PlistBuddy -c "Print :$1" "$RELEASE_OUT/entitlements.plist" 2>/dev/null || true
@@ -537,6 +578,40 @@ jobs:
           xcrun stapler staple "$dmg_path"
           xcrun stapler validate "$dmg_path"
 
+      # After stapling, which changes the DMG: Sparkle's sign_update (from the
+      # pinned Sparkle package the build resolved) signs it with the secret on
+      # standard input; scripts/sparkle_appcast.py checks the tag against the
+      # app's version and the signature against the app's SUPublicEDKey, then
+      # writes appcast.xml for the same Release. A build-only run (no Release)
+      # signs too, as a rehearsal: without the secret it only warns, and
+      # without release notes (checked for a release in validate) the appcast
+      # goes without them.
+      - name: Sign the update and write appcast.xml
+        if: env.NOTARIZE == 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifacts="$RELEASE_OUT/DerivedData/SourcePackages/artifacts"
+          sign_update="$(find "$artifacts" -path '*/bin/sign_update' -type f 2>/dev/null | head -n 1 || true)"
+          [[ -n "$sign_update" && -x "$sign_update" ]] \
+            || { echo "::error::Sparkle's sign_update is missing under $artifacts (the pinned Sparkle package)."; exit 1; }
+          tag="${RELEASE_TAG:-v$VERSION}"
+          require_key=()
+          if [[ "$CREATE_RELEASE" == "true" ]]; then
+            require_key=(--require-key)
+          fi
+          python3 scripts/sparkle_appcast.py \
+            --app "$RELEASE_OUT/export/Moments.app" \
+            --dmg "$RELEASE_DMG_PATH" \
+            --tag "$tag" \
+            --sign-update "$sign_update" \
+            --notes "docs/release-notes/${VERSION}.md" \
+            --repository "$GITHUB_REPOSITORY" \
+            --out "$RELEASE_STAGE/appcast.xml" \
+            ${require_key[@]+"${require_key[@]}"}
+
       - name: Write SHA-256 and BUILD-INFO.txt
         env:
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
@@ -591,10 +666,14 @@ jobs:
           set -euo pipefail
           dmg_path="$RELEASE_DMG_PATH"
           sha_path="${dmg_path}.sha256"
+          appcast_path="$RELEASE_STAGE/appcast.xml"
           info_path="$RELEASE_STAGE/BUILD-INFO.txt"
           release_notes="docs/release-notes/${VERSION}.md"
           notes="$RUNNER_TEMP/release-notes.md"
           has_release_notes="false"
+
+          [[ -f "$appcast_path" ]] \
+            || { echo "::error::appcast.xml was not written; installed copies would never be offered this release."; exit 1; }
 
           if [[ -f "$release_notes" ]]; then
             has_release_notes="true"
@@ -623,8 +702,9 @@ jobs:
           fi
 
           if gh release view "$RELEASE_TAG" --json isDraft > "$RUNNER_TEMP/existing-release.json" 2>/dev/null; then
-            # Preserve existing draft/published state; upload only DMG and its SHA-256.
-            gh release upload "$RELEASE_TAG" "$dmg_path" "$sha_path" --clobber
+            # Preserve existing draft/published state; upload only the DMG, its
+            # SHA-256 and the appcast that points at it.
+            gh release upload "$RELEASE_TAG" "$dmg_path" "$sha_path" "$appcast_path" --clobber
             if [[ "$has_release_notes" == "true" || "$(jq -r '.isDraft' "$RUNNER_TEMP/existing-release.json")" == "true" ]]; then
               gh release edit "$RELEASE_TAG" \
                 --title "Moments $RELEASE_TAG" \
@@ -646,7 +726,7 @@ jobs:
               --draft \
               --title "Moments $RELEASE_TAG" \
               --notes-file "$notes" \
-              "$dmg_path" "$sha_path"
+              "$dmg_path" "$sha_path" "$appcast_path"
           fi
 
       - name: Clean up temporary keychain and profiles

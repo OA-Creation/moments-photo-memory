@@ -7,6 +7,13 @@ set -euo pipefail
 # notarized and stapled, with a matching .dmg.sha256 checksum. Local reference
 # fallback for .github/workflows/release-mac.yml.
 #
+# It makes no appcast.xml and no Sparkle signature, so its DMG is for
+# installing by hand only, never for a GitHub Release: installed copies read
+# their updates from the latest Release's appcast.xml, and a Release without
+# one breaks every copy's update check until the next proper release. Publish
+# only through the workflow (a v* tag), which signs the update and writes the
+# appcast (scripts/sparkle_appcast.py).
+#
 # Usage:
 #   scripts/release_mac.sh [--notarize] [--out DIR.noindex] [--preflight DIR] [--force] [--dry-run]
 #
@@ -240,6 +247,22 @@ run xcodebuild -exportArchive \
   -exportOptionsPlist "$export_options" \
   -allowProvisioningUpdates
 
+if [[ $dry_run -eq 1 ]]; then
+  signing_identity="Developer ID Application"
+else
+  signing_identity="$(security find-identity -v -p codesigning | awk -F '"' -v team="($team)" '/Developer ID Application/ && index($2, team) {print $2; exit}')"
+  if [[ -z "$signing_identity" ]]; then
+    echo "release: no 'Developer ID Application' signing identity found for team $team" >&2
+    exit 1
+  fi
+fi
+
+# Sparkle (built-in updates) ships its helpers (XPC services, Autoupdate,
+# Updater.app) ad hoc with the hardened runtime; the Developer ID export
+# above re-signs each of them with a timestamp, the way Sparkle's
+# documentation recommends. Never --deep. The checks below make sure.
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+
 # Checks on the exported app: signature, Developer ID, hardened runtime,
 # entitlements, Apple silicon only, and the Date symbols that crash on
 # some macOS seeds.
@@ -273,6 +296,18 @@ if [[ $dry_run -eq 0 ]]; then
     echo "release: the signed app uses push environment $signed_aps_env, expected $aps_env" >&2
     exit 1
   fi
+  # Every piece of Sparkle: Developer ID, hardened runtime, timestamp.
+  for part in XPCServices/Installer.xpc XPCServices/Downloader.xpc Autoupdate Updater.app ""; do
+    target="$sparkle/Versions/B${part:+/$part}"
+    codesign --verify --strict "$target"
+    part_signature="$(codesign -dvv "$target" 2>&1)"
+    grep -q '^Authority=Developer ID Application' <<<"$part_signature" \
+      || { echo "release: Sparkle ${part:-framework} is not signed with Developer ID" >&2; exit 1; }
+    grep -q 'flags=.*runtime' <<<"$part_signature" \
+      || { echo "release: Sparkle ${part:-framework} has no hardened runtime" >&2; exit 1; }
+    grep -q '^Timestamp=' <<<"$part_signature" \
+      || { echo "release: Sparkle ${part:-framework} has no secure timestamp" >&2; exit 1; }
+  done
   built_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
   [[ "$built_id" == "$bundle_id" ]] \
     || { echo "release: built bundle identifier $built_id, expected $bundle_id" >&2; exit 1; }
@@ -290,15 +325,6 @@ run ln -s /Applications "$dmg_root/Applications"
 run hdiutil create -volname "Moments" -srcfolder "$dmg_root" -ov -format UDZO "$package"
 run rm -rf "$dmg_root"
 
-if [[ $dry_run -eq 1 ]]; then
-  signing_identity="Developer ID Application"
-else
-  signing_identity="$(security find-identity -v -p codesigning | awk -F '"' -v team="($team)" '/Developer ID Application/ && index($2, team) {print $2; exit}')"
-  if [[ -z "$signing_identity" ]]; then
-    echo "release: no 'Developer ID Application' signing identity found for team $team" >&2
-    exit 1
-  fi
-fi
 run codesign --force --sign "$signing_identity" --timestamp "$package"
 run codesign --verify --verbose=2 "$package"
 
@@ -339,9 +365,11 @@ if [[ $dry_run -eq 0 ]]; then
     echo "notarized: $notarized"
     echo "preflight: $preflight_note"
     echo "architectures: arm64"
+    echo "Sparkle appcast: none (install by hand only; publish through release-mac.yml)"
     echo "artifact: $dmg_name"
     echo "sha256: $sha256"
   } > "$out/BUILD-INFO.txt"
   cat "$out/BUILD-INFO.txt"
 fi
 echo "release: done: $package (notarized: $notarized)"
+echo "release: this DMG has no Sparkle signature or appcast.xml: install it by hand, never attach it to a GitHub Release (publish with a v* tag through release-mac.yml)."
