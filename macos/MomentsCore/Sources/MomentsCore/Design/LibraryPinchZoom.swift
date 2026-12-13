@@ -9,10 +9,11 @@ import Foundation
 /// fingers ask, all the time: the grid is laid out in the denser of the two
 /// steps around that width and drawn a little larger, so it never shrinks
 /// below the window and shows no empty edges (as the iPhone's grid does,
-/// `MomentsGridPinch`). When the fingers cross a step the grid reflows to it
-/// with every photo gliding from its old place to its new one, and the photo
-/// under the pointer stays under it. When the fingers lift, the grid settles
-/// on the nearest step.
+/// `MomentsGridPinch`). When the fingers cross a step the grid is laid out
+/// in it at once while what it showed fades out over it (a cross-fade, as in
+/// Photos), and the photo under the pointer stays under it. When the fingers
+/// lift, the grid settles on the nearest step, still only ever drawn larger
+/// than its layout.
 ///
 /// Everything here is plain arithmetic in points, so Linux checks it.
 public enum LibraryPinchZoom {

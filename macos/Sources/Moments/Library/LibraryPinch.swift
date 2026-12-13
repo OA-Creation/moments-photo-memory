@@ -34,9 +34,12 @@ private struct LibraryPinch: ViewModifier {
     let proxy: ScrollViewProxy
     let scrollID: (String) -> String
 
+    // The helpers below are objects made once for the page (`StateObject`
+    // makes them only when the page first appears, not each time SwiftUI
+    // rebuilds this modifier) and never redraw anything themselves.
     /// The scroll view's size and where it is scrolled, kept without
     /// redrawing anything while it scrolls.
-    @State private var geometry = ScrollReading()
+    @StateObject private var geometry = ScrollReading()
     @State private var session: Session?
     /// How wide the photos are drawn (as the fingers ask) and how wide the
     /// layout has them, in points. The grid is drawn `drawn / laidOut`
@@ -48,13 +51,19 @@ private struct LibraryPinch: ViewModifier {
     /// pinch), so each effect's own scale stays near 1.
     @State private var reference: Double = 1
     @State private var anchor: UnitPoint = .center
+    /// The sparser step the grid takes once it has grown to that step's
+    /// size, after the fingers lifted nearer it than the step it is laid
+    /// out in.
+    @State private var settling: Settling?
     /// Fades what the grid showed into the next step.
-    @State private var crossfade = PinchCrossfade()
+    @StateObject private var crossfade = PinchCrossfade()
     #if DEBUG
-    @State private var frameClock = PinchFrameClock()
-    /// The last pinch, for tests: cross-fades so far, its longest frame and
-    /// the main thread's longest stall.
-    @State private var report = "0 0.0 0.0"
+    @StateObject private var frameClock = PinchFrameClock()
+    /// The last pinch, for tests: cross-fades so far, its longest frame,
+    /// the main thread's longest stall, the smallest the grid was drawn
+    /// after the fingers lifted, and 1 if the fade had only the whole
+    /// window to fade.
+    @State private var report = "0 0.0 0.0 nan 0"
     #endif
 
     private struct Session {
@@ -66,7 +75,13 @@ private struct LibraryPinch: ViewModifier {
         var pointerY: Double
     }
 
-    final class ScrollReading {
+    private struct Settling {
+        let id = UUID()
+        var columns: Int
+        var session: Session
+    }
+
+    final class ScrollReading: ObservableObject {
         var offset: CGPoint = .zero
         var size: CGSize = .zero
         var insets = EdgeInsets()
@@ -162,6 +177,15 @@ private struct LibraryPinch: ViewModifier {
     }
 
     private func begin(at location: CGPoint) {
+        // The fingers came down again while the grid was still growing to
+        // a sparser step: it takes that step now, and the new pinch starts
+        // from it at the fingers' next move, once the scroll view has
+        // caught up.
+        if let settling {
+            self.settling = nil
+            step(to: settling.columns, session: settling.session)
+            return
+        }
         let size = geometry.size
         let top = geometry.insets.top
         let content = CGPoint(x: location.x + geometry.offset.x, y: location.y + geometry.offset.y)
@@ -224,26 +248,47 @@ private struct LibraryPinch: ViewModifier {
         proxy.scrollTo(scrollID(id), anchor: UnitPoint(x: 0.5, y: y))
     }
 
+    /// The grid settles on the nearest step, never drawn smaller than its
+    /// layout on the way (which would show an empty edge round it). The
+    /// layout is the denser of the two steps about the fingers, so the
+    /// nearest is that step, or the sparser one when the fingers lifted
+    /// nearer it. The layout's own step: drawn back at its size. The
+    /// sparser: drawn on in the layout it has, larger, until it is that
+    /// step's size, and only then laid out in it, cross-faded as when the
+    /// fingers cross a step. Laying it out first would draw it smaller than
+    /// the window until it had grown back (0.85 to 0.96 of its size).
     private func ended() {
         guard let session else { return }
         self.session = nil
         let resting = LibraryPinchZoom.restingStep(forWidth: drawn, steps: steps, gridWidth: gridWidth) ?? shownColumns
         let width = LibraryPinchZoom.photoWidth(columns: resting, gridWidth: gridWidth)
-        // The grid settles on the nearest step, laid out there at once (as
-        // when the fingers cross one) if it is not the step it has, and is
-        // drawn back at its own size.
-        if resting != shownColumns {
-            step(to: resting, session: session)
+        #if DEBUG
+        PinchScaleWatch.watch()
+        #endif
+        let settle = Settling(columns: resting, session: session)
+        if resting < shownColumns, motion != nil {
+            settling = settle
+        } else {
+            settling = nil
+            // A denser step is laid out at once, drawn no smaller than
+            // before; without motion the size changes at once with it.
+            if resting != shownColumns { step(to: resting, session: session) }
         }
-        // The layout is the step's already; only the fingers' size returns.
         withAnimation(motion, completionCriteria: .logicallyComplete) {
             drawn = width
         } completion: {
-            #if DEBUG
-            // A pinch may have begun again meanwhile.
+            // A pinch may have begun again meanwhile; it took the step then.
             guard self.session == nil else { return }
-            let longest = frameClock.stop()
-            report = String(format: "%d %.1f %.1f", PinchCrossfade.count, longest.frame, longest.busy)
+            if let settling = self.settling, settling.id == settle.id {
+                self.settling = nil
+                step(to: settling.columns, session: settling.session)
+            }
+            #if DEBUG
+            // Measured on until the last change has been drawn and faded.
+            frameClock.stop(after: MotionTiming.settle) { frame, busy in
+                report = String(format: "%d %.1f %.1f %.3f %d", PinchCrossfade.count, frame, busy,
+                                PinchScaleWatch.stop(), PinchCrossfade.fadedTheWholeWindow ? 1 : 0)
+            }
             #endif
         }
     }
@@ -263,6 +308,9 @@ private struct PinchScale: GeometryEffect {
     }
 
     func effectValue(size: CGSize) -> ProjectionTransform {
+        #if DEBUG
+        PinchScaleWatch.drew(width, layout: inverted)
+        #endif
         let ratio = max(width, 1e-6) / max(reference, 1e-6)
         let scale = CGFloat(inverted ? 1 / ratio : ratio)
         let x = anchor.x * size.width
@@ -283,7 +331,7 @@ private struct PinchScale: GeometryEffect {
 /// while the new layout follows the fingers, and fades out in `settle`.
 /// With Reduce Motion it still fades: a fade moves nothing.
 @MainActor
-final class PinchCrossfade {
+final class PinchCrossfade: ObservableObject {
     /// An empty view beside the grid, outside its scale
     /// (`PinchCrossfadeAnchor`).
     weak var anchor: NSView?
@@ -291,6 +339,9 @@ final class PinchCrossfade {
     #if DEBUG
     /// Step changes cross-faded since launch, for tests.
     static var count = 0
+    /// Whether the last fade found no page of its own and faded the whole
+    /// window, sidebar and all, for tests.
+    static var fadedTheWholeWindow = false
     #endif
 
     /// Starts the fade; the grid's next change is what it fades into. False
@@ -315,15 +366,38 @@ final class PinchCrossfade {
     /// anchor, so the fade sits above the grid's scale and keeps the old
     /// frame at the size it was shown. Not the whole window when the page
     /// has its own: the sidebar's material is drawn by the window server
-    /// and need not be faded.
+    /// and need not be faded. Found by the hosting views' type name, which
+    /// SwiftUI does not promise, so a debug build checks that the page is
+    /// not the window's outermost one and logs it once when it is.
     private func page() -> NSView? {
         var view = anchor?.superview
         while let current = view {
-            if String(describing: type(of: current)).contains("HostingView") { return current }
+            if String(describing: type(of: current)).contains("HostingView") {
+                #if DEBUG
+                checkPage(current)
+                #endif
+                return current
+            }
             view = current.superview
         }
         return nil
     }
+
+    #if DEBUG
+    private static var loggedTheWholeWindow = false
+
+    private func checkPage(_ page: NSView) {
+        var above = page.superview
+        while let current = above, !String(describing: type(of: current)).contains("HostingView") {
+            above = current.superview
+        }
+        Self.fadedTheWholeWindow = above == nil
+        if Self.fadedTheWholeWindow, !Self.loggedTheWholeWindow {
+            Self.loggedTheWholeWindow = true
+            MomentsLog.notice(.app, "library-pinch-fades-whole-window")
+        }
+    }
+    #endif
 }
 
 /// An empty view as big as the grid's scroll view that gives
@@ -351,7 +425,7 @@ private struct PinchCrossfadeAnchor: NSViewRepresentable {
 /// time it sleeps (the Mac's limit for a stall is 100 ms,
 /// `docs/design/motion.md` 10).
 @MainActor
-final class PinchFrameClock {
+final class PinchFrameClock: ObservableObject {
     private var link: CADisplayLink?
     private var target: Target?
     private var observer: CFRunLoopObserver?
@@ -360,8 +434,14 @@ final class PinchFrameClock {
     private var lastStep: CFTimeInterval = 0
     private var lastActivity: CFRunLoopActivity = .entry
     private var longestBusy: CFTimeInterval = 0
+    /// When to stop, and who to tell (`stop(after:then:)`).
+    private var deadline: CFTimeInterval?
+    private var finished: ((Double, Double) -> Void)?
 
     func start(on view: NSView?) {
+        // A pinch begun while the last one settled: measured as one.
+        deadline = nil
+        finished = nil
         guard link == nil, let view else { return }
         last = 0
         longest = 0
@@ -396,6 +476,18 @@ final class PinchFrameClock {
         return (longest * 1000, longestBusy * 1000)
     }
 
+    /// Stops `seconds` from now, at a display frame, and gives `done` the
+    /// longest frame and the main thread's longest stall, in ms.
+    func stop(after seconds: CFTimeInterval, then done: @escaping (_ frame: Double, _ busy: Double) -> Void) {
+        guard link != nil else {
+            let longest = stop()
+            done(longest.frame, longest.busy)
+            return
+        }
+        deadline = CACurrentMediaTime() + seconds
+        finished = done
+    }
+
     private func observe(_ activity: CFRunLoopActivity) {
         let now = CACurrentMediaTime()
         // From going to sleep to waking is not work.
@@ -409,6 +501,12 @@ final class PinchFrameClock {
     fileprivate func tick(_ link: CADisplayLink) {
         if last > 0 { longest = max(longest, link.timestamp - last) }
         last = link.timestamp
+        if let deadline, link.timestamp >= deadline, let finished {
+            self.deadline = nil
+            self.finished = nil
+            let longest = stop()
+            finished(longest.frame, longest.busy)
+        }
     }
 
     private final class Target: NSObject {
@@ -421,6 +519,34 @@ final class PinchFrameClock {
         @objc func tick(_ link: CADisplayLink) {
             MainActor.assumeIsolated { clock?.tick(link) }
         }
+    }
+}
+#endif
+
+#if DEBUG
+/// For tests: the scale the grid is drawn at, frame by frame, from the two
+/// `PinchScale`s as they draw, and the smallest from the fingers lifting
+/// until the grid has settled (fingers that came down again before it
+/// settled count with it). Not a number when nothing was drawn meanwhile.
+enum PinchScaleWatch {
+    nonisolated(unsafe) private static var drawn = 1.0
+    nonisolated(unsafe) private static var laidOut = 1.0
+    nonisolated(unsafe) private static var smallest: Double?
+
+    static func drew(_ width: Double, layout: Bool) {
+        if layout { laidOut = width } else { drawn = width }
+        if let low = smallest { smallest = min(low, drawn / max(laidOut, 1e-6)) }
+    }
+
+    /// From the fingers lifting, unless already watching.
+    static func watch() {
+        if smallest == nil { smallest = .infinity }
+    }
+
+    static func stop() -> Double {
+        defer { smallest = nil }
+        guard let low = smallest, low.isFinite else { return .nan }
+        return low
     }
 }
 #endif
