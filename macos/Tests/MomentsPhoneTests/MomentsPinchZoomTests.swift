@@ -60,66 +60,95 @@ final class MomentsPinchZoomTests: XCTestCase {
         )
     }
 
-    func testVisiblePhotoTrackerResolvesAnchorNearestPinchCentroidAcrossSections() {
+    func testVisiblePhotoTrackerFollowsTilesOnAndOffScreen() {
         let tracker = MomentsVisiblePhotoTracker()
-        let sectionA = makeSection(id: "sec-a", photoIDs: ["a1", "a2", "a3", "a4", "a5", "a6"])
-        let sectionB = makeSection(id: "sec-b", photoIDs: ["b1", "b2", "b3"])
-        let sections = [sectionA, sectionB]
-
-        // Before any cell appears, falls back to first photo in grid.
-        XCTAssertEqual(
-            tracker.anchorPhotoID(
-                in: sections,
-                tier: .threeColumns,
-                normalizedCentroid: CGPoint(x: 0.5, y: 0.5)
-            ),
-            "a1"
-        )
-
-        // Simulate second row of sectionA + first row of sectionB visible (6 tiles, 2 rows of 3).
-        for id in ["a4", "a5", "a6", "b1", "b2", "b3"] {
+        for id in ["a4", "a5", "b1"] {
             tracker.markVisible(id)
         }
-        XCTAssertEqual(
-            tracker.anchorPhotoID(
-                in: sections,
-                tier: .threeColumns,
-                normalizedCentroid: CGPoint(x: 0.0, y: 0.0)
-            ),
-            "a4"
-        )
-        XCTAssertEqual(
-            tracker.anchorPhotoID(
-                in: sections,
-                tier: .threeColumns,
-                normalizedCentroid: CGPoint(x: 0.5, y: 1.0)
-            ),
-            "b2"
-        )
-        XCTAssertEqual(
-            tracker.anchorPhotoID(
-                in: sections,
-                tier: .threeColumns,
-                normalizedCentroid: CGPoint(x: 1.0, y: 1.0)
-            ),
-            "b3"
-        )
-
-        // Hiding top visible row shifts top-left anchor cleanly to sectionB's first tile.
-        for id in ["a4", "a5", "a6"] {
-            tracker.markHidden(id)
-        }
-        XCTAssertEqual(
-            tracker.anchorPhotoID(
-                in: sections,
-                tier: .threeColumns,
-                normalizedCentroid: CGPoint(x: 0.0, y: 0.0)
-            ),
-            "b1"
-        )
-
+        tracker.markHidden("a4")
+        XCTAssertEqual(tracker.visibleIDs, ["a5", "b1"])
         tracker.reset()
         XCTAssertTrue(tracker.visibleIDs.isEmpty)
+    }
+
+    /// Tiles report where they are only while a pinch is on, so scrolling
+    /// never pays for it (maple 2026-12-12).
+    func testTileFramesAreReportedOnlyWhileAPinchIsOn() {
+        let frames = MomentsPinchFrames()
+        var told: [String] = []
+        frames.onReport = { (id: String, _: CGRect) in told.append(id) }
+
+        frames.report("p1", frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        XCTAssertFalse(frames.isMeasuring)
+        XCTAssertTrue(told.isEmpty, "no pinch: nothing is reported")
+
+        frames.start()
+        XCTAssertTrue(frames.isMeasuring)
+        frames.report("p1", frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        frames.report("p1", frame: CGRect(x: 0, y: 40, width: 78, height: 78))
+        XCTAssertEqual(told, ["p1", "p1"])
+
+        frames.stop()
+        XCTAssertFalse(frames.isMeasuring)
+        frames.report("p2", frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        XCTAssertEqual(told, ["p1", "p1"])
+    }
+
+    /// The grid's pinch is a system pinch that cancels the tap under it, may
+    /// run with the grid's scroll and the sideways-swipe guard, and never
+    /// with the long-press menu or another pan.
+    func testThePinchCancelsTapsAndLeavesTheMenuAlone() throws {
+        let page = UIView(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let hooks = MomentsPinchHooks(
+            frames: MomentsPinchFrames(),
+            currentTier: { .threeColumns },
+            isEnabled: { true },
+            reduceMotion: false,
+            onEvent: { _ in }
+        )
+        MomentsPinchCoordinator.attach(to: page, navigationController: nil, hooks: hooks)
+        MomentsPinchCoordinator.attach(to: page, navigationController: nil, hooks: hooks)
+        let pinches: [UIGestureRecognizer] = (page.gestureRecognizers ?? []).filter { $0.name == "moments.gridPinch" }
+        XCTAssertEqual(pinches.count, 1, "attaching twice must add one pinch")
+        let pinch = try XCTUnwrap(pinches.first as? UIPinchGestureRecognizer)
+        let coordinator = try XCTUnwrap(pinch.delegate as? MomentsPinchCoordinator)
+        XCTAssertTrue(pinch.cancelsTouchesInView, "a pinch must cancel the tap on the photo under it")
+        XCTAssertFalse(pinch.delaysTouchesBegan, "a tap must not wait for the pinch")
+
+        let scroll = UIScrollView(frame: page.bounds)
+        page.addSubview(scroll)
+        XCTAssertTrue(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: scroll.panGestureRecognizer))
+
+        let guardView = UIView(frame: page.bounds)
+        PhoneSidewaysSwipeGuard.attach(to: guardView)
+        let sideways = try XCTUnwrap(guardView.gestureRecognizers?.first { $0.name == "moments.sidewaysSwipeGuard" })
+        XCTAssertTrue(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: sideways))
+
+        // What SwiftUI hangs on the grid's own scroll view (PR #583 review
+        // S1): the long-press menu's driver, a tile's tap, any other pan,
+        // and a real context-menu interaction's recognizers.
+        let menuDriver = UILongPressGestureRecognizer()
+        menuDriver.name = "com.apple.UIKit.longPressClickDriverPrimary"
+        scroll.addGestureRecognizer(menuDriver)
+        let tap = UITapGestureRecognizer()
+        scroll.addGestureRecognizer(tap)
+        let otherPan = UIPanGestureRecognizer()
+        scroll.addGestureRecognizer(otherPan)
+        let before: Set<ObjectIdentifier> = Set((scroll.gestureRecognizers ?? []).map(ObjectIdentifier.init))
+        scroll.addInteraction(UIContextMenuInteraction(delegate: MenuDelegate()))
+        let menuRecognizers: [UIGestureRecognizer] = (scroll.gestureRecognizers ?? []).filter {
+            !before.contains(ObjectIdentifier($0))
+        }
+        XCTAssertFalse(menuRecognizers.isEmpty, "the context-menu interaction added no recognizers to test")
+        for other in [menuDriver, tap, otherPan] + menuRecognizers {
+            XCTAssertTrue(other.view === scroll)
+            XCTAssertFalse(
+                coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: other),
+                "the pinch must not run with \(other) on the grid's scroll view"
+            )
+        }
+        XCTAssertFalse(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: UIPanGestureRecognizer()))
+        XCTAssertFalse(coordinator.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: UITapGestureRecognizer()))
     }
 
     func testNineColumnTapStepsToFiveWithoutPushingRouterWhileFiveThreeOneOpenPhoto() {
@@ -177,5 +206,14 @@ final class MomentsPinchZoomTests: XCTestCase {
                 )
             }
         )
+    }
+}
+
+private final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        nil
     }
 }

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Action taken when a user taps a photo tile in the iPhone Moments grid.
 ///
@@ -172,165 +175,212 @@ public enum MomentsGridZoomTier: Int, CaseIterable, Equatable, Hashable, Codable
     }
 }
 
-/// Output produced by one pinch-scale sample inside `MomentsPinchSession`.
-public struct MomentsPinchStepResult: Equatable, Sendable {
-    /// Current active tier after processing this pinch sample.
-    public let tier: MomentsGridZoomTier
-    /// Every tier crossed during this update, in order (empty when no threshold was crossed).
-    public let steppedTiers: [MomentsGridZoomTier]
-    /// Bounded live visual scale factor applied to the grid while pinching (`1.0` at rest).
-    public let interactiveScale: Double
 
-    public init(
-        tier: MomentsGridZoomTier,
-        steppedTiers: [MomentsGridZoomTier],
-        interactiveScale: Double
-    ) {
-        self.tier = tier
-        self.steppedTiers = steppedTiers
-        self.interactiveScale = interactiveScale
+extension MomentsGridZoomTier {
+    /// The side of one square tile, in points, on a grid `gridWidth` points
+    /// wide: the width less the two insets and the gaps, shared by the
+    /// columns.
+    public func tileSide(gridWidth: Double) -> Double {
+        let columns: Double = Double(columnCount)
+        let usable: Double = gridWidth - 2 * horizontalInset - (columns - 1) * gridSpacing
+        return max(usable / columns, 1)
     }
 }
 
-/// Pure pinch-to-zoom thresholds, rubber-band scaling, and centroid-to-anchor
-/// photo resolution for the iPhone Moments grid.
-public enum MomentsGridZoomPolicy {
-    /// Pinch-OUT relative scale (`>= 1.28`) zooms IN to fewer, larger columns (`9 → 5 → 3 → 1`).
-    public static let zoomInThreshold: Double = 1.28
-    /// Pinch-IN relative scale (`<= 0.76`) zooms OUT to more, denser columns (`1 → 3 → 5 → 9`).
-    public static let zoomOutThreshold: Double = 0.76
-    /// Subtle lower rubber-band bound for live visual feedback during pinch.
-    public static let minInteractiveScale: Double = 0.92
-    /// Subtle upper rubber-band bound for live visual feedback during pinch.
-    public static let maxInteractiveScale: Double = 1.08
-    /// Damping factor mapping relative pinch travel to live visual scale.
-    public static let interactiveScaleGain: Double = 0.16
-    /// Grace period (seconds) after a pinch ends during which accidental tile taps are ignored.
+/// The numbers and rules of pinching the iPhone Moments grid (maple
+/// 2026-12-12, as in Apple's Photos): the grid follows the fingers, and when
+/// they lift it settles on the nearest of the four tiers.
+public enum MomentsGridPinchPolicy {
+    /// How far past the largest (one column) and smallest (nine columns)
+    /// tile the fingers can still stretch the grid, as a share of that tile.
+    public static let overshoot: Double = 0.15
+    /// How far (a share of the tile) the fingers may close before the grid
+    /// is laid out in a denser tier: until then the layout it has is drawn
+    /// a little smaller, so a pinch that barely closes, or wavers about a
+    /// tier, never lays the grid out again.
+    public static let denserLayoutDamping: Double = 0.03
+    /// A pinch still moving at least this fast (scale per second) when the
+    /// fingers lift goes on to the next tier in its direction.
+    public static let flickVelocity: Double = 0.6
+    /// How far ahead (seconds) a moving pinch is projected when it settles.
+    public static let flickProjection: Double = 0.3
+    /// After a pinch, taps are ignored for this long (seconds) once the
+    /// grid has settled, so lifting the second finger never opens a photo.
     public static let postPinchTapSuppressionInterval: TimeInterval = 0.14
 
-    /// Computes a subtle, bounded rubber-band visual scale around `1.0` for live
-    /// interactive pinch feedback.
-    public static func interactiveScale(relativeScale: Double) -> Double {
-        guard relativeScale.isFinite, relativeScale > 0 else { return 1.0 }
-        let delta: Double = relativeScale - 1.0
-        let raw: Double = 1.0 + delta * interactiveScaleGain
-        return min(max(raw, minInteractiveScale), maxInteractiveScale)
+    /// A soft limit: `excess` past a bound (as a share of the bound) gives
+    /// way less and less, and never more than `limit`.
+    public static func rubberBand(_ excess: Double, limit: Double = overshoot) -> Double {
+        guard excess.isFinite, excess > 0, limit > 0 else { return 0 }
+        return limit * (1 - 1 / (excess / limit + 1))
     }
 
-    /// Resolves the best anchor photo ID under the user's two-finger pinch
-    /// centroid so column changes preserve the exact photo on screen.
-    ///
-    /// - Parameters:
-    ///   - orderedPhotoIDs: Every displayed photo ID in visual grid order.
-    ///   - visiblePhotoIDs: Photo IDs currently visible in the viewport.
-    ///   - columnCount: Active grid column count before stepping.
-    ///   - normalizedCentroidX: Pinch centroid X in `[0, 1]` (left → right).
-    ///   - normalizedCentroidY: Pinch centroid Y in `[0, 1]` (top → bottom).
-    public static func anchorPhotoID(
-        orderedPhotoIDs: [String],
-        visiblePhotoIDs: Set<String>,
-        columnCount: Int,
-        normalizedCentroidX: Double,
-        normalizedCentroidY: Double
-    ) -> String? {
-        guard !orderedPhotoIDs.isEmpty else { return nil }
-        let visibleOrdered: [String] = orderedPhotoIDs.filter { visiblePhotoIDs.contains($0) }
-        guard !visibleOrdered.isEmpty else { return orderedPhotoIDs.first }
-        if visibleOrdered.count == 1 {
-            return visibleOrdered[0]
-        }
-
-        let clampedX: Double = normalizedCentroidX.isFinite ? min(max(normalizedCentroidX, 0), 1) : 0.5
-        let clampedY: Double = normalizedCentroidY.isFinite ? min(max(normalizedCentroidY, 0), 1) : 0.5
-        let cols: Int = max(1, columnCount)
-        let rowCount: Int = (visibleOrdered.count + cols - 1) / cols
-
-        let targetRow: Int = min(max(Int((clampedY * Double(max(rowCount - 1, 0))).rounded()), 0), rowCount - 1)
-        let rowStart: Int = targetRow * cols
-        let rowEnd: Int = min(rowStart + cols, visibleOrdered.count)
-        let itemsInRow: Int = max(1, rowEnd - rowStart)
-        let targetColumn: Int = min(max(Int((clampedX * Double(max(itemsInRow - 1, 0))).rounded()), 0), itemsInRow - 1)
-        let resolvedIndex: Int = min(max(rowStart + targetColumn, 0), visibleOrdered.count - 1)
-        return visibleOrdered[resolvedIndex]
+    /// The tier whose tile is nearest `tileSide` (by ratio, so 1.5 times
+    /// bigger and 1.5 times smaller are as far).
+    public static func nearestTier(toTileSide tileSide: Double, gridWidth: Double) -> MomentsGridZoomTier {
+        guard tileSide.isFinite, tileSide > 0 else { return .defaultTier }
+        return MomentsGridZoomTier.allCases.min { (lhs: MomentsGridZoomTier, rhs: MomentsGridZoomTier) -> Bool in
+            abs(log(tileSide / lhs.tileSide(gridWidth: gridWidth)))
+                < abs(log(tileSide / rhs.tileSide(gridWidth: gridWidth)))
+        } ?? .defaultTier
     }
 }
 
-/// Deterministic state machine tracking a continuous two-finger pinch gesture on
-/// the iPhone Moments grid. Resets its baseline scale at each threshold crossing
-/// so one continuous wide pinch can traverse multiple tiers cleanly (for example
-/// `scale >= 1.75` steps `9 → 5 → 3`) while emitting one step event per tier.
-public struct MomentsPinchSession: Equatable, Sendable {
-    public private(set) var tier: MomentsGridZoomTier
-    public private(set) var baselineScale: Double = 1.0
-    public private(set) var interactiveScale: Double = 1.0
-    public private(set) var anchorPhotoID: String?
-    public private(set) var isActive: Bool = false
+/// One pinch on the iPhone Moments grid, from the fingers' scale to what the
+/// grid shows.
+///
+/// The photo under the fingers grows and shrinks one to one with them. The
+/// grid is laid out in the denser of the two tiers around that size and
+/// scaled up to it, so it never shrinks below the screen and shows no empty
+/// edges while the fingers move; past the one- and nine-column tiers it only
+/// gives a little (`MomentsGridPinchPolicy.overshoot`). When the fingers
+/// lift, `settledTier(velocity:)` says which tier to settle on.
+public struct MomentsGridPinch: Equatable, Sendable {
+    /// The tier when the pinch began.
+    public let startTier: MomentsGridZoomTier
+    /// The grid's width in points.
+    public let gridWidth: Double
+    /// The side, in points, the tile under the fingers has on screen now.
+    public private(set) var tileSide: Double
+    /// The tier the grid is laid out in while the fingers move.
+    public private(set) var displayedTier: MomentsGridZoomTier
 
-    public init(tier: MomentsGridZoomTier = .defaultTier) {
-        self.tier = tier
+    public init(tier: MomentsGridZoomTier, gridWidth: Double) {
+        startTier = tier
+        self.gridWidth = gridWidth.isFinite && gridWidth > 0 ? gridWidth : 390
+        tileSide = tier.tileSide(gridWidth: self.gridWidth)
+        displayedTier = tier
     }
 
-    /// Syncs the session's resting tier with an external change (such as `9 → 5` tap).
-    public mutating func syncTier(_ newTier: MomentsGridZoomTier) {
-        tier = newTier
-        if !isActive {
-            baselineScale = 1.0
-            interactiveScale = 1.0
-        }
+    /// How much `tier`'s layout is scaled to show the tile at `tileSide`.
+    public func scale(for tier: MomentsGridZoomTier) -> Double {
+        tileSide / tier.tileSide(gridWidth: gridWidth)
     }
 
-    /// Starts a new two-finger pinch anchored on `anchorPhotoID`.
-    public mutating func begin(tier: MomentsGridZoomTier, anchorPhotoID: String?) {
-        self.tier = tier
-        self.baselineScale = 1.0
-        self.interactiveScale = 1.0
-        self.anchorPhotoID = anchorPhotoID
-        self.isActive = true
+    /// The scale of the displayed tier's layout: 1 or more, a little less
+    /// only when stretched past the nine-column tier.
+    public var displayScale: Double {
+        scale(for: displayedTier)
     }
 
-    /// Processes a live gesture scale (`1.0` at gesture start) and returns any
-    /// crossed tiers plus the updated bounded rubber-band visual scale.
+    /// Follows the fingers: `pinchScale` is the recognizer's scale, 1 when
+    /// the pinch began. Returns whether the displayed tier changed.
     @discardableResult
-    public mutating func update(scale rawScale: Double) -> MomentsPinchStepResult {
-        guard isActive, rawScale.isFinite, rawScale > 0 else {
-            return MomentsPinchStepResult(
-                tier: tier,
-                steppedTiers: [],
-                interactiveScale: interactiveScale
-            )
+    public mutating func update(pinchScale: Double) -> Bool {
+        guard pinchScale.isFinite, pinchScale > 0 else { return false }
+        let largest: Double = MomentsGridZoomTier.oneColumn.tileSide(gridWidth: gridWidth)
+        let smallest: Double = MomentsGridZoomTier.nineColumns.tileSide(gridWidth: gridWidth)
+        let raw: Double = startTier.tileSide(gridWidth: gridWidth) * pinchScale
+        if raw > largest {
+            tileSide = largest * (1 + MomentsGridPinchPolicy.rubberBand(raw / largest - 1))
+        } else if raw < smallest {
+            tileSide = smallest / (1 + MomentsGridPinchPolicy.rubberBand(smallest / raw - 1))
+        } else {
+            tileSide = raw
         }
-
-        var crossed: [MomentsGridZoomTier] = []
-
-        // Pinch OUT → zoom IN to fewer, larger columns (9 → 5 → 3 → 1).
-        while let next = tier.zoomedIn,
-              rawScale / baselineScale >= MomentsGridZoomPolicy.zoomInThreshold {
-            tier = next
-            baselineScale *= MomentsGridZoomPolicy.zoomInThreshold
-            crossed.append(next)
+        let next: MomentsGridZoomTier = Self.denserTier(around: tileSide, gridWidth: gridWidth)
+        guard next != displayedTier else { return false }
+        if next.columnCount > displayedTier.columnCount,
+           tileSide >= displayedTier.tileSide(gridWidth: gridWidth) * (1 - MomentsGridPinchPolicy.denserLayoutDamping) {
+            return false
         }
-
-        // Pinch IN → zoom OUT to more, denser columns (1 → 3 → 5 → 9).
-        while let next = tier.zoomedOut,
-              rawScale / baselineScale <= MomentsGridZoomPolicy.zoomOutThreshold {
-            tier = next
-            baselineScale *= MomentsGridZoomPolicy.zoomOutThreshold
-            crossed.append(next)
-        }
-
-        let relative: Double = rawScale / baselineScale
-        interactiveScale = MomentsGridZoomPolicy.interactiveScale(relativeScale: relative)
-        return MomentsPinchStepResult(
-            tier: tier,
-            steppedTiers: crossed,
-            interactiveScale: interactiveScale
-        )
+        displayedTier = next
+        return true
     }
 
-    /// Ends or cancels the active pinch gesture and restores resting visual scale.
-    public mutating func end() {
-        isActive = false
-        baselineScale = 1.0
-        interactiveScale = 1.0
+    /// The tier the grid settles on when the fingers lift, moving at
+    /// `velocity` (scale per second, more than 0 when spreading): the
+    /// nearest one, or, when the pinch is still moving quickly, the next
+    /// one in its direction (never two tiers on).
+    public func settledTier(velocity: Double) -> MomentsGridZoomTier {
+        let resting: MomentsGridZoomTier = MomentsGridPinchPolicy.nearestTier(toTileSide: tileSide, gridWidth: gridWidth)
+        guard velocity.isFinite, abs(velocity) >= MomentsGridPinchPolicy.flickVelocity else { return resting }
+        let clamped: Double = min(max(velocity, -3), 3)
+        let projected: Double = tileSide * exp(clamped * MomentsGridPinchPolicy.flickProjection)
+        let flicked: MomentsGridZoomTier = MomentsGridPinchPolicy.nearestTier(toTileSide: projected, gridWidth: gridWidth)
+        // `allCases` runs from the biggest tiles (one column) to the smallest.
+        let tiers: [MomentsGridZoomTier] = MomentsGridZoomTier.allCases
+        guard let from = tiers.firstIndex(of: resting), let to = tiers.firstIndex(of: flicked) else { return resting }
+        let step: Int = min(max(to - from, -1), 1)
+        return tiers[from + step]
+    }
+
+    /// The tier with the largest tiles that are still no bigger than
+    /// `tileSide` (nine columns when every tile is bigger).
+    static func denserTier(around tileSide: Double, gridWidth: Double) -> MomentsGridZoomTier {
+        let fitting: [MomentsGridZoomTier] = MomentsGridZoomTier.allCases.filter { (tier: MomentsGridZoomTier) -> Bool in
+            tier.tileSide(gridWidth: gridWidth) <= tileSide * (1 + 1e-9)
+        }
+        return fitting.min { (lhs: MomentsGridZoomTier, rhs: MomentsGridZoomTier) -> Bool in
+            lhs.columnCount < rhs.columnCount
+        } ?? .nineColumns
+    }
+}
+
+/// Where things are on screen while the Moments grid is pinched: which
+/// photo the fingers hold, and the scale and shift that keep it under them.
+/// All points are in the window's coordinates.
+public enum MomentsGridPinchGeometry {
+    /// The photo under `point` among `frames` (the photos' frames as laid
+    /// out, unscaled), else the nearest one; and where in it `point` falls,
+    /// as a share of its width and height.
+    public static func anchor(at point: CGPoint, frames: [String: CGRect]) -> (id: String, fraction: CGPoint)? {
+        var best: (id: String, frame: CGRect, distance: CGFloat)?
+        for (id, frame) in frames where frame.width > 0 && frame.height > 0 {
+            let dx: CGFloat = max(frame.minX - point.x, 0, point.x - frame.maxX)
+            let dy: CGFloat = max(frame.minY - point.y, 0, point.y - frame.maxY)
+            let distance: CGFloat = dx * dx + dy * dy
+            if let current = best {
+                if distance < current.distance || (distance == current.distance && id < current.id) {
+                    best = (id, frame, distance)
+                }
+            } else {
+                best = (id, frame, distance)
+            }
+        }
+        guard let best else { return nil }
+        let fraction = CGPoint(
+            x: (point.x - best.frame.minX) / best.frame.width,
+            y: (point.y - best.frame.minY) / best.frame.height
+        )
+        return (best.id, fraction)
+    }
+
+    /// The point at `fraction` of `frame`.
+    public static func point(at fraction: CGPoint, in frame: CGRect) -> CGPoint {
+        CGPoint(x: frame.minX + fraction.x * frame.width, y: frame.minY + fraction.y * frame.height)
+    }
+
+    /// How far to scroll (points down) to bring `focusY` to `targetY`, kept
+    /// within the scroll range `minOffset...maxOffset` from `offset`.
+    public static func scrollAdjustment(
+        focusY: CGFloat,
+        targetY: CGFloat,
+        offset: CGFloat,
+        minOffset: CGFloat,
+        maxOffset: CGFloat
+    ) -> CGFloat {
+        guard focusY.isFinite, targetY.isFinite, offset.isFinite else { return 0 }
+        let wanted: CGFloat = offset + (focusY - targetY)
+        let upper: CGFloat = max(minOffset, maxOffset)
+        let clamped: CGFloat = min(max(wanted, minOffset), upper)
+        return clamped - offset
+    }
+
+    /// The scale and shift, about `center`, that draw the point laid out at
+    /// `focus` at `target` and scale everything around it by `scale`.
+    /// A point `q` is drawn at `center + scale * (q - center) + translation`.
+    public static func transform(
+        focus: CGPoint,
+        target: CGPoint,
+        scale: CGFloat,
+        center: CGPoint
+    ) -> (scale: CGFloat, translation: CGPoint) {
+        guard scale.isFinite, scale > 0 else { return (1, .zero) }
+        let translation = CGPoint(
+            x: (target.x - center.x) - scale * (focus.x - center.x),
+            y: (target.y - center.y) - scale * (focus.y - center.y)
+        )
+        return (scale, translation)
     }
 }

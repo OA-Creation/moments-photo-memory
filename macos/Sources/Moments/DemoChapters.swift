@@ -53,6 +53,55 @@ extension DemoSeeder {
         return try seedSharedChapters(context: context, data: Data(contentsOf: url), unsent: unsent)
     }
 
+    /// The launch argument that adds a large synthetic library on top of
+    /// the demo chapters (`-MomentsPhoneBulkPhotos 4000`), for measuring
+    /// the grid at scale. Debug builds only; nothing here is real.
+    static let bulkPhotosArgument = "-MomentsPhoneBulkPhotos"
+
+    /// How many bulk photos a launch asks for, if any.
+    static func requestedBulkPhotos(in arguments: [String]) -> Int? {
+        guard let index = arguments.firstIndex(of: bulkPhotosArgument), index + 1 < arguments.count,
+              let count = Int(arguments[index + 1]), count > 0 else { return nil }
+        return min(count, 50_000)
+    }
+
+    /// Adds `count` synthetic photos in chapters of 120, a week apart and
+    /// before the demo chapters, all near 0,0.
+    static func seedBulkPhotos(context: ModelContext, count: Int) throws {
+        let perChapter = 120
+        var made = 0
+        var chapter = 0
+        while made < count {
+            let tripID = String(format: "bulk-%03d", chapter)
+            let trip = Trip(id: tripID, name: "Bulk chapter \(chapter + 1)")
+            context.insert(trip)
+            let start: Date = demoStart.addingTimeInterval(-Double(chapter + 1) * 7 * 86_400)
+            var photos: [MediaItem] = []
+            for index in 0..<min(perChapter, count - made) {
+                let number: Int = made + index
+                let photo = MediaItem(
+                    id: String(format: "B%05d", number),
+                    captureDate: start.addingTimeInterval(Double(index) * 1_800),
+                    latitude: 0.01 + Double(chapter % 10) * 0.001,
+                    longitude: 0.0,
+                    kind: .photo,
+                    width: number % 3 == 0 ? 600 : 720,
+                    height: number % 3 == 0 ? 720 : 540,
+                    source: .demo,
+                    title: "Bulk moment \(number)",
+                    tripID: tripID,
+                    trip: trip
+                )
+                context.insert(photo)
+                photos.append(photo)
+            }
+            trip.items.append(contentsOf: photos)
+            made += photos.count
+            chapter += 1
+        }
+        try context.save()
+    }
+
     private static let demoStart: Date = Date(timeIntervalSince1970: 952_646_400) // 2000-03-10 00:00 UTC
 
     /// Six photos over three days a month after the second trip, near 0,0.
