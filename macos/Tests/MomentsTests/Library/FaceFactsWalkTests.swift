@@ -181,26 +181,42 @@ final class FaceFactsWalkTests: XCTestCase {
     }
 
     func testAMergeOverTheNarrowedFacesEndsLikeAMergeOverEveryFace() throws {
-        let (context, store) = try makeLibrary()
-        let people: [Person] = [Person(id: "anna", name: "Anna"), Person(id: "ben", name: "Ben")]
-        for person in people { context.insert(person) }
-        try context.save()
-        PeopleStoreActions.merge(sourceID: "anna", into: "ben", people: people, observations: store.faces(mergingFrom: "anna"), context: context)
-        try context.save()
-        let all: [FaceObservation] = try context.fetch(FetchDescriptor<FaceObservation>())
-        var who: [String: String] = [:]
-        var rejected: [String: String] = [:]
-        for face in all {
-            who[face.id] = face.personID ?? "-"
-            rejected[face.id] = face.rejectedPersonIDs
+        // Anna merged into Ben, once over the faces the store narrows the
+        // merge to and once over every face model of a second, equal library.
+        func merged(narrowed: Bool) throws -> (who: [String: String], rejected: [String: String]) {
+            let (context, store) = try makeLibrary()
+            let people: [Person] = [Person(id: "anna", name: "Anna"), Person(id: "ben", name: "Ben")]
+            for person in people { context.insert(person) }
+            try context.save()
+            let observations: [FaceObservation] = narrowed
+                ? store.faces(mergingFrom: "anna")
+                : try context.fetch(FetchDescriptor<FaceObservation>())
+            PeopleStoreActions.merge(sourceID: "anna", into: "ben", people: people, observations: observations, context: context)
+            try context.save()
+            var who: [String: String] = [:]
+            var rejected: [String: String] = [:]
+            for face in try context.fetch(FetchDescriptor<FaceObservation>()) {
+                who[face.id] = face.personID ?? "-"
+                rejected[face.id] = face.rejectedPersonIDs
+            }
+            return (who, rejected)
         }
-        XCTAssertEqual(who["a1"], "ben")
-        XCTAssertEqual(who["a4"], "ben")
-        // b1 was said not to be Anna and is Ben: after the merge it is said
-        // not to be Ben, as a merge over every face leaves it.
-        XCTAssertEqual(rejected["b1"], "ben")
-        XCTAssertEqual(rejected["x1"], "ben")
-        XCTAssertEqual(rejected["g2"], "ben,carl")
+        let everyFace = try merged(narrowed: false)
+        let narrowed = try merged(narrowed: true)
+        XCTAssertEqual(narrowed.who, everyFace.who)
+        XCTAssertEqual(narrowed.rejected, everyFace.rejected)
+
+        XCTAssertEqual(narrowed.who["a1"], "ben")
+        XCTAssertEqual(narrowed.who["a4"], "ben")
+        // b1 is Ben and was said not to be Anna. Now that Anna is Ben, the
+        // merge drops "not Anna" and never makes a face say it is not its
+        // own person (#518), so b1 stays Ben with nothing rejected.
+        XCTAssertEqual(narrowed.who["b1"], "ben")
+        XCTAssertEqual(narrowed.rejected["b1"], "")
+        // Faces of nobody or of a group that were said not to be Anna are
+        // now said not to be Ben.
+        XCTAssertEqual(narrowed.rejected["x1"], "ben")
+        XCTAssertEqual(narrowed.rejected["g2"], "ben,carl")
     }
 
     func testRejectionsKeptBesideTheFactsAreFoundOnceApplied() async throws {

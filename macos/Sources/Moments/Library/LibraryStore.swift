@@ -728,6 +728,9 @@ final class LibraryStore {
     /// from their model, as for photos.
     @ObservationIgnored private(set) var facesFromRecords = 0
     @ObservationIgnored private(set) var faceRecordMismatches = 0
+    /// New face rows taken from the records a big sliced apply read off
+    /// the main thread (`preloadFaceRecords`), for tests.
+    @ObservationIgnored private(set) var facesFromPreloadedRecords = 0
     /// How many walks loaded placeholder faces in one fetch, for tests.
     @ObservationIgnored private(set) var placeholderFaceLoads = 0
     /// Tests: while true, saves wait to be applied; set back to false, what
@@ -2957,6 +2960,9 @@ final class LibraryStore {
                 batchFaceRecords[id] = record
                 placeholderFaces.insert(id)
                 result[id] = placeholder
+                #if DEBUG
+                facesFromPreloadedRecords += 1
+                #endif
             } else {
                 newPIDs.append(id)
             }

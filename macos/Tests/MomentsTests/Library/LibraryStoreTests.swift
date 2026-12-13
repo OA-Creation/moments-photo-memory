@@ -623,7 +623,11 @@ final class LibraryStoreTests: XCTestCase {
 
         let arrived: Bool = await waitUntil(timeout: 5) { store.items.count == 301 && store.faces.count == 300 }
         XCTAssertTrue(arrived, "the store never listed the new rows")
-        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 600, "every new row should come from a chunked fetch")
+        // No new row is read one by one: the photos come from a chunked
+        // fetch, and the faces (a batch of 64 or more, #503) from the records
+        // the sliced apply read off the main thread first.
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 300, "every new photo should come from a chunked fetch")
+        XCTAssertEqual(store.facesFromPreloadedRecords, 300, "every new face should come from the records read off the main thread")
         let last: MediaItem? = store.items.last
         XCTAssertEqual(last?.id, "photo-299")
         let clusters: Set<String> = Set(store.faces.compactMap { (face: FaceObservation) -> String? in face.clusterID })
