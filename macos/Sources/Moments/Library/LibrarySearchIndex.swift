@@ -226,7 +226,7 @@ enum LibrarySearchIndex {
         #if DEBUG
         let offMainStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
-        let prepared: PreparedInitialState = await Task.detached(priority: .utility) { () -> PreparedInitialState in
+        let prepared: PreparedInitialState = await readOffMain { () -> PreparedInitialState in
             let bgContext = ModelContext(container)
             let tags: [String: [String]] = tagsByPhoto(context: bgContext)
             let memberships: [String: [String]] = chapterKeysByPhoto(context: bgContext)
@@ -284,7 +284,7 @@ enum LibrarySearchIndex {
                 pending: pending,
                 pendingSet: pendingSet
             )
-        }.value
+        }
 
         guard !Task.isCancelled else { return }
         // If a synchronous search already created state meanwhile, keep it.
@@ -357,6 +357,32 @@ enum LibrarySearchIndex {
         warmUpTask?.cancel()
         warmUpTask = nil
     }
+
+    /// Off-main reads of the store still running. Cancelling the task that
+    /// waits for one (`reset()`, or a search that reads at once instead)
+    /// does not stop the read itself; it runs to its end and is dropped.
+    private static var readsInFlight: Int = 0
+
+    /// Runs `work`, which reads the store through its own `ModelContext`,
+    /// off the main thread, and counts it while it runs.
+    private static func readOffMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        readsInFlight += 1
+        defer { readsInFlight -= 1 }
+        return await Task.detached(priority: .utility, operation: work).value
+    }
+
+    #if DEBUG
+    /// `reset()`, then waits until no read of the store started off the main
+    /// thread is still running. A test that deletes its store folder calls
+    /// this first: a read left running would fault a model of the deleted
+    /// store, which stops the whole test process.
+    static func resetAndWaitForReadsForTests() async {
+        reset()
+        while readsInFlight > 0 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+    #endif
 
     /// How long a keystroke may spend reading photos changed since the last
     /// one, and how long one slice of a full read takes at most.
@@ -1563,7 +1589,7 @@ enum LibrarySearchIndex {
                 }
 
                 let knownSnapshot: [PersistentIdentifier: String] = knownRowIDs
-                let read: OffMainWrittenResult = await Task.detached(priority: .utility) { () -> OffMainWrittenResult in
+                let read: OffMainWrittenResult = await readOffMain { () -> OffMainWrittenResult in
                     let started: CFTimeInterval = CACurrentMediaTime()
                     let bgContext = ModelContext(container)
                     var fullRead: [String: [OffMainWrittenRow]] = [:]
@@ -1623,7 +1649,7 @@ enum LibrarySearchIndex {
                         deleted: deletedRows,
                         seconds: CACurrentMediaTime() - started
                     )
-                }.value
+                }
 
                 guard !Task.isCancelled else { return }
                 #if DEBUG
@@ -1679,12 +1705,12 @@ enum LibrarySearchIndex {
         state.placeAncestorsTask = Task { @MainActor [weak state] in
             var reading: Int = key
             while true {
-                let read: (map: [String: [String]], seconds: CFTimeInterval) = await Task.detached(priority: .utility) {
+                let read: (map: [String: [String]], seconds: CFTimeInterval) = await readOffMain {
                     () -> (map: [String: [String]], seconds: CFTimeInterval) in
                     let started: CFTimeInterval = CACurrentMediaTime()
                     let map: [String: [String]] = placeAncestorsMap(context: ModelContext(container))
                     return (map, CACurrentMediaTime() - started)
-                }.value
+                }
                 guard !Task.isCancelled, let state else { return }
                 #if DEBUG
                 PageProbe.tally("search: place ancestors read (off main)", seconds: read.seconds)
@@ -1723,9 +1749,9 @@ enum LibrarySearchIndex {
         state.tagsTask = Task { @MainActor [weak state] in
             var reading: Int = key
             while true {
-                let tags: [String: [String]] = await Task.detached(priority: .utility) { () -> [String: [String]] in
+                let tags: [String: [String]] = await readOffMain { () -> [String: [String]] in
                     tagsByPhoto(context: ModelContext(container))
-                }.value
+                }
                 guard !Task.isCancelled, let state else { return }
                 state.sourceRevisions["tags"] = reading
                 let moved: Set<String> = differing(tags, state.tags)
@@ -1754,12 +1780,12 @@ enum LibrarySearchIndex {
         state.membershipsTask = Task { @MainActor [weak state] in
             var reading: Int = key
             while true {
-                let read: (memberships: [String: [String]], seconds: CFTimeInterval) = await Task.detached(priority: .utility) {
+                let read: (memberships: [String: [String]], seconds: CFTimeInterval) = await readOffMain {
                     () -> (memberships: [String: [String]], seconds: CFTimeInterval) in
                     let started: CFTimeInterval = CACurrentMediaTime()
                     let memberships: [String: [String]] = chapterKeysByPhoto(context: ModelContext(container))
                     return (memberships, CACurrentMediaTime() - started)
-                }.value
+                }
                 guard !Task.isCancelled, let state else { return }
                 #if DEBUG
                 PageProbe.tally("search: chapter members read (off main)", seconds: read.seconds)
