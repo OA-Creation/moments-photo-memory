@@ -258,19 +258,17 @@ class ReleaseWorkflowWiringTests(unittest.TestCase):
         # New releases start as drafts; latest/download never serves a draft.
         self.assertIn("--draft", step)
 
-    def test_sparkle_helpers_are_signed_one_by_one_never_deep(self):
-        step = self.step("Sign Sparkle's helpers with Developer ID")
-        for part in (
-            '"$sparkle/Versions/B/XPCServices/Installer.xpc"',
-            '--preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"',
-            '"$sparkle/Versions/B/Autoupdate"',
-            '"$sparkle/Versions/B/Updater.app"',
-        ):
-            self.assertIn(part, step)
-        self.assertIn("--timestamp --options runtime", step)
-        self.assertNotRegex(step, r"codesign[^\n]*--deep")
-        self.assertLess(self.workflow.index("- name: Sign Sparkle's helpers with Developer ID"),
-                        self.workflow.index("- name: Verify signature, entitlements, icon, archs and Date symbols"))
+    def test_every_sparkle_part_must_carry_developer_id_runtime_and_timestamp(self):
+        step = self.step("Verify signature, entitlements, icon, archs and Date symbols")
+        self.assertIn("for part in XPCServices/Installer.xpc XPCServices/Downloader.xpc Autoupdate Updater.app", step)
+        loop = step.split("for part in XPCServices", 1)[1].split("done", 1)[0]
+        for check in ("'^Authority=Developer ID Application'", "'flags=.*runtime'", "'^Timestamp='"):
+            self.assertIn(check, loop)
+        for key in ("SUFeedURL", "SUPublicEDKey"):
+            self.assertIn(key, step)
+        # The export signs Sparkle; nothing re-signs it by hand or with --deep.
+        self.assertNotRegex(self.workflow, r"codesign --force[^\n]*--deep")
+        self.assertNotIn("Sparkle.framework/Versions/B/XPCServices/Installer.xpc\"", self.workflow)
 
 
 class SparkleWiringTests(unittest.TestCase):

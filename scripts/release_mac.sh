@@ -250,20 +250,11 @@ else
   fi
 fi
 
-# Sparkle's helpers (built-in updates) get their own Developer ID signature
-# with the hardened runtime and a timestamp, innermost first, as Sparkle's
-# documentation lays out; then the app is sealed again over them, keeping
-# the entitlements export gave it. Never --deep. Same as release-mac.yml.
+# Sparkle (built-in updates) ships its helpers (XPC services, Autoupdate,
+# Updater.app) ad hoc with the hardened runtime; the Developer ID export
+# above re-signs each of them with a timestamp, the way Sparkle's
+# documentation recommends. Never --deep. The checks below make sure.
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
-sign_sparkle() {
-  run codesign --force --sign "$signing_identity" --timestamp --options runtime "$@"
-}
-sign_sparkle "$sparkle/Versions/B/XPCServices/Installer.xpc"
-sign_sparkle --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
-sign_sparkle "$sparkle/Versions/B/Autoupdate"
-sign_sparkle "$sparkle/Versions/B/Updater.app"
-sign_sparkle "$sparkle"
-sign_sparkle --preserve-metadata=entitlements,requirements "$app"
 
 # Checks on the exported app: signature, Developer ID, hardened runtime,
 # entitlements, Apple silicon only, and the Date symbols that crash on
