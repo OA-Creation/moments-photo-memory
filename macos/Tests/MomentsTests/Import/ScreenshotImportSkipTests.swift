@@ -70,8 +70,14 @@ final class ScreenshotImportSkipTests: XCTestCase {
         let importer = PhotosImporter(source: source, geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
         _ = try await importer.importPhotos(selection: .all, container: container)
         // A change to the screenshot in Apple Photos: nothing to bring in.
-        let refresh: ImportSummary? = try? await importer.importPhotos(selection: .identifiers(["synthetic-shot"]), container: container)
-        XCTAssertNil(refresh)
+        // A refresh by identifiers that leaves every asset out ends as an
+        // empty import, not a "no assets" error (#539), so a background
+        // refresh of only screenshots or partner-saved photos never fails.
+        let refresh: ImportSummary = try await importer.importPhotos(selection: .identifiers(["synthetic-shot"]), container: container)
+        XCTAssertEqual(refresh.importedCount, 0)
+        XCTAssertTrue(refresh.importedItemIDs.isEmpty)
+        XCTAssertTrue(refresh.trips.isEmpty)
+        XCTAssertTrue(refresh.joined.isEmpty)
 
         let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
         let kept = try XCTUnwrap(items.first { $0.id == "synthetic-old-shot" })

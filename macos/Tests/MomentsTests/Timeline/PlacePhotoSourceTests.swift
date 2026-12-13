@@ -159,13 +159,26 @@ final class PlacePhotoSourceTests: XCTestCase {
             let items: [MediaItem] = trip.orderedItems
             let fact: TripPhotoFacts = try XCTUnwrap(facts[trip.id], trip.id)
             XCTAssertEqual(fact.stops, ChapterEvidenceBuilder.stops(of: items), trip.id)
-            XCTAssertEqual(fact.timeZoneOffsetMinutes, items.lazy.compactMap(\.localTimeZoneOffsetMinutes).first, trip.id)
+            // A chapter's time zone is its photos' most common one (#519),
+            // as `calendar(for:)` works it out from the models.
+            XCTAssertEqual(
+                fact.timeZoneOffsetMinutes,
+                ChapterEvidenceBuilder.modeTimeZoneOffset(of: items.compactMap(\.localTimeZoneOffsetMinutes)),
+                trip.id
+            )
             XCTAssertEqual(
                 ChapterEvidenceBuilder.calendar(timeZoneOffsetMinutes: fact.timeZoneOffsetMinutes).timeZone,
                 ChapterEvidenceBuilder.calendar(for: items).timeZone,
                 trip.id
             )
         }
+        // The fixture tells the most common offset from the first photo's,
+        // so the check above would catch the records going back to the first.
+        let tripA: Trip = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == "trip-a" })
+        XCTAssertNotEqual(
+            facts["trip-a"]?.timeZoneOffsetMinutes,
+            tripA.orderedItems.lazy.compactMap(\.localTimeZoneOffsetMinutes).first
+        )
 
         // A photo moved to the other trip: once read, the facts follow.
         // A dated photo, so it is a stop the facts must move.
