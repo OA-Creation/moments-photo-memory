@@ -36,6 +36,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         /// visible rectangle).
         var fingers: CGPoint
         var tileSide: Double
+        /// The photos a closing pinch brings on screen are being warmed.
+        var isWarming = false
     }
 
     private struct Settle {
@@ -156,6 +158,12 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         session.pinch.update(pinchScale: scale)
         session.tileSide = session.pinch.tileSide
         session.fingers = fingers
+        if !session.isWarming, scale < 0.98 {
+            // The fingers began closing: the photos about to come on screen
+            // are warmed before they show.
+            session.isWarming = true
+            controller?.warmForPinch(around: session.anchor, fingersY: fingers.y)
+        }
         self.session = session
         draw()
     }
@@ -184,7 +192,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     private func glide(to target: MomentsGridZoomTier) {
         guard let session, let controller else { return }
         let collectionView: UICollectionView = controller.collectionView
-        collectionView.panGestureRecognizer.isEnabled = true
+        // Scrolling stays off until the canvas steps aside (`finish`): a
+        // scroll during the glide would move the grid out from under it.
         controller.adoptTier(target)
         collectionView.layoutIfNeeded()
         let restingY: CGFloat = controller.place(session.anchor, atViewportY: session.fingers.y)
@@ -269,6 +278,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         } else if controller.tier != session.startTier {
             controller.settled(on: controller.tier, from: session.startTier)
         }
+        controller.applyPendingInputs()
     }
 
     // MARK: Drawing
@@ -296,7 +306,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
                 geometry: base,
                 scale: CGFloat(session.tileSide / base.tileSide),
                 anchorPoint: base.point(of: session.anchor),
-                opacity: CGFloat(1 - blend.overlayOpacity * blend.overlayOpacity)
+                opacity: CGFloat(blend.baseOpacity)
             ),
         ]
         if let overlayTier = blend.overlay, blend.overlayOpacity > 0, let overlay = geometry(for: overlayTier) {
@@ -458,8 +468,9 @@ final class MomentsGridDrawing: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        // The tiles never overlap, so their own opacity is the group's.
-        layer.allowsGroupOpacity = false
+        // Fades as one picture (group opacity, the default): each tile's
+        // grey well sits under its photo, and fading them one by one would
+        // let the grey show through the photo.
         content.layer.anchorPoint = .zero
         addSubview(content)
     }
@@ -579,6 +590,11 @@ final class MomentsGridDrawing: UIView {
 
     func end() {
         recycleAll()
+        // The spare tiles let go of their pictures (memory the cache can
+        // free); the next pinch configures them afresh.
+        for tile in spareTiles {
+            tile.reset()
+        }
         tier = nil
         top?.removeFromSuperview()
         top = nil

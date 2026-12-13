@@ -24,8 +24,36 @@ struct PhoneNativeTabSwipeStart: Equatable {
     /// The best known horizontal speed (points per second), for a release
     /// that reads none; 0 when nothing is known.
     let velocityX: CGFloat
+    /// `.began` read nothing and what was seen before stood in (a quick
+    /// flick).
+    let isMadeUp: Bool
 
-    static let none = PhoneNativeTabSwipeStart(directionX: 0, directionY: 0, carriedTranslationX: 0, velocityX: 0)
+    static let none = PhoneNativeTabSwipeStart(directionX: 0, directionY: 0, carriedTranslationX: 0, velocityX: 0, isMadeUp: false)
+
+    /// How soon after its last move a release still counts as part of the
+    /// flick; a finger held still for longer has stopped.
+    static let flickReleaseWindow: TimeInterval = 0.1
+
+    /// The horizontal speed a release is judged by: its own when it reads
+    /// one. A release that reads none is judged by the last speed seen
+    /// only when it ends a quick flick (the start was made up, and the
+    /// finger lifted within `flickReleaseWindow` of its last move); a
+    /// finger that stopped and then lifted goes by where it is, so a slow
+    /// swipe held halfway goes back (review of #585).
+    static func releaseVelocityX(
+        read: CGFloat,
+        lastSeen: CGFloat,
+        startWasMadeUp: Bool,
+        secondsSinceLastMove: TimeInterval
+    ) -> CGFloat {
+        if abs(read) > 1 {
+            return read
+        }
+        guard startWasMadeUp, secondsSinceLastMove >= 0, secondsSinceLastMove <= flickReleaseWindow else {
+            return read
+        }
+        return lastSeen
+    }
 
     static func resolve(
         beganTranslation: CGPoint,
@@ -40,7 +68,8 @@ struct PhoneNativeTabSwipeStart: Equatable {
                 directionX: useVelocity ? beganVelocity.x : beganTranslation.x,
                 directionY: useVelocity ? beganVelocity.y : beganTranslation.y,
                 carriedTranslationX: 0,
-                velocityX: useVelocity ? beganVelocity.x : 0
+                velocityX: useVelocity ? beganVelocity.x : 0,
+                isMadeUp: false
             )
         }
         guard let seenTranslation else {
@@ -57,7 +86,8 @@ struct PhoneNativeTabSwipeStart: Equatable {
             directionX: useVelocity ? velocity.x : seenTranslation.x,
             directionY: useVelocity ? velocity.y : seenTranslation.y,
             carriedTranslationX: seenTranslation.x,
-            velocityX: useVelocity ? velocity.x : 0
+            velocityX: useVelocity ? velocity.x : 0,
+            isMadeUp: true
         )
     }
 }
@@ -395,9 +425,13 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
     private var touchDownTimestamp: TimeInterval?
     /// Carried into the pan's own translation (`PhoneNativeTabSwipeStart`).
     private var carriedTranslationX: CGFloat = 0
-    /// The last horizontal velocity the pan reported, for a release that
-    /// reads none.
+    /// The last horizontal velocity the pan reported, for a quick flick's
+    /// release that reads none (`PhoneNativeTabSwipeStart.releaseVelocityX`).
     private var lastVelocityX: CGFloat = 0
+    /// When the pan last moved (`systemUptime`).
+    private var lastMoveUptime: TimeInterval = 0
+    /// The slide's start was made up (`PhoneNativeTabSwipeStart.isMadeUp`).
+    private var startWasMadeUp = false
 
     private init(
         tabBarController: UITabBarController,
@@ -693,6 +727,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             seenSecondsSinceTouchDown = nil
             carriedTranslationX = start.carriedTranslationX
             lastVelocityX = start.velocityX
+            startWasMadeUp = start.isMadeUp
             guard let targetIndex = PhoneNativeTabSwipePolicy.targetTabIndex(
                 currentIndex: currentIndex,
                 tabCount: count,
@@ -736,6 +771,9 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
                 visualSlideSign: slideSign
             )
             interaction.update(min(max(initialProgress, 0.001), 0.999))
+            // Counted from here, after the tab switch above, so the time it
+            // took is not taken for a pause.
+            lastMoveUptime = ProcessInfo.processInfo.systemUptime
 
         case .changed:
             guard let interaction = interactionController,
@@ -744,6 +782,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             }
             if abs(velocity.x) > 1 {
                 lastVelocityX = velocity.x
+                lastMoveUptime = ProcessInfo.processInfo.systemUptime
             }
             let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
                 translationX: translation.x + carriedTranslationX,
@@ -764,7 +803,12 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             )
             let shouldFinish: Bool = PhoneNativeTabSwipePolicy.shouldFinishTransition(
                 progress: progress,
-                velocityX: abs(velocity.x) > 1 ? velocity.x : lastVelocityX,
+                velocityX: PhoneNativeTabSwipeStart.releaseVelocityX(
+                    read: velocity.x,
+                    lastSeen: lastVelocityX,
+                    startWasMadeUp: startWasMadeUp,
+                    secondsSinceLastMove: ProcessInfo.processInfo.systemUptime - lastMoveUptime
+                ),
                 visualSlideSign: slideSign
             )
             isFinishingTransition = true
@@ -801,6 +845,8 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         isFinishingTransition = false
         carriedTranslationX = 0
         lastVelocityX = 0
+        lastMoveUptime = 0
+        startWasMadeUp = false
         onTabCommitted(committed ? targetIndex : sourceIndex)
     }
 

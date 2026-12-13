@@ -56,6 +56,10 @@ final class MomentsTabUITests: PhoneUITestCase {
         photo.press(forDuration: 1.2)
         let favorite: XCUIElement = app.buttons["Favorite"].firstMatch
         XCTAssertTrue(favorite.waitForExistence(timeout: timeout), "a long press on a Moments photo did not open its menu")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "moments.photo.favorite").firstMatch.waitForExistence(timeout: timeout),
+            "the menu's Favorite item lost its identifier (the release tour waits for it)"
+        )
         XCTAssertNil(find("writing.back", timeout: 0.5), "a long press on a Moments photo opened the photo page")
         favorite.tap()
         XCTAssertTrue(favorite.waitForNonExistence(timeout: timeout), "the photo menu did not close after Favorite")
@@ -322,6 +326,44 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.back", timeout: 1.5), "a quick swipe to the left from a Moments photo opened it")
         XCTAssertFalse(isShowing("chapters.card", within: 0.5), "a quick swipe to the left on the last tab left Moments")
         XCTAssertTrue(isShowing("moments.photo", within: timeout), "a quick swipe to the left on the last tab left Moments")
+    }
+
+    /// A slow swipe that stops short of halfway and then lifts goes back,
+    /// however fast it moved before it stopped (review of #585: the speed
+    /// seen while moving stood in for the release and the tab changed); one
+    /// held past halfway still goes through.
+    func testASwipeThatStopsShortOfHalfwayGoesBack() throws {
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot play a held swipe")
+        launch(more: ["-MomentsPhoneBulkPhotos", "300"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        expect("moments.photo", "Moments photo grid tile is missing")
+        settle(0.6)
+
+        for seconds in [0.15, 0.6] {
+            let y: CGFloat = centerPhoto().frame.midY
+            try drag(from: CGPoint(x: 90, y: y), to: CGPoint(x: 200, y: y + 2), seconds: seconds, holding: 0.5)
+            settle(1)
+            XCTAssertFalse(isShowing("chapters.card", within: 0.5), "a swipe held short of halfway (\(seconds) s) went to Chapters")
+            XCTAssertTrue(isShowing("moments.photo", within: timeout), "a swipe held short of halfway (\(seconds) s) left Moments")
+            XCTAssertNil(find("writing.back", timeout: 0.5), "a held swipe opened the photo it started on")
+        }
+
+        let y: CGFloat = centerPhoto().frame.midY
+        try drag(from: CGPoint(x: 60, y: y), to: CGPoint(x: 330, y: y + 2), seconds: 0.6, holding: 0.5)
+        XCTAssertTrue(isShowing("chapters.card", within: timeout), "a swipe held past halfway did not go to Chapters")
+    }
+
+    /// One finger from `start` to `end` in `seconds`, then still for
+    /// `holding` seconds before it lifts.
+    private func drag(from start: CGPoint, to end: CGPoint, seconds: Double, holding: Double) throws {
+        let step: Double = 1.0 / 120.0
+        let moves: Int = max(Int((seconds / step).rounded()), 1)
+        var path: [CGPoint] = (0...moves).map { (index: Int) -> CGPoint in
+            let t = CGFloat(index) / CGFloat(moves)
+            return CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+        }
+        path.append(contentsOf: Array(repeating: end, count: max(Int((holding / step).rounded()), 1)))
+        try PhoneTouchSynth.playFingers([path], starts: [0], step: step)
     }
 
     /// Whether an element with `identifier` is on screen (in the window and

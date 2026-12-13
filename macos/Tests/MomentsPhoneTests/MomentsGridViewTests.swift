@@ -262,6 +262,127 @@ final class MomentsGridViewTests: XCTestCase {
         controller.collectionView(collectionView, cancelPrefetchingForItemsAt: [IndexPath(item: 31, section: 0)])
         XCTAssertFalse(controller.prefetchQueue.contains("s0-31"))
         XCTAssertTrue(controller.prefetchQueue.contains("s0-32"))
+        // Leaving the page stops warming and drops what was queued.
+        controller.viewDidDisappear(false)
+        XCTAssertTrue(controller.prefetchQueue.isEmpty)
+    }
+
+    /// When the fingers begin closing, the photos the shrinking grid will
+    /// bring on screen are warmed at the nine-column size, nearest the
+    /// fingers first, so they come with their pictures, not as grey tiles
+    /// (as #583 did; review of #585).
+    func testAClosingPinchWarmsThePhotosItWillShowNearestFirst() throws {
+        let controller = try makeGrid(sectionSizes: [600], tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        collectionView.setContentOffset(CGPoint(x: 0, y: 12_000), animated: false)
+        collectionView.layoutIfNeeded()
+        let fingers = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.height * 0.5)
+        let contentPoint = CGPoint(x: fingers.x, y: fingers.y + collectionView.contentOffset.y)
+        let anchor = try XCTUnwrap(controller.layout.geometry.anchor(at: contentPoint))
+        let driver: MomentsGridPinchDriver = controller.pinch
+        driver.pinchBegan(at: contentPoint, fingers: fingers)
+        driver.pinchChanged(scale: 1.05, fingers: fingers)
+        XCTAssertTrue(controller.pinchWarmIDs.isEmpty, "opening the fingers brings no new photos")
+
+        driver.pinchChanged(scale: 0.9, fingers: fingers)
+        let warmed: [String] = controller.pinchWarmIDs
+        let onScreen = Set(collectionView.indexPathsForVisibleItems.map { "s0-\($0.item)" })
+        XCTAssertGreaterThan(warmed.count, 100, "nine columns show many more photos than three")
+        XCTAssertLessThan(warmed.count, 260)
+        XCTAssertTrue(onScreen.isDisjoint(with: warmed), "the photos on screen are loaded already")
+        XCTAssertEqual(Set(warmed).count, warmed.count)
+        let first: Int = try XCTUnwrap(warmed.first.flatMap { Int($0.dropFirst(3)) })
+        XCTAssertLessThanOrEqual(abs(first - anchor.item), 27, "the nearest photos come first")
+        let last: Int = try XCTUnwrap(warmed.last.flatMap { Int($0.dropFirst(3)) })
+        XCTAssertGreaterThan(abs(last - anchor.item), abs(first - anchor.item))
+        driver.pinchEnded(velocity: 0)
+
+        // At nine columns nothing new can come on screen.
+        let dense = try makeGrid(sectionSizes: [600], tier: .nineColumns)
+        let middle = CGPoint(x: 200, y: 400 + dense.collectionView.contentOffset.y)
+        dense.pinch.pinchBegan(at: middle, fingers: CGPoint(x: 200, y: 400))
+        dense.pinch.pinchChanged(scale: 0.8, fingers: CGPoint(x: 200, y: 400))
+        XCTAssertTrue(dense.pinchWarmIDs.isEmpty)
+        dense.pinch.pinchEnded(velocity: 0)
+    }
+
+    /// New data arriving mid-pinch (an iCloud sync, a filter) waits until
+    /// the pinch settles, so the canvas never shows a photo at another's
+    /// place and the anchor stays on its photo; it then applies in the
+    /// tier the pinch settled on (review of #585).
+    func testWhatArrivesDuringAPinchWaitsForItToSettle() throws {
+        let controller = try makeGrid(sectionSizes: [120], tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        let fingers = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.midY)
+        let contentPoint = CGPoint(x: fingers.x, y: fingers.y + collectionView.contentOffset.y)
+        let driver: MomentsGridPinchDriver = controller.pinch
+        driver.pinchBegan(at: contentPoint, fingers: fingers)
+        driver.pinchChanged(scale: 0.8, fingers: fingers)
+
+        var next = try XCTUnwrap(controller.inputs)
+        next.sections = [makeSection(id: "n0", count: 30), makeSection(id: "n1", count: 30)]
+        next.sectionsVersion = 2
+        controller.update(next)
+        XCTAssertEqual(controller.sections.map(\.id), ["s0"], "the pinch keeps drawing what it began with")
+        XCTAssertNotNil(controller.pendingInputs)
+        XCTAssertEqual(collectionView.numberOfSections, 1)
+
+        driver.pinchChanged(scale: 0.62, fingers: fingers)
+        driver.pinchEnded(velocity: 0)
+        XCTAssertFalse(driver.isActive)
+        XCTAssertNil(controller.pendingInputs)
+        XCTAssertEqual(controller.sections.map(\.id), ["n0", "n1"], "applied once the pinch settled")
+        XCTAssertEqual(collectionView.numberOfSections, 2)
+        XCTAssertEqual(controller.tier, .fiveColumns, "the data that waited does not undo the pinch's tier")
+    }
+
+    /// Without Reduce Motion the canvas glides to the settled tier, the
+    /// grid does not scroll meanwhile, and the canvas steps aside with the
+    /// photo under the fingers.
+    func testWithMotionTheCanvasGlidesThenStepsAside() throws {
+        let controller = try makeGrid(sectionSizes: [200], tier: .threeColumns, reduceMotion: false)
+        let collectionView: UICollectionView = controller.collectionView
+        collectionView.setContentOffset(CGPoint(x: 0, y: 2_000), animated: false)
+        collectionView.layoutIfNeeded()
+        let fingers = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.height * 0.45)
+        let contentPoint = CGPoint(x: fingers.x, y: fingers.y + collectionView.contentOffset.y)
+        let anchor = try XCTUnwrap(controller.layout.geometry.anchor(at: contentPoint))
+        let driver: MomentsGridPinchDriver = controller.pinch
+        driver.pinchBegan(at: contentPoint, fingers: fingers)
+        driver.pinchChanged(scale: 0.62, fingers: fingers)
+        driver.pinchEnded(velocity: 0)
+
+        XCTAssertTrue(driver.isActive, "the canvas glides to the settled tier")
+        XCTAssertFalse(driver.canvas.shownLayers.isEmpty)
+        XCTAssertFalse(collectionView.panGestureRecognizer.isEnabled, "no scrolling under the gliding canvas")
+        XCTAssertEqual(controller.layout.geometry.tier, .fiveColumns, "the grid is laid out underneath already")
+
+        let deadline = Date().addingTimeInterval(3)
+        while driver.isActive, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertFalse(driver.isActive, "the glide ends")
+        XCTAssertTrue(driver.canvas.shownLayers.isEmpty, "the canvas steps aside")
+        XCTAssertTrue(collectionView.panGestureRecognizer.isEnabled)
+        XCTAssertEqual(controller.tier, .fiveColumns)
+        let settledY: CGFloat = controller.layout.geometry.point(of: anchor).y - collectionView.contentOffset.y
+        XCTAssertEqual(settledY, fingers.y, accuracy: 1, "the photo stays under the fingers")
+    }
+
+    /// A cell the collection view made ahead of time, before the photos on
+    /// screen were refreshed, shows the latest data when it comes on screen
+    /// (review of #585).
+    func testACellMadeAheadShowsTheLatestDataWhenItComesOnScreen() throws {
+        let controller = try makeGrid(sectionSizes: [40], tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        var next = try XCTUnwrap(controller.inputs)
+        next.sectionsVersion = 2
+        controller.update(next)
+        let early = MomentsPhotoCell(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        early.configuredVersion = 1
+        controller.collectionView(collectionView, willDisplay: early, forItemAt: IndexPath(item: 39, section: 0))
+        XCTAssertEqual(early.configuredVersion, 2)
+        XCTAssertEqual(early.tile.photoID, "s0-39")
     }
 
     // MARK: Helpers
@@ -270,6 +391,7 @@ final class MomentsGridViewTests: XCTestCase {
         sectionSizes: [Int],
         tier: MomentsGridZoomTier,
         router: PhoneRouter? = nil,
+        reduceMotion: Bool = true,
         onTierChange: @escaping (MomentsGridZoomTier, MomentsGridZoomTier) -> Void = { _, _ in }
     ) throws -> MomentsGridController {
         let controller = MomentsGridController()
@@ -283,7 +405,7 @@ final class MomentsGridViewTests: XCTestCase {
             header: AnyView(Text(verbatim: "Moments").font(.largeTitle)),
             headerKey: 1,
             isPinchEnabled: true,
-            reduceMotion: true,
+            reduceMotion: reduceMotion,
             locale: Locale(identifier: "en_US"),
             calendar: Calendar(identifier: .gregorian),
             thumbnails: try makeThumbnails(),

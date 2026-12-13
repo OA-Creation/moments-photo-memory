@@ -171,6 +171,16 @@ final class MomentsGridController: UIViewController,
     private var lastScrollSample: PhoneVerticalScrollSample?
     private(set) var prefetchQueue: [String] = []
     private var prefetchTask: Task<Void, Never>?
+    /// Bumped when prefetching stops, so a task that ends late leaves the
+    /// next one alone.
+    private var prefetchGeneration = 0
+    /// What a closing pinch may bring on screen, warmed nearest the fingers
+    /// first (`warmForPinch`).
+    private(set) var pinchWarmIDs: [String] = []
+    private var pinchWarmTask: Task<Void, Never>?
+    /// What SwiftUI handed over during a pinch, applied when it settles
+    /// (the pinch draws from the sections it began with).
+    private(set) var pendingInputs: Inputs?
     private var isObservingEditions = false
 
     // MARK: Building
@@ -229,6 +239,11 @@ final class MomentsGridController: UIViewController,
         observeEditions()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        stopPrefetching()
+    }
+
     /// A new text size measures the headers again.
     private func textSizeChanged() {
         sectionHeaderHeights = []
@@ -246,6 +261,13 @@ final class MomentsGridController: UIViewController,
 
     func update(_ next: Inputs) {
         loadViewIfNeeded()
+        // A pinch draws from the sections and geometry it began with; what
+        // changes meanwhile (an iCloud sync, a filter) waits for it to
+        // settle, so no tile shows another photo and the anchor stays put.
+        if pinch.isActive {
+            pendingInputs = next
+            return
+        }
         let isFirst: Bool = inputs == nil
         inputs = next
         pinch.isEnabled = next.isPinchEnabled
@@ -278,6 +300,15 @@ final class MomentsGridController: UIViewController,
             show(tier: next.tier, keeping: anchorAtViewportMiddle())
         }
         observeEditions()
+    }
+
+    /// The pinch settled: what SwiftUI handed over meanwhile applies now, in
+    /// the tier the pinch settled on (the page hands that tier over next).
+    func applyPendingInputs() {
+        guard !pinch.isActive, var next = pendingInputs else { return }
+        pendingInputs = nil
+        next.tier = tier
+        update(next)
     }
 
     /// Same sections with the same photos in the same order.
@@ -459,6 +490,7 @@ final class MomentsGridController: UIViewController,
             reduceMotion: inputs.reduceMotion
         )
         cell.accessibilityLabel = MomentsGridText.accessibilityLabel(for: photo, locale: inputs.locale)
+        cell.configuredVersion = sectionsVersion
     }
 
     func collectionView(
@@ -539,17 +571,23 @@ final class MomentsGridController: UIViewController,
                 guard let actions else { return nil }
                 let favorite = UIAction(
                     title: photo.isFavorite ? String(localized: "Unfavorite") : String(localized: "Favorite"),
-                    image: UIImage(systemName: photo.isFavorite ? "heart.slash" : "heart")
+                    image: UIImage(systemName: photo.isFavorite ? "heart.slash" : "heart"),
+                    identifier: UIAction.Identifier(Self.favoriteActionIdentifier)
                 ) { (_: UIAction) in
                     _ = actions.toggleFavorite(
                         for: photo.id,
                         foldedIDs: shelf?.foldedPhotoIDs(for: photo.id) ?? [photo.id]
                     )
                 }
+                favorite.accessibilityIdentifier = Self.favoriteActionIdentifier
                 return UIMenu(children: [favorite])
             }
         )
     }
+
+    /// The favourite item of the long-press menu, for the UI tests and the
+    /// release tour (as the SwiftUI menu had it).
+    static let favoriteActionIdentifier = "moments.photo.favorite"
 
     static func makePreview(photoID: String, thumbnails: PhoneThumbnails, shelf: ChapterShelf?) -> UIViewController {
         let preview = UIHostingController(rootView: AnyView(
@@ -600,7 +638,14 @@ final class MomentsGridController: UIViewController,
     // MARK: Loading pictures
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? MomentsPhotoCell)?.tile.resumeLoading()
+        guard let photoCell = cell as? MomentsPhotoCell else { return }
+        // A cell made ahead of time (the collection view prepares the next
+        // ones) missed a refresh of the photos on screen since
+        // (`refreshVisible`): it shows what is true now.
+        if photoCell.configuredVersion != sectionsVersion || photoCell.tile.tier != tier {
+            configure(photoCell, at: indexPath)
+        }
+        photoCell.tile.resumeLoading()
     }
 
     func collectionView(
@@ -629,9 +674,11 @@ final class MomentsGridController: UIViewController,
     /// their turn are dropped.
     private func drainPrefetchQueue() {
         guard prefetchTask == nil, let thumbnails = inputs?.thumbnails else { return }
+        let generation: Int = prefetchGeneration
         prefetchTask = Task { @MainActor [weak self, weak thumbnails] in
             while true {
-                guard let self, let thumbnails, !Task.isCancelled, !self.prefetchQueue.isEmpty else { break }
+                guard let self, let thumbnails, !Task.isCancelled, self.prefetchGeneration == generation,
+                      !self.prefetchQueue.isEmpty else { break }
                 let batch: [String] = Array(self.prefetchQueue.prefix(12))
                 self.prefetchQueue.removeFirst(batch.count)
                 let side = CGFloat(self.tier.thumbnailTargetSidePoints)
@@ -641,7 +688,57 @@ final class MomentsGridController: UIViewController,
                     scale: self.displayScale
                 )
             }
-            self?.prefetchTask = nil
+            guard let self, self.prefetchGeneration == generation else { return }
+            self.prefetchTask = nil
+        }
+    }
+
+    /// The page went away: warming stops, and what was queued is dropped.
+    func stopPrefetching() {
+        prefetchGeneration += 1
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        prefetchQueue.removeAll()
+        pinchWarmTask?.cancel()
+        pinchWarmTask = nil
+    }
+
+    /// The fingers began closing: warms, at the nine-column size and
+    /// nearest the fingers first, the photos the grid will bring on screen
+    /// as it shrinks (the nine-column grid with `anchor` under the fingers,
+    /// `fingersY` below the top of the grid), leaving out those on screen
+    /// (loaded already), so they come with their pictures rather than as
+    /// grey tiles (as #583 did). Smaller tiers use these pictures until
+    /// their own arrive.
+    func warmForPinch(around anchor: MomentsGridAnchor, fingersY: CGFloat) {
+        guard tier != .nineColumns, let thumbnails = inputs?.thumbnails else { return }
+        let width: CGFloat = collectionView.bounds.width
+        guard width > 0 else { return }
+        let dense: MomentsGridGeometry = makeGeometry(tier: .nineColumns, width: width)
+        let center: CGPoint = dense.point(of: anchor)
+        let minY = Double(center.y - fingersY)
+        let maxY: Double = minY + Double(collectionView.bounds.height)
+        let onScreen = Set(collectionView.indexPathsForVisibleItems)
+        var candidates: [(distance: Double, id: String)] = []
+        for section in dense.sections(meeting: minY, maxY) {
+            for item in dense.items(inSection: section, meeting: minY, maxY) {
+                let indexPath = IndexPath(item: item, section: section)
+                guard !onScreen.contains(indexPath), let photo = photo(at: indexPath) else { continue }
+                let frame: CGRect = dense.itemFrame(section: section, item: item)
+                candidates.append((Double(hypot(frame.midX - center.x, frame.midY - center.y)), photo.id))
+            }
+        }
+        pinchWarmIDs = candidates.sorted { $0.distance < $1.distance }.map(\.id)
+        pinchWarmTask?.cancel()
+        guard !pinchWarmIDs.isEmpty else { return }
+        let side = CGFloat(MomentsGridZoomTier.nineColumns.thumbnailTargetSidePoints)
+        let pixelSize: (width: Int, height: Int) = PhoneThumbnails.pixelSize(
+            for: CGSize(width: side, height: side),
+            scale: displayScale
+        )
+        let ids: [String] = pinchWarmIDs
+        pinchWarmTask = Task { @MainActor [weak thumbnails] in
+            await thumbnails?.prefetch(photoIDs: ids, pixelSize: pixelSize)
         }
     }
 

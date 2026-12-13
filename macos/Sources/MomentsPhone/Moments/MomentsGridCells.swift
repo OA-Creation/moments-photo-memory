@@ -164,6 +164,18 @@ final class MomentsPhotoTileView: UIView {
         loadKey = nil
     }
 
+    /// Shows nothing and holds no picture (a pinch canvas's spare tile,
+    /// between pinches); the next `configure` starts afresh.
+    func reset() {
+        cancelLoad()
+        photoID = nil
+        slot = ThumbnailSlot<UIImage>()
+        slotEdition = nil
+        imageView.layer.removeAllAnimations()
+        imageView.image = nil
+        updateBreathing()
+    }
+
     private func load(photoID: String, target: CGSize, edition: Int) {
         let key = "\(photoID)|\(edition)|\(Int(target.width))|\(Int(displayScale))"
         guard key != loadKey || loadTask == nil else { return }
@@ -458,6 +470,8 @@ final class MomentsMediaBadgeView: UIView {
 final class MomentsPhotoCell: UICollectionViewCell {
     static let reuseIdentifier = "moments.photo"
     let tile = MomentsPhotoTileView()
+    /// The grid's data version this cell was last configured with.
+    var configuredVersion: Int = .min
 
     override init(frame: CGRect) {
         super.init(frame: frame)

@@ -68,7 +68,7 @@ final class MomentsGridGeometryTests: XCTestCase {
         XCTAssertEqual(Double(anchor?.fraction.y ?? 0), 0.75, accuracy: 1e-9)
         guard let anchor else { return }
         for tier in MomentsGridZoomTier.allCases {
-            let grid = three.relaid(in: tier)
+            let grid = geometry(tier)
             let there: CGPoint = grid.point(of: anchor)
             let tile: CGRect = grid.itemFrame(section: 3, item: 10)
             XCTAssertEqual(Double(there.x), Double(tile.minX) + 0.25 * grid.tileSide, accuracy: 1e-9)
@@ -109,14 +109,16 @@ final class MomentsGridGeometryTests: XCTestCase {
         let three: Double = MomentsGridZoomTier.threeColumns.tileSide(gridWidth: width)
         let five: Double = MomentsGridZoomTier.fiveColumns.tileSide(gridWidth: width)
         let atThree = MomentsGridPinchBlend(tileSide: three, gridWidth: width)
-        XCTAssertEqual(atThree.dominant, .threeColumns)
+        XCTAssertEqual(atThree.base, .threeColumns)
+        XCTAssertEqual(atThree.baseOpacity, 1, accuracy: 1e-9)
         XCTAssertEqual(atThree.overlayOpacity, 0, accuracy: 1e-9)
         let middle = MomentsGridPinchBlend(tileSide: (three * five).squareRoot(), gridWidth: width)
         XCTAssertEqual(middle.base, .threeColumns)
         XCTAssertEqual(middle.overlay, .fiveColumns)
         XCTAssertEqual(middle.overlayOpacity, 0.5, accuracy: 1e-9)
         let atFive = MomentsGridPinchBlend(tileSide: five, gridWidth: width)
-        XCTAssertEqual(atFive.dominant, .fiveColumns)
+        XCTAssertEqual(atFive.base, .fiveColumns)
+        XCTAssertEqual(atFive.overlayOpacity, 0, accuracy: 1e-9)
         var previous = -1.0
         for step in 0...40 {
             let side = three * pow(five / three, Double(step) / 40)
@@ -131,6 +133,29 @@ final class MomentsGridGeometryTests: XCTestCase {
         let under = MomentsGridPinchBlend(tileSide: 10, gridWidth: width)
         XCTAssertEqual(under.base, .nineColumns)
         XCTAssertNil(under.overlay)
+    }
+
+    /// The sparser tier stays opaque under the fading one, so the page
+    /// never shows through more than 5 % where both have a photo (the
+    /// review of #585: a plain crossfade let 12 % through midway).
+    func testTheSparserTierStaysUnderTheFade() {
+        let three: Double = MomentsGridZoomTier.threeColumns.tileSide(gridWidth: width)
+        let five: Double = MomentsGridZoomTier.fiveColumns.tileSide(gridWidth: width)
+        var previousBase = 1.0
+        for step in 0...80 {
+            let side = three * pow(five / three, Double(step) / 80)
+            let blend = MomentsGridPinchBlend(tileSide: side, gridWidth: width)
+            guard blend.base == .threeColumns, blend.overlay != nil else { continue }
+            let through: Double = (1 - blend.baseOpacity) * (1 - blend.overlayOpacity)
+            XCTAssertLessThanOrEqual(through, 0.05 + 1e-9, "the page shows through at step \(step)")
+            if blend.overlayOpacity <= 1 - MomentsGridPinchBlend.baseFadeSpan {
+                XCTAssertEqual(blend.baseOpacity, 1, accuracy: 1e-9)
+            }
+            XCTAssertLessThanOrEqual(blend.baseOpacity, previousBase + 1e-9, "the sparser tier only fades out")
+            previousBase = blend.baseOpacity
+        }
+        XCTAssertEqual(MomentsGridPinchBlend(base: .threeColumns, overlay: .fiveColumns, overlayOpacity: 1).baseOpacity, 0)
+        XCTAssertEqual(MomentsGridPinchBlend(base: .threeColumns, overlay: nil, overlayOpacity: 0).baseOpacity, 1)
     }
 
     func testTheSettleGlidesWithoutOvershoot() {

@@ -99,4 +99,77 @@ final class PhoneTabSwipeStartTests: XCTestCase {
         XCTAssertEqual(start.carriedTranslationX, -80)
         XCTAssertEqual(start.velocityX, 0)
     }
+
+    /// A slow swipe held halfway and then released goes back: the release
+    /// reads no speed, and the speed seen while the finger still moved does
+    /// not stand in (review of #585).
+    func testASwipeThatStopsBeforeLiftingGoesByDistance() {
+        let sign: CGFloat = PhoneNativeTabSwipePolicy.visualSlideSign(fromIndex: 2, toIndex: 1, isRightToLeft: false)
+        let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
+            translationX: 80,
+            containerWidth: 402,
+            visualSlideSign: sign
+        )
+        // A slow swipe: `.began` read its own movement.
+        let slow = PhoneNativeTabSwipeStart.resolve(
+            beganTranslation: CGPoint(x: 12, y: 0),
+            beganVelocity: CGPoint(x: 300, y: 0),
+            seenTranslation: CGPoint(x: 12, y: 0),
+            seenVelocity: CGPoint(x: 300, y: 0),
+            secondsSinceTouchDown: 0.2
+        )
+        XCTAssertFalse(slow.isMadeUp)
+        for pause in [0.0, 0.03, 0.5] {
+            let released: CGFloat = PhoneNativeTabSwipeStart.releaseVelocityX(
+                read: 0,
+                lastSeen: 700,
+                startWasMadeUp: slow.isMadeUp,
+                secondsSinceLastMove: pause
+            )
+            XCTAssertEqual(released, 0, "a slow swipe's release is judged by what it reads (pause \(pause))")
+            XCTAssertFalse(PhoneNativeTabSwipePolicy.shouldFinishTransition(
+                progress: progress,
+                velocityX: released,
+                visualSlideSign: sign
+            ))
+        }
+        // A quick flick that stopped and then lifted: gone back too.
+        let held: CGFloat = PhoneNativeTabSwipeStart.releaseVelocityX(
+            read: 0,
+            lastSeen: 2_400,
+            startWasMadeUp: true,
+            secondsSinceLastMove: 0.4
+        )
+        XCTAssertEqual(held, 0)
+        XCTAssertFalse(PhoneNativeTabSwipePolicy.shouldFinishTransition(progress: progress, velocityX: held, visualSlideSign: sign))
+    }
+
+    /// A quick flick that lifts as it moves keeps its speed when the
+    /// release reads none, and a release that reads a speed keeps its own.
+    func testAFlickThatLiftsWhileMovingKeepsItsSpeed() {
+        XCTAssertEqual(
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: 0, lastSeen: 2_400, startWasMadeUp: true, secondsSinceLastMove: 0.01),
+            2_400
+        )
+        XCTAssertEqual(
+            PhoneNativeTabSwipeStart.releaseVelocityX(
+                read: 0,
+                lastSeen: 2_400,
+                startWasMadeUp: true,
+                secondsSinceLastMove: PhoneNativeTabSwipeStart.flickReleaseWindow
+            ),
+            2_400
+        )
+        XCTAssertEqual(
+            PhoneNativeTabSwipeStart.releaseVelocityX(read: -900, lastSeen: 2_400, startWasMadeUp: true, secondsSinceLastMove: 0.5),
+            -900
+        )
+        XCTAssertTrue(PhoneNativeTabSwipeStart.resolve(
+            beganTranslation: .zero,
+            beganVelocity: .zero,
+            seenTranslation: CGPoint(x: 150, y: 0),
+            seenVelocity: nil,
+            secondsSinceTouchDown: 0.06
+        ).isMadeUp)
+    }
 }

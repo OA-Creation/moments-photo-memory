@@ -85,13 +85,6 @@ public struct MomentsGridGeometry: Equatable, Sendable {
         sections.indices.contains(section) ? sections[section].photoCount : 0
     }
 
-    /// The same sections laid out in another tier.
-    public func relaid(in tier: MomentsGridZoomTier) -> MomentsGridGeometry {
-        tier == self.tier
-            ? self
-            : MomentsGridGeometry(tier: tier, width: width, top: top, bottom: bottom, sections: sections)
-    }
-
     // MARK: Frames
 
     /// The section's header, the grid's whole width.
@@ -273,7 +266,7 @@ public struct MomentsGridAnchor: Equatable, Sendable {
 /// size and in the same place in both; the denser one is drawn over the
 /// other and fades in as the fingers close, out as they open.
 public struct MomentsGridPinchBlend: Equatable, Sendable {
-    /// Drawn underneath, opaque.
+    /// Drawn underneath, at `baseOpacity`.
     public let base: MomentsGridZoomTier
     /// Drawn over `base` at `overlayOpacity`, when between two tiers.
     public let overlay: MomentsGridZoomTier?
@@ -326,12 +319,18 @@ public struct MomentsGridPinchBlend: Equatable, Sendable {
         return t * t * (3 - 2 * t)
     }
 
-    /// The tier that shows most.
-    public var dominant: MomentsGridZoomTier {
-        if let overlay, overlayOpacity >= 0.5 {
-            return overlay
-        }
-        return base
+    /// How far before the end of the fade `base` starts to go: it stays
+    /// opaque under the denser tier until then.
+    public static let baseFadeSpan: Double = 0.2
+
+    /// `base`'s opacity: opaque while the denser tier fades in over it, so
+    /// the page never shows through where both have a photo, then gone by
+    /// the time the denser one covers it (at most 5 % shows through, in
+    /// that last stretch; the thin gaps between the denser tier's photos
+    /// fade rather than flick).
+    public var baseOpacity: Double {
+        guard overlay != nil else { return 1 }
+        return min(max((1 - overlayOpacity) / Self.baseFadeSpan, 0), 1)
     }
 }
 
