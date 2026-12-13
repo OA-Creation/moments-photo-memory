@@ -10,6 +10,123 @@ import Foundation
 import MomentsCore
 @preconcurrency import Photos
 
+#if os(macOS)
+typealias PhotoKitRequestedImage = NSImage
+#else
+typealias PhotoKitRequestedImage = UIImage
+#endif
+
+/// The two `PHImageManager` calls an image load needs, so tests can stand in
+/// for PhotoKit and see which requests were cancelled.
+protocol PhotoKitImageRequesting: AnyObject, Sendable {
+    func requestImage(
+        for asset: PHAsset,
+        targetSize: CGSize,
+        contentMode: PHImageContentMode,
+        options: PHImageRequestOptions?,
+        resultHandler: @escaping (PhotoKitRequestedImage?, [AnyHashable: Any]?) -> Void
+    ) -> PHImageRequestID
+    func cancelImageRequest(_ requestID: PHImageRequestID)
+}
+
+/// The system's caching image manager behind `PhotoKitImageRequesting`.
+private final class SystemPhotoKitImageRequester: PhotoKitImageRequesting, @unchecked Sendable {
+    private let manager = PHCachingImageManager()
+
+    func requestImage(
+        for asset: PHAsset,
+        targetSize: CGSize,
+        contentMode: PHImageContentMode,
+        options: PHImageRequestOptions?,
+        resultHandler: @escaping (PhotoKitRequestedImage?, [AnyHashable: Any]?) -> Void
+    ) -> PHImageRequestID {
+        manager.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options, resultHandler: resultHandler)
+    }
+
+    func cancelImageRequest(_ requestID: PHImageRequestID) {
+        manager.cancelImageRequest(requestID)
+    }
+}
+
+/// One `requestImage` call tied to the Swift task that awaits it: when the
+/// task is cancelled (a grid cell scrolled away), PhotoKit's request is
+/// cancelled too and the awaiting code resumes at once. Without this every
+/// request a fling started, iCloud downloads included, ran to the end and
+/// the cells left on screen waited behind them.
+final class PendingPhotoKitImageRequest<Result: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Result, Never>?
+    private var requestID: PHImageRequestID?
+    private var isCancelled = false
+    private var isFinished = false
+    /// PhotoKit delivered its final callback, so its request needs no cancel.
+    private var isFinishedByPhotoKit = false
+    private let cancelledResult: Result
+    private let cancelRequest: @Sendable (PHImageRequestID) -> Void
+
+    init(cancelledResult: Result, cancelRequest: @escaping @Sendable (PHImageRequestID) -> Void) {
+        self.cancelledResult = cancelledResult
+        self.cancelRequest = cancelRequest
+    }
+
+    /// Keeps the continuation; false (and resumed) when the task was
+    /// cancelled before the request started, so nothing is asked of PhotoKit.
+    func attach(_ continuation: CheckedContinuation<Result, Never>) -> Bool {
+        lock.lock()
+        if isCancelled {
+            isFinished = true
+            lock.unlock()
+            continuation.resume(returning: cancelledResult)
+            return false
+        }
+        self.continuation = continuation
+        lock.unlock()
+        return true
+    }
+
+    /// Records PhotoKit's request, cancelling it at once if the task was
+    /// cancelled while it was being made.
+    func started(_ requestID: PHImageRequestID) {
+        lock.lock()
+        self.requestID = requestID
+        let cancelNow = isCancelled && !isFinishedByPhotoKit
+        lock.unlock()
+        if cancelNow { cancelRequest(requestID) }
+    }
+
+    /// PhotoKit's final callback; later callbacks are ignored.
+    func finish(_ result: Result) {
+        lock.lock()
+        guard !isFinished else {
+            lock.unlock()
+            return
+        }
+        isFinished = true
+        isFinishedByPhotoKit = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: result)
+    }
+
+    /// The awaiting task was cancelled: cancel PhotoKit's request (if it is
+    /// still running) and resume the task without waiting for PhotoKit.
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let requestID = isFinishedByPhotoKit ? nil : self.requestID
+        var continuation: CheckedContinuation<Result, Never>?
+        if !isFinished {
+            isFinished = true
+            continuation = self.continuation
+            self.continuation = nil
+        }
+        lock.unlock()
+        if let requestID { cancelRequest(requestID) }
+        continuation?.resume(returning: cancelledResult)
+    }
+}
+
 /// Implemented by `PhotoKitAssetSource` (and test doubles exercising the
 /// direct `CGImage` path) to declare that `thumbnailImage` is authoritative
 /// and `ThumbnailCache` should never fall back to `thumbnailData` on a miss.
@@ -20,13 +137,20 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     /// instance builds a PHCachingImageManager, which is too costly per photo.
     public static let shared = PhotoKitAssetSource()
 
-    private let imageManager = PHCachingImageManager()
+    private let imageRequester: any PhotoKitImageRequesting
     private var changeHandlers: [UUID: @Sendable (PhotosChangeEvent) -> Void] = [:]
     private var observedFetchResult: PHFetchResult<PHAsset>?
     private var assetCache: [String: PHAsset] = [:]
     private let lock = NSLock()
 
     public override init() {
+        imageRequester = SystemPhotoKitImageRequester()
+        super.init()
+    }
+
+    /// A source whose image requests go to `imageRequester` (tests).
+    init(imageRequester: any PhotoKitImageRequesting) {
+        self.imageRequester = imageRequester
         super.init()
     }
 
@@ -435,7 +559,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         let size = CGSize(width: max(1, targetSize.width), height: max(1, targetSize.height))
         let full = await request(asset, targetSize: size, contentMode: contentMode, deliveryMode: .highQualityFormat, networkAccessAllowed: networkAccessAllowed)
         if let image = full.image { return image }
-        guard !networkAccessAllowed, full.isInCloud else {
+        guard !Task.isCancelled, !networkAccessAllowed, full.isInCloud else {
             if let error = full.error { throw error }
             return nil
         }
@@ -481,40 +605,41 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         deliveryMode: PHImageRequestOptionsDeliveryMode,
         networkAccessAllowed: Bool
     ) async -> ImageResult {
-        await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = deliveryMode
-            options.resizeMode = .fast
-            options.isNetworkAccessAllowed = networkAccessAllowed
-            options.isSynchronous = false
-            let lock = NSLock()
-            var resumed = false
-            imageManager.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options) { image, info in
-                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
-                let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
-                let error = info?[PHImageErrorKey] as? Error
-                let isInCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
-                let decision = Self.imageCallbackDecision(
-                    deliveryMode: deliveryMode,
-                    isDegraded: isDegraded,
-                    isCancelled: isCancelled,
-                    hasError: error != nil,
-                    isInCloud: isInCloud,
-                    networkAccessAllowed: networkAccessAllowed
-                )
-                guard decision.resume else { return }
-
-                lock.lock()
-                guard !resumed else {
-                    lock.unlock()
-                    return
+        let requester = imageRequester
+        let pending = PendingPhotoKitImageRequest<ImageResult>(
+            cancelledResult: ImageResult()
+        ) { requestID in
+            requester.cancelImageRequest(requestID)
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<ImageResult, Never>) in
+                guard pending.attach(continuation) else { return }
+                let options = PHImageRequestOptions()
+                options.deliveryMode = deliveryMode
+                options.resizeMode = .fast
+                options.isNetworkAccessAllowed = networkAccessAllowed
+                options.isSynchronous = false
+                let requestID = requester.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options) { image, info in
+                    let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+                    let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
+                    let error = info?[PHImageErrorKey] as? Error
+                    let isInCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
+                    let decision = Self.imageCallbackDecision(
+                        deliveryMode: deliveryMode,
+                        isDegraded: isDegraded,
+                        isCancelled: isCancelled,
+                        hasError: error != nil,
+                        isInCloud: isInCloud,
+                        networkAccessAllowed: networkAccessAllowed
+                    )
+                    guard decision.resume else { return }
+                    let usable = decision.usable ? image : nil
+                    pending.finish(ImageResult(image: usable, isInCloud: isInCloud, error: error))
                 }
-                resumed = true
-                lock.unlock()
-
-                let usable = decision.usable ? image : nil
-                continuation.resume(returning: ImageResult(image: usable, isInCloud: isInCloud, error: error))
+                pending.started(requestID)
             }
+        } onCancel: {
+            pending.cancel()
         }
     }
 
