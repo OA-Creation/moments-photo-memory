@@ -7,8 +7,8 @@ import Foundation
 ///
 /// A whole day used to be one row of the lazy stack, so the first glimpse of
 /// a long day built and measured every place and grid in it at once, and a
-/// fast scroll through a chapter of several hundred photos stopped for a
-/// tenth of a second or more at each day. With a line per block, a photo grid
+/// fast scroll through a chapter of several hundred photos dropped about
+/// half its frames. With a line per block, a photo grid
 /// sits directly in the lazy stack, as in the Library, and only what comes
 /// into view is built.
 ///
