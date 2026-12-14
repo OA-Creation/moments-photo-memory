@@ -21,7 +21,7 @@ Progress, plans and status belong to the project threads and their checklists, n
 | CI or a workflow | CI below | `scripts/check_docs.py` |
 | what may leave the device | Privacy below | `scripts/check_privacy.py` |
 | a document | Docs and design checks below | `scripts/check_docs.py` |
-| a release | Releases below | `scripts/preflight.py`: every check, and an overview image of every page and sheet |
+| a release | Releases below | `scripts/preflight.py`: local Python checks, local Mac build and headless tests via `mac-ci-turn`, and the three active GitHub checks |
 
 ## Project
 
@@ -410,16 +410,14 @@ The app build command used by CI is `xcodegen generate --spec macos/project.yml`
   It makes no Sparkle signature and no `appcast.xml`, so its DMG is for installing by hand only and never goes on a GitHub Release: a Release without `appcast.xml` breaks every installed copy's update check.
 - **The repository secret `SPARKLE_ED_PRIVATE_KEY` must be set before any `v*` tag** (from the owner's login keychain, see PR #581): without it the Mac release fails in `validate`, while the iPhone's TestFlight workflow for the same tag runs anyway.
 - No release build while any item on the owner's handover list is pending (see Verification).
-- **Before every release, `python3 scripts/preflight.py`** on the pushed commit to release (a cloud thread runs it in the background; it waits for GitHub).
-  It runs every Linux check here, reads or starts the Mac build, unit tests and whole UI suite for that exact commit, and starts both release tours (the Mac's: `ui-tests.yml`, suite `tour`; the iPhone's: `ios.yml`, suite `tour`; always on a GitHub Mac with synthetic data), whose overview images it reads back from the job logs.
-  It writes `report.md`, `overview-zh-Hans.jpg` / `overview-en.jpg` for the Mac and `overview-iphone-<zh-Hans|en>-<light|dark>.jpg` for the iPhone (default folder `qa/preflight/<date>-<commit>`, gitignored; a thread passes `--out` into the project's shared files so the owner can open them).
-  Send the owner all six images with the report; release only when the report is green and the owner has looked them over.
-  `scripts/release_mac.sh` goes by the run's `result.json`: it stops unless the newest run under `qa/preflight/` (or the folder `--preflight` names, such as a copy of a cloud thread's run) checked this very commit, ran every part and passed.
+- **Before every release, `python3 scripts/preflight.py`** on the commit to release (or `--local-only` before pushing).
+  It runs every repository Python check locally (auto-provisioning a cached `qa/preflight/.venv` with PyYAML when the system Python lacks it), runs the local Mac build and headless unit tests through `mac-ci-turn` (`MomentsCore` tests and Date operator check, XcodeGen, Debug build + `MomentsTests` + Date symbol check, Release build + `arm64` arch check + Date symbol check, `MomentsUITests` compile-only `build-for-testing`, and localization export + `scripts/check_localization.py`), and reads (read-only) the three active GitHub checks for that exact commit (`MomentsCore tests`, `Repository checks`, `Docs and design guard`).
+  It never starts disabled GitHub Mac workflows (`macos.yml`, `ui-tests.yml`, `ios.yml`, `main-batch.yml`); real-window UI tests and visual tours run separately inside the headless Tart VM on the owner's Mac when needed.
+  It writes `report.md` and `result.json` into `qa/preflight/<date>-<commit>` (gitignored; pass `--out` to choose another folder).
+  `scripts/release_mac.sh` goes by the run's `result.json`: it stops unless the newest run under `qa/preflight/` (or the folder `--preflight` names) checked this very commit, ran every part and passed.
   `--force` releases anyway with a warning, which `BUILD-INFO.txt` records.
   Uncommitted changes always stop it.
-  A shot the tour could not reach shows as a red card and fails the tour: fix the tour or the app, never drop the stop.
-- The release check also lays each approved mock-up (`docs/design/approved/`) beside the tour's shot of it (`mockups.md` and `mockups/` in the same folder).
-  The thread running it compares them one by one and lists every difference for the owner with the two images.
+  When a visual tour runs, a shot the tour could not reach shows as a red card and fails the tour: fix the tour or the app, never drop the stop.
 - Version: bug-fix releases bump the third number, features the second, a change in what the app fundamentally is the first.
 - Release notes live in `docs/release-notes/<version>.md` (for example `docs/release-notes/0.11.0.md`) and are written for the app's two users in plain language, Chinese first then English, each item one or two sentences saying what it was like before and what it is like now.
   Every release needs them, under the headings `## 中文` and `## English` exactly: the Mac's update window shows the half in the person's language, and `release-mac.yml` stops in `validate`, before building, when the file or a half is missing.

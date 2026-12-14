@@ -26,6 +26,8 @@ fails while anything is still waiting to be deployed.
     python3 scripts/cloudkit_schema.py --release       # fail unless Production has it all
     python3 scripts/cloudkit_schema.py --mark-deployed # after the owner's go-ahead and the deploy
 """
+from __future__ import annotations
+
 import pathlib
 import re
 import subprocess

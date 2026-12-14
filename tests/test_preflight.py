@@ -152,8 +152,10 @@ class ContactSheetTests(unittest.TestCase):
 class FakeGitHub:
     repo = 'owner/repo'
 
-    def __init__(self, runs=(), jobs=None, statuses=()):
-        self._runs, self._jobs, self._statuses = list(runs), jobs or {}, list(statuses)
+    def __init__(self, runs=(), jobs=None, heads=None):
+        self._runs = list(runs)
+        self._jobs = jobs or {}
+        self._heads = heads or {}
 
     def runs_for(self, sha):
         return self._runs
@@ -161,8 +163,8 @@ class FakeGitHub:
     def jobs(self, run_id):
         return self._jobs.get(run_id, [])
 
-    def statuses(self, sha):
-        return self._statuses
+    def branch_head(self, branch):
+        return self._heads.get(branch)
 
 
 def run(run_id, workflow, status='completed', conclusion='success', created='2026-12-05T10:00:00Z'):
@@ -174,159 +176,235 @@ def job(name, status='completed', conclusion='success'):
     return {'name': name, 'status': status, 'conclusion': conclusion}
 
 
-def options(**kw):
-    values = {'no_mac_checks': False, 'no_tour': False, 'fresh_tour': False}
-    values.update(kw)
-    return types.SimpleNamespace(**values)
-
-
 class PreflightTests(unittest.TestCase):
+    def test_no_disabled_workflows_are_dispatched_or_polled(self):
+        self.assertFalse(hasattr(preflight.GitHub, 'dispatch'))
+        self.assertFalse(hasattr(preflight, 'start_missing'))
+        self.assertEqual([w for w, _, _ in preflight.ACTIVE_GITHUB_CHECKS], ['linux.yml', 'linux.yml', 'guard.yml'])
+        source = (ROOT / 'scripts/preflight.py').read_text()
+        self.assertNotIn('/dispatches', source)
+        self.assertNotIn('batch-checks', source)
+
     def test_job_states(self):
-        both = (job('UI suite, part 1 of 2'), job('UI suite, part 2 of 2'))
-        self.assertEqual(preflight.jobs_state(list(both), preflight.UI_PARTS), preflight.PASS)
-        self.assertIsNone(preflight.jobs_state([job('UI smoke suite')], preflight.UI_PARTS))
-        self.assertEqual(preflight.jobs_state([both[0], job('UI suite, part 2 of 2', 'in_progress', None)], preflight.UI_PARTS), preflight.RUNNING)
-        self.assertEqual(preflight.jobs_state([both[0], job('UI suite, part 2 of 2', conclusion='failure')], preflight.UI_PARTS), preflight.FAIL)
+        both = (job('MomentsCore tests'), job('Repository checks'))
+        names = ('MomentsCore tests', 'Repository checks')
+        self.assertEqual(preflight.jobs_state(list(both), names), preflight.PASS)
+        self.assertIsNone(preflight.jobs_state([job('MomentsCore tests')], names))
+        self.assertEqual(preflight.jobs_state([both[0], job('Repository checks', 'in_progress', None)], names), preflight.RUNNING)
+        self.assertEqual(preflight.jobs_state([both[0], job('Repository checks', conclusion='failure')], names), preflight.FAIL)
 
-    def test_a_passed_batch_covers_the_mac_checks(self):
-        github = FakeGitHub(runs=[run(1, 'linux.yml'), run(2, 'guard.yml', conclusion='failure')],
-                            statuses=[{'context': 'batch-checks', 'state': 'success', 'description': 'Mac batch passed', 'updated_at': '1'}])
+    def test_reads_all_three_active_github_checks(self):
+        runs = [run(1, 'linux.yml'), run(2, 'guard.yml')]
+        jobs = {
+            1: [job('MomentsCore tests'), job('Repository checks')],
+            2: [job('Docs and design guard')],
+        }
+        github = FakeGitHub(runs=runs, jobs=jobs)
         report = preflight.Report('a' * 40, 'main', echo=False)
-        watched = preflight.collect_remote(report, github, options(no_tour=True), {})
-        self.assertEqual(watched, [])
+        preflight.collect_github(report, github, wait=False)
         states = {r.name: r.state for r in report.results}
-        self.assertEqual(states['Linux 检查（linux.yml）'], preflight.PASS)
-        self.assertEqual(states['文档和规范检查（guard.yml）'], preflight.FAIL)
-        self.assertIn(preflight.PASS, [r.state for r in report.results if 'Mac' in r.name])
+        self.assertEqual(states, {
+            'MomentsCore 包测试（linux.yml）': preflight.PASS,
+            '仓库检查（linux.yml）': preflight.PASS,
+            '文档与规范检查（guard.yml）': preflight.PASS,
+        })
+        self.assertEqual(report.state, preflight.PASS)
 
-    def test_without_a_batch_the_mac_checks_are_reused_or_started(self):
-        # Run 4 is a draft pull request's: every Mac job skipped, yet it reads as passed.
-        runs = [run(4, 'macos.yml', created='2026-12-05T12:00:00Z'), run(5, 'macos.yml'),
-                run(6, 'ui-tests.yml', created='2026-12-05T11:00:00Z'), run(7, 'ui-tests.yml')]
-        jobs = {4: [job('Build and test', conclusion='skipped')], 5: [job('Build and test')],
-                6: [job('UI smoke suite')], 7: [job('UI suite, part 1 of 2'), job('UI suite, part 2 of 2')]}
-        github = FakeGitHub(runs=runs, jobs=jobs)
-        report = preflight.Report('b' * 40, 'claude/x', echo=False)
-        watched = {w.key: w for w in preflight.collect_remote(report, github, options(), {})}
-        self.assertEqual(watched['macos'].run_id, 5, 'a run whose jobs were skipped is not a pass')
-        self.assertEqual(watched['ui'].run_id, 7, 'a pull request run of the core list is not the whole suite')
-        self.assertIsNone(watched['tour'].run_id, 'no tour ran on this commit yet')
+    def test_skipped_merge_group_guard_falls_back_to_real_run_but_failure_is_never_masked(self):
+        # merge_group skips Docs and design guard; the PR run on the same commit passed.
+        runs = [
+            run(1, 'linux.yml'),
+            run(3, 'guard.yml', created='2026-12-05T12:00:00Z'),
+            run(2, 'guard.yml', created='2026-12-05T11:00:00Z'),
+        ]
+        jobs = {
+            1: [job('MomentsCore tests'), job('Repository checks')],
+            3: [job('Docs and design guard', conclusion='skipped')],
+            2: [job('Docs and design guard', conclusion='success')],
+        }
+        report = preflight.Report('a' * 40, 'main', echo=False)
+        preflight.collect_github(report, FakeGitHub(runs=runs, jobs=jobs), wait=False)
+        self.assertEqual(report.state, preflight.PASS)
 
-    def test_the_daily_check_is_not_the_mac_check(self):
-        # main's daily check on macOS 15 skips the Release build and the
-        # translations, so preflight starts the full Mac check instead.
-        daily = dict(run(9, 'macos.yml', created='2026-12-05T13:00:00Z'), display_title='Daily check on macos-15: macOS')
-        github = FakeGitHub(runs=[daily], jobs={9: [job('Pick the Mac'), job('native')]})
-        report = preflight.Report('c' * 40, 'main', echo=False)
-        watched = {w.key: w for w in preflight.collect_remote(report, github, options(no_tour=True), {})}
-        self.assertIsNone(watched['macos'].run_id)
+        # A newer failure must never fall back to an older passing run.
+        jobs[3] = [job('Docs and design guard', conclusion='failure')]
+        failed_report = preflight.Report('a' * 40, 'main', echo=False)
+        preflight.collect_github(failed_report, FakeGitHub(runs=runs, jobs=jobs), wait=False)
+        self.assertEqual(failed_report.state, preflight.FAIL)
 
-    def test_an_earlier_tour_on_the_same_commit_is_read_again(self):
-        runs = [run(8, 'ui-tests.yml')]
-        github = FakeGitHub(runs=runs, jobs={8: [job(preflight.TOUR_JOB)]})
-        watched = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True), {})
-        self.assertEqual([(w.key, w.run_id) for w in watched], [('tour', 8), ('phone-tour', None)])
-        fresh = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, fresh_tour=True), {})
-        self.assertIsNone(fresh[0].run_id)
-        # Also when the state file of an earlier preflight holds that tour.
-        again = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, fresh_tour=True), {'tour': 8})
-        self.assertIsNone(again[0].run_id)
+    def test_missing_github_runs_fail_honestly_and_detect_unpushed_commits(self):
+        unpushed = FakeGitHub(runs=[], heads={'main': 'b' * 40})
+        with self.assertRaises(RuntimeError) as ctx:
+            preflight.collect_github(preflight.Report('a' * 40, 'main', echo=False), unpushed, wait=False)
+        self.assertIn('--local-only', str(ctx.exception))
 
-    def test_the_iphone_tour_is_found_and_started_beside_the_macs(self):
-        runs = [run(8, 'ui-tests.yml'), run(9, 'ios.yml', created='2026-12-05T09:00:00Z'), run(10, 'ios.yml')]
-        jobs = {8: [job(preflight.TOUR_JOB)], 9: [job(preflight.PHONE_TOUR_JOB)], 10: [job('iPhone app')]}
-        github = FakeGitHub(runs=runs, jobs=jobs)
-        watched = {w.key: w for w in preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True), {})}
-        self.assertEqual(watched['phone-tour'].run_id, 9, 'a pull request run of ios.yml is not the tour')
-        self.assertEqual((watched['phone-tour'].workflow, watched['phone-tour'].jobs), ('ios.yml', (preflight.PHONE_TOUR_JOB,)))
-        self.assertEqual(preflight.INPUTS['phone-tour'], {'suite': 'tour'})
-        self.assertEqual(preflight.part_of(watched['phone-tour']), '全部页面和弹窗巡检')
-        none = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, no_tour=True), {})
-        self.assertEqual(none, [])
+        # Pushed commit with no runs (e.g. feature branch without PR): must not read as PASS.
+        pushed_no_runs = FakeGitHub(runs=[], heads={'feat': 'a' * 40})
+        report = preflight.Report('a' * 40, 'feat', echo=False)
+        preflight.collect_github(report, pushed_no_runs, wait=False)
+        self.assertEqual(report.state, preflight.FAIL)
+        self.assertEqual(len(report.results), 3)
 
-    def test_both_tours_land_in_one_summary(self):
-        log_mac = 'TOUR-SUMMARY-BEGIN\n' + json.dumps({'zh-Hans': {'shots': 1, 'captured': 1, 'missing': [], 'list': []}}) + '\nTOUR-SUMMARY-END\n'
-        log_phone = 'TOUR-SUMMARY-BEGIN\n' + json.dumps({'iphone-en-dark': {'shots': 2, 'captured': 2, 'missing': [], 'list': []}}) + '\nTOUR-SUMMARY-END\n'
-
-        class Logs(FakeGitHub):
-            def text(self, path):
-                return log_mac if '/1/' in path else log_phone
-
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            preflight.save_tour(Logs(), {'id': 1}, out)
-            preflight.save_tour(Logs(), {'id': 2}, out)
-            saved = json.loads((out / 'tour-summary.json').read_text())
-        self.assertEqual(sorted(saved), ['iphone-en-dark', 'zh-Hans'])
-
-    def test_an_iphone_list_is_compared_with_the_iphone_shots(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            for variant in ('zh-Hans', 'iphone-zh-Hans-light', 'iphone-zh-Hans-dark'):
-                (out / 'shots' / variant).mkdir(parents=True)
-                (out / 'shots' / variant / '03-01 篇章.jpg').write_bytes(b'x')
-            rows = [{'id': 'P1', 'page': '篇章', 'approved': 'a', 'date': '12-03', 'mockup': 'nowhere.html', 'stops': ['03-01'], 'test': '', 'phone': True},
-                    {'id': 'M1', 'page': '时刻', 'approved': 'b', 'date': '12-03', 'mockup': 'nowhere.html', 'stops': ['03-01'], 'test': '', 'phone': False}]
-            preflight.compare_mockups(out, rows)
-            page = (out / 'mockups.md').read_text()
-        phone_part, mac_part = page.split('## M1')
-        self.assertIn('iphone-zh-Hans-light', phone_part)
-        self.assertIn('iphone-zh-Hans-dark', phone_part)
-        self.assertNotIn('iphone-', mac_part)
-
-    def test_one_failed_call_while_waiting_keeps_waiting(self):
+    def test_one_failed_call_while_waiting_keeps_waiting_and_no_wait_returns_running(self):
         class Flaky(FakeGitHub):
             calls = 0
 
-            def run(self, run_id):
+            def runs_for(self, sha):
                 Flaky.calls += 1
                 if Flaky.calls == 1:
                     raise RuntimeError('gh api: 502')
-                return run(run_id, 'macos.yml')
+                return [run(1, 'linux.yml'), run(2, 'guard.yml')]
 
-        item = preflight.Watched('macos', 'Mac', 'macos.yml', 5)
+            def jobs(self, run_id):
+                if run_id == 1:
+                    return [job('MomentsCore tests'), job('Repository checks')]
+                return [job('Docs and design guard')]
+
+        report = preflight.Report('a' * 40, 'main', echo=False)
         with contextlib.redirect_stdout(io.StringIO()):
-            states = preflight.wait_for(Flaky(), [item], timeout_minutes=1, interval=0)
-        self.assertEqual(states['macos'][0], preflight.PASS)
+            preflight.collect_github(report, Flaky(), wait=True, timeout_minutes=1, interval=0)
+        self.assertEqual(report.state, preflight.PASS)
 
-    def test_a_dispatch_error_is_not_sent_twice(self):
-        calls = []
+        in_progress = FakeGitHub(
+            runs=[run(1, 'linux.yml', status='in_progress', conclusion=None), run(2, 'guard.yml')],
+            jobs={1: [job('MomentsCore tests', 'in_progress', None), job('Repository checks')], 2: [job('Docs and design guard')]},
+        )
+        pending = preflight.Report('a' * 40, 'main', echo=False)
+        preflight.collect_github(pending, in_progress, wait=False)
+        self.assertEqual(pending.state, preflight.RUNNING)
 
-        class Refusing(preflight.GitHub):
-            def api(self, path, *fields, method='GET'):
-                calls.append(fields)
-                raise RuntimeError('gh api: 500 server error')
-
-        with self.assertRaises(RuntimeError):
-            Refusing('owner/repo').dispatch('ui-tests.yml', 'main', {'suite': 'tour'})
-        self.assertEqual(len(calls), 1)
-
-    def test_local_checks_say_what_is_left_to_github(self):
-        checks = {name: (commands, why) for name, commands, why in preflight.local_checks(have=lambda tool: None)}
-        self.assertIsNone(checks['MomentsCore 包测试'][0])
-        self.assertIn('linux.yml', checks['MomentsCore 包测试'][1])
-        self.assertNotIn('Node 检查', checks)
-        everything = preflight.local_checks(have=lambda tool: '/usr/bin/' + tool)
-        commands = [c for _, cs, _ in everything for c in cs]
-        for script in ('scripts/check_docs.py', 'scripts/check_design.py', 'scripts/check_privacy.py'):
+    def test_local_checks_cover_repo_scripts_and_pyyaml_tests(self):
+        checks = preflight.local_checks(python='/usr/bin/python3', test_python='/tmp/venv/bin/python3')
+        commands = [c for _, cs, _ in checks if cs for c in cs]
+        for script in (
+            'scripts/check_docs.py',
+            'scripts/check_design.py',
+            'scripts/check_privacy.py',
+            'scripts/check_ui_core_tests.py',
+            'scripts/check_tour.py',
+            'scripts/check_mockups.py',
+            'scripts/check_high_risk.py',
+            'scripts/ios_shared_sources.py',
+            'scripts/cloudkit_schema.py',
+        ):
             self.assertTrue(any(script in c for c in commands), script)
-        self.assertTrue(any(c[:2] == ['swift', 'test'] for c in commands))
+        self.assertTrue(any(c[:4] == ['/tmp/venv/bin/python3', '-m', 'unittest', 'discover'] for c in commands))
+        missing = dict((name, cs) for name, cs, _ in preflight.local_checks(python='/usr/bin/python3', test_python=None))
+        self.assertIsNone(missing['脚本的测试'])
+
+    def test_mac_checks_wrap_heavy_steps_with_mac_ci_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with_turn = preflight.mac_checks(out, have=lambda tool: f'/usr/local/bin/{tool}', python='/usr/bin/python3')
+            cmds = [c for _, cs, _ in with_turn if cs for c in cs]
+            self.assertTrue(any(c[:3] == ['mac-ci-turn', 'swift', 'test'] for c in cmds))
+            self.assertTrue(any(c[:2] == ['mac-ci-turn', 'xcodebuild'] and 'build' in c and 'test' in c for c in cmds))
+            self.assertTrue(any(c[:2] == ['mac-ci-turn', 'xcodebuild'] and 'Release' in c for c in cmds))
+            self.assertTrue(any(c[:2] == ['mac-ci-turn', 'xcodebuild'] and 'build-for-testing' in c for c in cmds))
+            self.assertTrue(any(c[:2] == ['mac-ci-turn', 'xcodebuild'] and '-exportLocalizations' in c for c in cmds))
+            self.assertTrue(any('scripts/check_app_archs.sh' in c for c in cmds))
+            self.assertTrue(any('scripts/check_date_symbols.sh' in c for c in cmds))
+            self.assertTrue(any('scripts/check_localization.py' in c for c in cmds))
+
+            without_turn = preflight.mac_checks(
+                out,
+                have=lambda tool: None if tool == 'mac-ci-turn' else f'/usr/bin/{tool}',
+                python='/usr/bin/python3',
+            )
+            plain_cmds = [c for _, cs, _ in without_turn if cs for c in cs]
+            self.assertFalse(any(c[0] == 'mac-ci-turn' for c in plain_cmds))
+            self.assertTrue(any(c[:2] == ['swift', 'test'] for c in plain_cmds))
+
+            no_xcode = dict((name, cs) for name, cs, _ in preflight.mac_checks(out, have=lambda tool: None))
+            self.assertTrue(all(cs is None for cs in no_xcode.values()))
+
+    def test_resolve_test_python_handles_pyyaml_present_cached_created_and_failed(self):
+        # Current Python already has PyYAML.
+        py, note = preflight.resolve_test_python(base_python='/usr/bin/python3', has_yaml=lambda p: True)
+        self.assertEqual((py, note), ('/usr/bin/python3', ''))
+
+        # Explicit Python missing PyYAML fails with actionable hint.
+        py, note = preflight.resolve_test_python(explicit='/usr/bin/python3', has_yaml=lambda p: False)
+        self.assertIsNone(py)
+        self.assertIn('pip install pyyaml', note)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_dir = Path(tmp) / 'venv'
+            venv_py = venv_dir / 'bin' / 'python3'
+
+            # Auto-provisions venv when missing.
+            calls = []
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[1:3] == ['-m', 'venv']:
+                    venv_py.parent.mkdir(parents=True, exist_ok=True)
+                    venv_py.write_text('#!/bin/sh\n')
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            py, note = preflight.resolve_test_python(
+                venv_dir=venv_dir,
+                base_python='/usr/bin/python3',
+                has_yaml=lambda p: p == str(venv_py) and len(calls) >= 2,
+                runner=fake_run,
+            )
+            self.assertEqual(py, str(venv_py))
+            self.assertIn('PyYAML', note)
+            self.assertEqual(len(calls), 2)
+
+            # Reuses cached venv on second call without invoking pip.
+            py2, note2 = preflight.resolve_test_python(
+                venv_dir=venv_dir,
+                base_python='/usr/bin/python3',
+                has_yaml=lambda p: p == str(venv_py),
+                runner=lambda *a, **k: self.fail('should reuse existing venv'),
+            )
+            self.assertEqual(py2, str(venv_py))
+            self.assertIn('PyYAML', note2)
+
+            # Failed pip install gives clear setup hint.
+            fail_venv = Path(tmp) / 'fail-venv'
+            def failing_pip(cmd, **kwargs):
+                if 'pip' in cmd:
+                    return types.SimpleNamespace(returncode=1, stdout='', stderr='offline')
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            py3, note3 = preflight.resolve_test_python(
+                venv_dir=fail_venv,
+                base_python='/usr/bin/python3',
+                has_yaml=lambda p: False,
+                runner=failing_pip,
+            )
+            self.assertIsNone(py3)
+            self.assertIn('offline', note3)
+            self.assertIn('pip install pyyaml', note3)
+
+    def test_xcstrings_snapshot_restores_in_place_export_mutations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog = root / 'macos' / 'Sources' / 'Moments' / 'Resources' / 'Localizable.xcstrings'
+            catalog.parent.mkdir(parents=True)
+            original = b'{"sourceLanguage":"en","strings":{}}\n'
+            catalog.write_bytes(original)
+            snap = preflight._snapshot_xcstrings(root)
+            catalog.write_bytes(b'{"mutated":true}')
+            preflight._restore_xcstrings(snap)
+            self.assertEqual(catalog.read_bytes(), original)
 
     def test_report_in_chinese(self):
         report = preflight.Report('d' * 40, 'main', echo=False)
-        report.results.append(preflight.Result('本机检查', '隐私（check_privacy）', preflight.PASS, seconds=0.4))
-        report.results.append(preflight.Result('全部页面和弹窗巡检', '巡检', preflight.FAIL, '有 1 个页面或弹窗没截到', 'https://example.invalid/9'))
-        report.tour = {'zh-Hans': {'shots': 2, 'captured': 1, 'missing': [{'id': '01-02', 'group': '时刻', 'title': '筛选', 'note': '没有按钮'}]}}
+        report.results.append(preflight.Result(preflight.PART_LOCAL, '隐私（check_privacy）', preflight.PASS, seconds=0.4))
+        report.results.append(preflight.Result(preflight.PART_MAC, 'Mac Debug 编译与无头单元测试（MomentsTests）', preflight.PASS, seconds=12.2))
+        report.results.append(preflight.Result(preflight.PART_GITHUB, '仓库检查（linux.yml）', preflight.FAIL, '没通过', 'https://example.invalid/9'))
         text = report.markdown()
         self.assertTrue(text.startswith('# 发版前巡检：有没通过的项'))
         self.assertIn('✓ 隐私（check_privacy）（不到 1 秒）', text)
-        self.assertIn('没截到 01-02 时刻 · 筛选：没有按钮', text)
+        self.assertIn('## 本机 Mac 编译与单测', text)
         self.assertIn('[看运行](https://example.invalid/9)', text)
 
     def test_result_json_names_the_commit_its_parts_and_the_verdict(self):
         # What scripts/release_mac.sh goes by (tests/test_release_config.py).
         report = preflight.Report('d' * 40, 'main', echo=False)
-        report.results.append(preflight.Result('本机检查', '隐私（check_privacy）', preflight.PASS))
+        report.results.append(preflight.Result(preflight.PART_LOCAL, '隐私（check_privacy）', preflight.PASS))
         with tempfile.TemporaryDirectory() as folder:
             preflight.write_report(Path(folder), report, complete=False)
             result = json.loads((Path(folder) / 'result.json').read_text())
