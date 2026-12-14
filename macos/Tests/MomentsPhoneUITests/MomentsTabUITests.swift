@@ -564,4 +564,129 @@ final class MomentsTabUITests: PhoneUITestCase {
             "Moments photo minY jumped at +600ms after Back tap (immediate=\(tapImmediateMinY), settled=\(tapSettledMinY))"
         )
     }
+
+    /// In a 4,000-photo synthetic library scrolled deep past the top, pinching
+    /// across tiers — including staggered finger landing/lifting and a moving
+    /// two-finger midpoint — keeps the photo under the two-finger midpoint at
+    /// the fingers (within half a tile), as in Apple Photos.
+    func testLargeLibraryPinchKeepsAnchorPhotoUnderFingers() throws {
+        XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot play staggered fingers")
+        launch(more: ["-MomentsPhoneBulkPhotos", "4000"])
+        XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
+        _ = expect("moments.grid", "the Moments grid is missing", timeout: 60)
+        expect("moments.photo", "Moments photo grid tile is missing")
+        let windowEl: XCUIElement = app.windows.firstMatch
+        let window: CGRect = windowEl.frame
+
+        func snapshotPhotos() -> [(label: String, frame: CGRect)] {
+            var out: [(String, CGRect)] = []
+            if let root = try? app.snapshot() {
+                var stack: [XCUIElementSnapshot] = [root]
+                while let node = stack.popLast() {
+                    if node.identifier == "moments.photo", window.intersects(node.frame), !node.label.isEmpty {
+                        out.append((node.label, node.frame))
+                    }
+                    stack.append(contentsOf: node.children)
+                }
+            }
+            return out
+        }
+
+        func nearestPhoto(to target: CGPoint) -> (label: String, frame: CGRect)? {
+            snapshotPhotos().min {
+                hypot($0.frame.midX - target.x, $0.frame.midY - target.y)
+                    < hypot($1.frame.midX - target.x, $1.frame.midY - target.y)
+            }
+        }
+
+        func playStaggeredPinch(
+            from startCenter: CGPoint,
+            to endCenter: CGPoint,
+            startDistance: Double,
+            endDistance: Double,
+            secondDownDelay: Double,
+            firstLiftEarly: Double
+        ) throws {
+            let step: Double = 1.0 / 60.0
+            let moves = 30
+            let downSteps = Int((secondDownDelay / step).rounded())
+            let earlySteps = Int((firstLiftEarly / step).rounded())
+            func finger(_ center: CGPoint, _ distance: Double, _ side: Double) -> CGPoint {
+                CGPoint(
+                    x: center.x + side * distance / 2 * 0.7071,
+                    y: center.y + side * distance / 2 * 0.7071
+                )
+            }
+            var first: [CGPoint] = Array(repeating: finger(startCenter, startDistance, -1), count: downSteps)
+            var second: [CGPoint] = []
+            for index in 0...moves {
+                let progress = Double(index) / Double(moves)
+                let center = CGPoint(
+                    x: startCenter.x + (endCenter.x - startCenter.x) * progress,
+                    y: startCenter.y + (endCenter.y - startCenter.y) * progress
+                )
+                let distance = startDistance + (endDistance - startDistance) * progress
+                first.append(finger(center, distance, -1))
+                second.append(finger(center, distance, 1))
+            }
+            for _ in 0..<4 {
+                first.append(finger(endCenter, endDistance, -1))
+                second.append(finger(endCenter, endDistance, 1))
+            }
+            for _ in 0..<earlySteps {
+                second.append(finger(endCenter, endDistance, 1))
+            }
+            try PhoneTouchSynth.playFingers([first, second], starts: [0, Double(downSteps) * step], step: step)
+        }
+
+        // Pinch to 9 columns and swipe deeply into the 4,000-photo library so
+        // every transition has thousands of points of scroll room above and below.
+        settle(0.6)
+        windowEl.pinch(withScale: 0.35, velocity: -1.0)
+        settle(1.0)
+        for _ in 0..<6 {
+            windowEl.swipeUp(velocity: .fast)
+        }
+        settle(1.4)
+
+        let cases: [(name: String, d0: Double, d1: Double, dyMove: CGFloat, downDelay: Double, earlyLift: Double)] = [
+            ("staggerDown_9to1", 60, 210, 0, 0.05, 0),
+            ("staggerLift_1to3", 160, 95, 0, 0.02, 0.08),
+            ("moveAndLift_3to1", 95, 160, -60, 0.04, 0.08),
+            ("moveAndLift_1to9", 220, 50, -40, 0.02, 0.06),
+            ("moveStaggerDown_9to1", 60, 210, -50, 0.03, 0),
+        ]
+
+        for entry in cases {
+            let anchor = try XCTUnwrap(
+                nearestPhoto(to: CGPoint(x: window.midX, y: window.midY)),
+                "\(entry.name): no visible photo near screen middle"
+            )
+            let startCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+            let endCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY + entry.dyMove)
+            try playStaggeredPinch(
+                from: startCenter,
+                to: endCenter,
+                startDistance: entry.d0,
+                endDistance: entry.d1,
+                secondDownDelay: entry.downDelay,
+                firstLiftEarly: entry.earlyLift
+            )
+            settle(0.9)
+
+            let visible = snapshotPhotos()
+            let found = try XCTUnwrap(
+                visible.first { $0.label == anchor.label },
+                "\(entry.name): anchor photo '\(anchor.label)' left the screen after tier change"
+            )
+            let halfTile: CGFloat = found.frame.height * 0.5
+            XCTAssertLessThan(
+                abs(found.frame.midY - endCenter.y),
+                halfTile,
+                "\(entry.name): anchor photo '\(anchor.label)' drifted by \(found.frame.midY - endCenter.y) pt (limit < \(halfTile) pt)"
+            )
+        }
+
+        XCTAssertNil(find("writing.back", timeout: 0.5), "pinching in a 4,000-photo library opened a photo")
+    }
 }

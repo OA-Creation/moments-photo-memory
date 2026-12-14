@@ -22,6 +22,152 @@ import UIKit
 // Copyright (c) 2013 wtmoose); no code is taken from it. Photos crossfades
 // rather than moving each photo, so the drawing is our own.
 
+/// Tracks the two-finger midpoint at the exact moment the second finger lands
+/// (before UIKit's pinch recognition threshold or a concurrent scroll can move
+/// past the touched photo) and lets the driver ignore single-touch updates
+/// when one finger lifts ahead of the other.
+@MainActor
+final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
+    weak var viewportView: UIView?
+    private var activeTouches: [UITouch] = []
+    /// Two-finger midpoint in `view` (content) coordinates when the second
+    /// finger landed while the gesture was still `.possible`.
+    private(set) var initialTwoFingerContentPoint: CGPoint?
+    /// Two-finger midpoint in `viewportView` (canvas) coordinates when the
+    /// second finger landed while the gesture was still `.possible`.
+    private(set) var initialTwoFingerViewportPoint: CGPoint?
+    private var lastSpan: CGFloat?
+    private var lastSpanChangeTimestamp: TimeInterval?
+    private var liftTimestamp: TimeInterval?
+
+    /// How long the two-finger span stayed still before a finger lifted
+    /// (in touch-event time), so a held pause never inherits stale pre-pause
+    /// velocity from `UIPinchGestureRecognizer.velocity`.
+    static let flickReleaseWindow: TimeInterval = 0.08
+
+    var stillBeforeLift: TimeInterval? {
+        guard let liftTimestamp, let lastSpanChangeTimestamp else { return nil }
+        return max(0, liftTimestamp - lastSpanChangeTimestamp)
+    }
+
+    static func releaseVelocity(read: Double, stillBeforeLift: TimeInterval?) -> Double {
+        if let stillBeforeLift, stillBeforeLift >= flickReleaseWindow {
+            return 0
+        }
+        return read
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches where !activeTouches.contains(where: { $0 === touch }) {
+            activeTouches.append(touch)
+        }
+        captureInitialTwoFingerPointsIfNeeded()
+        noteSpan(in: event)
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        captureInitialTwoFingerPointsIfNeeded()
+        noteSpan(in: event)
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if liftTimestamp == nil, let ended = touches.first {
+            liftTimestamp = ended.timestamp
+        }
+        activeTouches.removeAll { (tracked: UITouch) in
+            touches.contains { $0 === tracked }
+        }
+        if state == .possible, activeTouches.count < 2 {
+            initialTwoFingerContentPoint = nil
+            initialTwoFingerViewportPoint = nil
+            lastSpan = nil
+            lastSpanChangeTimestamp = nil
+            liftTimestamp = nil
+        }
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        activeTouches.removeAll { (tracked: UITouch) in
+            touches.contains { $0 === tracked }
+        }
+        if state == .possible, activeTouches.count < 2 {
+            initialTwoFingerContentPoint = nil
+            initialTwoFingerViewportPoint = nil
+            lastSpan = nil
+            lastSpanChangeTimestamp = nil
+            liftTimestamp = nil
+        }
+        super.touchesCancelled(touches, with: event)
+    }
+
+    override func reset() {
+        super.reset()
+        activeTouches.removeAll()
+        initialTwoFingerContentPoint = nil
+        initialTwoFingerViewportPoint = nil
+        lastSpan = nil
+        lastSpanChangeTimestamp = nil
+        liftTimestamp = nil
+    }
+
+    private func noteSpan(in event: UIEvent) {
+        let live: [UITouch] = activeTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
+        guard live.count >= 2 else { return }
+        let first: UITouch = live[0]
+        let second: UITouch = live[1]
+        let firstSamples: [UITouch] = event.coalescedTouches(for: first) ?? [first]
+        let secondSamples: [UITouch] = event.coalescedTouches(for: second) ?? [second]
+        let count: Int = max(firstSamples.count, secondSamples.count)
+        for index in 0..<count {
+            let a: UITouch = firstSamples[min(index, firstSamples.count - 1)]
+            let b: UITouch = secondSamples[min(index, secondSamples.count - 1)]
+            let p1: CGPoint = a.location(in: nil)
+            let p2: CGPoint = b.location(in: nil)
+            let span: CGFloat = hypot(p1.x - p2.x, p1.y - p2.y)
+            let timestamp: TimeInterval = max(a.timestamp, b.timestamp)
+            if let lastSpan, abs(span - lastSpan) < 0.5 {
+                continue
+            }
+            lastSpan = span
+            lastSpanChangeTimestamp = timestamp
+        }
+    }
+
+    /// Current midpoint of the two live touches in `viewportView` (canvas)
+    /// coordinates, or `nil` once either finger has begun lifting.
+    ///
+    /// UIKit's `UIPinchGestureRecognizer.location(in:)` jumps to the lifting
+    /// finger while still reporting `numberOfTouches == 2` during
+    /// `touchesEnded`, and then to the remaining finger when `numberOfTouches`
+    /// drops to `1`. Reading the live touches directly avoids both jumps.
+    var twoFingerViewportMidpoint: CGPoint? {
+        let live: [UITouch] = activeTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
+        guard live.count >= 2, let viewport = viewportView ?? view?.superview else { return nil }
+        let first: CGPoint = live[0].location(in: viewport)
+        let second: CGPoint = live[1].location(in: viewport)
+        return CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
+    }
+
+    private func captureInitialTwoFingerPointsIfNeeded() {
+        let live: [UITouch] = activeTouches.filter { $0.phase != .ended && $0.phase != .cancelled }
+        guard state == .possible, initialTwoFingerContentPoint == nil, live.count >= 2, let view else { return }
+        let first: UITouch = live[0]
+        let second: UITouch = live[1]
+        let c1: CGPoint = first.location(in: view)
+        let c2: CGPoint = second.location(in: view)
+        initialTwoFingerContentPoint = CGPoint(x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2)
+        let viewport: UIView? = viewportView ?? view.superview
+        if let viewport {
+            let v1: CGPoint = first.location(in: viewport)
+            let v2: CGPoint = second.location(in: viewport)
+            initialTwoFingerViewportPoint = CGPoint(x: (v1.x + v2.x) / 2, y: (v1.y + v2.y) / 2)
+        }
+    }
+}
+
 /// Drives one pinch, and the 9 → 5 tap, on the Moments grid: follows the
 /// fingers on a canvas over the collection view, then lays the collection
 /// view out in the settled tier under the canvas and glides the canvas
@@ -51,7 +197,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     }
 
     private weak var controller: MomentsGridController?
-    private(set) var recognizer: UIPinchGestureRecognizer?
+    private(set) var recognizer: MomentsGridPinchRecognizer?
     let canvas = MomentsGridPinchCanvas()
     var isEnabled = true
     private var session: Session?
@@ -77,8 +223,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
 
     func attach(to collectionView: UICollectionView) {
         guard recognizer == nil else { return }
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        let pinch = MomentsGridPinchRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.name = "moments.gridPinch"
+        pinch.viewportView = canvas
         // Once it is a pinch, the photo under the fingers is not tapped.
         pinch.cancelsTouchesInView = true
         pinch.delaysTouchesBegan = false
@@ -102,15 +249,34 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     // MARK: The gesture
 
     @objc
-    private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+    private func handlePinch(_ recognizer: MomentsGridPinchRecognizer) {
         switch recognizer.state {
         case .began:
             guard let collectionView = controller?.collectionView else { return }
-            pinchBegan(at: recognizer.location(in: collectionView), fingers: recognizer.location(in: canvas))
+            let landedViewport: CGPoint = recognizer.initialTwoFingerViewportPoint
+                ?? recognizer.twoFingerViewportMidpoint
+                ?? recognizer.location(in: canvas)
+            let contentPoint: CGPoint = visualContentPointOnCanvas(for: landedViewport)
+                ?? recognizer.initialTwoFingerContentPoint
+                ?? recognizer.location(in: collectionView)
+            let fingers: CGPoint = recognizer.twoFingerViewportMidpoint ?? landedViewport
+            pinchBegan(at: contentPoint, fingers: fingers, initialScale: Double(recognizer.scale))
         case .changed:
-            pinchChanged(scale: Double(recognizer.scale), fingers: recognizer.location(in: canvas))
+            // When either finger starts lifting (`twoFingerViewportMidpoint == nil`),
+            // keep `session.fingers` frozen at the last two-finger midpoint so the
+            // anchor never jumps to the single finger, while still honoring any
+            // final coalesced `scale` update from UIKit.
+            let fingers: CGPoint = recognizer.twoFingerViewportMidpoint
+                ?? session?.fingers
+                ?? recognizer.initialTwoFingerViewportPoint
+                ?? recognizer.location(in: canvas)
+            pinchChanged(scale: Double(recognizer.scale), fingers: fingers)
         case .ended:
-            pinchEnded(velocity: Double(recognizer.velocity))
+            let velocity: Double = MomentsGridPinchRecognizer.releaseVelocity(
+                read: Double(recognizer.velocity),
+                stillBeforeLift: recognizer.stillBeforeLift
+            )
+            pinchEnded(velocity: velocity)
         case .cancelled, .failed:
             pinchEnded(velocity: 0)
         default:
@@ -118,9 +284,27 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Maps a point on the visible gliding canvas back into the target tier's
+    /// content coordinates, so a second pinch interrupting a settle glide
+    /// anchors on the photo actually under the fingers on screen rather than
+    /// the hidden collection view underneath.
+    func visualContentPointOnCanvas(for viewportPoint: CGPoint) -> CGPoint? {
+        guard let session, let settle, let targetGeometry = geometry(for: settle.target) else { return nil }
+        let scale: CGFloat = max(CGFloat(session.tileSide / targetGeometry.tileSide), 0.01)
+        let anchorPoint: CGPoint = targetGeometry.point(of: session.anchor)
+        let origin = CGPoint(
+            x: session.fingers.x - scale * anchorPoint.x,
+            y: session.fingers.y - scale * anchorPoint.y
+        )
+        return CGPoint(
+            x: (viewportPoint.x - origin.x) / scale,
+            y: (viewportPoint.y - origin.y) / scale
+        )
+    }
+
     /// Two fingers came down and moved apart or together, around
     /// `contentPoint` in the grid's content (`fingers` in the canvas).
-    func pinchBegan(at contentPoint: CGPoint, fingers: CGPoint) {
+    func pinchBegan(at contentPoint: CGPoint, fingers: CGPoint, initialScale: Double = 1) {
         // A pinch still settling ends at once, where it was going.
         finish()
         guard let controller else { return }
@@ -135,6 +319,9 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
             return
         }
         start(anchor: anchor, fingers: fingers)
+        if initialScale.isFinite, initialScale > 0, abs(initialScale - 1) > 1e-6 {
+            pinchChanged(scale: initialScale, fingers: fingers)
+        }
     }
 
     private func start(anchor: MomentsGridAnchor, fingers: CGPoint) {
@@ -194,10 +381,11 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         let collectionView: UICollectionView = controller.collectionView
         // Scrolling stays off until the canvas steps aside (`finish`): a
         // scroll during the glide would move the grid out from under it.
-        controller.adoptTier(target)
-        collectionView.layoutIfNeeded()
-        let restingY: CGFloat = controller.place(session.anchor, atViewportY: session.fingers.y)
-        collectionView.layoutIfNeeded()
+        let restingY: CGFloat = controller.adoptTier(
+            target,
+            keeping: session.anchor,
+            atViewportY: session.fingers.y
+        ) ?? session.fingers.y
         controller.refreshVisible()
         let geometry: MomentsGridGeometry = controller.layout.geometry
         geometries[target] = geometry

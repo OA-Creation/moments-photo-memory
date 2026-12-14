@@ -182,6 +182,9 @@ final class MomentsGridController: UIViewController,
     /// (the pinch draws from the sections it began with).
     private(set) var pendingInputs: Inputs?
     private var isObservingEditions = false
+    /// Suppresses spurious tab-bar scroll updates while switching tier
+    /// programmatically jumps `contentOffset` to keep the anchor photo still.
+    private var isAdoptingTier = false
 
     // MARK: Building
 
@@ -418,12 +421,10 @@ final class MomentsGridController: UIViewController,
     /// through `MomentsGridPinchDriver`).
     func show(tier next: MomentsGridZoomTier, keeping anchor: MomentsGridAnchor?) {
         let viewportY: CGFloat? = anchor.map { layout.geometry.point(of: $0).y - collectionView.contentOffset.y }
-        adoptTier(next)
-        collectionView.layoutIfNeeded()
-        if let anchor, let viewportY {
-            place(anchor, atViewportY: viewportY)
+        adoptTier(next, keeping: anchor, atViewportY: viewportY)
+        if anchor == nil {
+            collectionView.layoutIfNeeded()
         }
-        collectionView.layoutIfNeeded()
         refreshVisible()
         collectionView.accessibilityValue = "\(next.columnCount)"
     }
@@ -432,17 +433,13 @@ final class MomentsGridController: UIViewController,
     /// within the content; returns where it ended up.
     @discardableResult
     func place(_ anchor: MomentsGridAnchor, atViewportY viewportY: CGFloat) -> CGFloat {
-        let geometry: MomentsGridGeometry = layout.geometry
-        let insets: UIEdgeInsets = collectionView.adjustedContentInset
-        let offset: Double = geometry.offset(
-            putting: Double(geometry.point(of: anchor).y),
-            at: Double(viewportY),
-            viewportHeight: Double(collectionView.bounds.height),
-            insetTop: Double(insets.top),
-            insetBottom: Double(insets.bottom)
+        let target: CGPoint = layout.anchoredContentOffset(
+            for: anchor,
+            atViewportY: viewportY,
+            in: collectionView
         )
-        collectionView.setContentOffset(CGPoint(x: -insets.left, y: offset), animated: false)
-        return geometry.point(of: anchor).y - CGFloat(offset)
+        collectionView.setContentOffset(target, animated: false)
+        return layout.geometry.point(of: anchor).y - collectionView.contentOffset.y
     }
 
     /// The pinch or tap settled on `next`.
@@ -452,10 +449,46 @@ final class MomentsGridController: UIViewController,
         inputs?.onTierChange(next, start)
     }
 
-    func adoptTier(_ next: MomentsGridZoomTier) {
+    /// Switches the grid to `next` in one layout pass, placing `anchor` at
+    /// `viewportY` via `MomentsGridLayout.targetContentOffset` so the
+    /// collection view never lays out at the previous tier's scroll offset.
+    @discardableResult
+    func adoptTier(
+        _ next: MomentsGridZoomTier,
+        keeping anchor: MomentsGridAnchor? = nil,
+        atViewportY viewportY: CGFloat? = nil
+    ) -> CGFloat? {
+        isAdoptingTier = true
+        defer {
+            layout.clearPendingAnchor()
+            isAdoptingTier = false
+        }
         tier = next
         layout.tier = next
-        layout.rebuild()
+        layout.rebuild(keeping: anchor, atViewportY: viewportY)
+        guard let anchor, let viewportY else { return nil }
+        let width: CGFloat = collectionView.bounds.width
+        if width > 0 {
+            layout.prepareGeometryIfNeeded(width: width)
+            let target: CGPoint = layout.anchoredContentOffset(
+                for: anchor,
+                atViewportY: viewportY,
+                in: collectionView
+            )
+            collectionView.setContentOffset(target, animated: false)
+        }
+        collectionView.layoutIfNeeded()
+        let verified: CGPoint = layout.anchoredContentOffset(
+            for: anchor,
+            atViewportY: viewportY,
+            in: collectionView
+        )
+        if abs(collectionView.contentOffset.y - verified.y) > 0.5
+            || abs(collectionView.contentOffset.x - verified.x) > 0.5 {
+            collectionView.setContentOffset(verified, animated: false)
+            collectionView.layoutIfNeeded()
+        }
+        return layout.geometry.point(of: anchor).y - collectionView.contentOffset.y
     }
 
     // MARK: Data source
@@ -764,6 +797,7 @@ final class MomentsGridController: UIViewController,
     // MARK: Scrolling (the tab bar shrinks as in the other tabs)
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !isAdoptingTier, !pinch.isActive else { return }
         let insets: UIEdgeInsets = scrollView.adjustedContentInset
         let offset: Double = Double(scrollView.contentOffset.y + insets.top)
         let maximum: Double = Double(scrollView.contentSize.height + insets.top + insets.bottom - scrollView.bounds.height)
@@ -829,26 +863,69 @@ final class MomentsGridTopView: UICollectionReusableView {
 /// whatever the library's size.
 @MainActor
 final class MomentsGridLayout: UICollectionViewLayout {
+    struct PendingAnchor: Equatable {
+        let anchor: MomentsGridAnchor
+        let viewportY: CGFloat
+    }
+
     weak var source: MomentsGridController?
     var tier: MomentsGridZoomTier = .defaultTier
     private(set) var geometry = MomentsGridGeometry(tier: .defaultTier, width: 1, top: 0, bottom: 0, sections: [])
     private var needsGeometry = true
+    private(set) var pendingAnchor: PendingAnchor?
+    /// Counts how many layout passes ran `layoutAttributesForElements(in:)`
+    /// (diagnostic hook for unit tests).
+    private(set) var layoutAttributesPassCount = 0
 
-    /// Works the geometry out again before the next layout pass.
-    func rebuild() {
+    /// Works the geometry out again before the next layout pass, optionally
+    /// anchoring `anchor` at `viewportY` in the new tier.
+    func rebuild(keeping anchor: MomentsGridAnchor? = nil, atViewportY viewportY: CGFloat? = nil) {
+        if let anchor, let viewportY {
+            pendingAnchor = PendingAnchor(anchor: anchor, viewportY: viewportY)
+        }
         needsGeometry = true
         invalidateLayout()
     }
 
-    override func prepare() {
-        super.prepare()
-        guard let collectionView, let source else { return }
-        let width: CGFloat = collectionView.bounds.width
-        guard width > 0 else { return }
+    func clearPendingAnchor() {
+        pendingAnchor = nil
+    }
+
+    func prepareGeometryIfNeeded(width: CGFloat) {
+        guard width > 0, let source else { return }
         if needsGeometry || geometry.width != Double(width) || geometry.tier != tier {
             geometry = source.makeGeometry(tier: tier, width: width)
             needsGeometry = false
         }
+    }
+
+    func anchoredContentOffset(
+        for anchor: MomentsGridAnchor,
+        atViewportY viewportY: CGFloat,
+        in collectionView: UICollectionView
+    ) -> CGPoint {
+        let insets: UIEdgeInsets = collectionView.adjustedContentInset
+        let offsetY: Double = geometry.offset(
+            putting: Double(geometry.point(of: anchor).y),
+            at: Double(viewportY),
+            viewportHeight: Double(collectionView.bounds.height),
+            insetTop: Double(insets.top),
+            insetBottom: Double(insets.bottom)
+        )
+        return CGPoint(x: -insets.left, y: offsetY)
+    }
+
+    override func prepare() {
+        super.prepare()
+        guard let collectionView else { return }
+        prepareGeometryIfNeeded(width: collectionView.bounds.width)
+    }
+
+    override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint) -> CGPoint {
+        guard let pending = pendingAnchor, let collectionView else {
+            return super.targetContentOffset(forProposedContentOffset: proposedContentOffset)
+        }
+        return anchoredContentOffset(for: pending.anchor, atViewportY: pending.viewportY, in: collectionView)
     }
 
     override var collectionViewContentSize: CGSize {
@@ -860,6 +937,7 @@ final class MomentsGridLayout: UICollectionViewLayout {
     }
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        layoutAttributesPassCount += 1
         var found: [UICollectionViewLayoutAttributes] = []
         let minY = Double(rect.minY)
         let maxY = Double(rect.maxY)
