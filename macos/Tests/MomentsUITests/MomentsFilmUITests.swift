@@ -243,10 +243,20 @@ final class MomentsFilmUITests: XCTestCase {
         return app
     }
 
+    /// Opens Settings on the AI & Films tab, where Chapter Films is, and
+    /// unfolds its Advanced rows (the relay, the Macs on it, invite and
+    /// disconnect), which start folded.
     private func openSettings(_ app: XCUIApplication) -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
         let page = app.descendants(matching: .any).matching(identifier: "settings.page").firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        app.showSettingsTab(.aiFilms)
+        let advanced = element(app, "settings.film.advanced-toggle", scrolling: page)
+        let relay = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
+        if !relay.exists {
+            advanced.click()
+        }
+        XCTAssertTrue(relay.waitForExistence(timeout: launchTimeout), "Advanced did not unfold the relay rows")
         return page
     }
 

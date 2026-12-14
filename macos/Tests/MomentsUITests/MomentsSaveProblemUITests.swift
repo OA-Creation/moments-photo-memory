@@ -106,9 +106,11 @@ final class MomentsSaveProblemUITests: XCTestCase {
         let app = launch(extraArguments: [])
         app.openSettings()
         let version = element(in: app, identifier: "settings.about-version")
-        // The last section: scroll Settings down to it.
         let page = element(in: app, identifier: "settings.page")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        // About is the last section of the Backup & About tab: show the tab
+        // and scroll down to it.
+        app.showSettingsTab(.backupAbout)
         // A lazy list may not have built the last section yet: scroll until
         // it exists and can be clicked.
         for _ in 0..<8 where !(version.exists && version.isHittable) {
@@ -140,6 +142,8 @@ final class MomentsSaveProblemUITests: XCTestCase {
         app.openSettings()
         let page = element(in: app, identifier: "settings.page")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        // Send Diagnostics is in About, on the Backup & About tab.
+        app.showSettingsTab(.backupAbout)
         let send = element(in: app, identifier: "settings.about-send-diagnostics")
         for _ in 0..<8 where !send.exists {
             page.scroll(byDeltaX: 0, deltaY: -400)

@@ -1242,9 +1242,11 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "map-03-panel-closed")
     }
 
-    /// Settings are reachable from the sidebar, not only via ⌘,, and are one
-    /// page: no tabs and no language picker; AI organizing is rows of it.
-    func testSidebarOpensSettingsAsOnePage() {
+    /// Settings are reachable from the sidebar, not only via ⌘,, and are
+    /// the four tabs the owner approved (Item 111, 1A and 3A, PR #549):
+    /// General with the language picker, Sharing, AI organizing as rows of
+    /// AI & Films, and the backup under Backup & About. No organize switch.
+    func testSidebarOpensSettingsInItsFourTabs() {
         let app = launch(language: "en")
         let gear = element(in: app, identifier: "sidebar.settings")
         XCTAssertTrue(gear.waitForExistence(timeout: launchTimeout))
@@ -1261,18 +1263,25 @@ final class MomentsUITests: XCTestCase {
             print("SIDEBAR-GEAR frame=\(gear.frame) hittable=\(gear.isHittable) window=\(app.windows.firstMatch.frame)")
         }
         XCTAssertGreaterThan(app.windows.count, windowsBefore, "The settings window did not open")
-        // Sharing and the backup sit on the same page.
-        XCTAssertTrue(element(in: app, identifier: "settings.backup-status").waitForExistence(timeout: launchTimeout), "Settings has no backup section")
-        let window = app.windows.containing(.any, identifier: "settings.backup-status").firstMatch
+        let page = element(in: app, identifier: "settings.page")
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        let window = app.windows.containing(.any, identifier: "settings.page").firstMatch
+        // Settings opens on General, where the language picker is.
+        XCTAssertTrue(element(in: app, identifier: "settings.language.picker").waitForExistence(timeout: launchTimeout), "General has no language picker")
+        XCTAssertFalse(element(in: app, identifier: "settings.auto-organize").exists, "The organize switch is back in Settings")
+        // Sharing has a tab of its own.
+        app.showSettingsTab(.sharing)
         let aboutSharing = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Sharing", "Sharing")
         XCTAssertTrue(window.staticTexts.matching(aboutSharing).firstMatch.waitForExistence(timeout: launchTimeout), "Settings has no sharing section")
-        // AI organizing is a few rows of the same page.
+        // AI organizing is a few rows of AI & Films.
+        app.showSettingsTab(.aiFilms)
         XCTAssertTrue(element(in: app, identifier: "settings.ai-enabled").waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
-        XCTAssertFalse(element(in: app, identifier: "settings.language").exists, "The language picker is back in Settings")
         XCTAssertFalse(element(in: app, identifier: "settings.auto-organize").exists, "The organize switch is back in Settings")
-        XCTAssertEqual(window.toolbars.buttons.count, 0, "Settings has tabs again")
+        // The backup sits under Backup & About.
+        app.showSettingsTab(.backupAbout)
+        XCTAssertTrue(element(in: app, identifier: "settings.backup-status").waitForExistence(timeout: launchTimeout), "Settings has no backup section")
         let attachment = XCTAttachment(screenshot: window.screenshot())
-        attachment.name = "settings-01-one-page-evidence"
+        attachment.name = "settings-01-four-tabs-evidence"
         attachment.lifetime = .keepAlways
         add(attachment)
         app.typeKey("w", modifierFlags: .command)
@@ -1324,9 +1333,11 @@ final class MomentsUITests: XCTestCase {
         let reason = "备份文件夹所在的磁盘在复制资料库时断开了，今天的备份只做了一半，已经删掉"
         let app = launch(language: "zh-Hans", extraArguments: ["-MomentsUITestBackupFailure", reason])
         app.typeKey(",", modifierFlags: .command)
+        // The backup is on the Backup & About tab.
+        app.showSettingsTab(.backupAbout)
         let status = element(in: app, identifier: "settings.backup-status")
         XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
-        // The backup row is near the bottom of the page.
+        // Scroll the tab until the row can be seen, should it not fit.
         let page = element(in: app, identifier: "settings.page")
         for _ in 0..<6 where !status.isHittable {
             page.scroll(byDeltaX: 0, deltaY: -420)
@@ -1349,6 +1360,8 @@ final class MomentsUITests: XCTestCase {
     func testAISettingsStartOnAndACustomModelIsJustThreeFields() {
         let app = launch(language: "en", extraArguments: ["-moments.ai.engine", "cloud"])
         app.openSettings()
+        // AI organizing is on the AI & Films tab.
+        app.showSettingsTab(.aiFilms)
         let toggle = element(in: app, identifier: "settings.ai-enabled")
         XCTAssertTrue(toggle.waitForExistence(timeout: launchTimeout), "Settings has no AI switch")
         let value: String = String(describing: toggle.value ?? "nil")
@@ -1395,6 +1408,8 @@ final class MomentsUITests: XCTestCase {
     func testSettingsShowAutomaticBackup() {
         let app = launch(language: "en", smallWindow: true)
         app.openSettings()
+        // The backup is on the Backup & About tab.
+        app.showSettingsTab(.backupAbout)
         let status = element(in: app, identifier: "settings.backup-status")
         XCTAssertTrue(status.waitForExistence(timeout: launchTimeout), "Settings has no backup row")
         let restore = element(in: app, identifier: "settings.backup-restore")

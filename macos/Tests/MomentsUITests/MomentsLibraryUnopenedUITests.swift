@@ -53,9 +53,12 @@ final class MomentsLibraryUnopenedUITests: XCTestCase {
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(element("settings.page").waitForExistence(timeout: launchTimeout), "Settings did not open")
+        // Sharing and the backup each have a tab of their own.
+        app.showSettingsTab(.sharing)
         XCTAssertTrue(element("settings.sharing-no-library").waitForExistence(timeout: launchTimeout), "Sharing doesn't say the library isn't open")
         XCTAssertTrue(text("The library isn't open").exists, "Sharing doesn't say the library isn't open")
         XCTAssertFalse(text("Sharing isn't available in this copy").exists, "Sharing gives an unsigned copy as the reason")
+        app.showSettingsTab(.backupAbout)
         let restore: XCUIElement = element("settings.backup-restore")
         XCTAssertTrue(restore.waitForExistence(timeout: launchTimeout), "Settings has no Backup section")
         XCTAssertTrue(restore.isEnabled, "Restore from Backup… can't be pressed")

@@ -85,6 +85,8 @@ final class MomentsAIFailureLineUITests: XCTestCase {
         launch(port: port, keepingSettings: true)
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(element("settings.page").waitForExistence(timeout: timeout), "Settings did not open")
+        // ⌘, opens Settings on General; the AI rows are on AI & Films.
+        app.showSettingsTab(.aiFilms)
         showAISection()
         expectSettings("Last time AI couldn't organize: wrong API key", "After a relaunch Settings no longer says it")
         keepShot(settingsWindow, "relaunch")
