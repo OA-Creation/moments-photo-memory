@@ -1,66 +1,71 @@
 #!/usr/bin/env python3
-"""Before a release: every check in one command, and one overview image of
-every page and sheet for the owner to look over.
+"""Before a release: every local check and the active GitHub check status in
+one command, without starting any disabled GitHub Mac workflow.
 
-  python3 scripts/preflight.py                # all of it, on the pushed commit you are on
+  python3 scripts/preflight.py                # local checks + local Mac build/tests + active GitHub status
   python3 scripts/preflight.py --local-only   # only the checks this machine runs itself
-  python3 scripts/preflight.py --no-wait      # start what runs on GitHub, then stop; run
-                                              # again with the same --out to collect it
+  python3 scripts/preflight.py --no-mac-checks # skip local Xcode build and headless Mac tests
+  python3 scripts/preflight.py --no-wait      # read GitHub status once; exit 3 if still running
   python3 scripts/preflight.py --out DIR      # default: qa/preflight/<date>-<commit>
 
 Three parts, each reported in Chinese:
 
-1. This machine: what guard.yml and linux.yml run (documents, design rules,
-   the tour file, privacy, the core UI-test list, the scripts' tests) and
-   the MomentsCore package tests when Swift is installed.
-2. GitHub, on this exact commit: linux.yml and guard.yml as they ran on it,
-   and the Mac checks: main's batch status (`batch-checks`) when this commit
-   was a batch; otherwise macos.yml and the whole UI suite are started on
-   this branch and waited for (`--no-mac-checks` leaves them out).
-3. The release tours, always on a GitHub Mac: the Mac app's (ui-tests.yml,
-   suite "tour") and the iPhone app's (ios.yml, suite "tour"): every page,
-   sheet, menu, popover, alert and empty state on synthetic data, in
-   Chinese and English, the iPhone's also light and dark. Their overview
-   images and single shots are read back from the job logs (a cloud thread
-   cannot download artifacts) into DIR: overview-zh-Hans.jpg,
-   overview-en.jpg, overview-iphone-<language>-<light|dark>.jpg (four),
-   shots/<language>/.
+1. Local repository checks: what guard.yml and linux.yml check in Python
+   (documents, design rules, privacy, core UI-test list, tour self-check,
+   approved mock-up lists, high-risk marks, iPhone shared-source list,
+   CloudKit Production schema readiness, and the scripts' unit tests in a
+   Python environment that has PyYAML).
+2. Local Mac build and headless tests (queued through `mac-ci-turn` when
+   installed, never opening a window or stealing focus): MomentsCore tests
+   and Date operator check, XcodeGen, Debug build + headless MomentsTests +
+   Date symbol check, Release build + arm64 arch check + Date symbol check,
+   MomentsUITests compile-only (`build-for-testing`), and localization
+   export + check_localization.py.
+3. Active GitHub checks on this exact commit (read-only via `gh`, never
+   dispatching any workflow): the three checks that still run on GitHub
+   (`MomentsCore tests` and `Repository checks` in linux.yml, and
+   `Docs and design guard` in guard.yml).
 
-Each mock-up the owner approved (docs/design/approved/) is laid beside the
-tour's shot of it (an iPhone list's beside the iPhone tour's, light and
-dark) in DIR/mockups/, listed in DIR/mockups.md, for the thread running the
-check to compare one by one.
+Disabled GitHub Mac workflows (macos.yml, ui-tests.yml, ios.yml,
+main-batch.yml) are never started or polled. Real-window UI tests and
+release tours run separately inside the headless Tart VM on the owner's Mac
+when needed.
 
 DIR/report.md lists every result with its link; DIR/result.json says which
 commit was checked, whether every part ran and whether all passed, which is
-what scripts/release_mac.sh goes by. The exit code is 0 when
-everything passed, 1 when something failed, 3 when GitHub is still running
-(after --no-wait or --timeout). Needs git and, for parts 2 and 3, the gh
-command line signed in to this repository. Waiting polls GitHub once a
-minute; a person or a cloud thread can run it in the background.
+what scripts/release_mac.sh goes by. Exit code is 0 when everything passed,
+1 when something failed, 3 when GitHub is still running (after --no-wait or
+--timeout).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_mockups  # noqa: E402  (beside this script)
-import contact_sheet  # noqa: E402
 
-TOUR_JOB = "Release tour (every page and sheet)"
-PHONE_TOUR_JOB = "iPhone release tour (every page)"
-TOUR_JOBS = {"tour": TOUR_JOB, "phone-tour": PHONE_TOUR_JOB}
-UI_PARTS = ("UI suite, part 1 of 2", "UI suite, part 2 of 2")
+PART_LOCAL = "本机检查"
+PART_MAC = "本机 Mac 编译与单测"
+PART_GITHUB = "GitHub 上这个提交的检查"
+
+# The three GitHub checks that remain enabled for PRs and main.
+ACTIVE_GITHUB_CHECKS: tuple[tuple[str, str, str], ...] = (
+    ("linux.yml", "MomentsCore tests", "MomentsCore 包测试（linux.yml）"),
+    ("linux.yml", "Repository checks", "仓库检查（linux.yml）"),
+    ("guard.yml", "Docs and design guard", "文档与规范检查（guard.yml）"),
+)
+
 PASS, FAIL, RUNNING, SKIPPED = "pass", "fail", "running", "skipped"
 MARK = {PASS: "✓", FAIL: "✗", RUNNING: "…", SKIPPED: "–"}
 
@@ -88,8 +93,6 @@ class Report:
     sha: str
     ref: str
     results: list[Result] = field(default_factory=list)
-    tour: dict = field(default_factory=dict)
-    images: list[str] = field(default_factory=list)
     mockups: list[str] = field(default_factory=list)
     echo: bool = True
 
@@ -110,15 +113,27 @@ class Report:
 
     def result(self, complete: bool) -> dict:
         """result.json: the commit checked, whether every part ran (no
-        --local-only, --no-mac-checks or --no-tour) and the verdict."""
+        --local-only or --no-mac-checks, and Mac tools were available) and
+        the verdict."""
         return {"commit": self.sha, "ref": self.ref, "complete": complete, "state": self.state}
 
     def markdown(self) -> str:
-        verdict = {PASS: "全部通过", FAIL: "有没通过的项", RUNNING: "GitHub 上还在跑，过会儿用同样的命令再运行一次取结果"}[self.state]
-        lines = [f"# 发版前巡检：{verdict}", "",
-                 f"提交 `{self.sha[:7]}`（{self.ref}），{datetime.now().strftime('%Y-%m-%d %H:%M')}", ""]
-        parts = ["本机检查", "GitHub 上这个提交的检查", "全部页面和弹窗巡检"]
-        for part in parts:
+        verdict = {
+            PASS: "全部通过",
+            FAIL: "有没通过的项",
+            RUNNING: "GitHub 上还在跑，过会儿用同样的命令再运行一次取结果",
+        }[self.state]
+        lines = [
+            f"# 发版前巡检：{verdict}",
+            "",
+            f"提交 `{self.sha[:7]}`（{self.ref}），{datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            "",
+        ]
+        ordered_parts = [PART_LOCAL, PART_MAC, PART_GITHUB]
+        for row in self.results:
+            if row.part not in ordered_parts:
+                ordered_parts.append(row.part)
+        for part in ordered_parts:
             rows = [r for r in self.results if r.part == part]
             if not rows:
                 continue
@@ -126,71 +141,12 @@ class Report:
             for row in rows:
                 lines.append(f"- {row.line()}" + (f"（[看运行]({row.link})）" if row.link else ""))
             lines.append("")
-        for language, info in sorted(self.tour.items()):
-            name = contact_sheet.variant_name(language)
-            lines.append(f"### 巡检 · {name}：截到 {info.get('captured', 0)} 张，共 {info.get('shots', 0)} 张")
-            for shot in info.get("missing", []):
-                lines.append(f"- 没截到 {shot['id']} {shot['group']} · {shot['title']}：{shot['note']}")
-            lines.append("")
-        if self.images:
-            lines += ["## 总览图", ""] + [f"- `{image}`" for image in self.images] + [""]
         if self.mockups:
             lines += ["## 定过的样稿", ""] + self.mockups + [""]
         return "\n".join(lines)
 
 
-# Part 1: this machine ------------------------------------------------------
-
-def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, str]]:
-    """(name, commands, why it is skipped). The commands of one check run in
-    order and stop at the first failure."""
-    python = sys.executable or "python3"
-    checks: list[tuple[str, list[list[str]] | None, str]] = [
-        ("文档没有过时（check_docs）", [[python, "scripts/check_docs.py"]], ""),
-        ("设计规范（check_design）", [[python, "scripts/check_design.py"]], ""),
-        ("隐私（check_privacy）", [[python, "scripts/check_privacy.py"]], ""),
-        ("核心界面测试清单（check_ui_core_tests）", [[python, "scripts/check_ui_core_tests.py"]], ""),
-        ("巡检测试本身（check_tour）", [[python, "scripts/check_tour.py"]], ""),
-        ("定稿清单（check_mockups）", [[python, "scripts/check_mockups.py"]], ""),
-        # A build that writes a record type or field Production lacks cannot
-        # sync for real users: the deploy (with the owner's go-ahead) comes first.
-        ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[python, "scripts/cloudkit_schema.py", "--release"]], ""),
-        ("脚本的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
-    ]
-    if have("swift"):
-        checks.append(("MomentsCore 包测试", [["swift", "test", "--package-path", "macos/MomentsCore"]], ""))
-    else:
-        checks.append(("MomentsCore 包测试", None, "这台机器没有 Swift，看 GitHub 上 linux.yml 和 macos.yml 的结果"))
-    return checks
-
-
-def run_local(report: Report, have=shutil.which) -> None:
-    part = "本机检查"
-    dirty = git("status", "--porcelain", "--untracked-files=no")
-    if dirty.strip():
-        report.add(Result(part, "工作区和提交一致", FAIL, "有没提交的改动：本机检查的不是 GitHub 上那个提交，先提交或收起再跑"))
-    for name, commands, skipped in local_checks(have):
-        if commands is None:
-            report.add(Result(part, name, SKIPPED, skipped))
-            continue
-        start = time.monotonic()
-        failed = None
-        for command in commands:
-            done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-            if done.returncode != 0:
-                failed = (command, (done.stdout + done.stderr).strip())
-                break
-        seconds = time.monotonic() - start
-        if failed:
-            command, output = failed
-            tail = "\n".join(output.splitlines()[-15:])
-            report.add(Result(part, name, FAIL, f"`{' '.join(command[1:] if command[0] == sys.executable else command)}` 没通过", seconds=seconds))
-            print("    " + tail.replace("\n", "\n    "), flush=True)
-        else:
-            report.add(Result(part, name, PASS, seconds=seconds))
-
-
-# Parts 2 and 3: GitHub -----------------------------------------------------
+# Helpers -------------------------------------------------------------------
 
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
@@ -204,285 +160,8 @@ def repo_name() -> str:
     return match.group(1)
 
 
-class GitHub:
-    """The few GitHub calls this needs, through the gh command line."""
-
-    def __init__(self, repo: str):
-        self.repo = repo
-
-    def api(self, path: str, *fields: str, method: str = "GET") -> dict | list:
-        command = ["gh", "api", "-X", method, f"repos/{self.repo}/{path}", *fields]
-        done = subprocess.run(command, capture_output=True, text=True)
-        if done.returncode != 0:
-            raise RuntimeError(f"gh api {path}: {(done.stderr or done.stdout).strip()[:300]}")
-        return json.loads(done.stdout) if done.stdout.strip() else {}
-
-    def text(self, path: str) -> str:
-        done = subprocess.run(["gh", "api", f"repos/{self.repo}/{path}"], capture_output=True)
-        if done.returncode != 0:
-            raise RuntimeError(f"gh api {path}: {done.stderr.decode(errors='replace').strip()[:300]}")
-        return done.stdout.decode("utf-8", errors="replace")
-
-    def branch_head(self, branch: str) -> str | None:
-        try:
-            return self.api(f"branches/{branch}")["commit"]["sha"]
-        except (RuntimeError, KeyError, TypeError):
-            return None
-
-    def runs_for(self, sha: str) -> list[dict]:
-        runs: list[dict] = []
-        for page in range(1, 6):
-            data = self.api(f"actions/runs?head_sha={sha}&per_page=100&page={page}")
-            batch = data.get("workflow_runs", [])
-            runs += batch
-            if len(batch) < 100:
-                break
-        return runs
-
-    def run(self, run_id: int) -> dict:
-        return self.api(f"actions/runs/{run_id}")
-
-    def jobs(self, run_id: int) -> list[dict]:
-        return self.api(f"actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
-
-    def statuses(self, sha: str) -> list[dict]:
-        return self.api(f"commits/{sha}/status").get("statuses", [])
-
-    def dispatch(self, workflow: str, ref: str, inputs: dict[str, str]) -> int | None:
-        """Starts a workflow by hand and returns its run's id when GitHub
-        says it (else None: `find_dispatched` looks for it)."""
-        fields = ["-f", f"ref={ref}"]
-        for key, value in inputs.items():
-            fields += ["-f", f"inputs[{key}]={value}"]
-        try:
-            answer = self.api(f"actions/workflows/{workflow}/dispatches", *fields, "-F", "return_run_details=true", method="POST")
-        except RuntimeError as error:
-            # Only a GitHub that does not know the field gets a second start;
-            # any other error may mean the first one went through.
-            if "return_run_details" not in str(error):
-                raise
-            answer = self.api(f"actions/workflows/{workflow}/dispatches", *fields, method="POST")
-        run_id = answer.get("workflow_run_id") if isinstance(answer, dict) else None
-        return int(run_id) if run_id else None
-
-    def find_dispatched(self, workflow: str, ref: str, since: str, known: set[int]) -> int | None:
-        data = self.api(f"actions/workflows/{workflow}/runs?event=workflow_dispatch&branch={ref}&created=%3E%3D{since}&per_page=20")
-        runs = [r for r in data.get("workflow_runs", []) if r["id"] not in known]
-        return max(runs, key=lambda r: r["created_at"])["id"] if runs else None
-
-
-def latest(runs: list[dict], workflow: str) -> dict | None:
-    """The newest run of a workflow file among `runs`."""
-    mine = [r for r in runs if r.get("path", "").endswith(f"/{workflow}")]
-    return max(mine, key=lambda r: r["created_at"]) if mine else None
-
-
-def run_state(run: dict) -> str:
-    if run.get("status") != "completed":
-        return RUNNING
-    return PASS if run.get("conclusion") == "success" else FAIL
-
-
-def jobs_state(jobs: list[dict], names: tuple[str, ...]) -> str | None:
-    """PASS when every named job succeeded, FAIL when one ended otherwise,
-    RUNNING while one is unfinished, None when the run has not all of them."""
-    by_name = {job["name"]: job for job in jobs}
-    if not all(name in by_name for name in names):
-        return None
-    chosen = [by_name[name] for name in names]
-    if any(job.get("status") != "completed" for job in chosen):
-        return RUNNING
-    return PASS if all(job.get("conclusion") == "success" for job in chosen) else FAIL
-
-
-def batch_status(statuses: list[dict]) -> dict | None:
-    found = [s for s in statuses if s.get("context") == "batch-checks"]
-    return max(found, key=lambda s: s.get("updated_at", "")) if found else None
-
-
-@dataclass
-class Watched:
-    """A run this script follows until it ends."""
-    key: str
-    name: str
-    workflow: str
-    run_id: int | None
-    jobs: tuple[str, ...] = ()
-
-
-def find_run_with_jobs(github: GitHub, runs: list[dict], workflow: str, names: tuple[str, ...]) -> tuple[dict, str] | None:
-    """The newest run of `workflow` that has every job in `names`, with its
-    state; a failed one only when no passed or unfinished one is there."""
-    candidates = sorted((r for r in runs if r.get("path", "").endswith(f"/{workflow}")), key=lambda r: r["created_at"], reverse=True)
-    failed = None
-    for run in candidates[:10]:
-        state = jobs_state(github.jobs(run["id"]), names)
-        if state in (PASS, RUNNING):
-            return run, state
-        if state == FAIL and failed is None:
-            failed = (run, state)
-    return failed
-
-
-def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Watched]:
-    """Part 2 and the start of part 3: what already ran on this commit, and
-    what has to be started."""
-    part = "GitHub 上这个提交的检查"
-    sha, ref = report.sha, report.ref
-    runs = github.runs_for(sha)
-    for workflow, name in (("linux.yml", "Linux 检查（linux.yml）"), ("guard.yml", "文档和规范检查（guard.yml）")):
-        run = latest(runs, workflow)
-        if run is None:
-            report.add(Result(part, name, SKIPPED, "这个提交上没跑过（本机检查已覆盖同样的内容）"))
-        else:
-            report.add(Result(part, name, run_state(run), link=run["html_url"]))
-    watched: list[Watched] = []
-    if not args.no_mac_checks:
-        status = batch_status(github.statuses(sha))
-        if status and status.get("state") == "success":
-            report.add(Result(part, "Mac 构建、单元测试和全部界面测试（main 的批次）", PASS, status.get("description", ""), status.get("target_url") or ""))
-        elif status and status.get("state") == "pending":
-            report.add(Result(part, "Mac 构建、单元测试和全部界面测试（main 的批次）", RUNNING, "批次还在跑", status.get("target_url") or ""))
-        else:
-            if status:
-                report.add(Result(part, "main 的批次", FAIL, status.get("description", ""), status.get("target_url") or ""))
-            mac = state.get("macos") or _reuse_mac(github, runs)
-            watched.append(Watched("macos", "Mac 构建和单元测试（macos.yml）", "macos.yml", mac))
-            ui = state.get("ui")
-            if ui is None:
-                found = find_run_with_jobs(github, runs, "ui-tests.yml", UI_PARTS)
-                ui = found[0]["id"] if found else None
-            watched.append(Watched("ui", "全部界面测试（ui-tests.yml）", "ui-tests.yml", ui, UI_PARTS))
-    if not args.no_tour:
-        # --fresh-tour starts a new tour even when the state file or GitHub
-        # already holds one for this commit.
-        tour = None if args.fresh_tour else state.get("tour")
-        if tour is None and not args.fresh_tour:
-            found = find_run_with_jobs(github, runs, "ui-tests.yml", (TOUR_JOB,))
-            tour = found[0]["id"] if found and found[1] != FAIL else None
-        watched.append(Watched("tour", "全部页面和弹窗巡检（ui-tests.yml 的 tour）", "ui-tests.yml", tour, (TOUR_JOB,)))
-        phone = None if args.fresh_tour else state.get("phone-tour")
-        if phone is None and not args.fresh_tour:
-            found = find_run_with_jobs(github, runs, "ios.yml", (PHONE_TOUR_JOB,))
-            phone = found[0]["id"] if found and found[1] != FAIL else None
-        watched.append(Watched("phone-tour", "iPhone 全部页面巡检（ios.yml 的 tour）", "ios.yml", phone, (PHONE_TOUR_JOB,)))
-    return watched
-
-
-def _reuse_mac(github: GitHub, runs: list[dict]) -> int | None:
-    """The newest macos.yml run on this commit whose jobs ran: a draft PR's
-    run skips every job and still reads as passed, so a run counts only when
-    none of its jobs was skipped and they passed or are still running. A
-    daily check's run (titled "Daily check on ...") leaves out the Release
-    build and the translations, so it never counts."""
-    candidates = sorted((r for r in runs if r.get("path", "").endswith("/macos.yml")
-                         and not (r.get("display_title") or "").startswith("Daily check")),
-                        key=lambda r: r["created_at"], reverse=True)
-    for run in candidates[:5]:
-        jobs = github.jobs(run["id"])
-        if not jobs or any(job.get("conclusion") == "skipped" for job in jobs):
-            continue
-        if run_state(run) in (PASS, RUNNING):
-            return run["id"]
-    return None
-
-
-INPUTS = {
-    "macos": {"runner": ""},
-    "ui": {"suite": "smoke"},
-    "tour": {"suite": "tour", "runner": "hosted"},
-    "phone-tour": {"suite": "tour"},
-}
-
-
-def start_missing(github: GitHub, watched: list[Watched], ref: str, state: dict) -> None:
-    known = {w.run_id for w in watched if w.run_id}
-    for item in watched:
-        if item.run_id:
-            continue
-        # Two minutes early, so a clock here running ahead of GitHub's does not hide the run.
-        since = (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        run_id = github.dispatch(item.workflow, ref, INPUTS[item.key])
-        for _ in range(12):
-            if run_id:
-                break
-            time.sleep(5)
-            run_id = github.find_dispatched(item.workflow, ref, since, known)
-        if not run_id:
-            raise RuntimeError(f"started {item.workflow} on {ref} but could not find its run")
-        item.run_id = run_id
-        known.add(run_id)
-        state[item.key] = run_id
-        print(f"… 已在 GitHub 上开始：{item.name}  https://github.com/{github.repo}/actions/runs/{run_id}", flush=True)
-
-
-def item_state(github: GitHub, item: Watched) -> tuple[str, dict]:
-    run = github.run(item.run_id)
-    if item.jobs:
-        state = jobs_state(github.jobs(item.run_id), item.jobs)
-        if state is None:
-            state = RUNNING if run.get("status") != "completed" else FAIL
-        return state, run
-    return run_state(run), run
-
-
-def wait_for(github: GitHub, watched: list[Watched], timeout_minutes: float, interval: float = 60, tries: int = 5) -> dict[str, tuple[str, dict]]:
-    """Polls every run until all ended or time is up. A call to GitHub that
-    fails keeps the last known state; only `tries` failures in a row end it."""
-    deadline = time.monotonic() + timeout_minutes * 60
-    last: dict[str, str] = {}
-    states: dict[str, tuple[str, dict]] = {item.key: (RUNNING, {}) for item in watched}
-    failures = 0
-    while True:
-        try:
-            states = {item.key: item_state(github, item) for item in watched}
-            failures = 0
-        except RuntimeError as error:
-            failures += 1
-            print(f"… GitHub 没回答（第 {failures} 次）：{error}", flush=True)
-            if failures >= tries:
-                raise
-            time.sleep(interval)
-            continue
-        for item in watched:
-            state, run = states[item.key]
-            if last.get(item.key) != state:
-                print(f"{MARK[state]} {item.name}：{run.get('status')} {run.get('conclusion') or ''}".rstrip(), flush=True)
-                last[item.key] = state
-        if all(state != RUNNING for state, _ in states.values()) or time.monotonic() > deadline:
-            return states
-        time.sleep(interval)
-
-
-def tour_job(github: GitHub, run_id: int, name: str = TOUR_JOB) -> dict | None:
-    return next((job for job in github.jobs(run_id) if job["name"] == name), None)
-
-
-def save_tour(github: GitHub, job: dict, out: Path) -> tuple[dict, list[str]]:
-    """The tour's summary and images, from its job log, into `out`."""
-    summary, files = contact_sheet.read_printed(github.text(f"actions/jobs/{job['id']}/logs"))
-    titles = {}
-    for language, info in summary.items():
-        for shot in info.get("list", []):
-            titles[(language, shot["id"])] = f"{shot['group']} · {shot['title']}"
-    images = []
-    for name, data in sorted(files.items()):
-        parts = Path(name).parts
-        if len(parts) == 3 and parts[0] == "shots":
-            language, stem = parts[1], Path(parts[2]).stem
-            title = safe_name(titles.get((language, stem), ""))
-            target = out / "shots" / language / (f"{stem} {title}.jpg" if title else f"{stem}.jpg")
-        else:
-            target = out / Path(name).name
-            images.append(str(target))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-    # The Mac's and the iPhone's tours share one file, by language.
-    saved = out / "tour-summary.json"
-    every = json.loads(saved.read_text(encoding="utf-8")) if saved.exists() else {}
-    every.update(summary)
-    saved.write_text(json.dumps(every, ensure_ascii=False, indent=2), encoding="utf-8")
-    return summary, images
+def safe_name(text: str) -> str:
+    return re.sub(r"[\\/:*?\"<>|\n\r\t\s]+", "-", text).strip("-")[:60] or "check"
 
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
@@ -490,13 +169,10 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
 def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "zh-Hans") -> list[str]:
     """Each mock-up the owner approved (docs/design/approved/) beside the
-    tour's shot of it, in DIR/mockups/, and DIR/mockups.md listing them, for
-    the thread running the release check to compare one by one. A mock-up
-    that is not an image on this machine (an HTML sample, a link) is listed
-    by path beside the shot instead. Returns the report's lines."""
+    local tour's shot of it, in DIR/mockups/, and DIR/mockups.md listing them.
+    A mock-up that is not an image on this machine (an HTML sample, a link) is
+    listed by path beside the shot instead. Returns the report's lines."""
     rows = check_mockups.pairs(ROOT) if rows is None else rows
-    # A Mac list's stops are the Mac tour's; an iPhone list's are the
-    # iPhone tour's, shown light and dark.
     if not rows:
         return []
 
@@ -506,8 +182,12 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
 
     mac_shots = shots_in(language)
     phone_shots = [shots_in(f"iphone-{language}-{appearance}") for appearance in ("light", "dark")]
-    page = ["# 定过的样稿和这次巡检的截图", "",
-            "每张对照图左边是 maple 定的样稿，右边是这次巡检截到的样子。逐张对，样稿上有、截图里没有或不一样的，列给 maple。", ""]
+    page = [
+        "# 定过的样稿和这次巡检的截图",
+        "",
+        "每张对照图左边是 maple 定的样稿，右边是这次巡检截到的样子。逐张对，样稿上有、截图里没有或不一样的，列给 maple。",
+        "",
+    ]
     try:
         import PIL  # noqa: F401  (scripts/tour-requirements.txt)
         can_draw = True
@@ -562,22 +242,480 @@ def side_by_side(mockup: Path, shots: list[Path], target: Path, height: int = 90
     canvas.save(target, "JPEG", quality=85)
 
 
-def safe_name(text: str) -> str:
-    return re.sub(r"[\\/:*?\"<>|\n\r\t]+", " ", text).strip()[:60]
+def wrap_turn(command: list[str], have=shutil.which) -> list[str]:
+    """Queue heavy local builds and tests through mac-ci-turn when installed."""
+    return ["mac-ci-turn", *command] if have("mac-ci-turn") else command
 
 
-# Everything -----------------------------------------------------------------
+def python_has_yaml(python: str) -> bool:
+    done = subprocess.run([python, "-c", "import yaml"], capture_output=True, text=True)
+    return done.returncode == 0
+
+
+def resolve_test_python(
+    explicit: str | None = None,
+    venv_dir: Path | None = None,
+    base_python: str | None = None,
+    has_yaml=python_has_yaml,
+    runner=subprocess.run,
+) -> tuple[str | None, str]:
+    """Return (python_executable, note) for `unittest discover -s tests`.
+    Several workflow tests import PyYAML (`yaml`). On macOS, /usr/bin/python3
+    does not ship PyYAML, so this reuses an existing venv (.venv or
+    qa/preflight/.venv) or provisions one automatically; on failure it
+    returns an actionable setup hint."""
+    hint = (
+        "请先准备含 PyYAML 的虚拟环境："
+        "`python3 -m venv .venv && .venv/bin/pip install pyyaml`，"
+        "再用 `.venv/bin/python3 scripts/preflight.py`（或传 `--python .venv/bin/python3`）"
+    )
+    if explicit:
+        if has_yaml(explicit):
+            return explicit, ""
+        return None, f"指定的 Python（{explicit}）缺少 PyYAML；{hint}"
+
+    base = base_python or sys.executable or "python3"
+    if has_yaml(base):
+        return base, ""
+
+    target_venv = venv_dir or (ROOT / "qa" / "preflight" / ".venv")
+    candidates = [ROOT / ".venv" / "bin" / "python3", target_venv / "bin" / "python3"]
+    for candidate in candidates:
+        if candidate.is_file() and has_yaml(str(candidate)):
+            return str(candidate), f"使用已装 PyYAML 的虚拟环境（{candidate}）"
+
+    target_venv.parent.mkdir(parents=True, exist_ok=True)
+    venv_python = target_venv / "bin" / "python3"
+    env = dict(os.environ, PIP_DISABLE_PIP_VERSION_CHECK="1")
+    created = runner([base, "-m", "venv", str(target_venv)], capture_output=True, text=True, env=env)
+    if created.returncode != 0:
+        err = (created.stderr or created.stdout).strip().splitlines()
+        reason = err[-1] if err else f"exit {created.returncode}"
+        return None, f"当前 Python 缺少 PyYAML，自动创建虚拟环境失败（{reason}）；{hint}"
+
+    installed = runner([str(venv_python), "-m", "pip", "install", "-q", "pyyaml"], capture_output=True, text=True, env=env)
+    if installed.returncode != 0 or not has_yaml(str(venv_python)):
+        err = (installed.stderr or installed.stdout).strip().splitlines()
+        reason = err[-1] if err else f"exit {installed.returncode}"
+        return None, f"当前 Python 缺少 PyYAML，自动安装 PyYAML 失败（{reason}）；{hint}"
+
+    return str(venv_python), f"已自动创建含 PyYAML 的虚拟环境（{target_venv}）"
+
+
+def _format_cmd(command: list[str], python: str) -> str:
+    if command and command[0] == python:
+        return " ".join(["python3", *command[1:]])
+    return " ".join(command)
+
+
+def _run_step(
+    report: Report,
+    part: str,
+    name: str,
+    commands: list[list[str]],
+    out: Path | None,
+    python: str,
+    note: str = "",
+) -> bool:
+    start = time.monotonic()
+    failed: tuple[list[str], str] | None = None
+    for command in commands:
+        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        if done.returncode != 0:
+            failed = (command, (done.stdout + done.stderr).strip())
+            break
+    seconds = time.monotonic() - start
+    if failed:
+        command, output = failed
+        detail = f"`{_format_cmd(command, python)}` 没通过"
+        if out is not None and output:
+            log_file = out / "logs" / f"{safe_name(name)}.log"
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_file.write_text(output + "\n", encoding="utf-8")
+            detail += f"（日志：`{log_file}`）"
+        report.add(Result(part, name, FAIL, detail, seconds=seconds))
+        if output:
+            tail = "\n".join(output.splitlines()[-25:])
+            print("    " + tail.replace("\n", "\n    "), flush=True)
+        return False
+    report.add(Result(part, name, PASS, note, seconds=seconds))
+    return True
+
+
+# Part 1: local repository checks -------------------------------------------
+
+def local_checks(
+    python: str | None = None,
+    test_python: str | None = None,
+) -> list[tuple[str, list[list[str]] | None, str]]:
+    """(name, commands, why it cannot run). The commands of one check run in
+    order and stop at the first failure."""
+    py = python or sys.executable or "python3"
+    checks: list[tuple[str, list[list[str]] | None, str]] = [
+        ("文档没有过时（check_docs）", [[py, "scripts/check_docs.py"]], ""),
+        ("设计规范（check_design）", [[py, "scripts/check_design.py"]], ""),
+        ("隐私（check_privacy）", [[py, "scripts/check_privacy.py"]], ""),
+        ("核心界面测试清单（check_ui_core_tests）", [[py, "scripts/check_ui_core_tests.py"]], ""),
+        ("巡检测试本身（check_tour）", [[py, "scripts/check_tour.py"]], ""),
+        ("定稿清单（check_mockups）", [[py, "scripts/check_mockups.py"]], ""),
+        ("高风险标记（check_high_risk）", [[py, "scripts/check_high_risk.py", "check"]], ""),
+        ("iPhone 共享源码清单（ios_shared_sources）", [[py, "scripts/ios_shared_sources.py", "--check"]], ""),
+        # A build that writes a record type or field Production lacks cannot
+        # sync for real users: the deploy (with the owner's go-ahead) comes first.
+        ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[py, "scripts/cloudkit_schema.py", "--release"]], ""),
+    ]
+    if test_python:
+        checks.append(("脚本的测试", [[test_python, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]], ""))
+    else:
+        checks.append(("脚本的测试", None, "缺少 PyYAML 环境"))
+    return checks
+
+
+def run_local(
+    report: Report,
+    out: Path | None = None,
+    *,
+    explicit_python: str | None = None,
+) -> None:
+    part = PART_LOCAL
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    if dirty.strip():
+        report.add(Result(part, "工作区和提交一致", FAIL, "有没提交的改动：本机检查的不是 GitHub 上那个提交，先提交或收起再跑"))
+    python = sys.executable or "python3"
+    test_python, test_note = resolve_test_python(explicit=explicit_python)
+    for name, commands, reason in local_checks(python=python, test_python=test_python):
+        if commands is None:
+            report.add(Result(part, name, FAIL, test_note or reason))
+            continue
+        note = test_note if name == "脚本的测试" else ""
+        _run_step(report, part, name, commands, out, python, note=note)
+
+
+# Part 2: local Mac build and headless tests --------------------------------
+
+def mac_checks(
+    out: Path,
+    have=shutil.which,
+    python: str | None = None,
+) -> list[tuple[str, list[list[str]] | None, str]]:
+    """Local Mac build and headless test checks, queued through mac-ci-turn
+    when installed. Never opens a window or steals foreground focus."""
+    py = python or sys.executable or "python3"
+    loc_dir = out / "localizations"
+    checks: list[tuple[str, list[list[str]] | None, str]] = []
+
+    if have("swift"):
+        checks.append((
+            "MomentsCore 包测试与日期比较检查",
+            [
+                wrap_turn(["swift", "test", "--package-path", "macos/MomentsCore"], have),
+                ["bash", "scripts/check_date_operators.sh", "MomentsCore", "macos/MomentsCore/Sources/MomentsCore"],
+            ],
+            "",
+        ))
+    else:
+        checks.append(("MomentsCore 包测试与日期比较检查", None, "这台机器没有 Swift"))
+
+    have_xcode = bool(have("xcodegen") and have("xcodebuild"))
+    if not have_xcode:
+        why = "这台机器没有 xcodegen 或 xcodebuild（本机 Mac 编译与无头单测需要在 Mac 上跑）"
+        checks.append(("生成 Xcode 工程（xcodegen）", None, why))
+        checks.append(("Mac Debug 编译与无头单元测试（MomentsTests）", None, why))
+        checks.append(("Mac Release 编译与架构检查（arm64）", None, why))
+        checks.append(("Mac 界面测试编译（MomentsUITests，仅编译不弹窗）", None, why))
+        checks.append(("多语言翻译检查（check_localization）", None, why))
+        return checks
+
+    checks.append((
+        "生成 Xcode 工程（xcodegen）",
+        [["xcodegen", "generate", "--spec", "macos/project.yml"]],
+        "",
+    ))
+    checks.append((
+        "Mac Debug 编译与无头单元测试（MomentsTests）",
+        [
+            wrap_turn([
+                "xcodebuild",
+                "-project", "macos/Moments.xcodeproj",
+                "-scheme", "Moments",
+                "-destination", "platform=macOS",
+                "-derivedDataPath", "macos/.derivedData",
+                "CODE_SIGNING_ALLOWED=NO",
+                "build", "test",
+            ], have),
+            ["bash", "scripts/check_date_symbols.sh", "macos/.derivedData/Build/Products/Debug/Moments.app"],
+        ],
+        "",
+    ))
+    checks.append((
+        "Mac Release 编译与架构检查（arm64）",
+        [
+            wrap_turn([
+                "xcodebuild",
+                "-project", "macos/Moments.xcodeproj",
+                "-scheme", "Moments",
+                "-configuration", "Release",
+                "-destination", "generic/platform=macOS",
+                "-derivedDataPath", "macos/.derivedData",
+                "CODE_SIGNING_ALLOWED=NO",
+                "build",
+            ], have),
+            ["bash", "scripts/check_app_archs.sh", "macos/.derivedData/Build/Products/Release/Moments.app"],
+            ["bash", "scripts/check_date_symbols.sh", "macos/.derivedData/Build/Products/Release/Moments.app"],
+        ],
+        "",
+    ))
+    checks.append((
+        "Mac 界面测试编译（MomentsUITests，仅编译不弹窗）",
+        [
+            wrap_turn([
+                "xcodebuild",
+                "-project", "macos/Moments.xcodeproj",
+                "-scheme", "MomentsUITests",
+                "-destination", "platform=macOS",
+                "-derivedDataPath", "macos/.derivedData",
+                "CODE_SIGNING_ALLOWED=NO",
+                "build-for-testing",
+            ], have),
+        ],
+        "",
+    ))
+    checks.append((
+        "多语言翻译检查（check_localization）",
+        [
+            wrap_turn([
+                "xcodebuild",
+                "-exportLocalizations",
+                "-project", "macos/Moments.xcodeproj",
+                "-localizationPath", str(loc_dir),
+                "-exportLanguage", "de",
+                "-exportLanguage", "zh-Hans",
+                "CODE_SIGNING_ALLOWED=NO",
+            ], have),
+            [py, "scripts/check_localization.py", str(loc_dir)],
+        ],
+        "",
+    ))
+    return checks
+
+
+def _snapshot_xcstrings(root: Path = ROOT) -> dict[Path, bytes]:
+    """Snapshot .xcstrings files before `xcodebuild -exportLocalizations`,
+    which rewrites String Catalogs in place and would otherwise dirty the
+    working tree right before a release."""
+    return {path: path.read_bytes() for path in sorted(root.glob("macos/**/*.xcstrings")) if path.is_file()}
+
+
+def _restore_xcstrings(snapshot: dict[Path, bytes]) -> None:
+    for path, data in snapshot.items():
+        if not path.is_file() or path.read_bytes() != data:
+            path.write_bytes(data)
+
+
+def run_mac(report: Report, out: Path, have=shutil.which) -> bool:
+    """Runs Part 2 and returns True when every Mac check actually ran (not
+    skipped due to missing Swift/Xcode)."""
+    part = PART_MAC
+    python = sys.executable or "python3"
+    ran_all = True
+    xcodegen_failed = False
+    for name, commands, skipped in mac_checks(out, have=have, python=python):
+        if commands is None:
+            ran_all = False
+            report.add(Result(part, name, SKIPPED, skipped))
+            continue
+        if xcodegen_failed and name != "MomentsCore 包测试与日期比较检查":
+            report.add(Result(part, name, FAIL, "前面生成 Xcode 工程失败，未继续"))
+            continue
+        if name == "多语言翻译检查（check_localization）":
+            shutil.rmtree(out / "localizations", ignore_errors=True)
+            snapshot = _snapshot_xcstrings()
+            try:
+                ok = _run_step(report, part, name, commands, out, python)
+            finally:
+                _restore_xcstrings(snapshot)
+        else:
+            ok = _run_step(report, part, name, commands, out, python)
+        if name == "生成 Xcode 工程（xcodegen）" and not ok:
+            xcodegen_failed = True
+    return ran_all
+
+
+# Part 3: read-only GitHub status for the 3 active checks -------------------
+
+class GitHub:
+    """Read-only GitHub calls through the gh CLI. Never dispatches workflows."""
+
+    def __init__(self, repo: str):
+        self.repo = repo
+
+    def api(self, path: str) -> dict | list:
+        command = ["gh", "api", f"repos/{self.repo}/{path}"]
+        done = subprocess.run(command, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"gh api {path}: {(done.stderr or done.stdout).strip()[:300]}")
+        return json.loads(done.stdout) if done.stdout.strip() else {}
+
+    def branch_head(self, branch: str) -> str | None:
+        try:
+            return self.api(f"branches/{branch}")["commit"]["sha"]
+        except (RuntimeError, KeyError, TypeError):
+            return None
+
+    def runs_for(self, sha: str) -> list[dict]:
+        runs: list[dict] = []
+        for page in range(1, 6):
+            data = self.api(f"actions/runs?head_sha={sha}&per_page=100&page={page}")
+            batch = data.get("workflow_runs", [])
+            runs += batch
+            if len(batch) < 100:
+                break
+        return runs
+
+    def jobs(self, run_id: int) -> list[dict]:
+        return self.api(f"actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
+
+
+def jobs_state(jobs: list[dict], names: tuple[str, ...]) -> str | None:
+    """PASS when every named job succeeded, FAIL when one ended otherwise,
+    RUNNING while one is unfinished, None when the run does not list all."""
+    by_name = {job["name"]: job for job in jobs}
+    if not all(name in by_name for name in names):
+        return None
+    chosen = [by_name[name] for name in names]
+    if any(job.get("status") != "completed" for job in chosen):
+        return RUNNING
+    return PASS if all(job.get("conclusion") == "success" for job in chosen) else FAIL
+
+
+def read_github_checks(github: GitHub, sha: str) -> list[tuple[str, str, str, str | None, dict | None]]:
+    """Read the 3 active GitHub checks on `sha` without starting anything.
+    Returns [(workflow, job_name, display_name, state_or_None, run_or_None)]."""
+    runs = github.runs_for(sha)
+    jobs_cache: dict[int, list[dict]] = {}
+
+    def jobs_of(run_id: int) -> list[dict]:
+        if run_id not in jobs_cache:
+            jobs_cache[run_id] = github.jobs(run_id)
+        return jobs_cache[run_id]
+
+    found: list[tuple[str, str, str, str | None, dict | None]] = []
+    for workflow, job_name, display_name in ACTIVE_GITHUB_CHECKS:
+        candidates = sorted(
+            (r for r in runs if r.get("path", "").endswith(f"/{workflow}")),
+            key=lambda r: r["created_at"],
+            reverse=True,
+        )
+        chosen: tuple[str | None, dict | None] = (None, None)
+        skipped_fallback: tuple[str, dict] | None = None
+        for run in candidates[:5]:
+            jobs = jobs_of(run["id"])
+            job = next((j for j in jobs if j["name"] == job_name), None)
+            if job is None:
+                if run.get("status") != "completed":
+                    chosen = (RUNNING, run)
+                    break
+                skipped_fallback = skipped_fallback or (FAIL, run)
+                continue
+            if job.get("status") != "completed":
+                chosen = (RUNNING, run)
+                break
+            conclusion = job.get("conclusion")
+            if conclusion == "success":
+                chosen = (PASS, run)
+                break
+            if conclusion == "skipped":
+                # merge_group skips guard.yml intentionally; keep looking for
+                # a non-skipped run on this same commit before failing.
+                skipped_fallback = skipped_fallback or (FAIL, run)
+                continue
+            chosen = (FAIL, run)
+            break
+        if chosen[0] is None and skipped_fallback is not None:
+            chosen = skipped_fallback
+        found.append((workflow, job_name, display_name, chosen[0], chosen[1]))
+    return found
+
+
+def collect_github(
+    report: Report,
+    github: GitHub,
+    *,
+    wait: bool = True,
+    timeout_minutes: float = 30,
+    interval: float = 20,
+    tries: int = 5,
+) -> None:
+    """Part 3: read (and optionally wait for) the 3 active GitHub checks on
+    this commit. Never dispatches any workflow."""
+    part = PART_GITHUB
+    deadline = time.monotonic() + timeout_minutes * 60
+    last: dict[str, str | None] = {}
+    failures = 0
+
+    while True:
+        try:
+            checks = read_github_checks(github, report.sha)
+            failures = 0
+        except RuntimeError as error:
+            failures += 1
+            if not wait or failures >= tries:
+                raise
+            print(f"… GitHub 没回答（第 {failures} 次）：{error}", flush=True)
+            time.sleep(interval)
+            continue
+
+        if all(state is None for _, _, _, state, _ in checks):
+            head = github.branch_head(report.ref)
+            if head != report.sha:
+                raise RuntimeError(
+                    f"GitHub 上的 {report.ref} 指向 {str(head)[:7]}，不是这个提交 {report.sha[:7]}："
+                    "先推上去，或用 --local-only 只跑本机检查"
+                )
+
+        if not wait or all(state != RUNNING for _, _, _, state, _ in checks) or time.monotonic() > deadline:
+            break
+
+        for _, job_name, display_name, state, _ in checks:
+            if last.get(job_name) != state and state is not None:
+                print(f"{MARK[state]} {display_name}", flush=True)
+                last[job_name] = state
+        time.sleep(interval)
+
+    for workflow, _, display_name, state, run in checks:
+        link = run.get("html_url", "") if run else ""
+        if state is None:
+            report.add(Result(
+                part,
+                display_name,
+                FAIL,
+                f"GitHub 上没查到这个提交的 {workflow} 运行记录（仅在 main 推送或 PR 上触发；只跑本机请加 --local-only）",
+            ))
+        elif state == RUNNING:
+            detail = "GitHub 上还在跑，过会儿用同样的命令再查一次" if not wait else "等太久了，还没跑完"
+            report.add(Result(part, display_name, RUNNING, detail, link=link))
+        else:
+            report.add(Result(part, display_name, state, link=link))
+
+
+def remote(report: Report, args) -> None:
+    if not shutil.which("gh"):
+        raise RuntimeError("这台机器没有 gh 命令行，查不了 GitHub 上的 3 项检查状态（--local-only 只跑本机检查）")
+    github = GitHub(repo_name())
+    collect_github(report, github, wait=not args.no_wait, timeout_minutes=args.timeout)
+
+
+# Entry point ----------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", type=Path, help="where the report and images go (default: qa/preflight/<date>-<commit>)")
-    parser.add_argument("--ref", help="the branch GitHub runs on (default: the branch you are on; it must point at this commit)")
-    parser.add_argument("--local-only", action="store_true", help="only the checks this machine runs")
-    parser.add_argument("--no-mac-checks", action="store_true", help="leave out macos.yml and the whole UI suite")
-    parser.add_argument("--no-tour", action="store_true", help="leave out both tours (Mac and iPhone) and their overview images")
-    parser.add_argument("--fresh-tour", action="store_true", help="start a new tour even if one already ran on this commit")
-    parser.add_argument("--no-wait", action="store_true", help="start what runs on GitHub and stop")
-    parser.add_argument("--timeout", type=float, default=150, help="minutes to wait for GitHub (default 150)")
+    parser.add_argument("--out", type=Path, help="where the report goes (default: qa/preflight/<date>-<commit>)")
+    parser.add_argument("--ref", help="the branch name to check on GitHub (default: the branch you are on)")
+    parser.add_argument("--local-only", action="store_true", help="skip reading GitHub's 3 active checks")
+    parser.add_argument("--no-mac-checks", action="store_true", help="skip local Mac build and headless tests")
+    parser.add_argument("--no-wait", action="store_true", help="do not wait when GitHub's 3 checks are still running")
+    parser.add_argument("--timeout", type=float, default=30, help="minutes to wait for GitHub's 3 checks (default 30)")
+    parser.add_argument("--python", help="Python interpreter with PyYAML for running tests/")
     args = parser.parse_args(argv)
 
     sha = git("rev-parse", "HEAD").strip()
@@ -587,19 +725,18 @@ def main(argv: list[str] | None = None) -> int:
     report = Report(sha, ref)
     print(f"发版前巡检：提交 {sha[:7]}（{ref}），结果写到 {out}", flush=True)
 
-    run_local(report)
+    run_local(report, out, explicit_python=args.python)
+    mac_complete = False
+    if not args.no_mac_checks:
+        mac_complete = run_mac(report, out)
     if not args.local_only:
-        state_file = out / "state.json"
-        state = json.loads(state_file.read_text()) if state_file.exists() else {}
-        if state.get("sha") != sha:
-            state = {"sha": sha}
         try:
-            remote(report, args, out, state)
+            remote(report, args)
         except RuntimeError as error:
-            report.add(Result("GitHub 上这个提交的检查", "连上 GitHub", FAIL, str(error)))
-        finally:
-            state_file.write_text(json.dumps(state, indent=2))
-    write_report(out, report, complete=not (args.local_only or args.no_mac_checks or args.no_tour))
+            report.add(Result(PART_GITHUB, "连上 GitHub", FAIL, str(error)))
+
+    complete = (not args.local_only) and (not args.no_mac_checks) and mac_complete
+    write_report(out, report, complete=complete)
     print(f"\n报告：{out / 'report.md'}")
     return {PASS: 0, FAIL: 1, RUNNING: 3}[report.state]
 
@@ -608,52 +745,6 @@ def write_report(out: Path, report: Report, complete: bool) -> None:
     """report.md for the owner, result.json for scripts/release_mac.sh."""
     (out / "report.md").write_text(report.markdown(), encoding="utf-8")
     (out / "result.json").write_text(json.dumps(report.result(complete), indent=2) + "\n", encoding="utf-8")
-
-
-def remote(report: Report, args, out: Path, state: dict) -> None:
-    if not shutil.which("gh"):
-        raise RuntimeError("这台机器没有 gh 命令行，GitHub 上的检查和巡检跑不了（--local-only 只跑本机检查）")
-    github = GitHub(repo_name())
-    head = github.branch_head(report.ref)
-    if head != report.sha:
-        raise RuntimeError(f"GitHub 上的 {report.ref} 指向 {str(head)[:7]}，不是这个提交 {report.sha[:7]}：先推上去，或用 --ref 指一个指向它的分支")
-    watched = collect_remote(report, github, args, state)
-    start_missing(github, watched, report.ref, state)
-    if args.no_wait:
-        for item in watched:
-            report.add(Result(part_of(item), item.name, RUNNING, "已开始，过会儿用同样的 --out 再运行一次取结果",
-                              f"https://github.com/{github.repo}/actions/runs/{item.run_id}"))
-        return
-    states = wait_for(github, watched, args.timeout)
-    for item in watched:
-        state, run = states[item.key]
-        detail = "等太久了，还没跑完" if state == RUNNING else ""
-        if item.key in TOUR_JOBS and state != RUNNING:
-            job = tour_job(github, item.run_id, TOUR_JOBS[item.key])
-            if job:
-                try:
-                    summary, images = save_tour(github, job, out)
-                except (OSError, ValueError, RuntimeError) as error:
-                    summary, images = {}, []
-                    print(f"… 没能从日志取出巡检结果：{error}", flush=True)
-                report.tour.update(summary)
-                report.images += images
-                gone = sum(len(info.get("missing", [])) for info in summary.values())
-                if not summary:
-                    detail = "日志里没找到总览图"
-                    state = FAIL
-                elif gone:
-                    detail = f"有 {gone} 个页面或弹窗没截到"
-        report.add(Result(part_of(item), item.name, state, detail, run.get("html_url", "")))
-    if report.tour:
-        try:
-            report.mockups = compare_mockups(out)
-        except Exception as error:  # the comparison must never cost the release report
-            report.mockups = [f"- 没能把样稿和截图放在一起（{type(error).__name__}：{error}），要人对照"]
-
-
-def part_of(item: Watched) -> str:
-    return "全部页面和弹窗巡检" if item.key in TOUR_JOBS else "GitHub 上这个提交的检查"
 
 
 if __name__ == "__main__":
