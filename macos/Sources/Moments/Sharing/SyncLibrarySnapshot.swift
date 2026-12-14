@@ -52,10 +52,12 @@ final class SyncLibrarySnapshot {
     /// Decision-backed records (`.peopleGroup`, `.knownPlaceBook`), keyed by
     /// record ID rather than a single SwiftData row.
     private var decisionRecords: [SyncRecordType: [String: SyncRecord]] = [:]
-    /// Cached `Person` decision fields from `LocalDecision`, kept in step with
-    /// `rows[.person]`.
+    /// Cached `Person` and `Trip` decision fields from `LocalDecision`, kept
+    /// in step with `rows[.person]` and `rows[.trip]`.
     private var relationsByPerson: [String: String] = [:]
     private var keyFacesByPerson: [String: String] = [:]
+    private var coverChoicesByTrip: [String: String] = [:]
+    private var coverFocusesByTrip: [String: [String: CoverFocus]] = [:]
     private var isLoaded = false
     private var pending = SyncLocalChanges()
 
@@ -107,10 +109,13 @@ final class SyncLibrarySnapshot {
             for model in models { byRow[model.persistentModelID] = encode(model) }
             fresh[type] = byRow
         }
+        let decisions = try SyncModelCoding.decisionSnapshot(in: context)
         add(.place, try context.fetch(FetchDescriptor<Place>())) { SyncModelCoding.record($0) }
         add(.tag, try context.fetch(FetchDescriptor<Tag>())) { SyncModelCoding.record($0) }
         add(.userGroup, try context.fetch(FetchDescriptor<UserGroup>())) { SyncModelCoding.record($0) }
-        add(.trip, try context.fetch(FetchDescriptor<Trip>())) { SyncModelCoding.record($0) }
+        add(.trip, try context.fetch(FetchDescriptor<Trip>())) { trip in
+            SyncModelCoding.record(trip, coverChoices: decisions.coverChoices, coverFocuses: decisions.coverFocuses)
+        }
         add(.mediaItem, try context.fetch(FetchDescriptor<MediaItem>())) { SyncModelCoding.record($0) }
         add(.memory, try context.fetch(FetchDescriptor<Memory>())) { SyncModelCoding.record($0) }
         add(.memoryRevision, try context.fetch(FetchDescriptor<MemoryRevision>())) { SyncModelCoding.record($0) }
@@ -122,7 +127,6 @@ final class SyncLibrarySnapshot {
         add(.photoNote, try context.fetch(FetchDescriptor<PhotoNote>())) { SyncModelCoding.record($0) }
         add(.placeNote, try context.fetch(FetchDescriptor<PlaceNote>())) { SyncModelCoding.record($0) }
         add(.collectionMemory, try context.fetch(FetchDescriptor<CollectionMemory>())) { SyncModelCoding.record($0) }
-        let decisions = try SyncModelCoding.decisionSnapshot(in: context)
         add(.person, try context.fetch(FetchDescriptor<Person>())) { person in
             SyncModelCoding.record(person, relation: decisions.relations[person.id], keyFaceID: decisions.keyFaces[person.id])
         }
@@ -138,6 +142,8 @@ final class SyncLibrarySnapshot {
         decisionRecords = freshDecisions
         relationsByPerson = decisions.relations
         keyFacesByPerson = decisions.keyFaces
+        coverChoicesByTrip = decisions.coverChoices
+        coverFocusesByTrip = decisions.coverFocuses
         orderedMemo = nil
         isLoaded = true
         wholeReads += 1
@@ -183,11 +189,15 @@ final class SyncLibrarySnapshot {
         let byEntity = Dictionary(grouping: changes.saved, by: \.entityName)
         let decisionSaved = byEntity[String(describing: LocalDecision.self)] != nil
         var personDecisionsChanged = false
+        var tripDecisionsChanged = false
         if decisionSaved {
             let decisions = try SyncModelCoding.decisionSnapshot(in: context)
             personDecisionsChanged = decisions.relations != relationsByPerson || decisions.keyFaces != keyFacesByPerson
+            tripDecisionsChanged = decisions.coverChoices != coverChoicesByTrip || decisions.coverFocuses != coverFocusesByTrip
             relationsByPerson = decisions.relations
             keyFacesByPerson = decisions.keyFaces
+            coverChoicesByTrip = decisions.coverChoices
+            coverFocusesByTrip = decisions.coverFocuses
             if decisions.peopleGroups.isEmpty {
                 decisionRecords.removeValue(forKey: .peopleGroup)
             } else {
@@ -212,6 +222,20 @@ final class SyncLibrarySnapshot {
                 rows[.person] = byRow
                 rowsReread += people.count
             }
+            if tripDecisionsChanged {
+                let trips = try context.fetch(FetchDescriptor<Trip>())
+                var byRow: [PersistentIdentifier: SyncRecord] = [:]
+                byRow.reserveCapacity(trips.count)
+                for trip in trips {
+                    byRow[trip.persistentModelID] = SyncModelCoding.record(
+                        trip,
+                        coverChoices: coverChoicesByTrip,
+                        coverFocuses: coverFocusesByTrip
+                    )
+                }
+                rows[.trip] = byRow
+                rowsReread += trips.count
+            }
         }
         for (entity, ids) in byEntity {
             let found: Bool
@@ -219,7 +243,16 @@ final class SyncLibrarySnapshot {
             case String(describing: Place.self): found = try reread(Place.self, .place, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: Tag.self): found = try reread(Tag.self, .tag, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: UserGroup.self): found = try reread(UserGroup.self, .userGroup, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
-            case String(describing: Trip.self): found = try reread(Trip.self, .trip, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: Trip.self):
+                if tripDecisionsChanged {
+                    found = true
+                } else {
+                    let coverChoices = coverChoicesByTrip
+                    let coverFocuses = coverFocusesByTrip
+                    found = try reread(Trip.self, .trip, ids, in: context, touched: &touched) {
+                        SyncModelCoding.record($0, coverChoices: coverChoices, coverFocuses: coverFocuses)
+                    }
+                }
             case String(describing: MediaItem.self): found = try reread(MediaItem.self, .mediaItem, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: Memory.self): found = try reread(Memory.self, .memory, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: MemoryRevision.self): found = try reread(MemoryRevision.self, .memoryRevision, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
@@ -350,6 +383,8 @@ final class SyncLibrarySnapshot {
                 }
                 relationsByPerson = decisions.relations
                 keyFacesByPerson = decisions.keyFaces
+                coverChoicesByTrip = decisions.coverChoices
+                coverFocusesByTrip = decisions.coverFocuses
                 decisionRecords[.peopleGroup] = decisions.peopleGroups.isEmpty
                     ? nil
                     : Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })

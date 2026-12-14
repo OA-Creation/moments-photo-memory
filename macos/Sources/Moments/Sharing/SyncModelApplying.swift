@@ -9,6 +9,30 @@ import SwiftData
 /// not arrived yet keeps the parent's ID; when the parent arrives, its
 /// waiting children are linked.
 struct SyncModelApplier {
+    /// Collects applied `MediaItem`s across a batch so waiting memories, tags,
+    /// favorites and place overrides are fetched once per batch in chunks
+    /// instead of four separate fetches per photo.
+    final class MediaChildLinkBatch {
+        private var itemsByID: [String: MediaItem] = [:]
+
+        var isEmpty: Bool { itemsByID.isEmpty }
+        var count: Int { itemsByID.count }
+
+        func add(_ item: MediaItem) {
+            itemsByID[item.id] = item
+        }
+
+        func remove(id: String) {
+            itemsByID.removeValue(forKey: id)
+        }
+
+        func takeAll() -> [String: MediaItem] {
+            let taken = itemsByID
+            itemsByID.removeAll(keepingCapacity: true)
+            return taken
+        }
+    }
+
     let context: ModelContext
     let accounts: SyncAccountMap
     /// Place links whose target has not arrived yet (SwiftData keeps these
@@ -16,17 +40,22 @@ struct SyncModelApplier {
     let orphans: SyncOrphanLinks
     /// Person avatar files on disk; nil when avatars are not synced.
     let avatars: PersonAvatarFiles?
+    /// Optional batch accumulator for deferring `linkChildren(ofMedia:)` across
+    /// a fetched batch. Nil links immediately for single-record callers.
+    let mediaChildLinkBatch: MediaChildLinkBatch?
 
     init(
         context: ModelContext,
         accounts: SyncAccountMap,
         orphans: SyncOrphanLinks,
-        avatars: PersonAvatarFiles? = nil
+        avatars: PersonAvatarFiles? = nil,
+        mediaChildLinkBatch: MediaChildLinkBatch? = nil
     ) {
         self.context = context
         self.accounts = accounts
         self.orphans = orphans
         self.avatars = avatars
+        self.mediaChildLinkBatch = mediaChildLinkBatch
     }
 
     func apply(_ record: SyncRecord) throws {
@@ -272,7 +301,13 @@ struct SyncModelApplier {
         } else {
             item.place = nil
         }
-        try linkChildren(ofMedia: item)
+        var deferredLinks = false
+        if let mediaChildLinkBatch {
+            mediaChildLinkBatch.add(item)
+            deferredLinks = true
+        } else {
+            try linkChildren(ofMedia: item)
+        }
         if SyncModelCoding.isOwnPhoto(item) {
             if item.photosCloudIdentifier?.isEmpty ?? true {
                 let shardKey = CrossDeviceSyncKeys.photosCloudIDShardKey(forMediaID: id)
@@ -284,7 +319,14 @@ struct SyncModelApplier {
                 }
             }
             if let cloudID = item.photosCloudIdentifier, !cloudID.isEmpty {
-                _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+                let draftKey = CrossDeviceSyncKeys.recentDraftKey(cloudIdentifier: cloudID)
+                if try find(LocalDecision.self, #Predicate { $0.key == draftKey }) != nil {
+                    if deferredLinks {
+                        try linkChildren(ofMedia: item)
+                        mediaChildLinkBatch?.remove(id: item.id)
+                    }
+                    _ = try? PreImportDraftSync.mergePreImportDraftsIfNeeded(forMediaItem: item, in: context)
+                }
             }
         }
     }
@@ -304,6 +346,28 @@ struct SyncModelApplier {
         }
         for override in try context.fetch(FetchDescriptor<PlaceOverride>(predicate: #Predicate { $0.mediaID == mediaID })) where override.mediaItem == nil {
             override.mediaItem = item
+        }
+    }
+
+    /// Links memories, tags, favorites and personal place names that arrived
+    /// before any photo in `itemsByID`, querying each table once per chunk
+    /// instead of once per photo.
+    static func linkChildren(ofMediaBatch itemsByID: [String: MediaItem], in context: ModelContext) throws {
+        guard !itemsByID.isEmpty else { return }
+        for rawChunk in ChunkedFetch.chunks(itemsByID.keys) {
+            let chunk: [String?] = rawChunk.map(Optional.some)
+            for memory in try context.fetch(FetchDescriptor<Memory>(predicate: #Predicate { chunk.contains($0.mediaID) })) where memory.mediaItem == nil {
+                if let id = memory.mediaID, let item = itemsByID[id] { memory.mediaItem = item }
+            }
+            for join in try context.fetch(FetchDescriptor<MediaTag>(predicate: #Predicate { chunk.contains($0.mediaID) })) where join.mediaItem == nil {
+                if let id = join.mediaID, let item = itemsByID[id] { join.mediaItem = item }
+            }
+            for favorite in try context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { chunk.contains($0.mediaID) })) where favorite.mediaItem == nil {
+                if let id = favorite.mediaID, let item = itemsByID[id] { favorite.mediaItem = item }
+            }
+            for override in try context.fetch(FetchDescriptor<PlaceOverride>(predicate: #Predicate { chunk.contains($0.mediaID) })) where override.mediaItem == nil {
+                if let id = override.mediaID, let item = itemsByID[id] { override.mediaItem = item }
+            }
         }
     }
 
