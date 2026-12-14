@@ -16,11 +16,10 @@ XCODEGEN = ROOT / '.github' / 'actions' / 'setup-xcodegen' / 'action.yml'
 # Workflows whose token may write, and why (see AGENTS.md, CI).
 WRITES = {
     'main-batch.yml': {'actions', 'statuses'},   # starts the batch's runs, sets batch-checks
-    'mac-rescue.yml': {'actions'},               # cancels and re-runs a run waiting for the Mac
 }
-# Jobs whose token may write, and why: the jobs that pick a Mac, as
-# scripts/mac_pick.py may start a heartbeat run (mac-heartbeat.yml), and
-# release-mac.yml's release job, which uploads signed assets to a draft Release.
+# Jobs whose token may write, and why: the legacy runner-pick jobs still
+# carry actions: write for scripts/mac_pick.py, and release-mac.yml's
+# release job uploads signed assets to a draft Release.
 JOB_WRITES = {
     ('ios.yml', 'pick'): {'actions'},
     ('macos.yml', 'pick'): {'actions'},

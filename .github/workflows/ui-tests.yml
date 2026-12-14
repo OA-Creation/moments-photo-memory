@@ -139,8 +139,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_REF: ${{ github.head_ref }}
         run: python3 scripts/already_passed.py ui-tests.yml
-      # maple's Mac (window lane) while it is reachable (its heartbeat,
-      # mac-heartbeat.yml), GitHub's Macs while it is not (maple, 12-05).
+      # GitHub's Macs via scripts/mac_pick.py (the legacy self-hosted Mac
+      # runner and its heartbeat workflow were retired).
       # Also a GitHub Mac for a fork's pull request, a manual run asking for
       # "hosted", or MAC_UI_RUNNER set to "hosted" by maple.
       - name: Pick the Mac

@@ -134,10 +134,6 @@ class MacState(unittest.TestCase):
         hub = FakeHub([beat(1, minutes=30)], answers='success')
         self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
         self.assertEqual(hub.posts, [])
-        workflow = (ROOT / '.github/workflows/mac-heartbeat.yml').read_text()
-        self.assertIn('\n  mac-health:\n', workflow)
-        self.assertNotIn('\n  heartbeat:\n', workflow)
-        self.assertIn('$seconds <= 12', workflow)
 
 
 class Pick(unittest.TestCase):
@@ -355,14 +351,6 @@ class Rescue(unittest.TestCase):
         self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
         self.assertEqual(out.getvalue(), 'stuck_build=true\n')
 
-    def test_rescue_workflow_triggers_only_on_mac_workflow_completions(self):
-        workflow = (ROOT / '.github/workflows/mac-rescue.yml').read_text()
-        self.assertNotIn('Linux', workflow)
-        self.assertNotIn('requested', workflow)
-        self.assertIn('types: [completed]', workflow)
-        self.assertIn('schedule:', workflow)
-        self.assertIn('workflow_dispatch:', workflow)
-
     def test_never_moves_a_run_with_a_job_running_on_the_mac(self):
         running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
         hub = FakeHub(runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=90, lane='window')]})
@@ -448,14 +436,15 @@ class ApiBudget(unittest.TestCase):
         out = io.StringIO()
         mp.rescue(hub, sleep=lambda s: None, out=out)
         self.assertEqual(hub.posts, ['actions/runs/9/cancel', 'actions/runs/9/rerun'])
-        self.assertIn('iPhone', (ROOT / '.github/workflows/mac-rescue.yml').read_text())
 
     def test_a_rescue_scans_at_most_every_five_minutes(self):
+        now = datetime.now(timezone.utc)
+        recent = lambda minutes: (now - timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')
         hub = FakeHub()
-        hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
+        hub.rescues = [dict(id=60, run_started_at=recent(3)), dict(id=59, run_started_at=recent(9))]
         self.assertAlmostEqual(mp.rescued_lately(hub, own_id=61), 3, places=0)
         self.assertIsNone(mp.rescued_lately(hub, own_id=60))
-        hub.rescues = [dict(id=60, run_started_at=ago(6))]
+        hub.rescues = [dict(id=60, run_started_at=recent(6))]
         self.assertIsNone(mp.rescued_lately(hub, own_id=61))
 
 

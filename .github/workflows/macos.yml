@@ -55,8 +55,8 @@ permissions:
   contents: read
 
 jobs:
-  # Where native runs: maple's Mac while it is reachable (its heartbeat,
-  # mac-heartbeat.yml), GitHub's Macs while it is not (maple, 12-05). Also a
+  # Where native runs: GitHub's Macs via scripts/mac_pick.py (the legacy
+  # self-hosted Mac runner and its heartbeat workflow were retired). Also a
   # GitHub Mac for a fork's pull request, a manual run asking for "hosted"
   # (or an image), or MAC_RUNNER set to "hosted" by maple.
   pick:
