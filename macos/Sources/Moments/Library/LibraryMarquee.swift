@@ -505,14 +505,14 @@ private struct LibraryMarqueeSelection: ViewModifier {
     let marquee: LibraryMarquee
     let state: LibraryViewState
     let selection: SelectionModel
-    @AppStorage(LibraryThumbnailSize.storageKey) private var zoom = LibraryThumbnailSize.defaultColumns
 
     func body(content: Content) -> some View {
         content
             .coordinateSpace(.named(LibraryMarquee.space))
-            // What moves photos the grid does not show right now.
+            // What moves photos the grid does not show right now. Column zoom
+            // invalidates the marquee from `LibraryGridColumnsObserver` so this
+            // modifier never holds `@AppStorage` over the scroll content.
             .onChange(of: state.orderedItemIDs) { marquee.layoutChanged() }
-            .onChange(of: zoom) { marquee.layoutChanged() }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in marquee.layoutChanged() }
             .background(alignment: .topLeading) {
                 Color.clear

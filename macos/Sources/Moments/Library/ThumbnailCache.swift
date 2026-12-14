@@ -249,6 +249,9 @@ final class ThumbnailCache {
     /// retried automatically once sync connects, finishes a pass, or network returns.
     private var missingSyncedPreviewIDs: Set<String> = []
     private let ownPreviewGate: OwnPreviewFetchGate
+    /// Bounds concurrent local thumbnail decode/render jobs so a zoom tier
+    /// switch never spawns dozens of CPU-heavy tasks fighting the main thread.
+    private let decodeGate: OwnPreviewFetchGate
     private nonisolated let cache: NSCache<NSString, ThumbnailImage> = {
         let cache = NSCache<NSString, ThumbnailImage>()
         cache.countLimit = 600
@@ -281,6 +284,7 @@ final class ThumbnailCache {
         self.fetchOwnPreview = fetchOwnPreview
         self.resolveCloudIdentifier = resolveCloudIdentifier
         self.ownPreviewGate = OwnPreviewFetchGate(limit: maxConcurrentOwnPreviewFetches)
+        self.decodeGate = OwnPreviewFetchGate(limit: max(2, min(4, ProcessInfo.processInfo.activeProcessorCount / 2)))
         self.editions = ThumbnailEditions()
         if let directory { Self.prepare(directory) }
     }
@@ -513,6 +517,7 @@ final class ThumbnailCache {
         width: Int,
         height: Int,
         allowNetworkAccess: Bool = false,
+        priority: TaskPriority = .userInitiated,
         onOpportunisticPreview: (@MainActor @Sendable (ThumbnailImage) -> Void)? = nil
     ) async -> ThumbnailImage? {
         let edition = editions.count(of: source.id)
@@ -592,8 +597,10 @@ final class ThumbnailCache {
             }
         }
         let resolvedForLoad = resolved
-        let work = Task.detached(priority: .userInitiated) { () async -> (image: CGImage, isFinal: Bool)? in
-            await Self.load(
+        let decodeGate = self.decodeGate
+        let work = Task.detached(priority: priority) { () async -> (image: CGImage, isFinal: Bool)? in
+            guard await decodeGate.acquire() else { return nil }
+            let loaded = await Self.load(
                 source: resolvedForLoad,
                 photos: photoKit,
                 diskURL: diskURL,
@@ -602,6 +609,8 @@ final class ThumbnailCache {
                 allowNetworkAccess: allowNetworkAccess,
                 onOpportunisticPreview: deliverPreview
             )
+            await decodeGate.release()
+            return loaded
         }
         var result = await withTaskCancellationHandler {
             await work.value
@@ -690,6 +699,20 @@ final class ThumbnailCache {
             recordBestVariant(id: resolved.id, key: finalKey, longEdge: max(width, height), edition: finalEdition)
         }
         return image
+    }
+
+    /// Pre-decodes upcoming print-size thumbnails at low priority without
+    /// starving active gesture or layout frames. Cancelling the returned task
+    /// stops remaining items cleanly.
+    func prewarm(_ sources: [ThumbnailSource], width: Int, height: Int) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for source in sources {
+                guard !Task.isCancelled else { return }
+                if self.cachedImage(for: source.id, width: width, height: height) != nil { continue }
+                _ = await self.image(for: source, width: width, height: height, priority: .utility)
+            }
+        }
     }
 
     /// A thumbnail to look at rather than show (the cover picker): from the
@@ -900,6 +923,7 @@ final class ThumbnailCache {
     }
 
     nonisolated private static func decodedImage(at url: URL) -> CGImage? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
@@ -1280,25 +1304,41 @@ struct ThumbnailSlot<Picture> {
 }
 
 struct ThumbnailView: View {
-    let source: ThumbnailSource
+    let photoID: String
+    private let explicitSource: ThumbnailSource?
+    private let item: MediaItem?
     let width: Int
     let height: Int
     /// Only the page that owns the visible batch may opt into probe timing.
     /// Generic thumbnail cells otherwise outlive a page switch and can report
     /// a delayed result into the next phase.
     let probeToken: UInt64?
+    /// When true (print mode while a pinch keeps the compact task key stable),
+    /// prefer the highest-resolution cached bitmap in memory so pre-warmed
+    /// 560×420 bitmaps appear on frame 0 without restarting `.task` during
+    /// the pinch.
+    let preferBestCached: Bool
 
     @State private var slot = ThumbnailSlot<ThumbnailImage>()
 
-    init(item: MediaItem, width: Int, height: Int, probeToken: UInt64? = nil) {
-        self.init(source: ThumbnailSource(item: item), width: width, height: height, probeToken: probeToken)
-    }
-
-    init(source: ThumbnailSource, width: Int, height: Int, probeToken: UInt64? = nil) {
-        self.source = source
+    init(item: MediaItem, width: Int, height: Int, probeToken: UInt64? = nil, preferBestCached: Bool = false) {
+        self.photoID = item.id
+        self.explicitSource = nil
+        self.item = item
         self.width = width
         self.height = height
         self.probeToken = probeToken
+        self.preferBestCached = preferBestCached
+    }
+
+    init(source: ThumbnailSource, width: Int, height: Int, probeToken: UInt64? = nil, preferBestCached: Bool = false) {
+        self.photoID = source.id
+        self.explicitSource = source
+        self.item = nil
+        self.width = width
+        self.height = height
+        self.probeToken = probeToken
+        self.preferBestCached = preferBestCached
     }
 
     var body: some View {
@@ -1307,10 +1347,13 @@ struct ThumbnailView: View {
         // after a size change or an edit, the same photo's picture at any
         // size stands in until the sharp one fades in.
         let cache = ThumbnailCache.shared
+        let best = preferBestCached ? cache.bestCachedImage(for: photoID) : nil
+        let exact = best == nil ? cache.cachedImage(for: photoID, width: width, height: height) : nil
+        let fallbackBest = (best == nil && exact == nil) ? cache.bestCachedImage(for: photoID) : nil
         let shown = slot.shown(
-            for: source.id,
-            exact: cache.cachedImage(for: source.id, width: width, height: height),
-            best: cache.bestCachedImage(for: source.id)
+            for: photoID,
+            exact: best ?? exact,
+            best: fallbackBest
         )
         // A still tint, not a spinner per cell: spinners animate every frame
         // and make fast scrolling heavier. The image sits in an overlay so a
@@ -1329,8 +1372,8 @@ struct ThumbnailView: View {
             .clipped()
             // Clipping hides the overflow but not its clicks.
             .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-            .task(id: "\(source.id)#\(ThumbnailCache.shared.editions.count(of: source.id))-\(width)x\(height)") {
-                let id = source.id
+            .task(id: "\(photoID)#\(cache.editions.count(of: photoID))-\(width)x\(height)") {
+                let id = photoID
                 slot.begin(id)
                 if let cached = ThumbnailCache.shared.cachedImage(for: id, width: width, height: height) {
                     slot.finish(id, loaded: cached)
@@ -1339,8 +1382,10 @@ struct ThumbnailView: View {
                     #endif
                     return
                 }
+                guard let resolvedSource = explicitSource ?? item.map(ThumbnailSource.init(item:)) else { return }
+                let hadStandIn = !slot.acceptsPreview(for: id) || ThumbnailCache.shared.bestCachedImage(for: id) != nil
                 let loaded = await ThumbnailCache.shared.image(
-                    for: source,
+                    for: resolvedSource,
                     width: width,
                     height: height,
                     allowNetworkAccess: true,
@@ -1353,8 +1398,12 @@ struct ThumbnailView: View {
                 // A newer task may already have set this view's image.
                 guard !Task.isCancelled else { return }
                 if let loaded {
-                    withAnimation(Motion.fadeIn) {
+                    if hadStandIn {
                         slot.finish(id, loaded: loaded)
+                    } else {
+                        withAnimation(Motion.fadeIn) {
+                            slot.finish(id, loaded: loaded)
+                        }
                     }
                 }
                 #if DEBUG

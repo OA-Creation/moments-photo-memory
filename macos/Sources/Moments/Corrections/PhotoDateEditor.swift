@@ -188,9 +188,17 @@ struct PhotoDateEditor: View {
         return date.formatted(style)
     }
 
+    private static var timeStyleCache: [String: Date.FormatStyle] = [:]
+
     static func timeText(_ date: Date, in zone: TimeZone) -> String {
+        let key = "\(Locale.autoupdatingCurrent.identifier)|\(zone.identifier)|\(zone.secondsFromGMT())"
+        if let cached = timeStyleCache[key] {
+            return date.formatted(cached)
+        }
         var style = Date.FormatStyle(date: .omitted, time: .shortened)
         style.timeZone = zone
+        if timeStyleCache.count > 32 { timeStyleCache.removeAll(keepingCapacity: true) }
+        timeStyleCache[key] = style
         return date.formatted(style)
     }
 
