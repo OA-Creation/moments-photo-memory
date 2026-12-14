@@ -61,7 +61,11 @@ Moments is a private app for two people to organize photos, places and shared me
   Never give one module to two threads at once.
 - Daily development on the owner's Mac runs across parallel `git worktree`s (at most 3 heavy local tasks at a time via `mac-ci-turn`) using local incremental builds and headless unit tests (`MomentsTests`, `MomentsCore`).
   Nothing opens a window or steals foreground focus while the owner is using the Mac.
-  Real-window UI tests that steal foreground focus are paused locally until the Tart VM is ready and they migrate into the VM.
+  Real-window UI tests run only inside the macOS virtual machine on the owner's Mac, never on the Mac's own screen.
+- **A pull request's Mac checks run on the owner's Mac, not on GitHub's Macs** (owner, 12-14: run the checks locally, don't queue in the cloud).
+  The coordinator asks a Claude Code session on the owner's Mac (reached through Remote Control) to check out the PR's branch at its head commit and run, through `mac-ci-turn`: the Mac build and the headless unit tests (`MomentsTests`, `MomentsCore`) for any Swift change, and the UI tests inside the macOS virtual machine when the change touches anything a window shows, the UI tests or their core list, or is high-risk (`python3 scripts/check_high_risk.py changes origin/main HEAD` prints why; a high-risk change runs the whole UI suite, any other the core list in `scripts/ui_core_tests.txt`).
+  The session reports back the commit, each command it ran, and pass or fail with the failing tests; the report goes on the PR thread's checklist.
+  A new push to the PR needs a new report for its new head.
 - Model and effort when starting a thread: code threads: Opus 5.5 (bug fixes and small features medium; cross-module work, performance, algorithms and planning xhigh); per-batch check threads (open the PR, queue it, read failures, fix small things, merge): Sonnet 5.5; purely mechanical work (watching checks, re-running a flaky job, queueing, changing a setting): Haiku subtasks of the check thread; lookups and setup guidance: Sonnet 5.5 medium; documentation and copy: Sonnet 5.5 high;.
   A mixed task takes the highest tier it needs. Open no new threads for polish, animation or performance work until the Mac version is released (owner, 12-08); the per-batch check threads still open as usual.
   The independent review (see Review) is a separate job at Opus 5.5 high, at most one round.
@@ -79,21 +83,22 @@ Moments is a private app for two people to organize photos, places and shared me
 - Keep PRs small, one concern each. When two PRs touch the same file, whoever merges second merges `main` into the branch and resolves the conflict.
 - Split a PR that mixes fixes with a product decision, so the fixes can merge while the decision waits.
 - Open the PR as a **draft** while iterating; once local incremental build/headless unit tests and the fast Linux/Guard checks pass, mark it ready and enable squash `auto-merge` into `main`.
-  Daily PRs and merge-queue groups require only the three fast GitHub Linux/Guard checks (`MomentsCore tests`, `Repository checks`, `Docs and design guard` from `linux.yml` and `guard.yml`) with zero GitHub Mac CI on routine PRs.
+  Daily PRs and merge-queue groups require only the three fast GitHub Linux/Guard checks (`MomentsCore tests`, `Repository checks`, `Docs and design guard` from `linux.yml` and `guard.yml`); no GitHub Mac CI runs on pull requests or in the merge queue.
+  The Mac build, unit tests and UI tests run on the owner's Mac instead (see Threads and work split).
 - **A coding thread only writes code:** it runs unit tests, type check and lint, pushes the branch and ends. A per-batch check thread then opens the PR, queues it, reads failures, fixes small things and merges; a one- or two-file fix is pushed and queued by its own author with no check thread. **Whoever holds the PR subscribes to its activity (`subscribe_pr_activity`) right after opening it and ends the turn.** CI results, reviews and merge conflicts wake the thread.
   Never sleep, poll, or schedule a "check CI every few minutes" routine.
   A scheduled check-in is only for something time-based that no event announces; space such check-ins further apart each time and stop after a few with no change.
 - Tell the owner about a PR at most twice: when it is up, and when it needs them. Fixes in between go on the checklist.
 - A PR that has no checks yet, or whose checks are skipped, is not green.
   Never claim a check passed when it was skipped.
-  The one exception is a Mac job skipped because the same change already passed (its run summary says "Mac checks skipped" and names the run; see CI): that earlier pass counts.
 
 ## Merging
 
 - The check thread (the author, for a one- or two-file fix) squash-merges the PR once every check is green on the head commit and its self-test passed, then tells the owner.
   Use the PR title with its number as the commit title.
-- Before merging confirm that the three required Linux/Guard checks (`MomentsCore tests`, `Repository checks`, `Docs and design guard`) passed on the head commit and that local headless builds and unit tests (`mac-ci-turn`) passed for any Swift change.
-  The old `macci` self-hosted Mac CI runner has been removed, and routine PRs do not wait on GitHub Mac CI (`macos.yml`, `ui-tests.yml`, `ios.yml`).
+- Before merging confirm that the three required Linux/Guard checks (`MomentsCore tests`, `Repository checks`, `Docs and design guard`) passed on the head commit and, for any Swift change, that the owner's Mac session reported the Mac build, unit tests and (where they apply) the UI tests in the virtual machine passing on that same commit.
+  Those two together are enough to merge.
+  The old `macci` self-hosted Mac CI runner has been removed, and `macos.yml`, `ui-tests.yml` and `ios.yml` do not run on pull requests or merge-queue groups, so nothing waits on them.
 - PRs that wait for the owner: anything that is a product decision (see Who decides) and any release step.
 - **Docs-only small edits** (this file, comments, notes): run the privacy and whitespace checks locally, then push straight to `main`; no PR.
   The lists in `docs/design/approved/` are the exception: they change only through a PR (see UI).
@@ -116,36 +121,35 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
 |---|---|---|---|
 | `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; the scripts' tests (`tests/`), privacy check, CloudKit schema check, whitespace check |
 | `guard.yml` | ubuntu | every PR (drafts included) when it is opened, pushed, marked ready or its description is edited, and every push to `main` | in seconds: `scripts/check_docs.py`, `scripts/check_design.py`, `scripts/check_tour.py` and `scripts/check_mockups.py` (see Docs and design checks); `scripts/check_high_risk.py` (see High-risk PRs below) |
-| `macos.yml` | GitHub hosted Mac (on demand; legacy `macci` self-hosted runner removed) | on-demand manual dispatch and legacy batch/PR paths (not a required daily PR gate; routine PRs use local `mac-ci-turn` builds and unit tests) | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, translation check; `daily_check` on GitHub's macOS 15 image |
-| `ios.yml` | GitHub hosted Mac (on demand; iPhone work paused until Mac release) | on-demand manual dispatch and legacy paths (not a required daily PR gate) | shared-source check, iPhone Debug/Release build, `MomentsPhoneTests`, `MomentsPhoneUITests` and `suite: tour` |
-| `ui-tests.yml` | GitHub hosted Mac (on demand; local window UI tests paused pending Tart VM) | on-demand manual dispatch (`suite: tour`, `only_testing`) and legacy paths (not a required daily PR gate) | Mac UI test suite on synthetic data and `suite: tour` release overview images |
+| `macos.yml` | GitHub hosted Mac (on demand only; legacy `macci` self-hosted runner removed) | manual dispatch only, and main's batch while `main-batch.yml` is on (no `pull_request` or `merge_group` trigger; disabled in Actions since 12-09, so enable it before a manual run) | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, translation check; `daily_check` on GitHub's macOS 15 image |
+| `ios.yml` | GitHub hosted Mac (on demand only; iPhone work paused until Mac release) | manual dispatch only, and main's batch while `main-batch.yml` is on (no `pull_request` or `merge_group` trigger; disabled in Actions since 12-09, so enable it before a manual run) | shared-source check, iPhone Debug/Release build, `MomentsPhoneTests`, `MomentsPhoneUITests` and `suite: tour` |
+| `ui-tests.yml` | GitHub hosted Mac (on demand only; a PR's UI tests run in the virtual machine on the owner's Mac) | manual dispatch only (`suite: tour`, `only_testing`), and main's batch while `main-batch.yml` is on (no `pull_request` or `merge_group` trigger; disabled in Actions since 12-09, so enable it before a manual run) | Mac UI test suite on synthetic data and `suite: tour` release overview images |
 | `mac-heartbeat.yml` | legacy (`macci` self-hosted runner removed) | legacy workflow pending retirement | legacy heartbeat for the removed `macci` self-hosted runner |
 | `mac-rescue.yml` | ubuntu (legacy; `macci` self-hosted runner removed) | legacy workflow pending retirement | legacy rescue for the removed `macci` self-hosted runner |
-| `main-batch.yml` | ubuntu (legacy batch gate) | merge to `main`, hourly or manual `force` | legacy batch gate (`scripts/main_batch_gate.py`) |
+| `main-batch.yml` | ubuntu (legacy batch gate; disabled in Actions since 12-09) | merge to `main`, hourly or manual `force` | legacy batch gate (`scripts/main_batch_gate.py`) |
 | `release-mac.yml` | ubuntu (`validate`) + GitHub hosted `macos-latest` (`release`) | ONLY `push` of `v*` tags and manual `workflow_dispatch` (never `pull_request` or `merge_group`) | validates tag/version alignment (including optional `workflow_dispatch` `release_tag`), required signing secrets and, for a release, the release notes on Linux first; builds arm64 Release with Developer ID signing + Production CloudKit provisioning profile, verifies signature/entitlements/icon/`check_app_archs.sh`/`check_date_symbols.sh`, packages and signs `Moments_macOS_arm64_<version>.dmg`, notarizes and staples the DMG, signs it for Sparkle with the `SPARKLE_ED_PRIVATE_KEY` secret and writes `appcast.xml` (`scripts/sparkle_appcast.py`: tag equals the app's version, signature checked against the app's `SUPublicEDKey`; a release without the secret or the notes fails, a build-only run only warns), writes `Moments_macOS_arm64_<version>.dmg.sha256` and `BUILD-INFO.txt`, uploads them as a workflow artifact, and creates (draft) or updates the GitHub Release (attaching only `.dmg`, `.dmg.sha256` and `appcast.xml`, cleaning legacy `.zip`/`BUILD-INFO.txt` assets, and embedding `BUILD-INFO.txt` inside `docs/release-notes/<version>.md` notes) |
 | `release-ios-testflight.yml` | ubuntu (`validate`) + GitHub hosted `macos-latest` (`release`) | ONLY `push` of `v*` tags and manual `workflow_dispatch` (never `pull_request` or `merge_group`) | validates `MomentsPhone` version alignment and ASC secrets on Linux first; builds and automatically cloud-signs `MomentsPhone` via ASC API key (zero `.p12`/profile secrets), verifies signature/entitlements/icon/`PrivacyInfo.xcprivacy`, validates and uploads IPA to internal TestFlight via `altool`, and optionally assigns only to an explicitly named internal group (`isInternalGroup === true`) via `scripts/asc_testflight.mjs` |
 
 - A new push cancels the older run of the same PR, so each PR head is checked once.
-- **A PR's Mac checks are not repeated for the same change.** When a PR's own change to the files a Mac workflow uses (`.github/ci-paths/<workflow>.txt`) is the same as in an earlier passing run of that workflow on the PR (it only took in `main`, or settled a conflict in AGENTS.md, docs or other files the workflow does not use), `native` or the UI jobs are skipped, and the run's summary names the run that passed (`scripts/already_passed.py`).
-  A skipped `native` or UI job with that summary counts as passed.
-  This is what a merge queue with "require branches to be up to date" off would do; the repository moved to the OA-Creation organization (12-06) to use GitHub's merge queue itself.
-  What came in from `main` was checked there, and main's batch runs the whole suite after merges.
+- **The Mac workflows (`macos.yml`, `ui-tests.yml`, `ios.yml`) do not run on pull requests or in the merge queue** (owner, 12-14): a PR's Mac build, unit tests and UI tests run on the owner's Mac (see Threads and work split), and GitHub's merge queue (since the move to the OA-Creation organization, 12-06) waits only on the three Linux/Guard checks.
+  Their pull-request jobs (`pick`/`plan`, `passed`, `scripts/already_passed.py`) are still in the files but never start.
 - **Never take in `main` just to be current.** A PR merges when it has no conflict; take in `main` only to settle a conflict, and settle it without touching the PR's own lines in `macos/` when the conflict is elsewhere, so the Mac checks need not run again.
 - Each Mac workflow starts only for the files it can be affected by.
   When a workflow starts depending on a new file outside `macos/` (a script, fixture or check), add that file to its list in `.github/ci-paths/` in the same change; when unsure whether a file matters, list it.
-  The lists replaced the workflows' `paths` filters so that the checks the merge queue requires report on every PR.
-- **`main` is checked in batches, not after every merge:** each PR already passes the Mac build, unit tests and core UI tests before it merges, and the hosted Macs are shared with every open PR.
+  main's batch (`main-batch.yml`) and `guard.yml`'s high-risk check read these lists.
+- **`main` is checked in batches, not after every merge:** each PR already passes the Mac build, unit tests and core UI tests on the owner's Mac before it merges.
+  `main-batch.yml` is disabled in Actions (12-09), so no batch runs now; the rest of this point applies when it is turned back on.
   Nobody is mailed when a batch fails (the bot starts it), so the `batch-checks` status on `main` is where a red batch shows.
   A red batch blocks further merges until it is located; when it died before any test ran or the failure is not reproducible, re-run its failed run once (as for a PR), and the next hourly check turns it green if the re-run passes.
   Otherwise locate it: run the failing check on the merges in between, halving the range each time (dispatch on your own branch reset to that commit, or on the owner's Mac at night), then fix it in its own small PR.
-- **High-risk PRs run the whole UI suite themselves** and never wait for a batch.
+- **High-risk PRs run the whole UI suite themselves** (in the virtual machine on the owner's Mac) and never wait for a batch.
   A file says it is high-risk in a comment line of its own, `// high-risk: <what it keeps>` (`#` in scripts, `<!-- … -->` in plists), so the list moves with the files: stored data and its migrations (`Models.swift`, the frozen schemas, `AppIdentityMigration.swift`), the library's decisions and the files kept beside the store, sharing and the sync format (`Sharing/`, `MomentsCore` `Sync/`), backups, and the app's identity and signing (`Signing.xcconfig`, `Moments-Info.plist`, entitlements, `scripts/release_mac.sh`); `python3 scripts/check_high_risk.py list` shows them all.
   Any file declaring a SwiftData `@Model`, a version bump and the two CloudKit schema files (`macos/Config/CloudKitSchema.ckdb` and `CloudKitSchema.deployed.ckdb`, which cannot hold a comment and are listed in the script) count without a line.
-  `ui-tests.yml` asks `scripts/check_high_risk.py` (a file that loses its line in the PR still counts, and the whole suite runs when the script fails).
+  The Mac session (and `ui-tests.yml` when it runs) asks `scripts/check_high_risk.py changes` (a file that loses its line in the PR still counts, and the whole suite runs when the script fails).
   Add or remove a `high-risk:` line only in a PR, never in a direct push to `main`; `tests/test_check_high_risk.py` keeps everything the old hand-written list covered high-risk.
   `guard.yml` fails when an app file writes encoded data to a file or opens a SwiftData store without saying which it is (a cache rebuilt when lost, or a test's own files, says `// not-high-risk: <why>`), when a new file joins a folder whose Swift files are all high-risk without saying, and when a high-risk file would not start `ui-tests.yml` (`.github/ci-paths/ui-tests.txt`).
-- A PR that changes the UI tests, the core list or `ui-tests.yml` also runs the whole suite, except when the only test files it changes are the page probe or the release tour: neither runs in the suite (the PR still builds them).
-- For a quick UI probe, dispatch `ui-tests.yml` by hand with `only_testing` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`).
+- A PR that changes the UI tests, the core list or `ui-tests.yml` also runs the whole suite on the owner's Mac, except when the only test files it changes are the page probe or the release tour: neither runs in the suite (the PR still builds them).
+- For a quick UI probe, the Mac session runs that one test in the virtual machine (`xcodebuild`'s `-only-testing:`, for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`); on a GitHub Mac, dispatch `ui-tests.yml` by hand with `only_testing` (enable the workflow first).
   Manual runs are never cancelled.
 - The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`.
   Artifact zips may fail to download.
@@ -164,9 +168,9 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   - Daily development runs locally on the owner's Mac across parallel `git worktree`s, with local incremental builds and headless unit tests (`MomentsTests`, `MomentsCore`) serialized via `mac-ci-turn <command>` (never stealing foreground focus).
   - Pull requests require only the three fast GitHub Linux/Guard checks (`MomentsCore tests`, `Repository checks`, `Docs and design guard`, with zero GitHub Mac CI on routine PRs) and enable squash `auto-merge` directly into `main`.
   - The legacy `macci` self-hosted GitHub Actions Mac runner has been removed; do not wait for or configure self-hosted Mac runners.
-  - Real-window UI tests that steal foreground focus are paused locally on the owner's Mac and will migrate into a dedicated Tart VM once set up.
+  - A PR's Mac build, unit tests and UI tests are run by a Claude Code session on the owner's Mac on the PR's branch, the UI tests inside the macOS virtual machine there (never on the Mac's own screen); once that run and the three Linux/Guard checks pass, the PR merges.
   - Formal new releases are built, Developer ID signed, notarized, stapled and packaged exclusively in GitHub Actions cloud runners triggered by pushing a `v*` tag (after explicit owner confirmation); formal release packages are no longer built locally on the owner's Mac.
-- Hosted Macs are scarce: no routine GitHub Mac CI on daily PRs or merge groups; reserve GitHub macOS runners for cloud `v*` tag releases and explicit on-demand checks (such as release tours).
+- Hosted Macs are scarce: no GitHub Mac CI on PRs or merge groups (the Mac workflows have no such trigger); reserve GitHub macOS runners for cloud `v*` tag releases and explicit on-demand checks (such as release tours).
 - Routine CI builds without signing.
   Formal Mac release builds are signed with Developer ID, notarized and stapled in GitHub Actions on `v*` tag push using repository secrets (certificate, provisioning profile, notary credentials); `scripts/release_mac.sh` remains in the repository as a local reference/fallback script (`--dry-run` prints the plan).
   Entitlements and the hardened runtime are off in committed builds, because unsigned/ad-hoc test builds are killed by macOS if they claim iCloud; the cloud release workflow, `scripts/release_mac.sh` and `Local.xcconfig` turn them on.
@@ -189,7 +193,8 @@ Cloud threads cannot reach the owner's Mac themselves; work for it goes through 
 1. **Local fast checks and GitHub Linux/Guard (required on every PR):** the `MomentsCore` package tests (`swift test`), Python script tests (`tests/`), privacy check (`scripts/check_privacy.py`), docs/design/tour/mockups/high-risk guards (`guard.yml`, `linux.yml`).
    New logic goes into `MomentsCore` so that it is checked here in seconds, for both apps at once.
 2. **Local Mac headless incremental build and unit tests (default for Swift changes):** in a dedicated `git worktree`, run incremental `xcodebuild` builds and headless `MomentsTests` / `MomentsCore` tests through `mac-ci-turn`, never opening a window or stealing foreground focus.
-   Real-window UI tests that steal foreground focus are paused locally until the Tart VM is ready and they migrate into the VM.
+   The UI tests run inside the macOS virtual machine on the owner's Mac, when the change touches anything a window shows, the UI tests or is high-risk (see Threads and work split).
+   A Claude Code session on the owner's Mac runs this tier on the PR's branch and reports back; GitHub's Macs do not.
 3. **GitHub hosted Mac (on demand and cloud releases):** reserved for formal cloud `v*` tag release builds (signing, notarization, packaging) and explicit on-demand runs such as release tours (`preflight.py`), never routine daily PRs.
    The Mac app ships for Apple silicon Macs on macOS 15 and later: GitHub's `macos-latest` compiles `AppIcon.icon` with Xcode 26, while `macos-15` leaves the icon out (`.github/actions/newest-xcode`).
    Two-person sharing against CloudKit's development environment is verified locally via the sharing lab (`docs/sharing-lab.md`).
@@ -206,7 +211,7 @@ Cloud threads cannot reach the owner's Mac themselves; work for it goes through 
   "Should be fine" is not verified.
   Never say something got faster without a before/after measurement.
 - Test data is public or synthetic. The owner's photos, EXIF, places and memories never go to the runners or any other outside service (see Privacy).
-- Tests never take over a screen (real-window UI tests are paused locally pending migration into a Tart VM; local `MomentsTests` hosts open no windows) and never read or write the real store, settings or the app's Application Support folder; use in-memory stores or temporary directories.
+- Tests never take over a screen (real-window UI tests run only inside the macOS virtual machine on the owner's Mac; local `MomentsTests` hosts open no windows) and never read or write the real store, settings or the app's Application Support folder; use in-memory stores or temporary directories.
 - When fixing a UI bug, check every screen the change touches, not only the one reported.
   When the same kind of bug shows up a second time, fix the shared mechanism and sweep all screens.
 - Design and test for a first import of 20,000 to 50,000 photos, not only a few thousand.

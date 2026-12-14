@@ -1,21 +1,16 @@
 name: iPhone
 
-# The iPhone app's build and tests on a simulator. Runs once a pull request
-# is ready for review (drafts get only the Linux checks), in each merge-queue
-# group, and on main in batches of a few merges (main-batch.yml), but takes
-# a Mac only when the change touches something the iPhone app is built from
-# (scripts/ios_ci.py changed): on a pull request or queue group a change to
-# Mac screens alone never does. Main's batch uses the coarser
+# The iPhone app's build and tests on a simulator, by hand and on main in
+# batches of a few merges (main-batch.yml). Main's batch uses
 # .github/ci-paths/ios.txt, which also lists the Mac sources the iPhone
 # shares, so a batch of Mac-only merges may still start it.
+# Pull requests and the merge queue never start this workflow (owner, 12-14):
+# a pull request's Mac build, unit tests and UI tests run on the owner's Mac
+# instead, the UI tests in the macOS virtual machine there (AGENTS.md,
+# "Threads and work split"), and the merge queue waits only on the Linux and
+# Guard checks. It runs by hand and from main's batch (main-batch.yml). The
+# jobs' pull-request and merge-queue branches below are kept but never taken.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    # No paths filter: the required "iPhone result" must report on every
-    # pull request and merge-queue group; the changes job below decides
-    # whether a Mac is needed. Main's batch reads .github/ci-paths/ios.txt.
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
     inputs:
       suite:
