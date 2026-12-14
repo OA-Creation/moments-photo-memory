@@ -34,4 +34,37 @@ extension XCUIApplication {
             typeKey(",", modifierFlags: .command)
         }
     }
+
+    /// The four tabs of the Settings window (`SettingsTab` in the app), with
+    /// the Command-number shortcut each keeps.
+    enum SettingsTabName: String {
+        case general = "settings.tab.general"
+        case sharing = "settings.tab.sharing"
+        case aiFilms = "settings.tab.aiFilms"
+        case backupAbout = "settings.tab.backupAbout"
+
+        var key: String {
+            switch self {
+            case .general: "1"
+            case .sharing: "2"
+            case .aiFilms: "3"
+            case .backupAbout: "4"
+            }
+        }
+    }
+
+    /// Switches the open Settings window to one of its tabs: Settings opens on
+    /// General, and a tab that is not shown has none of its rows.
+    /// Clicks the tab in the window's toolbar, and types its Command-number
+    /// shortcut only where the tab can't be found.
+    func showSettingsTab(_ tab: SettingsTabName) {
+        let page: XCUIElement = descendants(matching: .any).matching(identifier: "settings.page").firstMatch
+        _ = page.waitForExistence(timeout: 10)
+        let item: XCUIElement = descendants(matching: .any).matching(identifier: tab.rawValue).firstMatch
+        if item.waitForExistence(timeout: 3), item.isHittable {
+            item.click()
+        } else {
+            typeKey(tab.key, modifierFlags: .command)
+        }
+    }
 }

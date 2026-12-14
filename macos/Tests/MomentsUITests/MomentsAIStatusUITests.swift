@@ -291,6 +291,8 @@ final class MomentsAIStatusUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments opened no window")
         app.openSettings()
         XCTAssertNotNil(find("settings.page"), "Settings did not open")
+        // The AI rows are on the AI & Films tab.
+        app.showSettingsTab(.aiFilms)
     }
 
     private func find(_ identifier: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
