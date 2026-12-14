@@ -385,6 +385,157 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(early.tile.photoID, "s0-39")
     }
 
+    /// Deep inside a 4,080-photo library, pinching across every tier keeps the
+    /// anchor photo under the two-finger midpoint (well within half a tile)
+    /// and updates the collection view in a single anchored layout pass via
+    /// `MomentsGridLayout.targetContentOffset(forProposedContentOffset:)`.
+    func testLargeLibraryPinchKeepsAnchorWithinHalfTileAcrossTiersAndUsesSingleLayoutPass() throws {
+        let controller = try makeGrid(sectionSizes: Array(repeating: 120, count: 34), tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        let anchorIndexPath = IndexPath(item: 42, section: 15)
+        let initialFrame: CGRect = controller.layout.geometry.itemFrame(
+            section: anchorIndexPath.section,
+            item: anchorIndexPath.item
+        )
+        let startViewportY: CGFloat = collectionView.bounds.height * 0.48
+        collectionView.setContentOffset(
+            CGPoint(x: 0, y: initialFrame.midY - startViewportY),
+            animated: false
+        )
+        collectionView.layoutIfNeeded()
+
+        let driver: MomentsGridPinchDriver = controller.pinch
+        let sequence: [(scale: Double, target: MomentsGridZoomTier, fingerShiftY: CGFloat)] = [
+            (0.62, .fiveColumns, 0),
+            (0.54, .nineColumns, -28),
+            (1.85, .fiveColumns, 34),
+            (1.70, .threeColumns, -20),
+            (3.05, .oneColumn, 15),
+            (0.35, .threeColumns, -30),
+            (0.34, .nineColumns, 25),
+            (2.85, .threeColumns, 0),
+        ]
+
+        var currentY: CGFloat = startViewportY
+        for step in sequence {
+            let beforeFrame: CGRect = controller.layout.geometry.itemFrame(
+                section: anchorIndexPath.section,
+                item: anchorIndexPath.item
+            )
+            let contentPoint = CGPoint(x: beforeFrame.midX, y: beforeFrame.midY)
+            let startFingers = CGPoint(
+                x: contentPoint.x - collectionView.contentOffset.x,
+                y: contentPoint.y - collectionView.contentOffset.y
+            )
+            let endFingers = CGPoint(x: startFingers.x, y: currentY + step.fingerShiftY)
+
+            // Verify `targetContentOffset(forProposedContentOffset:)` returns
+            // the exact anchored offset while a pending anchor is set.
+            let anchor = try XCTUnwrap(controller.layout.geometry.anchor(at: contentPoint))
+            XCTAssertEqual(anchor.section, anchorIndexPath.section)
+            XCTAssertEqual(anchor.item, anchorIndexPath.item)
+
+            let passesBefore: Int = controller.layout.layoutAttributesPassCount
+            driver.pinchBegan(at: contentPoint, fingers: startFingers)
+            driver.pinchChanged(scale: step.scale, fingers: endFingers)
+            driver.pinchEnded(velocity: 0)
+
+            XCTAssertEqual(controller.tier, step.target)
+            XCTAssertNil(controller.layout.pendingAnchor, "pending anchor must clear after layout adopts the tier")
+            let passesAdded: Int = controller.layout.layoutAttributesPassCount - passesBefore
+            XCTAssertLessThanOrEqual(
+                passesAdded,
+                1,
+                "changing to \(step.target.columnCount) columns should lay out at the anchored offset in one pass"
+            )
+
+            let afterFrame: CGRect = controller.layout.geometry.itemFrame(
+                section: anchorIndexPath.section,
+                item: anchorIndexPath.item
+            )
+            let settledMidY: CGFloat = afterFrame.midY - collectionView.contentOffset.y
+            let halfTile: CGFloat = afterFrame.height * 0.5
+            XCTAssertLessThan(
+                abs(settledMidY - endFingers.y),
+                halfTile,
+                "anchor drifted past half a tile on ->\(step.target.columnCount)"
+            )
+            XCTAssertEqual(settledMidY, endFingers.y, accuracy: 1.0)
+            currentY = settledMidY
+        }
+
+        // Direct verification of `MomentsGridLayout.targetContentOffset`.
+        let anchor = MomentsGridAnchor(
+            section: anchorIndexPath.section,
+            item: anchorIndexPath.item,
+            fraction: CGPoint(x: 0.5, y: 0.5)
+        )
+        let wantedY: CGFloat = 412
+        controller.layout.tier = .nineColumns
+        controller.layout.rebuild(keeping: anchor, atViewportY: wantedY)
+        controller.layout.prepareGeometryIfNeeded(width: collectionView.bounds.width)
+        let targetOffset: CGPoint = controller.layout.targetContentOffset(
+            forProposedContentOffset: collectionView.contentOffset
+        )
+        let expectedOffset: CGPoint = controller.layout.anchoredContentOffset(
+            for: anchor,
+            atViewportY: wantedY,
+            in: collectionView
+        )
+        XCTAssertEqual(targetOffset.x, expectedOffset.x, accuracy: 0.5)
+        XCTAssertEqual(targetOffset.y, expectedOffset.y, accuracy: 0.5)
+        controller.layout.clearPendingAnchor()
+    }
+
+    /// Late `.began` (scale already moved from 1) still settles on the target
+    /// tier with the touched photo anchored at `fingers`; interrupting an
+    /// in-flight glide maps the touch through the visible canvas back to the
+    /// photo visually under the fingers; and `twoFingerViewportMidpoint` stays
+    /// nil when fewer than two touches are live.
+    func testPinchHonorsInitialScaleAndCanvasVisualAnchorOnGlideInterrupt() throws {
+        let controller = try makeGrid(sectionSizes: Array(repeating: 120, count: 34), tier: .threeColumns, reduceMotion: false)
+        let collectionView: UICollectionView = controller.collectionView
+        let targetPath = IndexPath(item: 60, section: 12)
+        let tileFrame: CGRect = controller.layout.geometry.itemFrame(section: targetPath.section, item: targetPath.item)
+        let initialY: CGFloat = 430
+        collectionView.setContentOffset(CGPoint(x: 0, y: tileFrame.midY - initialY), animated: false)
+        collectionView.layoutIfNeeded()
+
+        let driver: MomentsGridPinchDriver = controller.pinch
+        let recognizer: MomentsGridPinchRecognizer = try XCTUnwrap(driver.recognizer)
+        XCTAssertNil(recognizer.twoFingerViewportMidpoint, "no live touches -> midpoint must be nil")
+        XCTAssertEqual(MomentsGridPinchRecognizer.releaseVelocity(read: -10, stillBeforeLift: 0.1), 0)
+        XCTAssertEqual(MomentsGridPinchRecognizer.releaseVelocity(read: -10, stillBeforeLift: 0.02), -10)
+
+        // Simulate a late `.began` where UIKit already accumulated scale=0.62
+        // and the fingers moved up 40 pt, followed immediately by `.ended`.
+        let contentPoint = CGPoint(x: tileFrame.midX, y: tileFrame.midY)
+        let movedFingers = CGPoint(x: tileFrame.midX - collectionView.contentOffset.x, y: initialY - 40)
+        driver.pinchBegan(at: contentPoint, fingers: movedFingers, initialScale: 0.62)
+        driver.pinchEnded(velocity: 0)
+        XCTAssertTrue(driver.isActive, "with motion on, the canvas should now be gliding to 5 columns")
+        XCTAssertEqual(controller.tier, .fiveColumns)
+
+        // Mid-glide: `visualContentPointOnCanvas(for:)` must map the current
+        // canvas anchor screen position back to the exact anchor photo.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(driver.isActive)
+        let mapped = try XCTUnwrap(driver.visualContentPointOnCanvas(for: movedFingers))
+        let mappedAnchor = try XCTUnwrap(controller.layout.geometry.anchor(at: mapped))
+        XCTAssertEqual(mappedAnchor.section, targetPath.section)
+        XCTAssertEqual(mappedAnchor.item, targetPath.item)
+
+        // Wait for glide to settle and verify final anchor accuracy.
+        let deadline = Date().addingTimeInterval(3)
+        while driver.isActive, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertFalse(driver.isActive)
+        let settledFrame: CGRect = controller.layout.geometry.itemFrame(section: targetPath.section, item: targetPath.item)
+        let settledY: CGFloat = settledFrame.midY - collectionView.contentOffset.y
+        XCTAssertEqual(settledY, movedFingers.y, accuracy: 1.0)
+    }
+
     // MARK: Helpers
 
     private func makeGrid(
