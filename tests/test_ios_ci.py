@@ -189,12 +189,13 @@ class BatchListTests(unittest.TestCase):
             self.assertTrue(any(gate.matches(sample, p) for p in patterns), sample)
         self.assertIn('ios.yml', gate.WORKFLOWS)
 
-    def test_every_pull_request_and_queue_group_gets_a_result(self):
-        workflow = (ROOT / '.github/workflows/ios.yml').read_text()
-        trigger = workflow[workflow.index('\non:\n'):workflow.index('\n  workflow_dispatch:')]
-        self.assertNotIn('paths:', trigger)
-        self.assertIn('merge_group:', trigger)
-        self.assertIn('github.event.merge_group.base_sha', workflow)
+    def test_runs_by_hand_and_from_mains_batch_never_on_a_pull_request(self):
+        # A pull request's Mac checks run on the owner's Mac (AGENTS.md,
+        # "Threads and work split"), so no pull request or queue group waits
+        # for a GitHub Mac here.
+        import yaml
+        triggers = yaml.safe_load((ROOT / '.github/workflows/ios.yml').read_text())[True]
+        self.assertEqual(list(triggers), ['workflow_dispatch'])
         self.assertIn("'iPhone'", (ROOT / '.github/workflows/main-batch.yml').read_text())
 
 

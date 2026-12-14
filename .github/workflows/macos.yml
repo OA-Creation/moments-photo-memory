@@ -1,8 +1,7 @@
 name: macOS
 
-# The native build, XCTest suite and translation check on a hosted Mac. Runs
-# once a pull request is ready for review (drafts get only the Linux checks)
-# and on main in batches of a few merges (main-batch.yml). Package logic
+# The native build, XCTest suite and translation check on a hosted Mac, by
+# hand and on main in batches of a few merges (main-batch.yml). Package logic
 # tests and repository checks run on Linux (linux.yml); the UI suite is
 # ui-tests.yml. With `daily_check` and runner macos-15 it runs the app's
 # unit tests and the MomentsCore tests on GitHub's macOS 15 image, the
@@ -11,16 +10,13 @@ name: macOS
 # The daily check's runs carry their own title, so the batch and a reader of
 # the run list tell them from the regular runs.
 run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}"
+# Pull requests and the merge queue never start this workflow (owner, 12-14):
+# a pull request's Mac build, unit tests and UI tests run on the owner's Mac
+# instead, the UI tests in the macOS virtual machine there (AGENTS.md,
+# "Threads and work split"), and the merge queue waits only on the Linux and
+# Guard checks. It runs by hand and from main's batch (main-batch.yml). The
+# jobs' pull-request and merge-queue branches below are kept but never taken.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    # No paths filter: the required checks must report on every pull request.
-    # The files this workflow uses are listed in .github/ci-paths/macos.txt, and
-    # a change that touches none of them skips the Mac jobs (see pick/plan).
-  # The merge queue (main is protected by it since the move to OA-Creation)
-  # checks each group of pull requests on top of main before it merges.
-  merge_group:
-    types: [checks_requested]
   # main runs in batches: main-batch.yml starts a manual run on main once a
   # few merges are waiting, not on every push.
   workflow_dispatch:

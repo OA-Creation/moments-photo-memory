@@ -91,12 +91,18 @@ class AlreadyPassed(unittest.TestCase):
         self.assertIn('macos/Sources/**', ap.workflow_paths('ui-tests.yml'))
         self.assertIn('macos/**', ap.workflow_paths('.github/workflows/macos.yml'))
 
-    def test_the_workflows_have_no_paths_filter(self):
-        # The merge queue's required checks must report on every pull request.
-        for workflow in ('ui-tests.yml', 'macos.yml'):
+    def test_the_mac_workflows_never_start_on_a_pull_request_or_the_queue(self):
+        # A pull request's Mac checks run on the owner's Mac (AGENTS.md,
+        # "Threads and work split"); GitHub's Macs run only by hand and from
+        # main's batch, so nothing queues for one on a pull request.
+        import yaml
+        for workflow in ('ui-tests.yml', 'macos.yml', 'ios.yml'):
             text = (ROOT / '.github' / 'workflows' / workflow).read_text()
-            self.assertNotIn('\n    paths:', text)
-            self.assertIn('\n  merge_group:', text)
+            triggers = yaml.safe_load(text)[True]
+            self.assertNotIn('pull_request', triggers, workflow)
+            self.assertNotIn('pull_request_target', triggers, workflow)
+            self.assertNotIn('merge_group', triggers, workflow)
+            self.assertIn('workflow_dispatch', triggers, workflow)
 
     def test_a_draft_run_never_passes(self):
         # A draft's run would otherwise end green and count as an earlier
