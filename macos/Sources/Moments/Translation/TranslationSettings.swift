@@ -58,7 +58,9 @@ enum TranslationSettings {
         systemPreferredLanguages: [String] = Locale.preferredLanguages
     ) -> TranslationLanguage {
         let explicitLanguages: [String]?
-        if let bundleIdentifier = bundle.bundleIdentifier {
+        if defaults !== UserDefaults.standard {
+            explicitLanguages = defaults.stringArray(forKey: "AppleLanguages")
+        } else if let bundleIdentifier = bundle.bundleIdentifier {
             explicitLanguages = defaults.persistentDomain(forName: bundleIdentifier)?["AppleLanguages"] as? [String]
         } else {
             explicitLanguages = nil

@@ -118,6 +118,58 @@ final class TranslationCacheTests: XCTestCase {
         XCTAssertEqual(best?.providerDisplayName, "Claude Haiku")
     }
 
+    func testBestEntryHotHitsUseMemoryCacheWithZeroSQLiteIO() {
+        let cacheDir = tempRoot.appendingPathComponent("HotL0", isDirectory: true)
+        let start = Date(timeIntervalSinceReferenceDate: 2_500_000)
+        let source = "Warm L0 read test."
+        let key = TranslationCacheKey(
+            sourceText: source,
+            targetLanguage: .chineseSimplified,
+            engineTier: .appleHighFidelity
+        )
+
+        let cache = TranslationCache(directoryURL: cacheDir)
+        cache.store(
+            key: key,
+            sourceLanguage: .english,
+            translatedText: "热路径 L0 读取测试。",
+            providerDisplayName: "Apple",
+            now: start
+        )
+
+        // Repeated bestEntry hits within the 1-hour throttle window perform
+        // zero SQLite SELECT reads and zero SQLite UPDATE writes.
+        for step in 1...10 {
+            let hit = cache.bestEntry(
+                sourceText: source,
+                targetLanguage: .chineseSimplified,
+                now: start.addingTimeInterval(Double(step * 15))
+            )
+            XCTAssertEqual(hit?.translatedText, "热路径 L0 读取测试。")
+        }
+        XCTAssertEqual(cache.sqliteReadCount, 0)
+        XCTAssertEqual(cache.sqliteTouchWriteCount, 0)
+
+        // Cold reopen performs exactly 1 SQLite SELECT to hydrate memory, then
+        // subsequent reads stay pure in-memory with 0 additional SQLite I/O.
+        let reopened = TranslationCache(directoryURL: cacheDir)
+        XCTAssertNotNil(reopened.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, now: start.addingTimeInterval(60)))
+        XCTAssertEqual(reopened.sqliteReadCount, 1)
+        XCTAssertEqual(reopened.sqliteTouchWriteCount, 0)
+
+        for step in 2...6 {
+            XCTAssertNotNil(reopened.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, now: start.addingTimeInterval(Double(step * 60))))
+        }
+        XCTAssertEqual(reopened.sqliteReadCount, 1)
+        XCTAssertEqual(reopened.sqliteTouchWriteCount, 0)
+
+        // Once elapsed time reaches touchWriteInterval (1 hour), one throttled
+        // UPDATE persists the refreshed last_accessed_at timestamp.
+        XCTAssertNotNil(reopened.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, now: start.addingTimeInterval(3_700)))
+        XCTAssertEqual(reopened.sqliteReadCount, 1)
+        XCTAssertEqual(reopened.sqliteTouchWriteCount, 1)
+    }
+
     func testLRUByteBudgetEvictsLeastRecentlyAccessedEntries() {
         let cacheDir = tempRoot.appendingPathComponent("LRU", isDirectory: true)
         // Small budget allowing ~2 entries of ~420 bytes each, forcing eviction on the 3rd.
@@ -132,10 +184,10 @@ final class TranslationCacheTests: XCTestCase {
         cache.store(key: keyA, sourceLanguage: .german, translatedText: payload, providerDisplayName: "Apple", now: base)
         cache.store(key: keyB, sourceLanguage: .german, translatedText: payload, providerDisplayName: "Apple", now: base.addingTimeInterval(10))
 
-        // Touch A so B becomes the least recently used entry.
+        // Touch A (in-memory only until prune flushes dirty timestamps) so B becomes LRU.
         XCTAssertNotNil(cache.entry(for: keyA, now: base.addingTimeInterval(20)))
 
-        // Insert C -> exceeds 950-byte cap -> must evict B, keeping A and C.
+        // Insert C -> exceeds 950-byte cap -> prune flushes dirty timestamps and evicts B, keeping A and C.
         cache.store(key: keyC, sourceLanguage: .german, translatedText: payload, providerDisplayName: "Apple", now: base.addingTimeInterval(30))
 
         XCTAssertLessThanOrEqual(cache.totalBytes, 950)
@@ -204,7 +256,7 @@ final class TranslationCacheTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: copiedCache.path))
     }
 
-    func testReconcileLibraryIdentityClearsCacheOnAccountSwitchOrRestore() throws {
+    func testReconcileLibraryIdentityClearsOnAccountSwitchRestoreAndUntaggedCacheWithoutFalseClears() throws {
         let storeFolder = tempRoot.appendingPathComponent("AccountSwitch", isDirectory: true)
         try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
         let storeURL = storeFolder.appendingPathComponent("Moments.store")
@@ -218,13 +270,15 @@ final class TranslationCacheTests: XCTestCase {
 
         let cache = TranslationCache(directoryURL: TranslationCache.directoryURL(storeFolder: storeFolder))
         let key = TranslationCacheKey(sourceText: "Sonnenuntergang", targetLanguage: .chineseSimplified, engineTier: .appleHighFidelity)
+
+        // Cold untagged cache that already contains entries must clear when first
+        // bound to a known store identity so prior-account entries cannot survive.
+        cache.store(key: key, sourceLanguage: .german, translatedText: "旧账号日落", providerDisplayName: "Apple")
+        XCTAssertTrue(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
+        XCTAssertEqual(cache.count, 0)
+
+        // Populate under account A; repeated reconcile with identical identity keeps entries.
         cache.store(key: key, sourceLanguage: .german, translatedText: "日落", providerDisplayName: "Apple")
-
-        // First reconcile records initial identity without clearing.
-        XCTAssertFalse(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
-        XCTAssertEqual(cache.count, 1)
-
-        // Same identity does not clear.
         XCTAssertFalse(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
         XCTAssertEqual(cache.count, 1)
 
@@ -233,15 +287,68 @@ final class TranslationCacheTests: XCTestCase {
         XCTAssertTrue(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
         XCTAssertEqual(cache.count, 0)
 
-        // Repopulate and simulate backup restore notice -> clears cache.
+        // Repopulate and record a FAILED restore notice -> must NOT clear cache.
         cache.store(key: key, sourceLanguage: .german, translatedText: "日落", providerDisplayName: "Apple")
-        XCTAssertEqual(cache.count, 1)
         BackupRestoreNotice.record(
-            BackupRestoreNotice(restoredBackupDate: Date(timeIntervalSinceReferenceDate: 5_000_000), failure: nil),
+            BackupRestoreNotice(restoredBackupDate: Date(timeIntervalSinceReferenceDate: 5_000_000), failure: "disk full"),
+            in: defaults
+        )
+        XCTAssertFalse(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
+        XCTAssertEqual(cache.count, 1)
+
+        // Successful restore notice clears cache ONCE.
+        let restoreDate = Date(timeIntervalSinceReferenceDate: 5_100_000)
+        BackupRestoreNotice.record(
+            BackupRestoreNotice(restoredBackupDate: restoreDate, failure: nil),
             in: defaults
         )
         XCTAssertTrue(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
         XCTAssertEqual(cache.count, 0)
+
+        // Repopulate after restore; same notice still pending does NOT clear again.
+        cache.store(key: key, sourceLanguage: .german, translatedText: "恢复后的日落", providerDisplayName: "Apple")
+        XCTAssertFalse(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
+        XCTAssertEqual(cache.count, 1)
+
+        // Dismissing BackupRestoreAlert (which writes empty Data() to UserDefaults)
+        // must NOT falsely trigger a cache reset on the next launch.
+        defaults.set(Data(), forKey: BackupRestoreNotice.defaultsKey)
+        XCTAssertFalse(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
+        XCTAssertEqual(cache.count, 1)
+    }
+
+    func testClearAllLeavesZeroPlaintextOnDiskIncludingWAL() throws {
+        let cacheDir = tempRoot.appendingPathComponent("WipeWAL", isDirectory: true)
+        let cache = TranslationCache(directoryURL: cacheDir)
+        let secretTranslation = "GeheimeÜbersetzung-9f8e7d6c-5b4a"
+        let key = TranslationCacheKey(
+            sourceText: "Private memory text",
+            targetLanguage: .german,
+            engineTier: .appleHighFidelity
+        )
+        cache.store(
+            key: key,
+            sourceLanguage: .english,
+            translatedText: secretTranslation,
+            providerDisplayName: "Apple"
+        )
+        XCTAssertEqual(cache.count, 1)
+
+        cache.clearAll()
+        XCTAssertEqual(cache.count, 0)
+
+        // Inspect raw bytes of every file in TranslationCache/ (sqlite, -wal, -shm).
+        let secretBytes = Data(secretTranslation.utf8)
+        let fileNames = try FileManager.default.contentsOfDirectory(atPath: cacheDir.path)
+        for name in fileNames {
+            let fileURL = cacheDir.appendingPathComponent(name)
+            if let data = try? Data(contentsOf: fileURL) {
+                XCTAssertNil(
+                    data.range(of: secretBytes),
+                    "Plaintext translation lingered in \(name) after clearAll()"
+                )
+            }
+        }
     }
 
     func testArchiveAsideMovesFolderAndReopensEmptyCache() throws {

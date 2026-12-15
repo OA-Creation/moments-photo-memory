@@ -90,7 +90,7 @@ final class TranslationSessionHostController: TranslationSessionBridging {
     /// Current `.translationTask` configuration bound by `TranslationSessionHost`.
     private(set) var configuration: TranslationSession.Configuration?
 
-    /// Whether a `TranslationSessionHost` view is currently mounted in a window.
+    /// Whether at least one `TranslationSessionHost` view is currently mounted.
     private(set) var isHostAttached: Bool = false
 
     /// The language pair currently presenting Apple's download confirmation
@@ -98,19 +98,53 @@ final class TranslationSessionHostController: TranslationSessionBridging {
     private(set) var activeDownloadPair: TranslationLanguagePair?
 
     /// Counts how many times a configuration was created or invalidated
-    /// (verified by unit tests to ensure sequential same-pair jobs invalidate).
+    /// (verified by unit tests to ensure sequential jobs stay serialized and
+    /// same-pair jobs invalidate properly).
     @ObservationIgnored private(set) var configurationActivationCount: Int = 0
 
+    /// Tracks each mounted `TranslationSessionHost` instance by token so
+    /// overlapping SwiftUI view rebuilds or multiple Mac windows never tear
+    /// down an active host when an older view instance disappears.
+    @ObservationIgnored private var attachedHostTokens: Set<UUID> = []
+
+    /// Job whose configuration has been activated and is awaiting `.translationTask`.
     @ObservationIgnored private var activeJob: QueuedJob?
+
+    /// `true` while `handleSession` (or `completeActiveJobForTesting`) is
+    /// actively awaiting a `TranslationSession` call. Prevents `enqueue` from
+    /// mutating `configuration` and cancelling the running `.translationTask`.
+    @ObservationIgnored private var isExecutingSession: Bool = false
+    @ObservationIgnored private var executingJobID: UUID?
+    @ObservationIgnored private var executingSessionCancel: (() -> Void)?
+    @ObservationIgnored private var cancelledExecutingJobIDs: Set<UUID> = []
+
     @ObservationIgnored private var pendingJobs: [QueuedJob] = []
 
     init() {}
 
-    func attachHost() {
+    /// Registers a mounted `TranslationSessionHost` instance and returns its token.
+    @discardableResult
+    func attachHost(token: UUID = UUID()) -> UUID {
+        attachedHostTokens.insert(token)
         isHostAttached = true
+        return token
     }
 
-    func detachHost() {
+    /// Unregisters a previously attached host token. Queued jobs are only
+    /// failed once the last host instance detaches.
+    func detachHost(token: UUID) {
+        attachedHostTokens.remove(token)
+        guard attachedHostTokens.isEmpty else { return }
+        isHostAttached = false
+        let error = TranslationEngineError.engineUnavailable(reason: "TranslationSessionHost detached")
+        failAllJobs(with: error)
+        configuration = nil
+        activeDownloadPair = nil
+    }
+
+    /// Removes all attached host registrations (for teardown and tests).
+    func detachAllHosts() {
+        attachedHostTokens.removeAll()
         isHostAttached = false
         let error = TranslationEngineError.engineUnavailable(reason: "TranslationSessionHost detached")
         failAllJobs(with: error)
@@ -192,10 +226,26 @@ final class TranslationSessionHostController: TranslationSessionBridging {
     /// Invoked by `TranslationSessionHost`'s `.translationTask` whenever
     /// `configuration` is assigned or invalidated.
     func handleSession(_ session: TranslationSession) async {
-        guard let job = activeJob else { return }
-        // Clear `activeJob` before awaiting so re-entrancy or cancellation
-        // cannot double-resume its continuation.
+        guard !isExecutingSession, let job = activeJob else { return }
+        // Transition from pending-activation (`activeJob`) into
+        // actively-executing (`isExecutingSession == true`) so new jobs stay
+        // queued until this session finishes and never mutate `configuration`.
         activeJob = nil
+        isExecutingSession = true
+        executingJobID = job.id
+        if #available(iOS 26.0, macOS 26.0, *) {
+            executingSessionCancel = { session.cancel() }
+        } else {
+            executingSessionCancel = nil
+        }
+
+        defer {
+            isExecutingSession = false
+            executingJobID = nil
+            executingSessionCancel = nil
+            cancelledExecutingJobIDs.remove(job.id)
+            startNextJobIfIdle()
+        }
 
         switch job.kind {
         case .prepareDownload(let continuation):
@@ -203,16 +253,24 @@ final class TranslationSessionHostController: TranslationSessionBridging {
             defer { activeDownloadPair = nil }
             do {
                 try await session.prepareTranslation()
-                continuation.resume()
+                if cancelledExecutingJobIDs.contains(job.id) || Task.isCancelled {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    continuation.resume()
+                }
             } catch {
-                MomentsLog.error(.app, "translation-prepare-failed", error: error)
-                continuation.resume(
-                    throwing: AppleTranslationEngine.mapTranslationError(
-                        error,
-                        source: job.source,
-                        target: job.target
-                    )
+                let mapped = AppleTranslationEngine.mapTranslationError(
+                    error,
+                    source: job.source,
+                    target: job.target
                 )
+                if mapped == .cancelled || cancelledExecutingJobIDs.contains(job.id) {
+                    MomentsLog.notice(.app, "translation-prepare-cancelled")
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    MomentsLog.error(.app, "translation-prepare-failed", error: error)
+                    continuation.resume(throwing: mapped)
+                }
             }
 
         case .translateBatch(let payloads, _, let continuation):
@@ -223,30 +281,47 @@ final class TranslationSessionHostController: TranslationSessionBridging {
                     source: job.source,
                     target: job.target
                 )
-                continuation.resume(returning: translated)
+                if cancelledExecutingJobIDs.contains(job.id) || Task.isCancelled {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    continuation.resume(returning: translated)
+                }
             } catch {
-                MomentsLog.error(.app, "translation-host-batch-failed", error: error)
-                continuation.resume(
-                    throwing: AppleTranslationEngine.mapTranslationError(
-                        error,
-                        source: job.source,
-                        target: job.target
-                    )
+                let mapped = AppleTranslationEngine.mapTranslationError(
+                    error,
+                    source: job.source,
+                    target: job.target
                 )
+                if mapped == .cancelled || cancelledExecutingJobIDs.contains(job.id) {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    MomentsLog.error(.app, "translation-host-batch-failed", error: error)
+                    continuation.resume(throwing: mapped)
+                }
             }
         }
-
-        startNextJobIfIdle()
     }
 
-    /// Test helper: completes the currently active queued job with a custom
-    /// closure without needing a live SwiftUI `.translationTask` window.
+    /// Test helper: executes the currently active job with a custom async
+    /// closure under the exact same `isExecutingSession` serialization guard
+    /// used by `handleSession(_:)`.
     func completeActiveJobForTesting(
         prepare: () async throws -> Void = {},
         translate: ([TranslationSessionPayload], TranslationLanguage, TranslationLanguage) async throws -> [String: String] = { _, _, _ in [:] }
     ) async {
-        guard let job = activeJob else { return }
+        guard !isExecutingSession, let job = activeJob else { return }
         activeJob = nil
+        isExecutingSession = true
+        executingJobID = job.id
+        executingSessionCancel = nil
+
+        defer {
+            isExecutingSession = false
+            executingJobID = nil
+            executingSessionCancel = nil
+            cancelledExecutingJobIDs.remove(job.id)
+            startNextJobIfIdle()
+        }
 
         switch job.kind {
         case .prepareDownload(let continuation):
@@ -254,19 +329,35 @@ final class TranslationSessionHostController: TranslationSessionBridging {
             defer { activeDownloadPair = nil }
             do {
                 try await prepare()
-                continuation.resume()
+                if cancelledExecutingJobIDs.contains(job.id) {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    continuation.resume()
+                }
             } catch {
-                continuation.resume(throwing: error)
+                if cancelledExecutingJobIDs.contains(job.id) {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    continuation.resume(throwing: error)
+                }
             }
+
         case .translateBatch(let payloads, _, let continuation):
             do {
                 let output = try await translate(payloads, job.source, job.target)
-                continuation.resume(returning: output)
+                if cancelledExecutingJobIDs.contains(job.id) {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    continuation.resume(returning: output)
+                }
             } catch {
-                continuation.resume(throwing: error)
+                if cancelledExecutingJobIDs.contains(job.id) {
+                    continuation.resume(throwing: TranslationEngineError.cancelled)
+                } else {
+                    continuation.resume(throwing: error)
+                }
             }
         }
-        startNextJobIfIdle()
     }
 
     // MARK: - Queue Management
@@ -277,7 +368,7 @@ final class TranslationSessionHostController: TranslationSessionBridging {
     }
 
     private func startNextJobIfIdle() {
-        guard activeJob == nil, !pendingJobs.isEmpty else { return }
+        guard activeJob == nil, !isExecutingSession, !pendingJobs.isEmpty else { return }
         let next = pendingJobs.removeFirst()
         activeJob = next
         activateConfiguration(
@@ -338,6 +429,11 @@ final class TranslationSessionHostController: TranslationSessionBridging {
             activeJob = nil
             resumeCancelled(current)
             startNextJobIfIdle()
+            return
+        }
+        if executingJobID == id {
+            cancelledExecutingJobIDs.insert(id)
+            executingSessionCancel?()
         }
     }
 
@@ -345,6 +441,10 @@ final class TranslationSessionHostController: TranslationSessionBridging {
         if let current = activeJob {
             activeJob = nil
             resume(current, throwing: error)
+        }
+        if let executingID = executingJobID {
+            cancelledExecutingJobIDs.insert(executingID)
+            executingSessionCancel?()
         }
         let queued = pendingJobs
         pendingJobs.removeAll()
@@ -371,6 +471,7 @@ final class TranslationSessionHostController: TranslationSessionBridging {
 /// modifier at the app root without affecting layout or accessibility.
 struct TranslationSessionHost: View {
     let controller: TranslationSessionHostController
+    @State private var hostToken = UUID()
 
     var body: some View {
         Color.clear
@@ -378,10 +479,10 @@ struct TranslationSessionHost: View {
             .accessibilityHidden(true)
             .allowsHitTesting(false)
             .onAppear {
-                controller.attachHost()
+                controller.attachHost(token: hostToken)
             }
             .onDisappear {
-                controller.detachHost()
+                controller.detachHost(token: hostToken)
             }
             .translationTask(controller.configuration) { session in
                 await controller.handleSession(session)

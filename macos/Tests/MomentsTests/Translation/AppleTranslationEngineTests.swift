@@ -123,6 +123,29 @@ final class AppleTranslationEngineTests: XCTestCase {
         XCTAssertEqual(bridge.prepareCallCount, 0)
     }
 
+    func testAllProtectedTextShortCircuitsWithoutCallingEngine() async throws {
+        let backend = StubAppleBackend(
+            supportsDirect: true,
+            translator: { _, _, _ in
+                XCTFail("All-protected text must not invoke the translation backend")
+                return [:]
+            }
+        )
+        let engine = AppleTranslationEngine(backend: backend)
+        let glossary = TranslationGlossary(personNames: ["Lukas"], nicknames: ["小满"])
+
+        let request = TranslationRequest(
+            id: "only-protected",
+            text: "Lukas 🌅",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            glossary: glossary
+        )
+        let result = try await engine.translate(request)
+        XCTAssertEqual(result.translatedText, "Lukas 🌅")
+        XCTAssertEqual(backend.directBatchCallCount, 0)
+    }
+
     func testUninstalledLanguagePackThrowsWithoutTriggeringBackgroundDownload() async {
         let backend = StubAppleBackend(
             supportsDirect: true,
@@ -223,6 +246,94 @@ final class AppleTranslationEngineTests: XCTestCase {
         XCTAssertEqual(bridge.prepareCallCount, 0)
     }
 
+    func testPlaceholderRetryPropagatesCancellationAndErrorsInsteadOfReturningOriginalText() async {
+        let backend = StubAppleBackend(
+            supportsDirect: false,
+            supportsHighFidelity: false,
+            supportsSkips: false,
+            translator: { _, _, _ in [:] }
+        )
+        let bridge = StubSessionBridge { payloads, _, _ in
+            guard let first = payloads.first else { return [:] }
+            if first.bypassProtection {
+                throw CancellationError()
+            }
+            // Simulate corrupted placeholder on first attempt.
+            return [first.id: "损坏的译文缺少占位符"]
+        }
+
+        let engine = AppleTranslationEngine(hostBridge: bridge, backend: backend)
+        let request = TranslationRequest(
+            id: "r-corrupt",
+            text: "Mit Lukas in München",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            glossary: TranslationGlossary(personNames: ["Lukas"])
+        )
+
+        do {
+            _ = try await engine.translate(request)
+            XCTFail("Expected retry CancellationError to propagate as .cancelled")
+        } catch let error as TranslationEngineError {
+            XCTAssertEqual(error, .cancelled)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        // Missing response from backend must also throw rather than returning source text.
+        let missingBackend = StubAppleBackend(
+            supportsDirect: true,
+            translator: { _, _, _ in [:] }
+        )
+        let missingEngine = AppleTranslationEngine(backend: missingBackend)
+        do {
+            _ = try await missingEngine.translate(request)
+            XCTFail("Expected missing response to throw")
+        } catch let error as TranslationEngineError {
+            if case .underlying = error {
+                // expected
+            } else {
+                XCTFail("Unexpected TranslationEngineError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testMapTranslationErrorCoversKeyErrors() {
+        XCTAssertEqual(
+            AppleTranslationEngine.mapTranslationError(CancellationError(), source: .german, target: .chineseSimplified),
+            .cancelled
+        )
+        XCTAssertEqual(
+            AppleTranslationEngine.mapTranslationError(TranslationError.unsupportedLanguagePairing, source: .german, target: .chineseSimplified),
+            .unsupportedLanguagePair(source: .german, target: .chineseSimplified)
+        )
+        XCTAssertEqual(
+            AppleTranslationEngine.mapTranslationError(TranslationError.unableToIdentifyLanguage, source: .german, target: .chineseSimplified),
+            .unableToIdentifyLanguage
+        )
+        XCTAssertEqual(
+            AppleTranslationEngine.mapTranslationError(TranslationError.nothingToTranslate, source: .german, target: .chineseSimplified),
+            .emptyInput
+        )
+        if #available(macOS 26.0, iOS 26.0, *) {
+            XCTAssertEqual(
+                AppleTranslationEngine.mapTranslationError(TranslationError.notInstalled, source: .german, target: .chineseSimplified),
+                .languagePackNotInstalled(source: .german, target: .chineseSimplified)
+            )
+            XCTAssertEqual(
+                AppleTranslationEngine.mapTranslationError(TranslationError.alreadyCancelled, source: .german, target: .chineseSimplified),
+                .cancelled
+            )
+        }
+        let nsError = NSError(domain: "TestDomain", code: 42)
+        XCTAssertEqual(
+            AppleTranslationEngine.mapTranslationError(nsError, source: .german, target: .chineseSimplified),
+            .underlying("TestDomain/42")
+        )
+    }
+
     func testNativeSkipsTranslationAttributesMarkOnlyProtectedSpans() {
         guard #available(macOS 26.4, iOS 26.4, *) else {
             return
@@ -256,7 +367,7 @@ final class AppleTranslationEngineTests: XCTestCase {
     }
 
     @MainActor
-    func testSessionHostControllerRejectsWhenDetachedAndSerializesAndInvalidatesSamePair() async throws {
+    func testSessionHostControllerSerializesWhileExecutingAndInvalidatesSamePair() async throws {
         let controller = TranslationSessionHostController()
 
         // Fails fast when no SwiftUI host is attached.
@@ -271,38 +382,86 @@ final class AppleTranslationEngineTests: XCTestCase {
             }
         }
 
-        controller.attachHost()
+        let hostTokenA = controller.attachHost()
+        let hostTokenB = controller.attachHost()
         XCTAssertTrue(controller.isHostAttached)
 
-        let task1 = Task {
-            try await controller.prepareLanguagePack(from: .german, to: .chineseSimplified)
-        }
-        let task2 = Task {
-            try await controller.prepareLanguagePack(from: .german, to: .chineseSimplified)
-        }
+        // Detaching an older overlapping view token must NOT tear down the live host.
+        controller.detachHost(token: hostTokenA)
+        XCTAssertTrue(controller.isHostAttached)
 
+        // Start job 1 and pause it mid-execution; enqueue job 2 during job 1's await.
+        let job1 = Task {
+            try await controller.prepareLanguagePack(from: .german, to: .chineseSimplified)
+        }
         await Task.yield()
         let firstVersion = controller.configuration?.version
         XCTAssertEqual(controller.configurationActivationCount, 1)
 
-        var prepareRuns = 0
-        await controller.completeActiveJobForTesting(prepare: {
-            prepareRuns += 1
-        })
-        try await task1.value
+        var resumeJob1: CheckedContinuation<Void, Never>?
+        let exec1 = Task {
+            await controller.completeActiveJobForTesting(prepare: {
+                await withCheckedContinuation { continuation in
+                    resumeJob1 = continuation
+                }
+            })
+        }
+        await Task.yield()
 
-        // Second identical language pair must invalidate Configuration so SwiftUI re-runs `.translationTask`.
-        let secondVersion = controller.configuration?.version
+        // Enqueue job 2 while job 1 is actively executing: MUST NOT mutate
+        // configuration or interrupt job 1.
+        let job2 = Task {
+            try await controller.prepareLanguagePack(from: .german, to: .chineseSimplified)
+        }
+        await Task.yield()
+        XCTAssertEqual(
+            controller.configurationActivationCount,
+            1,
+            "Job 2 must stay queued while Job 1 is still executing"
+        )
+
+        // Finish job 1 -> job 2 immediately activates with an invalidated Configuration.
+        resumeJob1?.resume()
+        await exec1.value
+        try await job1.value
+
         XCTAssertEqual(controller.configurationActivationCount, 2)
-        if let firstVersion, let secondVersion {
+        if let firstVersion, let secondVersion = controller.configuration?.version {
             XCTAssertGreaterThan(secondVersion, firstVersion)
         }
 
-        await controller.completeActiveJobForTesting(prepare: {
-            prepareRuns += 1
-        })
-        try await task2.value
-        XCTAssertEqual(prepareRuns, 2)
+        await controller.completeActiveJobForTesting(prepare: {})
+        try await job2.value
         XCTAssertNil(controller.activeDownloadPair)
+
+        // Cancelling a queued job resolves it with `.cancelled` and leaves the
+        // host healthy. Detaching the last host fails remaining jobs.
+        let job3 = Task {
+            try await controller.prepareLanguagePack(from: .english, to: .chineseSimplified)
+        }
+        let job4 = Task {
+            try await controller.prepareLanguagePack(from: .french, to: .chineseSimplified)
+        }
+        await Task.yield()
+        job4.cancel()
+        do {
+            try await job4.value
+            XCTFail("Expected queued job4 to cancel")
+        } catch let error as TranslationEngineError {
+            XCTAssertEqual(error, .cancelled)
+        }
+
+        controller.detachHost(token: hostTokenB)
+        XCTAssertFalse(controller.isHostAttached)
+        do {
+            try await job3.value
+            XCTFail("Expected active job3 to fail on last host detach")
+        } catch let error as TranslationEngineError {
+            if case .engineUnavailable = error {
+                // expected
+            } else {
+                XCTFail("Unexpected error after detach: \(error)")
+            }
+        }
     }
 }

@@ -54,6 +54,97 @@ enum TranslationItemState: Equatable, Sendable {
         }
         return nil
     }
+
+    func rebindingID(_ id: String) -> TranslationItemState {
+        guard case .translated(let result) = self, result.id != id else {
+            return self
+        }
+        return .translated(
+            TranslationResult(
+                id: id,
+                translatedText: result.translatedText,
+                sourceLanguage: result.sourceLanguage,
+                targetLanguage: result.targetLanguage,
+                engineTier: result.engineTier,
+                providerDisplayName: result.providerDisplayName
+            )
+        )
+    }
+}
+
+/// Shared, cancellation-responsive in-flight waiter slot so `translate` and
+/// `prewarmChapter` deduplicate identical `(text, targetLanguage, glossary)`
+/// requests while each caller's own cancellation wakes up immediately.
+@MainActor
+private final class TranslationInFlightSlot {
+    let token: UUID
+    private var outcome: TranslationItemState?
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<TranslationItemState, Never>)] = []
+    private var cancelUnderlyingAction: (() -> Void)?
+
+    init(token: UUID, onCancelUnderlying: (() -> Void)? = nil) {
+        self.token = token
+        self.cancelUnderlyingAction = onCancelUnderlying
+    }
+
+    func setCancelUnderlying(_ action: @escaping () -> Void) {
+        self.cancelUnderlyingAction = action
+    }
+
+    var isResolved: Bool {
+        outcome != nil
+    }
+
+    func wait() async -> TranslationItemState {
+        if let outcome {
+            return outcome
+        }
+        if Task.isCancelled {
+            return .idle
+        }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let outcome = self.outcome {
+                    continuation.resume(returning: outcome)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(returning: .idle)
+                    return
+                }
+                self.waiters.append((waiterID, continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelWaiter(id: waiterID)
+            }
+        }
+    }
+
+    func resolve(_ state: TranslationItemState) {
+        guard outcome == nil else { return }
+        outcome = state
+        cancelUnderlyingAction = nil
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.continuation.resume(returning: state)
+        }
+    }
+
+    func cancelUnderlying() {
+        let action = cancelUnderlyingAction
+        cancelUnderlyingAction = nil
+        action?()
+        resolve(.idle)
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(returning: .idle)
+    }
 }
 
 /// Coordinates L0 synchronous cache lookup (0 ms), L1 chapter-entry batch
@@ -72,8 +163,21 @@ final class TranslationCoordinator {
     @ObservationIgnored private let languagePackPreparer: (@Sendable (TranslationLanguage, TranslationLanguage) async throws -> Void)?
     @ObservationIgnored private let transitionGate: TransitionFreezeGate?
     @ObservationIgnored private let clock: @Sendable () -> Date
-    @ObservationIgnored private var inFlightTasks: [String: Task<TranslationItemState, Never>] = [:]
+
+    /// Unified in-flight deduplication table shared by `translate` and
+    /// `prewarmChapter`, keyed by content-addressed `lookupKey`.
+    @ObservationIgnored private var inFlightByLookupKey: [String: TranslationInFlightSlot] = [:]
+
+    /// Generation token owning each `lookupKey`'s state and cache writes so a
+    /// superseded `forceRefresh` task can never overwrite newer results or
+    /// delete a newer task's in-flight slot.
+    @ObservationIgnored private var generationByLookupKey: [String: UUID] = [:]
+
+    /// Deduplicates concurrent explicit language-pack downloads per pair.
+    @ObservationIgnored private var inFlightDownloads: [TranslationLanguagePair: Task<Void, Error>] = [:]
+
     @ObservationIgnored private var settingsObserver: NSObjectProtocol?
+    @ObservationIgnored private var localeObserver: NSObjectProtocol?
 
     /// Mirrors `TranslationSettings.isAutoTranslateEnabled`, completely
     /// decoupled from `AISettings.enabled`.
@@ -132,14 +236,35 @@ final class TranslationCoordinator {
                 }
             }
         }
+
+        localeObserver = NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshTargetLanguage()
+            }
+        }
     }
 
     deinit {
         if let settingsObserver {
             NotificationCenter.default.removeObserver(settingsObserver)
         }
-        for task in inFlightTasks.values {
-            task.cancel()
+        if let localeObserver {
+            NotificationCenter.default.removeObserver(localeObserver)
+        }
+        let slots = Array(inFlightByLookupKey.values)
+        if !slots.isEmpty {
+            Task { @MainActor in
+                for slot in slots {
+                    slot.cancelUnderlying()
+                }
+            }
+        }
+        for download in inFlightDownloads.values {
+            download.cancel()
         }
     }
 
@@ -212,7 +337,7 @@ final class TranslationCoordinator {
         let target = overrideTarget ?? targetLanguage
         let key = lookupKey(for: input.text, targetLanguage: target, glossary: input.glossary)
         if let existing = statesByLookupKey[key] {
-            return existing
+            return existing.rebindingID(input.id)
         }
         if let hit = cachedTranslation(for: input, targetLanguage: target) {
             return .translated(hit)
@@ -224,7 +349,8 @@ final class TranslationCoordinator {
 
     /// Evaluates and translates a single item (L0 cache hit → mixed-language
     /// plan → engine batch → write cache). Deduplicates concurrent calls for
-    /// the same `(text, targetLanguage, glossary)`.
+    /// the same `(text, targetLanguage, glossary)` across both `translate` and
+    /// `prewarmChapter`.
     @discardableResult
     func translate(
         _ input: TranslationItemInput,
@@ -246,8 +372,9 @@ final class TranslationCoordinator {
             return state
         }
 
-        if !forceRefresh, let existingTask = inFlightTasks[key] {
-            return await existingTask.value
+        if !forceRefresh, let existingSlot = inFlightByLookupKey[key] {
+            let outcome = await existingSlot.wait()
+            return outcome.rebindingID(input.id)
         }
 
         let plan = MixedLanguageSplitter.split(
@@ -263,19 +390,55 @@ final class TranslationCoordinator {
             return .original
         }
 
+        // For `forceRefresh`, cancel any older in-flight slot and advance the
+        // generation token so the older task can never overwrite our state or
+        // clear our dedup entry.
+        if let previous = inFlightByLookupKey.removeValue(forKey: key) {
+            previous.cancelUnderlying()
+        }
+
+        let generation = UUID()
+        let slot = TranslationInFlightSlot(token: generation)
+        inFlightByLookupKey[key] = slot
+        generationByLookupKey[key] = generation
         statesByLookupKey[key] = .translating
 
-        let task = Task<TranslationItemState, Never> { @MainActor [weak self] in
-            guard let self else { return .failed }
-            defer { self.inFlightTasks.removeValue(forKey: key) }
-            let resolved = await self.executeSinglePlan(plan, input: input, target: target)
-            if !Task.isCancelled {
-                self.statesByLookupKey[key] = resolved
+        let workTask = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else {
+                slot.resolve(.idle)
+                return
             }
-            return resolved
+            let resolved = await self.executeSinglePlan(
+                plan,
+                input: input,
+                target: target,
+                generation: generation,
+                lookupKey: key
+            )
+            let isCurrentGeneration = self.generationByLookupKey[key] == generation
+            if self.inFlightByLookupKey[key]?.token == generation {
+                self.inFlightByLookupKey.removeValue(forKey: key)
+            }
+            if isCurrentGeneration {
+                if Task.isCancelled || resolved == .idle {
+                    if self.statesByLookupKey[key] == .translating {
+                        self.statesByLookupKey.removeValue(forKey: key)
+                    }
+                    slot.resolve(.idle)
+                } else {
+                    self.statesByLookupKey[key] = resolved
+                    slot.resolve(resolved)
+                }
+            } else {
+                slot.resolve(.idle)
+            }
         }
-        inFlightTasks[key] = task
-        return await task.value
+        slot.setCancelUnderlying {
+            workTask.cancel()
+        }
+
+        let outcome = await slot.wait()
+        return outcome.rebindingID(input.id)
     }
 
     // MARK: - L1 Chapter-Entry Batch Pre-Warm
@@ -283,13 +446,15 @@ final class TranslationCoordinator {
     /// Pre-warms translations for every uncached foreign-language item in a
     /// chapter or page.
     ///
+    /// - Respects `isAutoTranslateEnabled` per-item so `.automatic` items skip
+    ///   when disabled while `.manual` retry items still run after an explicit
+    ///   language-pack download.
     /// - Waits for `TransitionFreezeGate.waitUntilSettled()` when
     ///   `waitForTransition` is `true` so navigation/hero animations stay
     ///   locked at 120 Hz.
-    /// - Serves L0 cache hits immediately without hitting the engine.
-    /// - Buckets all translatable segments across every uncached item by
-    ///   source language so Apple `TranslationSession` executes one batch per
-    ///   source language.
+    /// - Deduplicates identical texts within the same batch and shares
+    ///   in-flight slots with concurrent `translate(...)` calls.
+    /// - Rolls back any `.translating` entries cleanly if cancelled.
     /// - Never triggers language-pack downloads; uninstalled `.supported`
     ///   pairs publish `.needsLanguagePack(source:target:)`.
     @discardableResult
@@ -298,8 +463,18 @@ final class TranslationCoordinator {
         targetLanguage overrideTarget: TranslationLanguage? = nil,
         waitForTransition: Bool = true
     ) async -> [String: TranslationItemState] {
-        guard isAutoTranslateEnabled, !items.isEmpty else {
-            return [:]
+        guard !items.isEmpty else { return [:] }
+
+        let hasEligibleItem = items.contains { item in
+            !(item.trigger == .automatic && (!isAutoTranslateEnabled || item.author == .own))
+        }
+        guard hasEligibleItem else {
+            var skipped: [String: TranslationItemState] = [:]
+            skipped.reserveCapacity(items.count)
+            for item in items {
+                skipped[item.id] = .original
+            }
+            return skipped
         }
 
         if waitForTransition, let transitionGate {
@@ -311,30 +486,71 @@ final class TranslationCoordinator {
         var resultsByItemID: [String: TranslationItemState] = [:]
         resultsByItemID.reserveCapacity(items.count)
 
-        struct PlannedItem {
-            let input: TranslationItemInput
+        struct PlannedGroup {
+            let representative: TranslationItemInput
             let lookupKey: String
+            let generation: UUID
+            let slot: TranslationInFlightSlot
             let plan: TranslationPlan
-            let segmentIDMap: [String: String] // requestID -> segment.id
+            /// Ordered mapping from `TranslationSegment.id` to engine `requestID`.
+            let requestIDBySegmentID: [String: String]
+            var memberInputs: [TranslationItemInput]
         }
 
-        var plannedItems: [PlannedItem] = []
+        var plannedGroups: [PlannedGroup] = []
+        var plannedIndexByLookupKey: [String: Int] = [:]
+        var awaitedExisting: [(input: TranslationItemInput, slot: TranslationInFlightSlot)] = []
         var requestsBySource: [TranslationLanguage: [TranslationRequest]] = [:]
         var sourceOrder: [TranslationLanguage] = []
 
-        // Pass 1: L0 cache check & segmentation planning.
+        // Ensure cancellation or early return never leaves any owned item stuck
+        // at `.translating` or hanging a concurrent waiter.
+        defer {
+            for group in plannedGroups {
+                if inFlightByLookupKey[group.lookupKey]?.token == group.generation {
+                    inFlightByLookupKey.removeValue(forKey: group.lookupKey)
+                }
+                if !group.slot.isResolved {
+                    if generationByLookupKey[group.lookupKey] == group.generation,
+                       statesByLookupKey[group.lookupKey] == .translating
+                    {
+                        statesByLookupKey.removeValue(forKey: group.lookupKey)
+                    }
+                    group.slot.resolve(.idle)
+                }
+            }
+        }
+
+        // Pass 1: Per-item filtering, L0 cache hits, in-flight dedup, and
+        // segmentation planning.
         for item in items {
             guard !Task.isCancelled else { return resultsByItemID }
 
-            if item.trigger == .automatic && item.author == .own {
+            if item.trigger == .automatic && (!isAutoTranslateEnabled || item.author == .own) {
                 resultsByItemID[item.id] = .original
                 continue
             }
+
             let key = lookupKey(for: item.text, targetLanguage: target, glossary: item.glossary)
             if let hit = cachedTranslation(for: item, targetLanguage: target) {
                 let state = TranslationItemState.translated(hit)
                 statesByLookupKey[key] = state
                 resultsByItemID[item.id] = state
+                continue
+            }
+
+            // Duplicate item within this same prewarm call: attach to the group
+            // so the engine only translates the text once.
+            if let groupIndex = plannedIndexByLookupKey[key] {
+                plannedGroups[groupIndex].memberInputs.append(item)
+                continue
+            }
+
+            // Already being translated by a concurrent `translate` or
+            // `prewarmChapter` call: share its in-flight slot instead of
+            // issuing a duplicate engine request.
+            if let existingSlot = inFlightByLookupKey[key] {
+                awaitedExisting.append((item, existingSlot))
                 continue
             }
 
@@ -352,11 +568,12 @@ final class TranslationCoordinator {
                 continue
             }
 
-            var segmentIDMap: [String: String] = [:]
+            let groupIndex = plannedGroups.count
+            var requestIDBySegmentID: [String: String] = [:]
             for segment in plan.translatableSegments {
                 guard let source = segment.sourceLanguage else { continue }
-                let requestID = "\(plannedItems.count):\(segment.id)"
-                segmentIDMap[requestID] = segment.id
+                let requestID = "\(groupIndex):\(segment.id)"
+                requestIDBySegmentID[segment.id] = requestID
                 if requestsBySource[source] == nil {
                     sourceOrder.append(source)
                 }
@@ -371,19 +588,24 @@ final class TranslationCoordinator {
                 )
             }
 
+            let generation = UUID()
+            let slot = TranslationInFlightSlot(token: generation)
+            inFlightByLookupKey[key] = slot
+            generationByLookupKey[key] = generation
             statesByLookupKey[key] = .translating
-            plannedItems.append(
-                PlannedItem(
-                    input: item,
+
+            plannedGroups.append(
+                PlannedGroup(
+                    representative: item,
                     lookupKey: key,
+                    generation: generation,
+                    slot: slot,
                     plan: plan,
-                    segmentIDMap: segmentIDMap
+                    requestIDBySegmentID: requestIDBySegmentID,
+                    memberInputs: [item]
                 )
             )
-        }
-
-        guard !plannedItems.isEmpty else {
-            return resultsByItemID
+            plannedIndexByLookupKey[key] = groupIndex
         }
 
         // Pass 2: Availability gate & one batch call per installed source language.
@@ -391,101 +613,121 @@ final class TranslationCoordinator {
         var translatedByRequestID: [String: TranslationResult] = [:]
         var failedSources: Set<TranslationLanguage> = []
 
-        for source in sourceOrder {
-            guard !Task.isCancelled else { return resultsByItemID }
-            let status = await engine.availability(from: source, to: target)
-            availabilityBySource[source] = status
+        if !plannedGroups.isEmpty {
+            for source in sourceOrder {
+                guard !Task.isCancelled else { return resultsByItemID }
+                let status = await engine.availability(from: source, to: target)
+                availabilityBySource[source] = status
 
-            guard status == .installed, let batchRequests = requestsBySource[source], !batchRequests.isEmpty else {
-                continue
+                guard status == .installed, let batchRequests = requestsBySource[source], !batchRequests.isEmpty else {
+                    continue
+                }
+
+                do {
+                    let batchResults = try await engine.translateBatch(batchRequests)
+                    for result in batchResults {
+                        translatedByRequestID[result.id] = result
+                    }
+                } catch TranslationEngineError.languagePackNotInstalled {
+                    availabilityBySource[source] = .supported
+                } catch TranslationEngineError.unsupportedLanguagePair {
+                    availabilityBySource[source] = .unsupported
+                } catch TranslationEngineError.cancelled {
+                    return resultsByItemID
+                } catch is CancellationError {
+                    return resultsByItemID
+                } catch {
+                    MomentsLog.error(.app, "translation-chapter-batch-failed", error: error)
+                    failedSources.insert(source)
+                }
             }
 
-            do {
-                let batchResults = try await engine.translateBatch(batchRequests)
-                for result in batchResults {
-                    translatedByRequestID[result.id] = result
+            guard !Task.isCancelled else { return resultsByItemID }
+
+            // Pass 3: Deterministically reassemble each planned group in
+            // document order, verify every translatable segment arrived, write
+            // cache, and resolve shared in-flight slots.
+            let now = clock()
+            for group in plannedGroups {
+                let orderedSources = Self.orderedSourceLanguages(in: group.plan)
+                let isCurrentGeneration = generationByLookupKey[group.lookupKey] == group.generation
+
+                let finalState: TranslationItemState
+                if let missingSource = orderedSources.first(where: { availabilityBySource[$0] == .supported }) {
+                    finalState = .needsLanguagePack(source: missingSource, target: target)
+                } else if let unsupportedSource = orderedSources.first(where: { availabilityBySource[$0] == .unsupported }) {
+                    finalState = .unsupported(source: unsupportedSource, target: target)
+                } else if orderedSources.contains(where: { failedSources.contains($0) }) {
+                    finalState = .failed
+                } else {
+                    var segmentTranslations: [String: String] = [:]
+                    var primarySource: TranslationLanguage?
+                    var tier = engine.engineTier
+                    var providerName = engine.providerDisplayName
+                    let expectedSegments = group.plan.translatableSegments
+                    var allSegmentsPresent = !expectedSegments.isEmpty
+
+                    for segment in expectedSegments {
+                        guard let requestID = group.requestIDBySegmentID[segment.id],
+                              let result = translatedByRequestID[requestID]
+                        else {
+                            allSegmentsPresent = false
+                            break
+                        }
+                        segmentTranslations[segment.id] = result.translatedText
+                        if primarySource == nil {
+                            primarySource = result.sourceLanguage
+                            tier = result.engineTier
+                            providerName = result.providerDisplayName
+                        }
+                    }
+
+                    if allSegmentsPresent, let resolvedSource = primarySource {
+                        let reassembled = group.plan.reassemble(translations: segmentTranslations)
+                        let finalResult = TranslationResult(
+                            id: group.representative.id,
+                            translatedText: reassembled,
+                            sourceLanguage: resolvedSource,
+                            targetLanguage: target,
+                            engineTier: tier,
+                            providerDisplayName: providerName
+                        )
+                        if isCurrentGeneration {
+                            cache.store(
+                                result: finalResult,
+                                sourceText: group.representative.text,
+                                glossary: group.representative.glossary,
+                                now: now
+                            )
+                        }
+                        finalState = .translated(finalResult)
+                    } else {
+                        finalState = .failed
+                    }
                 }
-            } catch TranslationEngineError.languagePackNotInstalled {
-                availabilityBySource[source] = .supported
-            } catch TranslationEngineError.unsupportedLanguagePair {
-                availabilityBySource[source] = .unsupported
-            } catch TranslationEngineError.cancelled {
-                return resultsByItemID
-            } catch {
-                MomentsLog.error(.app, "translation-chapter-batch-failed", error: error)
-                failedSources.insert(source)
+
+                if inFlightByLookupKey[group.lookupKey]?.token == group.generation {
+                    inFlightByLookupKey.removeValue(forKey: group.lookupKey)
+                }
+                if isCurrentGeneration {
+                    statesByLookupKey[group.lookupKey] = finalState
+                    group.slot.resolve(finalState)
+                } else {
+                    group.slot.resolve(.idle)
+                }
+
+                for member in group.memberInputs {
+                    resultsByItemID[member.id] = finalState.rebindingID(member.id)
+                }
             }
         }
 
-        guard !Task.isCancelled else { return resultsByItemID }
-
-        // Pass 3: Reassemble each item, write cache, and publish state.
-        let now = clock()
-        for planned in plannedItems {
-            let sourcesNeeded = Set(planned.plan.translatableSegments.compactMap(\.sourceLanguage))
-
-            if let missingSource = sourcesNeeded.first(where: { availabilityBySource[$0] == .supported }) {
-                let state = TranslationItemState.needsLanguagePack(source: missingSource, target: target)
-                statesByLookupKey[planned.lookupKey] = state
-                resultsByItemID[planned.input.id] = state
-                continue
-            }
-
-            if let unsupportedSource = sourcesNeeded.first(where: { availabilityBySource[$0] == .unsupported }) {
-                let state = TranslationItemState.unsupported(source: unsupportedSource, target: target)
-                statesByLookupKey[planned.lookupKey] = state
-                resultsByItemID[planned.input.id] = state
-                continue
-            }
-
-            if sourcesNeeded.contains(where: { failedSources.contains($0) }) {
-                statesByLookupKey[planned.lookupKey] = .failed
-                resultsByItemID[planned.input.id] = .failed
-                continue
-            }
-
-            var segmentTranslations: [String: String] = [:]
-            var primarySource: TranslationLanguage?
-            var tier = engine.engineTier
-            var providerName = engine.providerDisplayName
-
-            for (requestID, segmentID) in planned.segmentIDMap {
-                if let result = translatedByRequestID[requestID] {
-                    segmentTranslations[segmentID] = result.translatedText
-                    if primarySource == nil {
-                        primarySource = result.sourceLanguage
-                        tier = result.engineTier
-                        providerName = result.providerDisplayName
-                    }
-                }
-            }
-
-            guard let resolvedSource = primarySource ?? planned.plan.translatableSegments.first?.sourceLanguage else {
-                statesByLookupKey[planned.lookupKey] = .failed
-                resultsByItemID[planned.input.id] = .failed
-                continue
-            }
-
-            let reassembled = planned.plan.reassemble(translations: segmentTranslations)
-            let finalResult = TranslationResult(
-                id: planned.input.id,
-                translatedText: reassembled,
-                sourceLanguage: resolvedSource,
-                targetLanguage: target,
-                engineTier: tier,
-                providerDisplayName: providerName
-            )
-
-            cache.store(
-                result: finalResult,
-                sourceText: planned.input.text,
-                glossary: planned.input.glossary,
-                now: now
-            )
-
-            let state = TranslationItemState.translated(finalResult)
-            statesByLookupKey[planned.lookupKey] = state
-            resultsByItemID[planned.input.id] = state
+        // Pass 4: Collect outcomes for items that piggybacked on already
+        // in-flight translations.
+        for (item, slot) in awaitedExisting {
+            guard !Task.isCancelled else { return resultsByItemID }
+            let outcome = await slot.wait()
+            resultsByItemID[item.id] = outcome.rebindingID(item.id)
         }
 
         return resultsByItemID
@@ -494,8 +736,8 @@ final class TranslationCoordinator {
     // MARK: - Explicit User-Triggered Language Pack Download
 
     /// Triggers Apple's native download prompt for `(source, target)` ONLY
-    /// when invoked by an explicit user tap, then retries `retryItems` if
-    /// supplied.
+    /// when invoked by an explicit user tap, deduplicating concurrent taps on
+    /// the same pair, then retries `retryItems` if supplied.
     func requestLanguagePackDownload(
         from source: TranslationLanguage,
         to target: TranslationLanguage,
@@ -506,11 +748,25 @@ final class TranslationCoordinator {
                 reason: "No language pack preparer is configured"
             )
         }
-        let pair = TranslationLanguagePair(source: source, target: target)
-        downloadingPairs.insert(pair)
-        defer { downloadingPairs.remove(pair) }
 
-        try await languagePackPreparer(source, target)
+        let pair = TranslationLanguagePair(source: source, target: target)
+        let downloadTask: Task<Void, Error>
+        if let existing = inFlightDownloads[pair] {
+            downloadTask = existing
+        } else {
+            downloadingPairs.insert(pair)
+            let created = Task<Void, Error> { @MainActor [weak self] in
+                defer {
+                    self?.inFlightDownloads.removeValue(forKey: pair)
+                    self?.downloadingPairs.remove(pair)
+                }
+                try await languagePackPreparer(source, target)
+            }
+            inFlightDownloads[pair] = created
+            downloadTask = created
+        }
+
+        try await downloadTask.value
 
         if !retryItems.isEmpty {
             _ = await prewarmChapter(retryItems, targetLanguage: target, waitForTransition: false)
@@ -526,26 +782,34 @@ final class TranslationCoordinator {
         forSourceText sourceText: String,
         glossary: TranslationGlossary = .empty
     ) {
+        let key = lookupKey(
+            for: sourceText,
+            targetLanguage: result.targetLanguage,
+            glossary: glossary
+        )
+        let overrideGeneration = UUID()
+        generationByLookupKey[key] = overrideGeneration
+        if let previous = inFlightByLookupKey.removeValue(forKey: key) {
+            previous.cancelUnderlying()
+        }
+
         cache.store(
             result: result,
             sourceText: sourceText,
             glossary: glossary,
             now: clock()
         )
-        let key = lookupKey(
-            for: sourceText,
-            targetLanguage: result.targetLanguage,
-            glossary: glossary
-        )
         statesByLookupKey[key] = .translated(result)
     }
 
     /// Clears all cached translations and resets in-memory observable state.
     func resetCache() {
-        for task in inFlightTasks.values {
-            task.cancel()
+        let slots = inFlightByLookupKey.values
+        inFlightByLookupKey.removeAll()
+        generationByLookupKey.removeAll()
+        for slot in slots {
+            slot.cancelUnderlying()
         }
-        inFlightTasks.removeAll()
         statesByLookupKey.removeAll()
         cache.clearAll()
     }
@@ -555,14 +819,12 @@ final class TranslationCoordinator {
     private func executeSinglePlan(
         _ plan: TranslationPlan,
         input: TranslationItemInput,
-        target: TranslationLanguage
+        target: TranslationLanguage,
+        generation: UUID,
+        lookupKey: String
     ) async -> TranslationItemState {
         let buckets = plan.segmentsBySourceLanguage
-        let orderedSources = plan.translatableSegments
-            .compactMap(\.sourceLanguage)
-            .reduce(into: [TranslationLanguage]()) { acc, lang in
-                if !acc.contains(lang) { acc.append(lang) }
-            }
+        let orderedSources = Self.orderedSourceLanguages(in: plan)
 
         var segmentTranslations: [String: String] = [:]
         var tier = engine.engineTier
@@ -604,15 +866,26 @@ final class TranslationCoordinator {
                 return .unsupported(source: badSource, target: badTarget)
             } catch TranslationEngineError.cancelled {
                 return .idle
+            } catch is CancellationError {
+                return .idle
             } catch {
                 MomentsLog.error(.app, "translation-item-failed", error: error)
                 return .failed
             }
         }
 
-        guard let primarySource = orderedSources.first else {
-            return .original
+        if Task.isCancelled { return .idle }
+
+        // Require every translatable segment to have a real translation before
+        // publishing `.translated` or persisting to the 90-day cache.
+        let expectedSegments = plan.translatableSegments
+        guard !expectedSegments.isEmpty,
+              expectedSegments.allSatisfy({ segmentTranslations[$0.id] != nil }),
+              let primarySource = orderedSources.first
+        else {
+            return .failed
         }
+
         let reassembled = plan.reassemble(translations: segmentTranslations)
         let finalResult = TranslationResult(
             id: input.id,
@@ -623,12 +896,23 @@ final class TranslationCoordinator {
             providerDisplayName: providerName
         )
 
-        cache.store(
-            result: finalResult,
-            sourceText: input.text,
-            glossary: input.glossary,
-            now: clock()
-        )
+        if generationByLookupKey[lookupKey] == generation {
+            cache.store(
+                result: finalResult,
+                sourceText: input.text,
+                glossary: input.glossary,
+                now: clock()
+            )
+        }
         return .translated(finalResult)
+    }
+
+    private static func orderedSourceLanguages(in plan: TranslationPlan) -> [TranslationLanguage] {
+        var ordered: [TranslationLanguage] = []
+        for segment in plan.translatableSegments {
+            guard let source = segment.sourceLanguage, !ordered.contains(source) else { continue }
+            ordered.append(source)
+        }
+        return ordered
     }
 }

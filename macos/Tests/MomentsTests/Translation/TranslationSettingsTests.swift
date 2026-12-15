@@ -87,5 +87,15 @@ final class TranslationSettingsTests: XCTestCase {
             ),
             .chineseSimplified
         )
+
+        // Custom test UserDefaults suite reads its own AppleLanguages override.
+        defaults.set(["de"], forKey: "AppleLanguages")
+        XCTAssertEqual(
+            TranslationSettings.resolveViewerTargetLanguage(
+                defaults: defaults,
+                systemPreferredLanguages: ["fr-FR"]
+            ),
+            .german
+        )
     }
 }

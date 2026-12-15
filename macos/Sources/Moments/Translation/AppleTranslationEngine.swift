@@ -132,6 +132,9 @@ struct LiveAppleTranslationBackend: AppleTranslationBackend {
 ///   `TranslationEngineError.languagePackNotInstalled` without invoking
 ///   `prepareTranslation()`. Only explicit calls to `prepareLanguagePack(from:to:)`
 ///   present Apple's download sheet.
+/// - **Never masquerades errors as translations**: missing batch responses or
+///   failed/cancelled corruption retries propagate errors instead of returning
+///   untranslated source text.
 final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
     static let defaultProviderDisplayName = "Apple"
 
@@ -245,6 +248,35 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
             try Task.checkCancellation()
             guard let items = buckets[bucketKey], !items.isEmpty else { continue }
 
+            // Protect spans first so text composed solely of protected terms,
+            // URLs, emojis, and punctuation (e.g. "Lukas 🌅") short-circuits
+            // without sending placeholder-only tokens ("⟪M0⟫ ⟪M1⟫") to NMT.
+            var itemsToTranslate: [(index: Int, request: TranslationRequest, protected: ProtectedText)] = []
+            itemsToTranslate.reserveCapacity(items.count)
+
+            for item in items {
+                let protected = GlossaryProtector.protect(
+                    item.request.text,
+                    glossary: item.request.glossary,
+                    sourceLanguage: item.request.sourceLanguage,
+                    targetLanguage: item.request.targetLanguage
+                )
+                if Self.isFullyProtected(protected) {
+                    outputs[item.index] = TranslationResult(
+                        id: item.request.id,
+                        translatedText: item.request.text,
+                        sourceLanguage: item.request.sourceLanguage,
+                        targetLanguage: item.request.targetLanguage,
+                        engineTier: engineTier,
+                        providerDisplayName: providerDisplayName
+                    )
+                } else {
+                    itemsToTranslate.append((item.index, item.request, protected))
+                }
+            }
+
+            guard !itemsToTranslate.isEmpty else { continue }
+
             // Strictly gate on `.installed` before touching any session so
             // neither direct 26+ nor macOS 15 host paths can ever silently
             // present a download dialog in the background.
@@ -264,17 +296,7 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
                 )
             }
 
-            let protectedItems: [(index: Int, request: TranslationRequest, protected: ProtectedText)] = items.map { item in
-                let protected = GlossaryProtector.protect(
-                    item.request.text,
-                    glossary: item.request.glossary,
-                    sourceLanguage: item.request.sourceLanguage,
-                    targetLanguage: item.request.targetLanguage
-                )
-                return (item.index, item.request, protected)
-            }
-
-            let payloads = protectedItems.map {
+            let payloads = itemsToTranslate.map {
                 TranslationSessionPayload(
                     id: $0.request.id,
                     protectedText: $0.protected
@@ -293,8 +315,12 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
             let usesNativeSkip = backend.supportsNativeSkipsTranslation
             var corruptedRetries: [(index: Int, request: TranslationRequest, protected: ProtectedText)] = []
 
-            for item in protectedItems {
-                let rawTranslated = rawTranslations[item.request.id] ?? item.request.text
+            for item in itemsToTranslate {
+                guard let rawTranslated = rawTranslations[item.request.id] else {
+                    throw TranslationEngineError.underlying(
+                        "Missing translation response for request \(item.request.id)"
+                    )
+                }
                 if usesNativeSkip || item.protected.mappings.isEmpty {
                     outputs[item.index] = TranslationResult(
                         id: item.request.id,
@@ -322,6 +348,7 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
             }
 
             if !corruptedRetries.isEmpty {
+                try Task.checkCancellation()
                 let retryPayloads = corruptedRetries.map {
                     TranslationSessionPayload(
                         id: $0.request.id,
@@ -329,14 +356,21 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
                         bypassProtection: true
                     )
                 }
-                let retryResults = (try? await executeBatch(
+                // Propagate cancellation, language-pack, and session errors
+                // rather than swallowing them and masquerading original text as
+                // a successful translation.
+                let retryResults = try await executeBatch(
                     retryPayloads,
                     source: bucketKey.source,
                     target: bucketKey.target
-                )) ?? [:]
+                )
 
                 for item in corruptedRetries {
-                    let finalText = retryResults[item.request.id] ?? item.request.text
+                    guard let finalText = retryResults[item.request.id] else {
+                        throw TranslationEngineError.underlying(
+                            "Missing retry translation response for request \(item.request.id)"
+                        )
+                    }
                     outputs[item.index] = TranslationResult(
                         id: item.request.id,
                         translatedText: finalText,
@@ -349,7 +383,14 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
             }
         }
 
-        return outputs.compactMap { $0 }
+        return try outputs.enumerated().map { index, result in
+            guard let result else {
+                throw TranslationEngineError.underlying(
+                    "Missing translation result at index \(index)"
+                )
+            }
+            return result
+        }
     }
 
     // MARK: - Session Execution Helpers
@@ -359,25 +400,50 @@ final class AppleTranslationEngine: TranslationEngine, @unchecked Sendable {
         source: TranslationLanguage,
         target: TranslationLanguage
     ) async throws -> [String: String] {
-        if backend.supportsDirectBackgroundSession {
-            return try await backend.translateBatchDirect(
+        do {
+            if backend.supportsDirectBackgroundSession {
+                return try await backend.translateBatchDirect(
+                    payloads,
+                    source: source,
+                    target: target,
+                    preferHighFidelity: preferHighFidelity
+                )
+            }
+            guard let hostBridge else {
+                throw TranslationEngineError.engineUnavailable(
+                    reason: "TranslationSessionHost is required on macOS 15"
+                )
+            }
+            return try await hostBridge.translateBatchViaHost(
                 payloads,
                 source: source,
                 target: target,
                 preferHighFidelity: preferHighFidelity
             )
+        } catch {
+            throw Self.mapTranslationError(error, source: source, target: target)
         }
-        guard let hostBridge else {
-            throw TranslationEngineError.engineUnavailable(
-                reason: "TranslationSessionHost is required on macOS 15"
-            )
+    }
+
+    /// Returns `true` when removing all protected spans leaves no translatable
+    /// letters (for example `"Lukas 🌅"` or `"小满 — https://example.com"`).
+    static func isFullyProtected(_ protectedText: ProtectedText) -> Bool {
+        guard protectedText.hasProtectedSpans else { return false }
+        let original = protectedText.originalText
+        var cursor = original.startIndex
+        var residual = ""
+        for span in protectedText.spans {
+            if cursor < span.range.lowerBound {
+                residual.append(contentsOf: original[cursor..<span.range.lowerBound])
+            }
+            if cursor < span.range.upperBound {
+                cursor = span.range.upperBound
+            }
         }
-        return try await hostBridge.translateBatchViaHost(
-            payloads,
-            source: source,
-            target: target,
-            preferHighFidelity: preferHighFidelity
-        )
+        if cursor < original.endIndex {
+            residual.append(contentsOf: original[cursor..<original.endIndex])
+        }
+        return !LanguageDetectionRules.hasTranslatableContent(residual)
     }
 
     /// Runs a batch of `TranslationSessionPayload`s against an active Apple

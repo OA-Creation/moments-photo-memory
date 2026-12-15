@@ -27,23 +27,50 @@ struct TranslationCacheEntry: Equatable, Sendable {
 }
 
 /// Snapshot of the library store's identity beside the cache so account
-/// switches (`Moments.store-owner`), backup restores (`BackupRestoreNotice`),
-/// and store replacements (`Moments.store` file inode) automatically clear
-/// stale cached translations without modifying `LibraryBackup.swift`.
+/// switches (`Moments.store-owner`), backup restores (`BackupRestoreNotice`
+/// with `failure == nil`), and store replacements (`Moments.store` file inode)
+/// automatically clear stale cached translations without modifying
+/// `LibraryBackup.swift`.
+///
+/// The stable store identity (`ownerHash`, `storeFileNumber`,
+/// `storeCreationTimestamp`) is tracked separately from one-shot restore
+/// notices so dismissing `BackupRestoreAlert` (which clears
+/// `BackupRestoreNotice` to `nil`) never falsely invalidates the cache.
 struct TranslationLibraryIdentity: Equatable, Sendable {
     let ownerHash: String?
-    let restoredBackupTimestamp: TimeInterval?
     let storeFileNumber: UInt64?
+    let storeCreationTimestamp: TimeInterval?
+    /// Populated ONLY when `BackupRestoreNotice` reports a successful restore
+    /// (`failure == nil` and `restoredBackupDate != nil`).
+    let successfulRestoreTimestamp: TimeInterval?
 
-    var serialized: String {
-        let owner = ownerHash ?? ""
-        let restored = restoredBackupTimestamp.map { String(format: "%.3f", $0) } ?? ""
-        let inode = storeFileNumber.map(String.init) ?? ""
-        return "\(owner)|\(restored)|\(inode)"
+    init(
+        ownerHash: String? = nil,
+        storeFileNumber: UInt64? = nil,
+        storeCreationTimestamp: TimeInterval? = nil,
+        successfulRestoreTimestamp: TimeInterval? = nil
+    ) {
+        self.ownerHash = ownerHash
+        self.storeFileNumber = storeFileNumber
+        self.storeCreationTimestamp = storeCreationTimestamp
+        self.successfulRestoreTimestamp = successfulRestoreTimestamp
     }
 
-    var isEmpty: Bool {
-        ownerHash == nil && restoredBackupTimestamp == nil && storeFileNumber == nil
+    /// Stable serialized identity of the store on disk (excludes one-shot
+    /// restore alert notices).
+    var stableSerialized: String {
+        let owner = ownerHash ?? ""
+        let inode = storeFileNumber.map(String.init) ?? ""
+        let created = storeCreationTimestamp.map { String(format: "%.3f", $0) } ?? ""
+        return "\(owner)|\(inode)|\(created)"
+    }
+
+    var hasStableIdentity: Bool {
+        ownerHash != nil || storeFileNumber != nil || storeCreationTimestamp != nil
+    }
+
+    var restoreEventSerialized: String? {
+        successfulRestoreTimestamp.map { String(format: "%.3f", $0) }
     }
 
     static func capture(
@@ -62,16 +89,26 @@ struct TranslationLibraryIdentity: Equatable, Sendable {
             ownerHash = nil
         }
 
-        let restoredTimestamp = BackupRestoreNotice.read(defaults)?.restoredBackupDate?.timeIntervalSinceReferenceDate
+        let successfulRestoreTimestamp: TimeInterval?
+        if let notice = BackupRestoreNotice.read(defaults),
+           notice.failure == nil,
+           let restoredDate = notice.restoredBackupDate
+        {
+            successfulRestoreTimestamp = restoredDate.timeIntervalSinceReferenceDate
+        } else {
+            successfulRestoreTimestamp = nil
+        }
 
         let storeURL = storeFolder.appending(path: storeName)
         let attributes = try? FileManager.default.attributesOfItem(atPath: storeURL.path)
         let fileNumber = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+        let creationTimestamp = (attributes?[.creationDate] as? Date)?.timeIntervalSinceReferenceDate
 
         return TranslationLibraryIdentity(
             ownerHash: ownerHash,
-            restoredBackupTimestamp: restoredTimestamp,
-            storeFileNumber: fileNumber
+            storeFileNumber: fileNumber,
+            storeCreationTimestamp: creationTimestamp,
+            successfulRestoreTimestamp: successfulRestoreTimestamp
         )
     }
 }
@@ -80,15 +117,20 @@ struct TranslationLibraryIdentity: Equatable, Sendable {
 ///
 /// Design invariants:
 /// - **Zero SwiftData schema changes**: backed by a standalone SQLite database
-///   (`translations.sqlite`) plus a bounded in-memory lookup table for 0 ms L0
-///   rendering hits.
+///   (`translations.sqlite`) plus bounded in-memory lookup tables for both
+///   exact-key and `bestEntry` 0 ms L0 rendering hits with zero main-thread
+///   SQLite I/O on warm reads.
 /// - **Content-addressed keys**: keyed by
 ///   `(SHA256(sourceText), targetLanguage, engineTier, glossaryHash)` via
 ///   `TranslationCacheKey`. Editing the source text changes its SHA-256 and
 ///   automatically triggers retranslation.
 /// - **Bounded LRU retention**: entries older than `maxAge` (default 90 days)
 ///   are expired and oldest-accessed entries are evicted whenever total stored
-///   size exceeds `maxBytes` (default 20 MB).
+///   size exceeds `maxBytes` (default 20 MB). Disk `last_accessed_at` updates
+///   are throttled (default 1 hour) and flushed before byte-budget pruning.
+/// - **Privacy-clean reset**: `clearAll()` closes and removes
+///   `translations.sqlite`, `-wal`, and `-shm` before recreating a clean empty
+///   database so previous-account plaintext never lingers in WAL or free pages.
 /// - **Excluded from backups**: never copied into Moments' rolling daily
 ///   backups (`LibraryBackup.makeBackup`) and marked `isExcludedFromBackup`
 ///   for system/iCloud device backups.
@@ -102,20 +144,52 @@ final class TranslationCache: @unchecked Sendable {
     static let defaultMaxBytes: Int = 20 * 1_024 * 1_024
     /// Maximum entries kept hot in the synchronous L0 memory dictionary.
     static let defaultMemoryLimit: Int = 2_000
+    /// Minimum elapsed seconds between disk `last_accessed_at` UPDATE writes
+    /// so hot main-thread L0 reads never incur synchronous SQLite write I/O.
+    static let defaultTouchWriteInterval: TimeInterval = 3_600
 
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static let identityMetaKey = "library_identity"
+    private static let restoreMetaKey = "last_seen_restore_timestamp"
+
+    private struct BestLookupKey: Hashable {
+        let sourceHash: String
+        let targetCode: String
+        let glossaryHash: String
+        let formatVersion: Int
+    }
 
     let directoryURL: URL
     let maxAge: TimeInterval
     let maxBytes: Int
     let memoryLimit: Int
+    let touchWriteInterval: TimeInterval
 
     private let lock = NSLock()
     private var database: OpaquePointer?
     private var memoryByStorageKey: [String: TranslationCacheEntry] = [:]
+    private var memoryBestByKey: [BestLookupKey: TranslationCacheEntry] = [:]
+    private var lastPersistedAccessByStorageKey: [String: Date] = [:]
+    private var dirtyAccessByStorageKey: [String: Date] = [:]
     private var totalStoredBytes: Int = 0
     private var cachedEntryCount: Int = 0
+
+    /// Internal diagnostics counters verified by unit tests to ensure warm L0
+    /// `bestEntry` reads perform zero SQLite reads or writes.
+    private var _sqliteReadCount: Int = 0
+    private var _sqliteTouchWriteCount: Int = 0
+
+    var sqliteReadCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _sqliteReadCount
+    }
+
+    var sqliteTouchWriteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _sqliteTouchWriteCount
+    }
 
     /// Returns `<storeFolder>/TranslationCache/`.
     static func directoryURL(storeFolder: URL = MomentsPersistence.defaultStoreFolder()) -> URL {
@@ -148,12 +222,14 @@ final class TranslationCache: @unchecked Sendable {
         directoryURL: URL = TranslationCache.liveDirectoryURL(),
         maxAge: TimeInterval = TranslationCache.defaultMaxAge,
         maxBytes: Int = TranslationCache.defaultMaxBytes,
-        memoryLimit: Int = TranslationCache.defaultMemoryLimit
+        memoryLimit: Int = TranslationCache.defaultMemoryLimit,
+        touchWriteInterval: TimeInterval = TranslationCache.defaultTouchWriteInterval
     ) {
         self.directoryURL = directoryURL
         self.maxAge = max(1, maxAge)
         self.maxBytes = max(256, maxBytes)
         self.memoryLimit = max(16, memoryLimit)
+        self.touchWriteInterval = max(1, touchWriteInterval)
         openDatabaseLocked()
     }
 
@@ -185,8 +261,7 @@ final class TranslationCache: @unchecked Sendable {
                 deleteLocked(storageKey: storageKey)
                 return nil
             }
-            let touched = touchLocked(cached, now: now)
-            return touched
+            return touchLocked(cached, now: now)
         }
 
         guard let loaded = loadEntryLocked(storageKey: storageKey) else {
@@ -196,6 +271,7 @@ final class TranslationCache: @unchecked Sendable {
             deleteLocked(storageKey: storageKey)
             return nil
         }
+        lastPersistedAccessByStorageKey[storageKey] = loaded.lastAccessedAt
         let touched = touchLocked(loaded, now: now)
         insertMemoryLocked(touched)
         return touched
@@ -204,6 +280,9 @@ final class TranslationCache: @unchecked Sendable {
     /// Returns the best non-expired cached entry for `(sourceText, targetLanguage, glossary)`
     /// across engine tiers, preferring cloud AI refinements over Apple
     /// high-fidelity over Apple low-latency.
+    ///
+    /// Serves warm hits directly from `memoryBestByKey` with zero SQLite reads
+    /// or writes on the calling thread.
     func bestEntry(
         sourceText: String,
         targetLanguage: TranslationLanguage,
@@ -234,6 +313,25 @@ final class TranslationCache: @unchecked Sendable {
         let normalizedGlossary = glossaryHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let effectiveGlossary = normalizedGlossary.isEmpty ? "none" : normalizedGlossary
 
+        let bestKey = BestLookupKey(
+            sourceHash: normalizedSource,
+            targetCode: targetLanguage.canonicalCode,
+            glossaryHash: effectiveGlossary,
+            formatVersion: formatVersion
+        )
+
+        // L0 fast path: serve directly from memory without touching SQLite.
+        if let hot = memoryBestByKey[bestKey] {
+            if isExpired(hot, now: now) {
+                deleteLocked(storageKey: hot.key.storageKey)
+            } else {
+                let touched = touchLocked(hot, now: now)
+                memoryBestByKey[bestKey] = touched
+                return touched
+            }
+        }
+
+        // Cold path: query SQLite and populate memory indexes.
         let candidates = loadEntriesLocked(
             sourceHash: normalizedSource,
             targetLanguage: targetLanguage,
@@ -250,17 +348,11 @@ final class TranslationCache: @unchecked Sendable {
             }
         }
 
-        guard let chosen = valid.max(by: { lhs, rhs in
-            let leftRank = Self.tierPriority(lhs.key.engineTier)
-            let rightRank = Self.tierPriority(rhs.key.engineTier)
-            if leftRank != rightRank {
-                return leftRank < rightRank
-            }
-            return lhs.createdAt.timeIntervalSinceReferenceDate < rhs.createdAt.timeIntervalSinceReferenceDate
-        }) else {
+        guard let chosen = valid.max(by: Self.isLowerPriority) else {
             return nil
         }
 
+        lastPersistedAccessByStorageKey[chosen.key.storageKey] = chosen.lastAccessedAt
         let touched = touchLocked(chosen, now: now)
         insertMemoryLocked(touched)
         return touched
@@ -297,6 +389,8 @@ final class TranslationCache: @unchecked Sendable {
         )
 
         upsertLocked(entry)
+        lastPersistedAccessByStorageKey[key.storageKey] = now
+        dirtyAccessByStorageKey.removeValue(forKey: key.storageKey)
         insertMemoryLocked(entry)
 
         if totalStoredBytes > maxBytes {
@@ -336,11 +430,13 @@ final class TranslationCache: @unchecked Sendable {
         pruneLocked(now: now)
     }
 
-    /// Removes all cached entries from memory and disk.
+    /// Removes all cached entries from memory and completely wipes/recreates
+    /// the on-disk SQLite files (`translations.sqlite`, `-wal`, `-shm`) so no
+    /// plaintext remains in free pages or WAL logs.
     func clearAll() {
         lock.lock()
         defer { lock.unlock() }
-        clearAllLocked()
+        clearAllLocked(preservingMeta: false)
     }
 
     /// Current number of entries in the cache.
@@ -360,13 +456,19 @@ final class TranslationCache: @unchecked Sendable {
     // MARK: - Library Identity Reconciliation (Account Switch & Backup Restore)
 
     /// Compares the library store's current identity (owner hash on iPhone,
-    /// last backup restore notice, and store file inode) against the stamp
-    /// stored when this cache was last used.
+    /// store file inode/creation date, and any new successful backup restore
+    /// notice) against the metadata recorded when this cache was last used.
     ///
-    /// When the account switched or a backup was restored, all cached entries
-    /// are cleared immediately so translations from a previous account or
-    /// replaced library are never left behind. Returns `true` if the cache was
-    /// cleared.
+    /// - Account switch (`Moments.store-owner` changed) → wipes cache files.
+    /// - Backup restore (`Moments.store` replaced or new `BackupRestoreNotice`
+    ///   with `failure == nil`) → wipes cache files once.
+    /// - Dismissing `BackupRestoreAlert` (which clears `BackupRestoreNotice`
+    ///   to `nil`) or a failed restore (`failure != nil`) → NEVER clears cache.
+    /// - Cold/untagged cache that already contains entries when first bound to
+    ///   a known store identity → wipes untagged entries before recording the
+    ///   new identity.
+    ///
+    /// Returns `true` if the cache was cleared.
     @discardableResult
     func reconcileLibraryIdentity(
         storeFolder: URL,
@@ -387,27 +489,47 @@ final class TranslationCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let previous = readMetaLocked(key: Self.identityMetaKey)
-        if let previous, !previous.isEmpty, previous != current.serialized {
-            clearAllLocked()
-            writeMetaLocked(key: Self.identityMetaKey, value: current.serialized)
+        let previousStable = readMetaLocked(key: Self.identityMetaKey)
+        let previousRestore = readMetaLocked(key: Self.restoreMetaKey)
+
+        let stableChanged = previousStable != nil
+            && !(previousStable ?? "").isEmpty
+            && current.hasStableIdentity
+            && previousStable != current.stableSerialized
+
+        let newSuccessfulRestore = current.restoreEventSerialized != nil
+            && current.restoreEventSerialized != previousRestore
+
+        let untaggedPopulatedCache = previousStable == nil
+            && cachedEntryCount > 0
+            && (current.hasStableIdentity || current.restoreEventSerialized != nil)
+
+        if stableChanged || newSuccessfulRestore || untaggedPopulatedCache {
+            clearAllLocked(preservingMeta: false)
+            if current.hasStableIdentity {
+                writeMetaLocked(key: Self.identityMetaKey, value: current.stableSerialized)
+            }
+            if let restoreStamp = current.restoreEventSerialized ?? previousRestore {
+                writeMetaLocked(key: Self.restoreMetaKey, value: restoreStamp)
+            }
             MomentsLog.notice(.app, "translation-cache-reset-library-change")
             return true
         }
-        if previous == nil && !current.isEmpty {
-            writeMetaLocked(key: Self.identityMetaKey, value: current.serialized)
+
+        if previousStable == nil && current.hasStableIdentity {
+            writeMetaLocked(key: Self.identityMetaKey, value: current.stableSerialized)
         }
         return false
     }
 
-    /// Moves the entire `TranslationCache/` folder into `backupFolder` (or
-    /// removes it if empty) and reopens a fresh empty cache.
+    /// Moves the entire `TranslationCache/` folder into `backupFolder` and
+    /// reopens a fresh empty cache.
     func archiveAside(into backupFolder: URL) throws {
         lock.lock()
         defer { lock.unlock() }
 
         closeDatabaseLocked()
-        memoryByStorageKey.removeAll()
+        clearMemoryStateLocked()
         totalStoredBytes = 0
         cachedEntryCount = 0
 
@@ -458,6 +580,7 @@ final class TranslationCache: @unchecked Sendable {
         let schemaSQL = """
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
+        PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS translation_entries (
             storage_key TEXT PRIMARY KEY NOT NULL,
             source_hash TEXT NOT NULL,
@@ -564,6 +687,7 @@ final class TranslationCache: @unchecked Sendable {
 
     private func loadEntryLocked(storageKey: String) -> TranslationCacheEntry? {
         guard let database else { return nil }
+        _sqliteReadCount += 1
         let sql = """
         SELECT source_hash, target_lang, engine_tier, glossary_hash, format_version,
                source_lang, translated_text, provider_name, byte_size, created_at, last_accessed_at
@@ -587,6 +711,7 @@ final class TranslationCache: @unchecked Sendable {
         formatVersion: Int
     ) -> [TranslationCacheEntry] {
         guard let database else { return [] }
+        _sqliteReadCount += 1
         let sql = """
         SELECT source_hash, target_lang, engine_tier, glossary_hash, format_version,
                source_lang, translated_text, provider_name, byte_size, created_at, last_accessed_at
@@ -612,9 +737,7 @@ final class TranslationCache: @unchecked Sendable {
     }
 
     private func touchLocked(_ entry: TranslationCacheEntry, now: Date) -> TranslationCacheEntry {
-        let elapsed = abs(now.timeIntervalSince(entry.lastAccessedAt))
-        guard elapsed > 0.001 else { return entry }
-
+        let storageKey = entry.key.storageKey
         let updated = TranslationCacheEntry(
             key: entry.key,
             sourceLanguage: entry.sourceLanguage,
@@ -624,23 +747,73 @@ final class TranslationCache: @unchecked Sendable {
             lastAccessedAt: now,
             byteSize: entry.byteSize
         )
-        memoryByStorageKey[entry.key.storageKey] = updated
+        memoryByStorageKey[storageKey] = updated
+        let bestKey = Self.bestLookupKey(for: entry.key)
+        if memoryBestByKey[bestKey]?.key.storageKey == storageKey {
+            memoryBestByKey[bestKey] = updated
+        }
 
-        if let database {
-            let sql = "UPDATE translation_entries SET last_accessed_at = ? WHERE storage_key = ?;"
-            var statement: OpaquePointer?
-            if sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK {
-                defer { sqlite3_finalize(statement) }
-                sqlite3_bind_double(statement, 1, now.timeIntervalSinceReferenceDate)
-                bindText(statement, 2, entry.key.storageKey)
-                _ = sqlite3_step(statement)
-            }
+        // Throttle SQLite UPDATE writes so hot L0 reads stay purely in memory
+        // on the main thread; dirty timestamps are flushed before LRU pruning.
+        let lastPersisted = lastPersistedAccessByStorageKey[storageKey] ?? entry.lastAccessedAt
+        let sincePersisted = abs(now.timeIntervalSince(lastPersisted))
+        if sincePersisted >= touchWriteInterval {
+            persistTouchLocked(storageKey: storageKey, accessedAt: now)
+        } else if abs(now.timeIntervalSince(entry.lastAccessedAt)) > 0.001 {
+            dirtyAccessByStorageKey[storageKey] = now
         }
         return updated
     }
 
+    private func persistTouchLocked(storageKey: String, accessedAt: Date) {
+        guard let database else { return }
+        let sql = "UPDATE translation_entries SET last_accessed_at = ? WHERE storage_key = ?;"
+        var statement: OpaquePointer?
+        if sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_double(statement, 1, accessedAt.timeIntervalSinceReferenceDate)
+            bindText(statement, 2, storageKey)
+            if sqlite3_step(statement) == SQLITE_DONE {
+                _sqliteTouchWriteCount += 1
+                lastPersistedAccessByStorageKey[storageKey] = accessedAt
+                dirtyAccessByStorageKey.removeValue(forKey: storageKey)
+            }
+        }
+    }
+
+    private func flushDirtyAccessTimestampsLocked() {
+        guard let database, !dirtyAccessByStorageKey.isEmpty else { return }
+        let pending = dirtyAccessByStorageKey
+        dirtyAccessByStorageKey.removeAll()
+        _ = sqlite3_exec(database, "BEGIN IMMEDIATE TRANSACTION;", nil, nil, nil)
+        let sql = "UPDATE translation_entries SET last_accessed_at = ? WHERE storage_key = ?;"
+        var statement: OpaquePointer?
+        if sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(statement) }
+            for (storageKey, accessedAt) in pending {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+                sqlite3_bind_double(statement, 1, accessedAt.timeIntervalSinceReferenceDate)
+                bindText(statement, 2, storageKey)
+                if sqlite3_step(statement) == SQLITE_DONE {
+                    _sqliteTouchWriteCount += 1
+                    lastPersistedAccessByStorageKey[storageKey] = accessedAt
+                }
+            }
+        }
+        _ = sqlite3_exec(database, "COMMIT;", nil, nil, nil)
+    }
+
     private func deleteLocked(storageKey: String) {
-        memoryByStorageKey.removeValue(forKey: storageKey)
+        if let existing = memoryByStorageKey.removeValue(forKey: storageKey) {
+            let bestKey = Self.bestLookupKey(for: existing.key)
+            if memoryBestByKey[bestKey]?.key.storageKey == storageKey {
+                memoryBestByKey.removeValue(forKey: bestKey)
+            }
+        }
+        lastPersistedAccessByStorageKey.removeValue(forKey: storageKey)
+        dirtyAccessByStorageKey.removeValue(forKey: storageKey)
+
         guard let database else { return }
         let sql = "DELETE FROM translation_entries WHERE storage_key = ?;"
         var statement: OpaquePointer?
@@ -654,6 +827,9 @@ final class TranslationCache: @unchecked Sendable {
 
     private func pruneLocked(now: Date) {
         guard let database else { return }
+
+        // Flush throttled in-memory access timestamps before ordering by LRU.
+        flushDirtyAccessTimestampsLocked()
 
         // 1. Age-based expiry (default 90 days since last access).
         let cutoff = now.timeIntervalSinceReferenceDate - maxAge
@@ -678,7 +854,7 @@ final class TranslationCache: @unchecked Sendable {
                 _ = sqlite3_step(deleteExpired)
             }
             for key in expiredKeys {
-                memoryByStorageKey.removeValue(forKey: key)
+                evictMemoryKeyLocked(storageKey: key)
             }
         }
 
@@ -713,20 +889,48 @@ final class TranslationCache: @unchecked Sendable {
                 sqlite3_clear_bindings(deleteOne)
                 bindText(deleteOne, 1, key)
                 _ = sqlite3_step(deleteOne)
-                memoryByStorageKey.removeValue(forKey: key)
+                evictMemoryKeyLocked(storageKey: key)
             }
         }
         _ = sqlite3_exec(database, "COMMIT;", nil, nil, nil)
         refreshStatsLocked()
     }
 
-    private func clearAllLocked() {
-        memoryByStorageKey.removeAll()
+    /// Completely removes `translations.sqlite`, `-wal`, and `-shm` and
+    /// recreates a clean empty database so previous-account plaintext cannot
+    /// linger in WAL frames or SQLite free pages.
+    private func clearAllLocked(preservingMeta: Bool) {
+        let savedMeta: [(String, String)] = preservingMeta ? readAllMetaLocked() : []
+
+        clearMemoryStateLocked()
         totalStoredBytes = 0
         cachedEntryCount = 0
-        guard let database else { return }
-        _ = sqlite3_exec(database, "DELETE FROM translation_entries;", nil, nil, nil)
-        refreshStatsLocked()
+
+        closeDatabaseLocked()
+        removeDatabaseFilesLocked()
+        openDatabaseLocked()
+
+        for (key, value) in savedMeta {
+            writeMetaLocked(key: key, value: value)
+        }
+    }
+
+    private func clearMemoryStateLocked() {
+        memoryByStorageKey.removeAll()
+        memoryBestByKey.removeAll()
+        lastPersistedAccessByStorageKey.removeAll()
+        dirtyAccessByStorageKey.removeAll()
+    }
+
+    private func evictMemoryKeyLocked(storageKey: String) {
+        if let existing = memoryByStorageKey.removeValue(forKey: storageKey) {
+            let bestKey = Self.bestLookupKey(for: existing.key)
+            if memoryBestByKey[bestKey]?.key.storageKey == storageKey {
+                memoryBestByKey.removeValue(forKey: bestKey)
+            }
+        }
+        lastPersistedAccessByStorageKey.removeValue(forKey: storageKey)
+        dirtyAccessByStorageKey.removeValue(forKey: storageKey)
     }
 
     private func readMetaLocked(key: String) -> String? {
@@ -738,6 +942,21 @@ final class TranslationCache: @unchecked Sendable {
         bindText(statement, 1, key)
         guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
         return readText(statement, 0)
+    }
+
+    private func readAllMetaLocked() -> [(String, String)] {
+        guard let database else { return [] }
+        let sql = "SELECT meta_key, meta_value FROM cache_meta;"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(statement) }
+        var rows: [(String, String)] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let key = readText(statement, 0), let value = readText(statement, 1) {
+                rows.append((key, value))
+            }
+        }
+        return rows
     }
 
     private func writeMetaLocked(key: String, value: String) {
@@ -756,6 +975,17 @@ final class TranslationCache: @unchecked Sendable {
 
     private func insertMemoryLocked(_ entry: TranslationCacheEntry) {
         memoryByStorageKey[entry.key.storageKey] = entry
+        let bestKey = Self.bestLookupKey(for: entry.key)
+        if let existingBest = memoryBestByKey[bestKey] {
+            if existingBest.key.storageKey == entry.key.storageKey
+                || !Self.isLowerPriority(entry, existingBest)
+            {
+                memoryBestByKey[bestKey] = entry
+            }
+        } else {
+            memoryBestByKey[bestKey] = entry
+        }
+
         if memoryByStorageKey.count > memoryLimit {
             let overflow = memoryByStorageKey.count - memoryLimit
             let oldestKeys = memoryByStorageKey
@@ -763,7 +993,12 @@ final class TranslationCache: @unchecked Sendable {
                 .prefix(overflow)
                 .map(\.key)
             for key in oldestKeys {
-                memoryByStorageKey.removeValue(forKey: key)
+                if let removed = memoryByStorageKey.removeValue(forKey: key) {
+                    let removedBestKey = Self.bestLookupKey(for: removed.key)
+                    if memoryBestByKey[removedBestKey]?.key.storageKey == key {
+                        memoryBestByKey.removeValue(forKey: removedBestKey)
+                    }
+                }
             }
         }
     }
@@ -817,6 +1052,15 @@ final class TranslationCache: @unchecked Sendable {
         return String(cString: pointer)
     }
 
+    private static func bestLookupKey(for key: TranslationCacheKey) -> BestLookupKey {
+        BestLookupKey(
+            sourceHash: key.sourceTextSHA256,
+            targetCode: key.targetLanguage.canonicalCode,
+            glossaryHash: key.glossaryHash,
+            formatVersion: key.formatVersion
+        )
+    }
+
     private static func decodeEngineTier(_ identifier: String) -> TranslationEngineTier? {
         switch identifier {
         case "apple-low-latency":
@@ -840,6 +1084,15 @@ final class TranslationCache: @unchecked Sendable {
         case .appleHighFidelity: return 2
         case .cloudAI: return 3
         }
+    }
+
+    private static func isLowerPriority(_ lhs: TranslationCacheEntry, _ rhs: TranslationCacheEntry) -> Bool {
+        let leftRank = tierPriority(lhs.key.engineTier)
+        let rightRank = tierPriority(rhs.key.engineTier)
+        if leftRank != rightRank {
+            return leftRank < rightRank
+        }
+        return lhs.createdAt.timeIntervalSinceReferenceDate < rhs.createdAt.timeIntervalSinceReferenceDate
     }
 
     private static func estimatedByteSize(

@@ -115,6 +115,9 @@ final class TranslationEnginePhoneTests: XCTestCase {
         try Data("phone-account-1".utf8).write(to: ownerURL)
 
         let cache = TranslationCache(directoryURL: TranslationCache.directoryURL(storeFolder: storeFolder))
+        // Initial bind on empty cache records account-1 without clearing.
+        XCTAssertFalse(cache.reconcileLibraryIdentity(storeFolder: storeFolder, defaults: defaults))
+
         let key = TranslationCacheKey(
             sourceText: "Bis morgen!",
             targetLanguage: .chineseSimplified,
