@@ -230,15 +230,39 @@ struct ChapterReadCover: View {
     private var trailingBadges: some View {
         HStack(spacing: 8) {
             if hasFilm, let onWatchFilm {
-                PhoneGlassButton(
-                    "Film",
-                    symbol: isLoadingFilm ? "hourglass" : "play.fill",
-                    glass: .onPhoto,
-                    iconOnly: false,
-                    action: onWatchFilm
-                )
-                .disabled(isLoadingFilm)
-                .accessibilityIdentifier("chapter.film.play")
+                if isLoadingFilm {
+                    Button(action: onWatchFilm) {
+                        HStack(spacing: 6) {
+                            WaitingLine()
+                                .tint(PhoneGlass.onPhoto.foreground)
+                                .accessibilityHidden(true)
+                            Text("Film")
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(PhoneGlass.onPhoto.foreground)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                        .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(true)
+                    .glassEffect(PhoneGlass.onPhoto.glass(interactive: false), in: Capsule())
+                    .accessibilityLabel("Film")
+                    .accessibilityIdentifier("chapter.film.play")
+                } else {
+                    PhoneGlassButton(
+                        "Film",
+                        symbol: "play.fill",
+                        glass: .onPhoto,
+                        iconOnly: false,
+                        action: onWatchFilm
+                    )
+                    .accessibilityIdentifier("chapter.film.play")
+                }
             }
             if isShared {
                 sharedChip
@@ -274,6 +298,44 @@ struct ChapterReadCover: View {
     }
 }
 
+/// Computes horizontal clearance for the collapsed chapter title so it stays
+/// centered on screen even when the trailing glass group (Filter + More) is
+/// wider than the single leading Back button.
+enum ChapterReadTopBarLayout {
+    struct TitlePlacement: Equatable, Sendable {
+        let leadingPadding: CGFloat
+        let trailingPadding: CGFloat
+        let isCentered: Bool
+    }
+
+    static let controlSpacing: CGFloat = 8
+    static let minimumCenteredTitleWidth: CGFloat = 100
+
+    static func collapsedTitlePlacement(
+        containerWidth: CGFloat,
+        leadingWidth: CGFloat,
+        trailingWidth: CGFloat,
+        activeFilterCount: Int
+    ) -> TitlePlacement {
+        let safeLeading: CGFloat = max(0, leadingWidth) + controlSpacing
+        let safeTrailing: CGFloat = max(0, trailingWidth) + controlSpacing
+        let symmetric: CGFloat = max(safeLeading, safeTrailing)
+        let centeredWidth: CGFloat = containerWidth - symmetric * 2
+        if activeFilterCount == 0 && (containerWidth <= 0 || centeredWidth >= minimumCenteredTitleWidth) {
+            return TitlePlacement(
+                leadingPadding: symmetric,
+                trailingPadding: symmetric,
+                isCentered: true
+            )
+        }
+        return TitlePlacement(
+            leadingPadding: safeLeading,
+            trailingPadding: safeTrailing,
+            isCentered: false
+        )
+    }
+}
+
 /// Floating top bar over the chapter reading page:
 /// - Over the cover photo (A4): `.onPhoto` round Back button on the left and
 ///   `.onPhoto` Filter capsule (+ optional overflow `•••` menu) on the right, no title text.
@@ -292,10 +354,19 @@ struct ChapterReadTopBar: View {
     var onUseAutomaticCover: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var barWidth: CGFloat = 0
+    @State private var leadingWidth: CGFloat = PhoneMetrics.control
+    @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
         let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil)
-        HStack(spacing: 8) {
+        let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
+            containerWidth: barWidth,
+            leadingWidth: leadingWidth,
+            trailingWidth: trailingWidth,
+            activeFilterCount: activeFilterCount
+        )
+        HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
             PhoneGlassButton(
                 "Back",
                 symbol: "chevron.backward",
@@ -305,31 +376,61 @@ struct ChapterReadTopBar: View {
             )
             .fixedSize()
             .layoutPriority(1)
+            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                proxy.size.width
+            } action: { (width: CGFloat) in
+                if abs(width - leadingWidth) > 0.5 {
+                    leadingWidth = width
+                }
+            }
             .accessibilityIdentifier("chapter.back")
 
+            Spacer(minLength: ChapterReadTopBarLayout.controlSpacing)
+
+            GlassEffectContainer(spacing: ChapterReadTopBarLayout.controlSpacing) {
+                HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
+                    filterButton
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    if hasMoreMenu {
+                        moreMenuButton
+                            .fixedSize()
+                    }
+                }
+            }
+            .layoutPriority(1)
+            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                proxy.size.width
+            } action: { (width: CGFloat) in
+                if abs(width - trailingWidth) > 0.5 {
+                    trailingWidth = width
+                }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+            proxy.size.width
+        } action: { (width: CGFloat) in
+            if abs(width - barWidth) > 0.5 {
+                barWidth = width
+            }
+        }
+        .overlay(alignment: .center) {
             if isCollapsed {
                 Text(verbatim: title)
                     .font(PaperType.heading)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: activeFilterCount > 0 ? .leading : .center)
-                    .layoutPriority(0)
+                    .frame(
+                        maxWidth: .infinity,
+                        alignment: titlePlacement.isCentered ? .center : .leading
+                    )
+                    .padding(.leading, titlePlacement.leadingPadding)
+                    .padding(.trailing, titlePlacement.trailingPadding)
+                    .allowsHitTesting(false)
                     .transition(.opacity)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("chapter.bar.title")
-            } else {
-                Spacer(minLength: 8)
-            }
-
-            filterButton
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
-
-            if hasMoreMenu {
-                moreMenuButton
-                    .fixedSize()
-                    .layoutPriority(1)
             }
         }
         .padding(.horizontal, PhoneMetrics.screenInset)

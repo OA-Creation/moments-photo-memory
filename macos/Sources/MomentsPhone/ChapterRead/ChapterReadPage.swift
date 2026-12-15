@@ -456,7 +456,10 @@ struct ChapterReadPage: View {
             ChapterFilmPlayerView(url: item.url)
                 .ignoresSafeArea()
         }
-        .alert("The chapter could not be read.", isPresented: $filmLoadFailed) {
+        .alert("The film could not be loaded.", isPresented: $filmLoadFailed) {
+            Button("Retry") {
+                startFilmPlayback(for: chapter.id)
+            }
             Button("Close", role: .cancel) {}
         }
     }
@@ -713,7 +716,7 @@ private struct ChapterCollectionMemoryTarget: Identifiable, Equatable {
     var id: String { "\(scope.rawValue):\(scopeKey)" }
 }
 
-/// Warm-paper `PhoneSheet` editor for writing or editing a real
+/// Warm-paper `PhoneNavigationSheet` editor for writing or editing a real
 /// `CollectionMemory` (whole day or whole trip) from `ChapterReadPage`.
 private struct ChapterCollectionMemorySheet: View {
     let title: String
@@ -722,6 +725,7 @@ private struct ChapterCollectionMemorySheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @State private var path: [Int] = []
     @State private var text: String
     @State private var lastPersistedText: String
     @State private var hasEdited = false
@@ -742,41 +746,41 @@ private struct ChapterCollectionMemorySheet: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
-        PhoneSheet(title) {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $text)
+        PhoneNavigationSheet(path: $path) {
+            PhoneSheetPage {
+                TextField("Write a memory…", text: $text, axis: .vertical)
                     .font(PaperType.memory)
                     .foregroundStyle(Paper.ink)
-                    .scrollContentBackground(.hidden)
+                    .lineLimit(5...12)
                     .focused($isEditorFocused)
-                    .frame(minHeight: 160)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                    .background(Paper.well, in: shape)
                     .accessibilityIdentifier("chapter.collectionMemory.editor")
-
-                if text.isEmpty {
-                    Text("Write a memory…")
-                        .font(PaperType.memory)
-                        .foregroundStyle(Paper.muted)
-                        .padding(.top, 8)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
+            }
+            .navigationTitle(title)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .close) {
+                        flushIfNonEmpty()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("chapter.collectionMemory.close")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        didExplicitlyFinish = true
+                        lastPersistedText = text
+                        onSave(text)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(!hasUnsavedEdits)
+                    .accessibilityIdentifier("chapter.collectionMemory.done")
                 }
             }
-            .padding(12)
-            .background(Paper.well, in: shape)
-        } leading: {
-            PhoneGlassButton("Close", symbol: "xmark", iconOnly: true) {
-                flushIfNonEmpty()
-                dismiss()
-            }
-            .accessibilityIdentifier("chapter.collectionMemory.close")
-        } trailing: {
-            PhoneGlassButton("Done", glass: .prominent) {
-                didExplicitlyFinish = true
-                lastPersistedText = text
-                onSave(text)
-                dismiss()
-            }
-            .accessibilityIdentifier("chapter.collectionMemory.done")
+        } destination: { _ in
+            EmptyView()
         }
         .interactiveDismissDisabled(hasUnsavedEdits)
         .onAppear {

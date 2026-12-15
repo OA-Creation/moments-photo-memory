@@ -181,6 +181,8 @@ struct MemoryCommentsBlock: View {
     var highlight: CommentsNewHighlight = .none
     var alwaysShowsComposer: Bool = false
     var defaultComposerTarget: CommentsComposerTarget? = nil
+    var entryContainerIdentifier: String? = nil
+    var openPhotoRoute: PhoneRoute? = nil
     @Binding var activeTarget: CommentsComposerTarget?
     @FocusState.Binding var focusedTarget: CommentsComposerTarget?
 
@@ -230,16 +232,31 @@ struct MemoryCommentsBlock: View {
                 }
                 .transition(.opacity)
             } else {
-                Button("Write back") {
-                    openComposer(topLevelTarget)
+                HStack(spacing: 12) {
+                    Button("Write back") {
+                        openComposer(topLevelTarget)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Paper.accent)
+                    .buttonStyle(.borderless)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: PhoneMetrics.control)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("comments.writeBack.\(memoryID)")
+
+                    if let openPhotoRoute, !threads.isEmpty {
+                        NavigationLink(value: openPhotoRoute) {
+                            Text("Open photo")
+                                .font(.footnote)
+                                .foregroundStyle(Paper.muted)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: PhoneMetrics.control)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chapter.comment.reply")
+                    }
                 }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Paper.accent)
-                .buttonStyle(.borderless)
-                .padding(.vertical, 8)
-                .frame(minHeight: PhoneMetrics.control)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("comments.writeBack.\(memoryID)")
             }
         }
     }
@@ -255,23 +272,19 @@ struct MemoryCommentsBlock: View {
         )
 
         VStack(alignment: .leading, spacing: 8) {
-            CommentEntryRow(
+            commentEntryView(
                 comment: thread.root,
-                isHighlighted: highlight == .comment(thread.root.id),
-                partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: thread.root.id, in: entries),
-                onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: thread.root.id)) },
-                onDelete: { deleteComment(id: thread.root.id) }
+                entries: entries,
+                onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: thread.root.id)) }
             )
 
             if !thread.replies.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(thread.replies) { (reply: PhoneComment) in
-                        CommentEntryRow(
+                        commentEntryView(
                             comment: reply,
-                            isHighlighted: highlight == .comment(reply.id),
-                            partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: reply.id, in: entries),
-                            onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: reply.id)) },
-                            onDelete: { deleteComment(id: reply.id) }
+                            entries: entries,
+                            onReply: { openComposer(CommentsComposerTarget(memoryID: memoryID, parentCommentID: reply.id)) }
                         )
                     }
                 }
@@ -285,6 +298,28 @@ struct MemoryCommentsBlock: View {
                 .padding(.leading, 12)
                 .transition(.opacity)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func commentEntryView(
+        comment: PhoneComment,
+        entries: [CommentsEntryInfo],
+        onReply: @escaping () -> Void
+    ) -> some View {
+        let row = CommentEntryRow(
+            comment: comment,
+            isHighlighted: highlight == .comment(comment.id),
+            partnerRepliesStay: CommentsRule.partnerRepliesStayAfterDeleting(commentID: comment.id, in: entries),
+            onReply: onReply,
+            onDelete: { deleteComment(id: comment.id) }
+        )
+        if let entryContainerIdentifier {
+            row
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(entryContainerIdentifier)
+        } else {
+            row
         }
     }
 
