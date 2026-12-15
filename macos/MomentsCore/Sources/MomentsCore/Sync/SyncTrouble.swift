@@ -173,8 +173,13 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// Something that came in could not be put into the library, and no
     /// batch that came in since was put in and saved.
     private var applyFailure: Report?
-    /// The passes under way in which something failed.
+    /// The passes under way whose latest outcome was a failure (cleared if a
+    /// later batch in the same pass answers cleanly).
     private var failing: Set<Pass> = []
+    /// The passes under way that hit a non-transient refusal (`.other` or
+    /// `.notSavedHere`) so a later batch answering in the same pass still
+    /// clears transient troubles without hiding that refusal.
+    private var nonTransientFailing: Set<Pass> = []
     /// The passes under way in which iCloud answered.
     private var answered: Set<Pass> = []
     /// How many problems were reported so far.
@@ -236,13 +241,18 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// A fetch or a send begins.
     public mutating func began(_ pass: Pass) {
         failing.remove(pass)
+        nonTransientFailing.remove(pass)
         answered.remove(pass)
     }
 
     /// iCloud answered during a fetch or a send: the zone was fetched, or a
-    /// change saved or deleted.
+    /// change saved or deleted. When a later batch in the same pass answers
+    /// cleanly after an earlier failure (for example an automatic send that
+    /// timed out followed by a coalesced manual send that succeeded), the
+    /// pass is no longer failing.
     public mutating func iCloudAnswered(_ pass: Pass) {
         answered.insert(pass)
+        failing.remove(pass)
     }
 
     /// Something failed during a fetch or a send, as ``SyncTrouble/of(_:)``
@@ -251,24 +261,33 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// older one of its kind.
     public mutating func failed(_ trouble: SyncTrouble, during pass: Pass, code: String? = nil, message: String? = nil) {
         failing.insert(pass)
+        if !trouble.clearsItself, trouble != .signedOut {
+            nonTransientFailing.insert(pass)
+        }
         reported[pass, default: [:]][trouble] = newReport(trouble, code: code, message: message)
         settle()
     }
 
-    /// A fetch or a send ended. When iCloud answered in it and nothing
-    /// failed since it began, it ends what passes reported that it can end.
+    /// A fetch or a send ended. When iCloud answered in it and nothing failed
+    /// after that answer, it ends what passes reported that it can end.
     public mutating func ended(_ pass: Pass) {
         let wasAnswered = answered.remove(pass) != nil
-        guard wasAnswered, !failing.contains(pass) else { return }
+        let stillFailing = failing.remove(pass) != nil
+        let hadPermanentFailure = nonTransientFailing.remove(pass) != nil
+        guard wasAnswered, !stillFailing else { return }
         // iCloud answered: this device is online and signed in.
         signedOutOfAccount = nil
         for kind in [Pass.fetch, Pass.send] {
             forget(.offline, reportedBy: kind)
             forget(.signedOut, reportedBy: kind)
         }
-        // And it took this kind of pass.
-        for trouble in [SyncTrouble.busy, .other, .notSavedHere] {
-            forget(trouble, reportedBy: pass)
+        // And it took this kind of pass: busy clears, while a non-transient
+        // refusal reported earlier in this very pass stays until a later clean
+        // pass succeeds.
+        forget(.busy, reportedBy: pass)
+        if !hadPermanentFailure {
+            forget(.other, reportedBy: pass)
+            forget(.notSavedHere, reportedBy: pass)
         }
         settle()
     }

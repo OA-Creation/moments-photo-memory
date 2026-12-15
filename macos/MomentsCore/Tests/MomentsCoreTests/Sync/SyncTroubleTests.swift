@@ -192,6 +192,90 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertEqual(state.shown, .busy)
     }
 
+    func testALaterSuccessfulSendInTheSamePassClearsBusyAndOffline() {
+        var state = SyncTroubleState()
+        // Previous pass left iCloud busy (CKError 6).
+        state.began(.send)
+        state.failed(.busy, during: .send, code: "CKErrorDomain/6")
+        state.ended(.send)
+        XCTAssertEqual(state.shown, .busy)
+
+        // Next pass: automatic send times out (CKError 4), then a coalesced
+        // retry send in the same willSendChanges...didSendChanges cycle
+        // succeeds and drains pending changes to 0.
+        state.began(.send)
+        state.failed(.offline, during: .send, code: "CKErrorDomain/4")
+        state.iCloudAnswered(.send)
+        state.ended(.send)
+        XCTAssertNil(state.shown, "a later successful send in the same pass clears earlier busy/offline trouble")
+        XCTAssertNil(state.shownCode)
+        XCTAssertFalse(state.wantsRetry)
+
+        // Same when the earlier failure in the pass was .busy itself.
+        state.began(.send)
+        state.failed(.busy, during: .send, code: "CKErrorDomain/6")
+        state.iCloudAnswered(.send)
+        state.ended(.send)
+        XCTAssertNil(state.shown)
+        XCTAssertFalse(state.wantsRetry)
+    }
+
+    func testOverlappingSendPassesWhereFirstFailsAndSecondSucceedsClearTrouble() {
+        var state = SyncTroubleState()
+        state.began(.send)
+        state.failed(.busy, during: .send, code: "CKErrorDomain/6")
+        state.ended(.send)
+
+        // Two sends overlap: automatic starts, manual starts, automatic fails
+        // and ends without an answer, then manual succeeds and ends.
+        state.began(.send)
+        state.began(.send)
+        state.failed(.offline, during: .send, code: "CKErrorDomain/4")
+        state.ended(.send)
+        state.iCloudAnswered(.send)
+        state.ended(.send)
+        XCTAssertNil(state.shown, "the failing first pass must not block the succeeding second pass from clearing trouble")
+        XCTAssertNil(state.shownCode)
+        XCTAssertFalse(state.wantsRetry)
+    }
+
+    func testALaterSuccessfulFetchInTheSamePassClearsBusyAndOffline() {
+        var state = SyncTroubleState()
+        state.began(.fetch)
+        state.failed(.busy, during: .fetch, code: "CKErrorDomain/6")
+        state.ended(.fetch)
+        XCTAssertEqual(state.shown, .busy)
+
+        state.began(.fetch)
+        state.failed(.offline, during: .fetch, code: "CKErrorDomain/4")
+        state.iCloudAnswered(.fetch)
+        state.ended(.fetch)
+        XCTAssertNil(state.shown, "a later successful fetch in the same pass clears earlier fetch busy/offline trouble")
+        XCTAssertNil(state.shownCode)
+        XCTAssertFalse(state.wantsRetry)
+    }
+
+    func testAPermanentRefusalInTheSamePassStaysEvenIfALaterBatchAnswers() {
+        var state = SyncTroubleState()
+        state.began(.send)
+        state.failed(.busy, during: .send, code: "CKErrorDomain/6")
+        state.ended(.send)
+
+        // Batch 1 has a permanent refusal (.other, dropped from queue), then
+        // batch 2 succeeds in the same pass: busy clears, but the refusal from
+        // this very pass stays visible until a later clean send pass succeeds.
+        state.began(.send)
+        state.failed(.other, during: .send, code: "CKErrorDomain/12")
+        state.iCloudAnswered(.send)
+        state.ended(.send)
+        XCTAssertEqual(state.shown, .other)
+        XCTAssertEqual(state.shownCode, "CKErrorDomain/12")
+        XCTAssertFalse(state.wantsRetry, "busy cleared, only the refused change remains")
+
+        answeredPass(.send, &state)
+        XCTAssertNil(state.shown, "a later clean send pass clears the earlier refusal")
+    }
+
     func testAFailureDuringTheOtherKindOfPassDoesNotStopAClear() {
         var state = SyncTroubleState()
         state.began(.fetch)
