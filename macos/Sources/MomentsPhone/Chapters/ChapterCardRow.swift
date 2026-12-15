@@ -322,6 +322,7 @@ private struct ChapterPrintThumbnail: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var slot = ThumbnailSlot<ThumbnailImage>()
+    @State private var loadPhase: PhoneTileLoadPhase?
 
     var body: some View {
         let picture: ThumbnailImage? = slot.shown(
@@ -332,12 +333,18 @@ private struct ChapterPrintThumbnail: View {
         let loadKey: String = "\(photoID)|\(thumbnails.edition(of: photoID))|\(Int(displayScale))"
         let focus: CoverFocus? = chapterID.flatMap { shelf?.coverFocus(for: $0, photoID: photoID) }
             ?? shelf?.photoFocus(for: photoID)
+        let resolvedPhase: PhoneTileLoadPhase = loadPhase ?? .loading(isFromCloud: thumbnails.mayLoadFromCloud(for: photoID))
 
         ZStack {
-            Paper.well
             if let picture {
+                Paper.well
                 PhoneFocusedFill(image: picture, focus: focus)
                     .transition(.opacity)
+            } else {
+                PhoneTileLoadingView(
+                    phase: resolvedPhase,
+                    showsRetryButton: false
+                )
             }
         }
         .frame(width: size.width, height: size.height)
@@ -347,14 +354,26 @@ private struct ChapterPrintThumbnail: View {
             slot.begin(id)
             if let immediate = thumbnails.cachedImage(for: id, size: size, scale: displayScale) {
                 slot.finish(id, loaded: immediate)
+                setPhase(nil)
                 return
             }
+            setPhase(.loading(isFromCloud: thumbnails.mayLoadFromCloud(for: id)))
             let fetched: ThumbnailImage? = await thumbnails.image(for: id, size: size, scale: displayScale)
-            guard !Task.isCancelled, let fetched else { return }
+            guard !Task.isCancelled else { return }
+            guard let fetched else {
+                setPhase(.failed)
+                return
+            }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 slot.finish(id, loaded: fetched)
+                setPhase(nil)
             }
         }
+    }
+
+    private func setPhase(_ next: PhoneTileLoadPhase?) {
+        guard loadPhase != next else { return }
+        loadPhase = next
     }
 }
 

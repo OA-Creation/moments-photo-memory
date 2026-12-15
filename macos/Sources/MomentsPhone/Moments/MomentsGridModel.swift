@@ -23,11 +23,22 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
     let chapterName: String
     let title: String
     let date: Date?
+    let dayKey: String?
     let isVideo: Bool
+    let isLivePhoto: Bool
     let isFavorite: Bool
     let writers: PhoneWriters?
     let placeNames: [String]
+    /// Additional search-only place hierarchy names (e.g. country/region from
+    /// `OfflinePlaces`) kept separate from `placeNames` so the Places filter
+    /// picker stays clean while country/region searches match.
+    let searchPlaceNames: [String]
+    let peopleNames: [String]
+    let relationExactWords: [String]
     let memoryTexts: [String]
+    /// Day- and chapter-level memories searchable on every photo in that
+    /// day/chapter without marking an unwritten photo as individually written.
+    let collectionMemoryTexts: [String]
     let commentTexts: [String]
     let personIDs: Set<String>
 
@@ -37,11 +48,17 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
         chapterName: String,
         title: String,
         date: Date?,
+        dayKey: String? = nil,
         isVideo: Bool,
+        isLivePhoto: Bool = false,
         isFavorite: Bool,
         writers: PhoneWriters?,
         placeNames: [String],
+        searchPlaceNames: [String] = [],
+        peopleNames: [String] = [],
+        relationExactWords: [String] = [],
         memoryTexts: [String],
+        collectionMemoryTexts: [String] = [],
         commentTexts: [String],
         personIDs: Set<String> = []
     ) {
@@ -50,11 +67,17 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
         self.chapterName = chapterName
         self.title = title
         self.date = date
+        self.dayKey = dayKey
         self.isVideo = isVideo
+        self.isLivePhoto = isLivePhoto
         self.isFavorite = isFavorite
         self.writers = writers
         self.placeNames = placeNames
+        self.searchPlaceNames = searchPlaceNames
+        self.peopleNames = peopleNames
+        self.relationExactWords = relationExactWords
         self.memoryTexts = memoryTexts
+        self.collectionMemoryTexts = collectionMemoryTexts
         self.commentTexts = commentTexts
         self.personIDs = personIDs
     }
@@ -72,6 +95,25 @@ struct MomentsPhotoEntry: Identifiable, Equatable, Sendable {
             isFavorite: isFavorite,
             personIDs: personIDs,
             isVideo: isVideo
+        )
+    }
+
+    var searchDocument: PhotoSearchDocument {
+        PhotoSearchDocument(
+            id: id,
+            title: title,
+            chapterName: chapterName,
+            placeNames: placeNames + searchPlaceNames,
+            peopleNames: peopleNames,
+            relationExactWords: relationExactWords,
+            memoryTexts: memoryTexts + collectionMemoryTexts,
+            commentTexts: commentTexts,
+            dayKey: dayKey,
+            date: date,
+            isVideo: isVideo,
+            isLivePhoto: isLivePhoto,
+            isFavorite: isFavorite,
+            hasWrittenMemory: hasWrittenMemory
         )
     }
 }
@@ -106,29 +148,182 @@ struct MomentsGridSectionsSnapshot: Equatable, Sendable {
     let displayedCount: Int
 }
 
+/// Immutable snapshot of shelf, actions, and people inputs captured quickly on
+/// `@MainActor` so the O(N) projection of 50,000 photos and `PhotoSearchIndex`
+/// construction run completely off the main thread.
+struct MomentsProjectionSourceSnapshot: Sendable {
+    struct ChapterBundle: Sendable {
+        let card: ChapterCard
+        let chapter: TimelineTrip
+        let offlinePlaceNames: [String]
+        let chapterMemories: [String]
+        let dayMemoriesByDayKey: [String: [String]]
+    }
+
+    struct PersonSearchTerms: Sendable {
+        let namesAndRelationWords: [String]
+        let relationExactWords: [String]
+    }
+
+    let bundles: [ChapterBundle]
+    let dailyLifeTitle: String
+    let commentsByMemory: [String: [String]]
+    let favoritePhotoIDs: Set<String>
+    let livePhotoIDs: Set<String>
+    let personIDsByPhoto: [String: Set<String>]
+    let personTermsByID: [String: PersonSearchTerms]
+    let includeComments: Bool
+}
+
 /// Pure grouping, sorting, searching, filtering, and routing helpers for the
 /// Moments tab so every behaviour can be verified deterministically in tests.
 enum MomentsGridProjection {
-    /// Builds section inputs from the shared `ChapterShelf` and `PhoneActions`
-    /// without reading SwiftData or the store directly.
+    /// Captures a `Sendable` snapshot of the current shelf, actions, and people
+    /// state on `@MainActor` in O(chapters + favorites) so the heavy O(N) photo
+    /// projection and search indexing can run off the main thread.
     @MainActor
-    static func inputs(
+    static func captureSourceSnapshot(
         from shelf: ChapterShelf,
         actions: PhoneActions,
+        people: [PhonePeople.Entry] = [],
         personIDsByPhoto: [String: Set<String>] = [:],
         includeComments: Bool = true
-    ) -> [MomentsSectionInput] {
+    ) -> MomentsProjectionSourceSnapshot {
         let commentsByMemory: [String: [String]] = includeComments ? actions.commentTextsByMemoryID() : [:]
-        let favoriteIDs: Set<String> = actions.favoritePhotoIDs()
-        return shelf.cards.compactMap { (card: ChapterCard) -> MomentsSectionInput? in
-            guard let chapter: TimelineTrip = shelf.chapter(id: card.id) else { return nil }
+        let rawFavorites: Set<String> = actions.favoritePhotoIDs()
+        var expandedFavorites = Set<String>()
+        expandedFavorites.reserveCapacity(rawFavorites.count * 2)
+        for favID in rawFavorites {
+            expandedFavorites.insert(favID)
+            for foldedID in shelf.foldedPhotoIDs(for: favID) {
+                expandedFavorites.insert(foldedID)
+            }
+        }
+        let mediaBadges: [String: PhoneMediaBadge] = actions.mediaBadgesByPhotoID()
+        var livePhotoIDs = Set<String>()
+        for (id, badge) in mediaBadges where badge.isLivePhoto {
+            livePhotoIDs.insert(id)
+        }
+
+        // Propagate counterpart person IDs onto each group's primary ID so the
+        // background projection never needs to query `shelf.foldedPhotoIDs`.
+        var mergedPersonIDsByPhoto: [String: Set<String>] = personIDsByPhoto
+        if !personIDsByPhoto.isEmpty {
+            for (photoID, ids) in personIDsByPhoto {
+                let foldedIDs: [String] = shelf.foldedPhotoIDs(for: photoID)
+                guard foldedIDs.count > 1 else { continue }
+                for siblingID in foldedIDs where siblingID != photoID {
+                    mergedPersonIDsByPhoto[siblingID, default: []].formUnion(ids)
+                }
+            }
+        }
+
+        var personTermsByID: [String: MomentsProjectionSourceSnapshot.PersonSearchTerms] = [:]
+        personTermsByID.reserveCapacity(people.count)
+        for entry in people {
+            var words: [String] = []
+            let cleanName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanName.isEmpty { words.append(cleanName) }
+            var exactWords: [String] = []
+            if let relation = entry.relation {
+                words.append(contentsOf: relation.searchWords)
+                exactWords.append(contentsOf: relation.wordBoundarySearchWords)
+            }
+            personTermsByID[entry.id] = .init(
+                namesAndRelationWords: words,
+                relationExactWords: exactWords
+            )
+        }
+
+        var bundles: [MomentsProjectionSourceSnapshot.ChapterBundle] = []
+        bundles.reserveCapacity(shelf.cards.count)
+        for card in shelf.cards {
+            guard let chapter: TimelineTrip = shelf.chapter(id: card.id) else { continue }
+            var dayKeySet = Set<String>()
+            for day in chapter.days {
+                if let key = day.memoryKey, !key.isEmpty {
+                    dayKeySet.insert(key)
+                }
+            }
+            let collectionMems = actions.collectionMemories(forChapter: chapter.id, dayKeys: dayKeySet)
+            var chapterMemories: [String] = []
+            var dayMemoriesByDayKey: [String: [String]] = [:]
+            for mem in collectionMems {
+                let clean = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                if mem.scope == .day {
+                    dayMemoriesByDayKey[mem.scopeKey, default: []].append(clean)
+                } else {
+                    chapterMemories.append(clean)
+                }
+            }
+            bundles.append(.init(
+                card: card,
+                chapter: chapter,
+                offlinePlaceNames: shelf.offlinePlaceNames(forChapter: card.id),
+                chapterMemories: chapterMemories,
+                dayMemoriesByDayKey: dayMemoriesByDayKey
+            ))
+        }
+
+        return MomentsProjectionSourceSnapshot(
+            bundles: bundles,
+            dailyLifeTitle: String(localized: "Daily life"),
+            commentsByMemory: commentsByMemory,
+            favoritePhotoIDs: expandedFavorites,
+            livePhotoIDs: livePhotoIDs,
+            personIDsByPhoto: mergedPersonIDsByPhoto,
+            personTermsByID: personTermsByID,
+            includeComments: includeComments
+        )
+    }
+
+    /// Pure off-main-thread builder converting a captured snapshot into section
+    /// inputs, including per-photo offline country/region names, people names,
+    /// relation words, and chapter/day memories.
+    nonisolated static func buildInputs(
+        from snapshot: MomentsProjectionSourceSnapshot
+    ) -> [MomentsSectionInput] {
+        let offline = OfflinePlaces.shipped
+        var offlineCellCache: [String: [String]] = [:]
+
+        return snapshot.bundles.compactMap { bundle -> MomentsSectionInput? in
+            let card = bundle.card
+            let chapter = bundle.chapter
             let isDailyLife: Bool = chapter.isUnsorted
             let sectionChapterID: String? = isDailyLife ? nil : chapter.id
-            let sectionTitle: String = isDailyLife ? String(localized: "Daily life") : chapter.name
+            let sectionTitle: String = isDailyLife ? snapshot.dailyLifeTitle : chapter.name
             var entries: [MomentsPhotoEntry] = []
             entries.reserveCapacity(chapter.itemCount)
 
+            var chapterSearchPlaces: [String] = []
+            var seenChapterSearchPlaces = Set<String>()
+            if !isDailyLife {
+                for city in card.cityNames {
+                    let clean = city.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty, seenChapterSearchPlaces.insert(clean).inserted {
+                        chapterSearchPlaces.append(clean)
+                    }
+                }
+                for place in bundle.offlinePlaceNames {
+                    let clean = place.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty, seenChapterSearchPlaces.insert(clean).inserted {
+                        chapterSearchPlaces.append(clean)
+                    }
+                }
+            }
+
             for day in chapter.days {
+                let dayMemories: [String] = day.memoryKey.flatMap { bundle.dayMemoriesByDayKey[$0] } ?? []
+                let combinedCollectionMemories: [String]
+                if bundle.chapterMemories.isEmpty {
+                    combinedCollectionMemories = dayMemories
+                } else if dayMemories.isEmpty {
+                    combinedCollectionMemories = bundle.chapterMemories
+                } else {
+                    combinedCollectionMemories = bundle.chapterMemories + dayMemories
+                }
+
                 for place in day.places {
                     var placeLabels: [String] = []
                     if let name = place.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
@@ -147,25 +342,58 @@ enum MomentsGridProjection {
                            !itemPlaces.contains(hint) {
                             itemPlaces.append(hint)
                         }
+
+                        var extraSearchPlaces: [String] = chapterSearchPlaces
+                        if let offline,
+                           let lat = item.latitude,
+                           let lon = item.longitude,
+                           lat.isFinite, lon.isFinite {
+                            let cellKey = "\(Int((lat * 20).rounded())):\(Int((lon * 20).rounded()))"
+                            let looked: [String]
+                            if let cached = offlineCellCache[cellKey] {
+                                looked = cached
+                            } else {
+                                let found = offline.searchNames(at: GeoPoint(latitude: lat, longitude: lon))
+                                offlineCellCache[cellKey] = found
+                                looked = found
+                            }
+                            if extraSearchPlaces.isEmpty {
+                                extraSearchPlaces = looked
+                            } else if !looked.isEmpty {
+                                var seen = seenChapterSearchPlaces
+                                for name in looked where seen.insert(name).inserted {
+                                    extraSearchPlaces.append(name)
+                                }
+                            }
+                        }
+
                         let written: [TimelineMemorySnippet] = item.memories.filter { (memory: TimelineMemorySnippet) -> Bool in
                             !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         }
                         let writers: PhoneWriters? = resolveWriters(from: written)
                         let memoryTexts: [String] = written.map(\.text)
                         var commentTexts: [String] = []
-                        if includeComments {
+                        if snapshot.includeComments {
                             for memory in item.memories where !memory.memoryID.isEmpty {
-                                if let comments = commentsByMemory[memory.memoryID] {
+                                if let comments = snapshot.commentsByMemory[memory.memoryID] {
                                     commentTexts.append(contentsOf: comments)
                                 }
                             }
                         }
 
-                        let foldedIDs: [String] = shelf.foldedPhotoIDs(for: item.id)
-                        let isFavorite: Bool = foldedIDs.contains { favoriteIDs.contains($0) }
-                        let mergedPersonIDs: Set<String> = foldedIDs.reduce(into: Set<String>()) { result, id in
-                            if let ids = personIDsByPhoto[id] {
-                                result.formUnion(ids)
+                        let isFavorite: Bool = snapshot.favoritePhotoIDs.contains(item.id)
+                        let isLivePhoto: Bool = item.kindRaw == MediaKind.live.rawValue
+                            || snapshot.livePhotoIDs.contains(item.id)
+                        let mergedPersonIDs: Set<String> = snapshot.personIDsByPhoto[item.id] ?? []
+
+                        var peopleNames: [String] = []
+                        var relationExactWords: [String] = []
+                        if !mergedPersonIDs.isEmpty, !snapshot.personTermsByID.isEmpty {
+                            for personID in mergedPersonIDs {
+                                if let terms = snapshot.personTermsByID[personID] {
+                                    peopleNames.append(contentsOf: terms.namesAndRelationWords)
+                                    relationExactWords.append(contentsOf: terms.relationExactWords)
+                                }
                             }
                         }
 
@@ -175,11 +403,17 @@ enum MomentsGridProjection {
                             chapterName: sectionTitle,
                             title: item.title,
                             date: item.date,
+                            dayKey: item.dayKey ?? day.memoryKey,
                             isVideo: item.kindRaw == MediaKind.video.rawValue,
+                            isLivePhoto: isLivePhoto,
                             isFavorite: isFavorite,
                             writers: writers,
                             placeNames: itemPlaces,
+                            searchPlaceNames: extraSearchPlaces,
+                            peopleNames: peopleNames,
+                            relationExactWords: relationExactWords,
                             memoryTexts: memoryTexts,
+                            collectionMemoryTexts: combinedCollectionMemories,
                             commentTexts: commentTexts,
                             personIDs: mergedPersonIDs
                         ))
@@ -200,15 +434,64 @@ enum MomentsGridProjection {
         }
     }
 
+    /// Builds a pre-folded `PhotoSearchIndex` over all section inputs so
+    /// debounced search queries scan flat UTF-8 buffers in a few milliseconds.
+    nonisolated static func buildSearchIndex(
+        from inputs: [MomentsSectionInput],
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> PhotoSearchIndex {
+        var documents: [PhotoSearchDocument] = []
+        let totalCount = inputs.reduce(0) { $0 + $1.photos.count }
+        documents.reserveCapacity(totalCount)
+        for input in inputs {
+            for entry in input.photos {
+                documents.append(entry.searchDocument)
+            }
+        }
+        return PhotoSearchIndex(documents: documents, calendar: calendar)
+    }
+
+    /// Builds section inputs from the shared `ChapterShelf` and `PhoneActions`
+    /// without reading SwiftData or the store directly.
+    @MainActor
+    static func inputs(
+        from shelf: ChapterShelf,
+        actions: PhoneActions,
+        people: [PhonePeople.Entry] = [],
+        personIDsByPhoto: [String: Set<String>] = [:],
+        includeComments: Bool = true
+    ) -> [MomentsSectionInput] {
+        let snapshot = captureSourceSnapshot(
+            from: shelf,
+            actions: actions,
+            people: people,
+            personIDsByPhoto: personIDsByPhoto,
+            includeComments: includeComments
+        )
+        return buildInputs(from: snapshot)
+    }
+
     /// Projects sections sorted newest-first (both across sections and within
     /// each section), filtered by `filter` and `searchQuery`.
-    static func sections(
+    nonisolated static func sections(
         from inputs: [MomentsSectionInput],
         filter: ChapterFilter = .none,
         searchQuery: String = "",
-        calendar: Calendar = .autoupdatingCurrent
+        searchIndex: PhotoSearchIndex? = nil,
+        calendar: Calendar = .autoupdatingCurrent,
+        now: Date = Date()
     ) -> [MomentsGridSection] {
-        let foldedTokens: [String] = searchTokens(from: searchQuery).map(foldForSearch)
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchingSearchIDs: Set<String>?
+        if trimmedQuery.isEmpty {
+            matchingSearchIDs = nil
+        } else if let searchIndex {
+            matchingSearchIDs = searchIndex.matchingIDs(for: trimmedQuery, calendar: calendar, now: now)
+        } else {
+            let builtIndex = buildSearchIndex(from: inputs, calendar: calendar)
+            matchingSearchIDs = builtIndex.matchingIDs(for: trimmedQuery, calendar: calendar, now: now)
+        }
+        let hasActiveSearch = matchingSearchIDs != nil
         let orderedInputs: [MomentsSectionInput] = sortSectionsNewestFirst(inputs)
         var result: [MomentsGridSection] = []
         result.reserveCapacity(orderedInputs.count)
@@ -218,7 +501,7 @@ enum MomentsGridProjection {
                 if filter.isActive, !filter.matches(photo: entry.filterFact, calendar: calendar) {
                     return false
                 }
-                if !foldedTokens.isEmpty, !matchesFoldedSearch(entry, foldedTokens: foldedTokens, calendar: calendar) {
+                if let matchingSearchIDs, !matchingSearchIDs.contains(entry.id) {
                     return false
                 }
                 return true
@@ -226,10 +509,10 @@ enum MomentsGridProjection {
             guard !matching.isEmpty else { continue }
             let sortedPhotos: [MomentsPhotoEntry] = sortPhotosNewestFirst(matching)
             let dates: [Date] = sortedPhotos.compactMap(\.date)
-            let effectiveStart: Date? = filter.isActive || !foldedTokens.isEmpty
+            let effectiveStart: Date? = filter.isActive || hasActiveSearch
                 ? (dates.min() ?? input.startDate)
                 : (input.startDate ?? dates.min())
-            let effectiveEnd: Date? = filter.isActive || !foldedTokens.isEmpty
+            let effectiveEnd: Date? = filter.isActive || hasActiveSearch
                 ? (dates.max() ?? input.endDate)
                 : (input.endDate ?? dates.max())
             result.append(MomentsGridSection(
@@ -247,11 +530,12 @@ enum MomentsGridProjection {
 
     /// Builds `ChapterFilterEntry` values from section inputs so the Moments
     /// tab reuses the exact same `ChaptersFilterSheet` and `ChapterFilter` logic.
-    static func filterEntries(from inputs: [MomentsSectionInput]) -> [ChapterFilterEntry] {
+    nonisolated static func filterEntries(from inputs: [MomentsSectionInput]) -> [ChapterFilterEntry] {
         sortSectionsNewestFirst(inputs).map { (input: MomentsSectionInput) -> ChapterFilterEntry in
             var places: [String] = []
+            var seenPlaces = Set<String>()
             for photo in input.photos {
-                for place in photo.placeNames where !places.contains(place) {
+                for place in photo.placeNames where seenPlaces.insert(place).inserted {
                     places.append(place)
                 }
             }
@@ -266,49 +550,32 @@ enum MomentsGridProjection {
     }
 
     /// Splits a raw search string into normalized non-empty query tokens.
-    static func searchTokens(from query: String) -> [String] {
+    nonisolated static func searchTokens(from query: String) -> [String] {
         MomentsGridSearchQuery.tokens(from: query)
     }
 
     /// Normalizes a string for diacritic- and case-insensitive search so
     /// `"betonnage"` matches `"Bétonnage"` and `"cafe"` matches `"Café"`.
-    static func foldForSearch(_ text: String) -> String {
-        MomentsGridSearchQuery.fold(text)
+    nonisolated static func foldForSearch(_ text: String) -> String {
+        SearchFolding.fold(text)
     }
 
-    /// True when every search token matches at least one searchable field of
-    /// `entry` (chapter name, place names, memories, comments, title, or year),
-    /// ignoring case and diacritics.
-    static func matchesSearch(
+    /// True when `entry` matches `tokens` across chapter name, title, places
+    /// (including country/region), people names, relation words, memories
+    /// (photo/day/chapter), comments, and natural date/month queries.
+    nonisolated static func matchesSearch(
         _ entry: MomentsPhotoEntry,
         tokens: [String],
-        calendar: Calendar = .autoupdatingCurrent
+        calendar: Calendar = .autoupdatingCurrent,
+        now: Date = Date()
     ) -> Bool {
         guard !tokens.isEmpty else { return true }
-        return matchesFoldedSearch(entry, foldedTokens: tokens.map(foldForSearch), calendar: calendar)
-    }
-
-    private static func matchesFoldedSearch(
-        _ entry: MomentsPhotoEntry,
-        foldedTokens: [String],
-        calendar: Calendar
-    ) -> Bool {
-        guard !foldedTokens.isEmpty else { return true }
-        var haystack: [String] = []
-        if !entry.chapterName.isEmpty { haystack.append(foldForSearch(entry.chapterName)) }
-        if !entry.title.isEmpty { haystack.append(foldForSearch(entry.title)) }
-        for place in entry.placeNames { haystack.append(foldForSearch(place)) }
-        for memory in entry.memoryTexts { haystack.append(foldForSearch(memory)) }
-        for comment in entry.commentTexts { haystack.append(foldForSearch(comment)) }
-        if let date = entry.date {
-            let year: Int = calendar.component(.year, from: date)
-            haystack.append(String(year))
-        }
-        return foldedTokens.allSatisfy { (token: String) -> Bool in
-            haystack.contains { (field: String) -> Bool in
-                field.contains(token)
-            }
-        }
+        return PhotoSearchIndex.matches(
+            entry.searchDocument,
+            query: tokens.joined(separator: " "),
+            calendar: calendar,
+            now: now
+        )
     }
 
     /// Sorts sections newest-first by their latest date (falling back to start
@@ -501,9 +768,34 @@ enum MomentsGridProjection {
                 let mergedWriters = mergeWriters(allEntries.compactMap(\.writers))
 
                 var places: [String] = []
+                var seenPlaces = Set<String>()
                 for entry in allEntries {
-                    for place in entry.placeNames where !places.contains(place) {
+                    for place in entry.placeNames where seenPlaces.insert(place).inserted {
                         places.append(place)
+                    }
+                }
+
+                var searchPlaces: [String] = []
+                var seenSearchPlaces = Set<String>()
+                for entry in allEntries {
+                    for place in entry.searchPlaceNames where seenSearchPlaces.insert(place).inserted {
+                        searchPlaces.append(place)
+                    }
+                }
+
+                var peopleNames: [String] = []
+                var seenPeopleNames = Set<String>()
+                for entry in allEntries {
+                    for name in entry.peopleNames where seenPeopleNames.insert(name).inserted {
+                        peopleNames.append(name)
+                    }
+                }
+
+                var relationExactWords: [String] = []
+                var seenRelationWords = Set<String>()
+                for entry in allEntries {
+                    for word in entry.relationExactWords where seenRelationWords.insert(word).inserted {
+                        relationExactWords.append(word)
                     }
                 }
 
@@ -514,6 +806,16 @@ enum MomentsGridProjection {
                         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty, seenMemories.insert(trimmed).inserted else { continue }
                         memoryTexts.append(text)
+                    }
+                }
+
+                var collectionMemories: [String] = []
+                var seenCollectionMemories = Set<String>()
+                for entry in allEntries {
+                    for text in entry.collectionMemoryTexts {
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, seenCollectionMemories.insert(trimmed).inserted else { continue }
+                        collectionMemories.append(text)
                     }
                 }
 
@@ -537,11 +839,17 @@ enum MomentsGridProjection {
                     chapterName: primary.chapterName,
                     title: primary.title,
                     date: primary.date,
+                    dayKey: primary.dayKey ?? counterparts.compactMap(\.dayKey).first,
                     isVideo: primary.isVideo,
+                    isLivePhoto: allEntries.contains(where: \.isLivePhoto),
                     isFavorite: mergedFavorite,
                     writers: mergedWriters,
                     placeNames: places,
+                    searchPlaceNames: searchPlaces,
+                    peopleNames: peopleNames,
+                    relationExactWords: relationExactWords,
                     memoryTexts: memoryTexts,
+                    collectionMemoryTexts: collectionMemories,
                     commentTexts: commentTexts,
                     personIDs: mergedPeople
                 )

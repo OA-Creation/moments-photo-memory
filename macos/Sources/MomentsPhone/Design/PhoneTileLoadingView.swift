@@ -190,6 +190,8 @@ struct PhoneTileUpgradingOverlay: View {
 
 /// Lightweight pill button that triggers an explicit tile retry without
 /// interfering with tapping the tile itself to open `WritingPage`.
+/// Keeps a compact visual capsule while expanding its invisible hit area to
+/// the 44×44 pt HIG minimum (`PhoneMetrics.control`).
 struct PhoneTileRetryButton: View {
     let action: () -> Void
 
@@ -201,7 +203,8 @@ struct PhoneTileRetryButton: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(Paper.raised, in: Capsule())
-                .contentShape(Capsule())
+                .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("phone.tile.retry")

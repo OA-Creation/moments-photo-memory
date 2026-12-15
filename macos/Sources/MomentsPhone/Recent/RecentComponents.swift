@@ -36,11 +36,13 @@ struct RecentThumbnailView: View {
     let photoID: String
     let size: CGSize
     let cornerRadius: CGFloat
+    var onPhaseChange: ((PhoneTileLoadPhase?) -> Void)? = nil
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var slot = ThumbnailSlot<ThumbnailImage>()
+    @State private var loadPhase: PhoneTileLoadPhase?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -49,14 +51,20 @@ struct RecentThumbnailView: View {
             exact: thumbnails.cachedImage(for: photoID, size: size, scale: displayScale),
             best: thumbnails.bestCachedImage(for: photoID)
         )
+        let resolvedPhase: PhoneTileLoadPhase = loadPhase ?? .loading(isFromCloud: thumbnails.mayLoadFromCloud(for: photoID))
         ZStack {
-            Paper.well
             if let displayed {
+                Paper.well
                 Image(uiImage: displayed)
                     .resizable()
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .clipped()
+            } else {
+                PhoneTileLoadingView(
+                    phase: resolvedPhase,
+                    showsRetryButton: false
+                )
             }
         }
         .frame(width: size.width, height: size.height)
@@ -67,14 +75,27 @@ struct RecentThumbnailView: View {
             slot.begin(id)
             if let cached = thumbnails.cachedImage(for: id, size: size, scale: displayScale) {
                 slot.finish(id, loaded: cached)
+                setPhase(nil)
                 return
             }
+            setPhase(.loading(isFromCloud: thumbnails.mayLoadFromCloud(for: id)))
             let fetched: ThumbnailImage? = await thumbnails.image(for: id, size: size, scale: displayScale)
-            guard !Task.isCancelled, let fetched else { return }
+            guard !Task.isCancelled else { return }
+            guard let fetched else {
+                setPhase(.failed)
+                return
+            }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 slot.finish(id, loaded: fetched)
+                setPhase(nil)
             }
         }
+    }
+
+    private func setPhase(_ next: PhoneTileLoadPhase?) {
+        guard loadPhase != next else { return }
+        loadPhase = next
+        onPhaseChange?(next)
     }
 }
 
@@ -108,7 +129,7 @@ struct RecentUpdateRowView: View {
             .padding(.vertical, 12)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RecentRowPressStyle())
         .accessibilityIdentifier("recent.update")
     }
 
@@ -171,13 +192,17 @@ struct RecentUpdateRowView: View {
             Text(item.preview)
                 .font(PaperType.comment)
                 .foregroundStyle(Paper.muted)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
         case .chapterSummary(let summary):
             Text(summary.chapterName)
                 .font(.subheadline)
                 .foregroundStyle(Paper.muted)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
         }
     }
@@ -207,26 +232,50 @@ struct RecentUnwrittenCardView: View {
     let chapter: RecentUnwrittenChapter
     let action: () -> Void
 
+    @Environment(PhoneThumbnails.self) private var thumbnails
+    @State private var tilePhase: PhoneTileLoadPhase?
     private static let cardSize = CGSize(width: 268, height: 208)
 
     var body: some View {
         let chipText: String = String(localized: "\(chapter.chapterName) · \(chapter.unwrittenCount) not written yet")
-        Button(action: action) {
-            RecentThumbnailView(
-                photoID: chapter.photoID,
-                size: Self.cardSize,
-                cornerRadius: PhoneRadius.photo
-            )
-            .overlay(alignment: .bottomLeading) {
-                PhoneGlassChip(chipText)
-                    .padding(12)
-                    .accessibilityHidden(true)
+        ZStack(alignment: .bottomTrailing) {
+            Button(action: action) {
+                RecentThumbnailView(
+                    photoID: chapter.photoID,
+                    size: Self.cardSize,
+                    cornerRadius: PhoneRadius.photo,
+                    onPhaseChange: { tilePhase = $0 }
+                )
+                .overlay(alignment: .bottomLeading) {
+                    PhoneGlassChip(chipText)
+                        .padding(12)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
             }
-            .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
+            .buttonStyle(RecentCardPressStyle())
+            .accessibilityLabel(chipText)
+            .accessibilityIdentifier("recent.unwritten.card")
+
+            if tilePhase == .failed {
+                PhoneTileRetryButton {
+                    thumbnails.retry(photoID: chapter.photoID)
+                }
+                .padding(8)
+            }
         }
-        .buttonStyle(RecentCardPressStyle())
-        .accessibilityLabel(chipText)
-        .accessibilityIdentifier("recent.unwritten.card")
+    }
+}
+
+/// Subtle warm-paper row highlight on press (`Paper.wellHover`, `Motion.press`;
+/// instant under Reduce Motion) for list rows inside cards on Recent.
+private struct RecentRowPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Paper.wellHover : Color.clear)
+            .animation(Motion.animation(Motion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
 
@@ -355,11 +404,14 @@ struct RecentPhotoTileView: View {
     var isVideo: Bool = false
     var videoDuration: Double? = nil
     var isLivePhoto: Bool = false
+    var retryToken: Int = 0
+    var onPhaseChange: ((PhoneTileLoadPhase?) -> Void)? = nil
 
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var slot = ThumbnailSlot<ThumbnailImage>()
+    @State private var loadPhase: PhoneTileLoadPhase?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -368,19 +420,26 @@ struct RecentPhotoTileView: View {
             exact: cachedImage(),
             best: photo.libraryPhotoID.flatMap { thumbnails.bestCachedImage(for: $0) }
         )
+        let isFromCloud: Bool = photo.libraryPhotoID.map { thumbnails.mayLoadFromCloud(for: $0) } ?? (photo.localAssetID != nil)
+        let resolvedPhase: PhoneTileLoadPhase = loadPhase ?? .loading(isFromCloud: isFromCloud)
         ZStack {
-            Paper.well
             if let displayed {
+                Paper.well
                 Image(uiImage: displayed)
                     .resizable()
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .clipped()
+            } else {
+                PhoneTileLoadingView(
+                    phase: resolvedPhase,
+                    showsRetryButton: false
+                )
             }
             if overflowCount > 0 {
                 Paper.shadow.opacity(0.45)
                 Text(verbatim: "+\(overflowCount)")
-                    .font(PaperType.heading)
+                    .font(.headline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
                     .accessibilityIdentifier("recent.day.overflow")
@@ -403,19 +462,32 @@ struct RecentPhotoTileView: View {
             slot.begin(id)
             if let cached = cachedImage() {
                 slot.finish(id, loaded: cached)
+                setPhase(nil)
                 return
             }
+            setPhase(.loading(isFromCloud: isFromCloud))
             let fetched: ThumbnailImage? = await fetchImage()
-            guard !Task.isCancelled, let fetched else { return }
+            guard !Task.isCancelled else { return }
+            guard let fetched else {
+                setPhase(.failed)
+                return
+            }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
                 slot.finish(id, loaded: fetched)
+                setPhase(nil)
             }
         }
     }
 
+    private func setPhase(_ next: PhoneTileLoadPhase?) {
+        guard loadPhase != next else { return }
+        loadPhase = next
+        onPhaseChange?(next)
+    }
+
     private var taskKey: String {
         let edition: Int = photo.libraryPhotoID.map { thumbnails.edition(of: $0) } ?? 0
-        return "\(photo.id)|\(edition)|\(Int(size.width))x\(Int(size.height))"
+        return "\(photo.id)|\(edition)|\(retryToken)|\(Int(size.width))x\(Int(size.height))"
     }
 
     private func cachedImage() -> ThumbnailImage? {
@@ -790,11 +862,11 @@ struct RecentDayCardView: View {
                     Button {
                         onOpenChapter(chapterID)
                     } label: {
-                        PhoneGlassChip(chapterName, glass: .onPhoto)
+                        PhoneGlassChip(chapterName, glass: .onPhoto, isInteractive: true)
                             .frame(maxWidth: max(100, leadSpan - 20), minHeight: PhoneMetrics.control, alignment: .topLeading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RecentCardPressStyle())
                     .padding(.leading, 10)
                     .padding(.top, 10)
                     .accessibilityLabel(chapterName)
@@ -805,38 +877,65 @@ struct RecentDayCardView: View {
         .frame(height: Self.collageHeight)
     }
 
+    @Environment(PhoneThumbnails.self) private var thumbnails
+    @State private var tilePhasesByID: [String: PhoneTileLoadPhase] = [:]
+    @State private var retryTokensByID: [String: Int] = [:]
+
     private func photoButton(
         _ photo: RecentLocalPhoto,
         size: CGSize,
         overflowCount: Int = 0,
         identifier: String
     ) -> some View {
-        Button {
-            if overflowCount > 0, let onOpenDayGrid {
-                onOpenDayGrid(group)
-            } else {
-                onOpenPhoto(photo)
+        let showRetry: Bool = overflowCount == 0
+            && tilePhasesByID[photo.id] == .failed
+            && size.width >= 96
+        return ZStack(alignment: .bottomTrailing) {
+            Button {
+                if overflowCount > 0, let onOpenDayGrid {
+                    onOpenDayGrid(group)
+                } else {
+                    onOpenPhoto(photo)
+                }
+            } label: {
+                RecentPhotoTileView(
+                    photo: photo,
+                    size: size,
+                    cornerRadius: PhoneRadius.thumbnail,
+                    photosController: photosController,
+                    overflowCount: overflowCount,
+                    isVideo: videoPhotoIDs.contains(photo.id),
+                    videoDuration: videoDurationsByPhotoID[photo.id],
+                    isLivePhoto: livePhotoIDs.contains(photo.id),
+                    retryToken: retryTokensByID[photo.id] ?? 0,
+                    onPhaseChange: { phase in
+                        if let phase {
+                            tilePhasesByID[photo.id] = phase
+                        } else {
+                            tilePhasesByID.removeValue(forKey: photo.id)
+                        }
+                    }
+                )
+                .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
             }
-        } label: {
-            RecentPhotoTileView(
-                photo: photo,
-                size: size,
-                cornerRadius: PhoneRadius.thumbnail,
-                photosController: photosController,
-                overflowCount: overflowCount,
-                isVideo: videoPhotoIDs.contains(photo.id),
-                videoDuration: videoDurationsByPhotoID[photo.id],
-                isLivePhoto: livePhotoIDs.contains(photo.id)
+            .buttonStyle(RecentCardPressStyle())
+            .accessibilityLabel(
+                overflowCount > 0
+                    ? String(localized: "All photos (\(group.totalCount))")
+                    : dayTitle
             )
-            .contentShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
+            .accessibilityIdentifier(identifier)
+
+            if showRetry {
+                PhoneTileRetryButton {
+                    retryTokensByID[photo.id, default: 0] += 1
+                    if let libraryID = photo.libraryPhotoID {
+                        thumbnails.retry(photoID: libraryID)
+                    }
+                }
+                .padding(4)
+            }
         }
-        .buttonStyle(RecentCardPressStyle())
-        .accessibilityLabel(
-            overflowCount > 0
-                ? String(localized: "All photos (\(group.totalCount))")
-                : dayTitle
-        )
-        .accessibilityIdentifier(identifier)
     }
 
     private var dayMemoryFooter: some View {

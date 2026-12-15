@@ -100,6 +100,7 @@ enum MomentsShareExporter {
         photoIDs: [String],
         directory: URL,
         isStillActive: () -> Bool,
+        onProgress: ((_ completed: Int, _ total: Int) -> Void)? = nil,
         loadImage: (String) async -> UIImage?
     ) async -> [URL] {
         guard !photoIDs.isEmpty, !Task.isCancelled, isStillActive() else { return [] }
@@ -108,8 +109,10 @@ enum MomentsShareExporter {
         } catch {
             return []
         }
+        let totalCount: Int = photoIDs.count
+        onProgress?(0, totalCount)
         var fileURLs: [URL] = []
-        fileURLs.reserveCapacity(photoIDs.count)
+        fileURLs.reserveCapacity(totalCount)
         for (index, id) in photoIDs.enumerated() {
             guard !Task.isCancelled, isStillActive() else {
                 try? FileManager.default.removeItem(at: directory)
@@ -120,21 +123,23 @@ enum MomentsShareExporter {
                 try? FileManager.default.removeItem(at: directory)
                 return []
             }
-            guard let image = resolved else { continue }
-            let fileURL: URL = directory.appendingPathComponent(String(format: "moment-%04d.jpg", index + 1))
-            let wrote: Bool = await Task.detached(priority: .userInitiated) {
-                autoreleasepool {
-                    guard let jpegData: Data = image.jpegData(compressionQuality: 0.9) else { return false }
-                    return (try? jpegData.write(to: fileURL, options: .atomic)) != nil
+            if let image = resolved {
+                let fileURL: URL = directory.appendingPathComponent(String(format: "moment-%04d.jpg", index + 1))
+                let wrote: Bool = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool {
+                        guard let jpegData: Data = image.jpegData(compressionQuality: 0.9) else { return false }
+                        return (try? jpegData.write(to: fileURL, options: .atomic)) != nil
+                    }
+                }.value
+                guard !Task.isCancelled, isStillActive() else {
+                    try? FileManager.default.removeItem(at: directory)
+                    return []
                 }
-            }.value
-            guard !Task.isCancelled, isStillActive() else {
-                try? FileManager.default.removeItem(at: directory)
-                return []
+                if wrote {
+                    fileURLs.append(fileURL)
+                }
             }
-            if wrote {
-                fileURLs.append(fileURL)
-            }
+            onProgress?(index + 1, totalCount)
         }
         guard !Task.isCancelled, isStillActive(), !fileURLs.isEmpty else {
             try? FileManager.default.removeItem(at: directory)

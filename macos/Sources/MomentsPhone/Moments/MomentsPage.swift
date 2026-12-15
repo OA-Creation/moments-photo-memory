@@ -24,11 +24,12 @@ struct MomentsPage: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var searchText = ""
+    @State private var debouncedSearchText = ""
+    @State private var searchDebounceTask: Task<Void, Never>?
     @State private var isSearchPresented = false
     @State private var filter: ChapterFilter = .none
     @State private var isShowingFilter = false
-    @State private var inputsCache = MomentsInputsCache()
-    @State private var sectionsCache = MomentsGridSectionsCache<MomentsPageSectionsSnapshot>()
+    @State private var projection = MomentsAsyncProjectionController()
     @State private var zoomTier: MomentsGridZoomTier
     @State private var zoomHapticTrigger = 0
     @State private var isSelecting = false
@@ -38,6 +39,8 @@ struct MomentsPage: View {
     @State private var isSlideDragging = false
     @State private var sharePayload: MomentsSharePayload?
     @State private var isPreparingShare = false
+    @State private var shareProgress: (completed: Int, total: Int)?
+    @State private var shareUnavailableNoticeVisible = false
     @State private var shareTask: Task<Void, Never>?
     @State private var activeShareToken: UUID?
     @State private var activeShareTempDir: URL?
@@ -49,9 +52,9 @@ struct MomentsPage: View {
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
-        let normalizedSearch: String = MomentsGridSearchQuery.normalized(from: searchText)
-        let hasSearch: Bool = !normalizedSearch.isEmpty
-        let cacheKey = MomentsInputsCacheKey(
+        let normalizedDebouncedSearch: String = MomentsGridSearchQuery.normalized(from: debouncedSearchText)
+        let hasSearch: Bool = !normalizedDebouncedSearch.isEmpty
+        let inputsKey = MomentsInputsCacheKey(
             shelfRevision: shelf.revision,
             cardCount: shelf.cards.count,
             commentsRevision: actions.commentsRevision,
@@ -59,39 +62,14 @@ struct MomentsPage: View {
             peopleRevision: people?.revision ?? 0,
             noSharedChapters: shelfState == .noSharedChapters
         )
-        let inputs: [MomentsSectionInput] = inputsCache.inputs(key: cacheKey) {
-            shelfState == .noSharedChapters
-                ? []
-                : MomentsGridProjection.inputs(
-                    from: shelf,
-                    actions: actions,
-                    personIDsByPhoto: people?.personIDsByPhoto ?? [:],
-                    includeComments: true
-                )
-        }
-        let totalLibraryPhotos: Int = inputsCache.totalPhotoCount
         let sectionsKey = MomentsGridSectionsCacheKey(
-            inputVersion: inputsCache.buildCount,
+            inputVersion: projection.inputsVersion,
             filter: filter,
-            normalizedSearchQuery: normalizedSearch,
+            normalizedSearchQuery: normalizedDebouncedSearch,
             calendarKey: MomentsGridCalendarKey(calendar)
         )
-        let sectionsSnapshot: MomentsPageSectionsSnapshot = sectionsCache.value(for: sectionsKey) {
-            let built: [MomentsGridSection] = MomentsGridProjection.sections(
-                from: inputs,
-                filter: filter,
-                searchQuery: searchText,
-                calendar: calendar
-            )
-            let orderedIDs: [String] = built.flatMap(\.photos).map(\.id)
-            MomentsGridProjection.recordDisplayedPhotoIDs(orderedIDs, shelfRevision: shelf.revision)
-            return MomentsPageSectionsSnapshot(
-                sections: built,
-                displayedCount: orderedIDs.count,
-                allVisibleIDs: orderedIDs,
-                allVisibleIDSet: Set(orderedIDs)
-            )
-        }
+        let totalLibraryPhotos: Int = projection.totalLibraryPhotos
+        let sectionsSnapshot: MomentsPageSectionsSnapshot = projection.snapshot
         let sections: [MomentsGridSection] = sectionsSnapshot.sections
         let displayedCount: Int = sectionsSnapshot.displayedCount
         let allVisibleIDs: [String] = sectionsSnapshot.allVisibleIDs
@@ -114,7 +92,7 @@ struct MomentsPage: View {
             ? effectiveShowSelectedSnapshotIDs.count
             : displayedCount
         let gridSectionsVersion: Int = Self.gridVersion(
-            baseVersion: sectionsCache.computeCount,
+            baseVersion: projection.sectionsVersion,
             showSelectedOnly: effectiveShowSelectedOnly,
             snapshotIDs: effectiveShowSelectedSnapshotIDs
         )
@@ -125,7 +103,7 @@ struct MomentsPage: View {
             favoriteIDs: favoriteIDs,
             shelf: shelf
         )
-        let hasActiveQuery: Bool = filter.isActive || hasSearch
+        let hasActiveQuery: Bool = filter.isActive || hasSearch || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasPeople: Bool = !(people?.people.isEmpty ?? true)
         let canSelect: Bool = shelfState != .noSharedChapters && displayedCount > 0
 
@@ -201,8 +179,27 @@ struct MomentsPage: View {
         }
         .overlay {
             if isPreparingShare {
-                WaitingIndicator()
-                    .allowsHitTesting(false)
+                shareProgressOverlay
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if shareUnavailableNoticeVisible {
+                PhoneNotice(
+                    String(localized: "Could not prepare photos"),
+                    symbol: "icloud.slash",
+                    message: Text("Offline photos cannot be shared until they download from iCloud.")
+                ) {
+                    PhoneActionButton("OK", kind: .plain, size: .small) {
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                            shareUnavailableNoticeVisible = false
+                        }
+                    }
+                    .accessibilityIdentifier("moments.share.unavailable.ok")
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.bottom, isSelecting ? MomentsSelectionBar.reservedHeight + 12 : 16)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .accessibilityIdentifier("moments.share.unavailable")
             }
         }
         .toolbar {
@@ -279,6 +276,39 @@ struct MomentsPage: View {
                 }
             }
         }
+        .task(id: inputsKey) {
+            await projection.rebuildInputsIfNeeded(
+                key: inputsKey,
+                shelf: shelf,
+                actions: actions,
+                people: people?.people ?? [],
+                personIDsByPhoto: people?.personIDsByPhoto ?? [:],
+                filter: filter,
+                searchQuery: debouncedSearchText,
+                calendar: calendar
+            )
+        }
+        .task(id: sectionsKey) {
+            await projection.recomputeSectionsIfNeeded(
+                key: sectionsKey,
+                searchQuery: debouncedSearchText,
+                shelfRevision: shelf.revision,
+                calendar: calendar
+            )
+        }
+        .onChange(of: searchText) { (_: String, updated: String) in
+            searchDebounceTask?.cancel()
+            let trimmed: String = updated.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                debouncedSearchText = ""
+                return
+            }
+            searchDebounceTask = Task { @MainActor in
+                try? await Task.sleep(for: MomentsAsyncProjectionController.searchDebounceDelay)
+                guard !Task.isCancelled else { return }
+                debouncedSearchText = updated
+            }
+        }
         .onChange(of: canSelect) { (_: Bool, nowCanSelect: Bool) in
             if isSelecting && !nowCanSelect {
                 exitSelectionMode()
@@ -289,7 +319,7 @@ struct MomentsPage: View {
                 exitSelectionMode()
             }
         }
-        .onChange(of: sectionsCache.computeCount) { (_: Int, _: Int) in
+        .onChange(of: projection.sectionsVersion) { (_: Int, _: Int) in
             guard isSelecting else { return }
             if !canSelect {
                 exitSelectionMode()
@@ -314,7 +344,10 @@ struct MomentsPage: View {
             }
         }
         .onDisappear {
+            searchDebounceTask?.cancel()
+            searchDebounceTask = nil
             cancelSharePreparation()
+            shareUnavailableNoticeVisible = false
             if isSelecting {
                 isSelecting = false
                 isSlideDragging = false
@@ -332,7 +365,7 @@ struct MomentsPage: View {
         }
         .sheet(isPresented: $isShowingFilter) {
             ChaptersFilterSheet(
-                entries: MomentsGridProjection.filterEntries(from: inputs),
+                entries: projection.filterEntries,
                 people: people?.people ?? [],
                 initialFilter: filter,
                 onApply: { (next: ChapterFilter) in
@@ -415,7 +448,7 @@ struct MomentsPage: View {
                         JoiningBanner()
                     }
 
-                    if !shelf.isBuilt && totalLibraryPhotos == 0 {
+                    if (!shelf.isBuilt || !projection.hasBuiltOnce) && totalLibraryPhotos == 0 {
                         WaitingIndicator()
                             .frame(maxWidth: .infinity, minHeight: 160)
                             .padding(.horizontal, PhoneMetrics.screenInset)
@@ -531,6 +564,7 @@ struct MomentsPage: View {
                     withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                         filter.clear()
                         searchText = ""
+                        debouncedSearchText = ""
                     }
                 }
                 .accessibilityIdentifier("moments.filter.clear")
@@ -567,6 +601,7 @@ struct MomentsPage: View {
 
     private func exitSelectionMode() {
         cancelSharePreparation()
+        shareUnavailableNoticeVisible = false
         withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
             isSelecting = false
             isSlideDragging = false
@@ -582,8 +617,35 @@ struct MomentsPage: View {
         shareTask?.cancel()
         shareTask = nil
         isPreparingShare = false
+        shareProgress = nil
         sharePayload = nil
         cleanupShareTempDirectory()
+    }
+
+    private var shareProgressOverlay: some View {
+        let completed: Int = shareProgress?.completed ?? 0
+        let total: Int = max(1, shareProgress?.total ?? 1)
+        return ZStack {
+            Paper.shadow.opacity(0.18)
+                .ignoresSafeArea()
+            VStack(spacing: 12) {
+                WaitingIndicator()
+                Text(String(localized: "Preparing photos (\(completed)/\(total))…"))
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Paper.ink)
+                    .multilineTextAlignment(.center)
+                PhoneActionButton("Cancel", kind: .plain, size: .small) {
+                    cancelSharePreparation()
+                }
+                .accessibilityIdentifier("moments.share.cancel")
+            }
+            .frame(maxWidth: 260)
+            .phoneGlassPanel(solid: true)
+            .padding(.horizontal, PhoneMetrics.screenInset)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("moments.share.progress")
+        }
     }
 
     private func cleanupShareTempDirectory(matching expectedDir: URL? = nil) {
@@ -612,7 +674,9 @@ struct MomentsPage: View {
     private func prepareShare(photoIDs: [String]) {
         guard !photoIDs.isEmpty, !isPreparingShare else { return }
         cleanupShareTempDirectory()
+        shareUnavailableNoticeVisible = false
         isPreparingShare = true
+        shareProgress = (completed: 0, total: photoIDs.count)
         let token = UUID()
         activeShareToken = token
         let targetLongEdge: Int = MomentsShareExporter.targetLongEdge(
@@ -626,19 +690,31 @@ struct MomentsPage: View {
             defer {
                 if activeShareToken == token {
                     isPreparingShare = false
+                    shareProgress = nil
                     shareTask = nil
                 }
             }
             let fileURLs: [URL] = await MomentsShareExporter.exportFiles(
                 photoIDs: photoIDs,
                 directory: tempDir,
-                isStillActive: { isSelecting && activeShareToken == token }
+                isStillActive: { isSelecting && activeShareToken == token },
+                onProgress: { (completed: Int, total: Int) in
+                    guard activeShareToken == token else { return }
+                    shareProgress = (completed: completed, total: total)
+                }
             ) { id in
                 let fallback: UIImage? = thumbnails.bestCachedImage(for: id)
                 return await thumbnails.image(for: id, longEdgePixels: targetLongEdge) ?? fallback
             }
-            guard !Task.isCancelled, isSelecting, activeShareToken == token, !fileURLs.isEmpty else {
+            guard !Task.isCancelled, isSelecting, activeShareToken == token else {
                 cleanupShareTempDirectory(matching: tempDir)
+                return
+            }
+            guard !fileURLs.isEmpty else {
+                cleanupShareTempDirectory(matching: tempDir)
+                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                    shareUnavailableNoticeVisible = true
+                }
                 return
             }
             sharePayload = MomentsSharePayload(fileURLs: fileURLs, tempDirectory: tempDir)
@@ -702,21 +778,179 @@ struct MomentsPage: View {
 
 /// Cached section projection plus precomputed ordered IDs and set so selection
 /// updates in 4,000+ photo libraries never re-flatten or rebuild `Set` per frame.
-private struct MomentsPageSectionsSnapshot {
+struct MomentsPageSectionsSnapshot: Sendable {
     let sections: [MomentsGridSection]
     let displayedCount: Int
     let allVisibleIDs: [String]
     let allVisibleIDSet: Set<String>
+
+    static let empty = MomentsPageSectionsSnapshot(
+        sections: [],
+        displayedCount: 0,
+        allVisibleIDs: [],
+        allVisibleIDSet: []
+    )
 }
 
-/// Exact invalidation key for `MomentsInputsCache`.
-private struct MomentsInputsCacheKey: Equatable, Hashable {
+/// Exact invalidation key for `MomentsInputsCache` and `MomentsAsyncProjectionController`.
+struct MomentsInputsCacheKey: Equatable, Hashable, Sendable {
     let shelfRevision: Int
     let cardCount: Int
     let commentsRevision: Int
     let favoritesRevision: Int
     let peopleRevision: Int
     let noSharedChapters: Bool
+}
+
+/// Drives off-main-thread Moments projection, pre-folded `PhotoSearchIndex`
+/// construction, and debounced search filtering so `MomentsPage.body` never
+/// iterates 50,000 photos synchronously on the main thread.
+@MainActor
+@Observable
+final class MomentsAsyncProjectionController {
+    /// Debounce delay for typed search queries on the Moments tab (clearing to
+    /// empty bypasses the debounce immediately).
+    static let searchDebounceDelay: Duration = .milliseconds(150)
+
+    private(set) var snapshot: MomentsPageSectionsSnapshot = .empty
+    private(set) var totalLibraryPhotos: Int = 0
+    private(set) var inputsVersion: Int = 0
+    private(set) var sectionsVersion: Int = 0
+    private(set) var filterEntries: [ChapterFilterEntry] = []
+    private(set) var hasBuiltOnce: Bool = false
+
+    @ObservationIgnored private var inputs: [MomentsSectionInput] = []
+    @ObservationIgnored private var searchIndex: PhotoSearchIndex?
+    @ObservationIgnored private var lastInputsKey: MomentsInputsCacheKey?
+    @ObservationIgnored private var lastSectionsKey: MomentsGridSectionsCacheKey?
+    @ObservationIgnored private var inputsGeneration: UInt64 = 0
+    @ObservationIgnored private var sectionsGeneration: UInt64 = 0
+
+    func rebuildInputsIfNeeded(
+        key: MomentsInputsCacheKey,
+        shelf: ChapterShelf,
+        actions: PhoneActions,
+        people: [PhonePeople.Entry],
+        personIDsByPhoto: [String: Set<String>],
+        filter: ChapterFilter,
+        searchQuery: String,
+        calendar: Calendar
+    ) async {
+        guard lastInputsKey != key else { return }
+        inputsGeneration &+= 1
+        let generation: UInt64 = inputsGeneration
+
+        if key.noSharedChapters {
+            lastInputsKey = key
+            inputs = []
+            searchIndex = nil
+            filterEntries = []
+            totalLibraryPhotos = 0
+            inputsVersion &+= 1
+            snapshot = .empty
+            sectionsVersion &+= 1
+            hasBuiltOnce = true
+            MomentsGridProjection.recordDisplayedPhotoIDs([], shelfRevision: key.shelfRevision)
+            return
+        }
+
+        let sourceSnapshot: MomentsProjectionSourceSnapshot = MomentsGridProjection.captureSourceSnapshot(
+            from: shelf,
+            actions: actions,
+            people: people,
+            personIDsByPhoto: personIDsByPhoto,
+            includeComments: true
+        )
+        let normalizedSearch: String = MomentsGridSearchQuery.normalized(from: searchQuery)
+        let built = await Task.detached(priority: .userInitiated) {
+            () -> (
+                inputs: [MomentsSectionInput],
+                searchIndex: PhotoSearchIndex,
+                filterEntries: [ChapterFilterEntry],
+                totalPhotos: Int,
+                sectionsSnapshot: MomentsPageSectionsSnapshot
+            ) in
+            let projectedInputs = MomentsGridProjection.buildInputs(from: sourceSnapshot)
+            let index = MomentsGridProjection.buildSearchIndex(from: projectedInputs, calendar: calendar)
+            let entries = MomentsGridProjection.filterEntries(from: projectedInputs)
+            let total = projectedInputs.reduce(0) { $0 + $1.photos.count }
+            let builtSections = MomentsGridProjection.sections(
+                from: projectedInputs,
+                filter: filter,
+                searchQuery: searchQuery,
+                searchIndex: index,
+                calendar: calendar
+            )
+            let orderedIDs = builtSections.flatMap(\.photos).map(\.id)
+            let snap = MomentsPageSectionsSnapshot(
+                sections: builtSections,
+                displayedCount: orderedIDs.count,
+                allVisibleIDs: orderedIDs,
+                allVisibleIDSet: Set(orderedIDs)
+            )
+            return (projectedInputs, index, entries, total, snap)
+        }.value
+
+        guard generation == inputsGeneration, !Task.isCancelled else { return }
+        lastInputsKey = key
+        inputs = built.inputs
+        searchIndex = built.searchIndex
+        filterEntries = built.filterEntries
+        totalLibraryPhotos = built.totalPhotos
+        inputsVersion &+= 1
+        lastSectionsKey = MomentsGridSectionsCacheKey(
+            inputVersion: inputsVersion,
+            filter: filter,
+            normalizedSearchQuery: normalizedSearch,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        snapshot = built.sectionsSnapshot
+        sectionsVersion &+= 1
+        hasBuiltOnce = true
+        MomentsGridProjection.recordDisplayedPhotoIDs(
+            built.sectionsSnapshot.allVisibleIDs,
+            shelfRevision: key.shelfRevision
+        )
+    }
+
+    func recomputeSectionsIfNeeded(
+        key: MomentsGridSectionsCacheKey,
+        searchQuery: String,
+        shelfRevision: Int,
+        calendar: Calendar
+    ) async {
+        guard hasBuiltOnce, lastSectionsKey != key else { return }
+        sectionsGeneration &+= 1
+        let generation: UInt64 = sectionsGeneration
+        let currentInputs: [MomentsSectionInput] = inputs
+        let currentIndex: PhotoSearchIndex? = searchIndex
+
+        let builtSnapshot: MomentsPageSectionsSnapshot = await Task.detached(priority: .userInitiated) {
+            let builtSections = MomentsGridProjection.sections(
+                from: currentInputs,
+                filter: key.filter,
+                searchQuery: searchQuery,
+                searchIndex: currentIndex,
+                calendar: calendar
+            )
+            let orderedIDs = builtSections.flatMap(\.photos).map(\.id)
+            return MomentsPageSectionsSnapshot(
+                sections: builtSections,
+                displayedCount: orderedIDs.count,
+                allVisibleIDs: orderedIDs,
+                allVisibleIDSet: Set(orderedIDs)
+            )
+        }.value
+
+        guard generation == sectionsGeneration, !Task.isCancelled else { return }
+        lastSectionsKey = key
+        snapshot = builtSnapshot
+        sectionsVersion &+= 1
+        MomentsGridProjection.recordDisplayedPhotoIDs(
+            builtSnapshot.allVisibleIDs,
+            shelfRevision: shelfRevision
+        )
+    }
 }
 
 /// Caches projected `MomentsSectionInput` across search keystrokes so typing

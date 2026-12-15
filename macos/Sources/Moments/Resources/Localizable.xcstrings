@@ -8182,6 +8182,28 @@
         }
       }
     },
+    "Could not prepare photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos konnten nicht vorbereitet werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not prepare photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法准备照片"
+          }
+        }
+      }
+    },
     "Couldn't back up: %@" : {
       "localizations" : {
         "de" : {
@@ -17219,6 +17241,28 @@
         }
       }
     },
+    "Offline photos cannot be shared until they download from iCloud." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline-Fotos können erst geteilt werden, wenn sie aus iCloud geladen wurden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline photos cannot be shared until they download from iCloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线状态下无法分享尚未从 iCloud 下载的照片。"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "de" : {
@@ -19771,6 +19815,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "准备中"
+          }
+        }
+      }
+    },
+    "Preparing photos (%lld/%lld)…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos werden vorbereitet (%1$lld/%2$lld) …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing photos (%lld/%lld)…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备照片（%1$lld/%2$lld）…"
           }
         }
       }

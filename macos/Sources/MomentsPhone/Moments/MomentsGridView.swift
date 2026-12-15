@@ -283,6 +283,7 @@ final class MomentsGridController: UIViewController,
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        pinch?.cancelIfActive()
         selectionDriver?.cancelActiveDrag()
         stopPrefetching()
     }

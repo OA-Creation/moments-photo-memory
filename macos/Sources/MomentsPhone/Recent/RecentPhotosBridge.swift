@@ -109,22 +109,174 @@ extension RecentPhotoWriter {
     }
 }
 
+/// Bounded top-K and early-termination selection helpers for `LiveRecentPhotosProvider`
+/// so Recent never enumerates or main-thread-sorts 50,000 assets when only `limit`
+/// (default 240) newest assets are needed.
+enum RecentAssetSelector {
+    /// Walks an already date-descending sequence (such as a `PHFetchResult` sorted by
+    /// `creationDate DESC`) and stops immediately once `limit` accepted items (plus
+    /// same-timestamp tie-breakers at the cutoff) have been collected.
+    nonisolated static func collectFromDescending<Element>(
+        totalCount: Int,
+        limit: Int,
+        dateOf: (Element) -> Date?,
+        idOf: (Element) -> String,
+        elementAt: (Int) -> Element?,
+        shouldAccept: (Element) -> Bool
+    ) -> (items: [Element], inspectedCount: Int) {
+        guard totalCount > 0, limit > 0 else { return ([], 0) }
+        var collected: [Element] = []
+        collected.reserveCapacity(min(totalCount, limit + 4))
+        var inspected = 0
+        var cutoffDate: Date?
+
+        for index in 0..<totalCount {
+            inspected += 1
+            guard let element = elementAt(index) else { continue }
+            guard let date = dateOf(element) else { continue }
+            if let cutoffDate, date < cutoffDate {
+                break
+            }
+            guard shouldAccept(element) else { continue }
+            collected.append(element)
+            if collected.count == limit, cutoffDate == nil {
+                cutoffDate = date
+            }
+        }
+
+        collected.sort { lhs, rhs in
+            let leftDate: Date = dateOf(lhs) ?? .distantPast
+            let rightDate: Date = dateOf(rhs) ?? .distantPast
+            if leftDate != rightDate { return rightDate < leftDate }
+            return idOf(lhs) < idOf(rhs)
+        }
+        if collected.count > limit {
+            collected.removeLast(collected.count - limit)
+        }
+        return (collected, inspected)
+    }
+
+    /// Selects the newest `limit` candidates from an unsorted stream in O(N log K)
+    /// time and O(K) memory using a min-heap of size `limit`, avoiding sorting all
+    /// 50,000 candidates when only `limit` are kept.
+    nonisolated static func selectTopRecent(
+        from candidates: [PhotosLibraryCandidate],
+        limit: Int,
+        shouldSkip: (PhotosLibraryCandidate) -> Bool
+    ) -> [PhotosLibraryCandidate] {
+        guard limit > 0, !candidates.isEmpty else { return [] }
+
+        // Returns true if `a` is older (worse) than `b` — i.e., `a` should sit closer
+        // to the top of the min-heap so it gets evicted first.
+        @inline(__always)
+        func isOlder(_ a: PhotosLibraryCandidate, than b: PhotosLibraryCandidate) -> Bool {
+            let da: Date = a.creationDate ?? .distantPast
+            let db: Date = b.creationDate ?? .distantPast
+            if da != db { return da < db }
+            return a.localIdentifier > b.localIdentifier
+        }
+
+        var heap: [PhotosLibraryCandidate] = []
+        heap.reserveCapacity(min(limit, candidates.count))
+
+        func siftUp(_ startIndex: Int) {
+            var child = startIndex
+            while child > 0 {
+                let parent = (child - 1) >> 1
+                if isOlder(heap[child], than: heap[parent]) {
+                    heap.swapAt(child, parent)
+                    child = parent
+                } else {
+                    break
+                }
+            }
+        }
+
+        func siftDown(_ startIndex: Int) {
+            var parent = startIndex
+            let count = heap.count
+            while true {
+                let left = (parent << 1) + 1
+                if left >= count { break }
+                let right = left + 1
+                var smallest = left
+                if right < count && isOlder(heap[right], than: heap[left]) {
+                    smallest = right
+                }
+                if isOlder(heap[smallest], than: heap[parent]) {
+                    heap.swapAt(parent, smallest)
+                    parent = smallest
+                } else {
+                    break
+                }
+            }
+        }
+
+        for candidate in candidates {
+            guard candidate.creationDate != nil, !shouldSkip(candidate) else { continue }
+            if heap.count < limit {
+                heap.append(candidate)
+                siftUp(heap.count - 1)
+            } else if isOlder(heap[0], than: candidate) {
+                heap[0] = candidate
+                siftDown(0)
+            }
+        }
+
+        heap.sort { lhs, rhs in
+            let leftDate: Date = lhs.creationDate ?? .distantPast
+            let rightDate: Date = rhs.creationDate ?? .distantPast
+            if leftDate != rightDate { return rightDate < leftDate }
+            return lhs.localIdentifier < rhs.localIdentifier
+        }
+        return heap
+    }
+}
+
 /// Live provider backed by the shared `PhotoKitAssetSource` (in
 /// `macos/Sources/Moments/Import/Photos/PhotoKitAssetSource.swift`) and an
 /// in-memory `NSCache` for smooth scrolling.
 @MainActor
 final class LiveRecentPhotosProvider: RecentPhotosProvider {
+    /// Bounded iOS memory budget for Recent thumbnails (16 MB; lowered from 48 MB
+    /// to protect 20k–50k photo libraries from Jetsam OOM).
+    static let thumbnailCacheCostLimit = 16 * 1024 * 1024
+    static let thumbnailCacheCountLimit = 160
+
     private let source: any PhotosAssetSource
     private let thumbnailCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 256
-        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = LiveRecentPhotosProvider.thumbnailCacheCountLimit
+        cache.totalCostLimit = LiveRecentPhotosProvider.thumbnailCacheCostLimit
         return cache
     }()
     private var cachedKeysByLocalID: [String: Set<NSString>] = [:]
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
 
-    init(source: any PhotosAssetSource = PhotoKitAssetSource.shared) {
+    init(
+        source: any PhotosAssetSource = PhotoKitAssetSource.shared,
+        notificationCenter: NotificationCenter = .default
+    ) {
         self.source = source
+        memoryWarningObserver = notificationCenter.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.evictAllCachedThumbnails()
+            }
+        }
+    }
+
+    deinit {
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    var thumbnailCacheTotalCostLimit: Int {
+        thumbnailCache.totalCostLimit
     }
 
     var authorizationStatus: RecentPhotoAuthorization {
@@ -139,21 +291,22 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     func fetchRecentAssets(limit: Int) async -> [RecentSystemAsset] {
         guard authorizationStatus.canShowPhotos, limit > 0 else { return [] }
         let photoSource: any PhotosAssetSource = source
-        let candidates: [PhotosLibraryCandidate] = await Task.detached(priority: .userInitiated) {
-            (try? await photoSource.importableAssets(in: .all)) ?? []
+
+        // Fast path for live Apple Photos: query creationDate DESC and stop
+        // enumerating as soon as `limit` valid assets are collected — reading
+        // ~240 assets off-main instead of pulling and sorting 50,000 PHAssets.
+        if photoSource is PhotoKitAssetSource {
+            return await Self.fetchRecentFromPhotoKit(limit: limit)
+        }
+
+        // Fallback path for injected/mock `PhotosAssetSource`: select top-K off
+        // the main thread so `@MainActor` never filters or sorts a full library.
+        let top: [PhotosLibraryCandidate] = await Task.detached(priority: .userInitiated) {
+            let candidates: [PhotosLibraryCandidate] = (try? await photoSource.importableAssets(in: .all)) ?? []
+            return RecentAssetSelector.selectTopRecent(from: candidates, limit: limit) { candidate in
+                PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: candidate.localIdentifier)
+            }
         }.value
-        let dated: [PhotosLibraryCandidate] = candidates
-            .filter { (candidate: PhotosLibraryCandidate) -> Bool in
-                candidate.creationDate != nil
-                    && !PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: candidate.localIdentifier)
-            }
-            .sorted { (lhs: PhotosLibraryCandidate, rhs: PhotosLibraryCandidate) -> Bool in
-                let leftDate: Date = lhs.creationDate ?? .distantPast
-                let rightDate: Date = rhs.creationDate ?? .distantPast
-                if leftDate != rightDate { return rightDate < leftDate }
-                return lhs.localIdentifier < rhs.localIdentifier
-            }
-        let top: [PhotosLibraryCandidate] = Array(dated.prefix(limit))
         let topIDs: [String] = top.map(\.localIdentifier)
         let metadataByID: [String: AssetMediaMetadata] = await Self.resolveMediaMetadata(for: topIDs, source: photoSource)
         let cloudIDs: [String: String] = await cloudIdentifiers(forLocalIdentifiers: topIDs)
@@ -175,6 +328,110 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
                 isLivePhoto: meta?.isLivePhoto ?? false
             )
         }
+    }
+
+    private struct RawPhotoKitCandidate: Sendable {
+        let localIdentifier: String
+        let creationDate: Date
+        let isVideo: Bool
+        let duration: Double?
+        let isLivePhoto: Bool
+    }
+
+    private static func fetchRecentFromPhotoKit(limit: Int) async -> [RecentSystemAsset] {
+        await Task.detached(priority: .userInitiated) { () -> [RecentSystemAsset] in
+            let skipsScreenshots: Bool = !ScreenshotImportChoice.includesScreenshots()
+            // design-allow: phone-data 按拍摄时间倒序查询近期照片并提前截断，避免 5 万张图库全量枚举
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.predicate = NSPredicate(format: "creationDate != nil")
+            // design-allow: phone-data 按时间倒序读取只读近期照片句柄
+            let fetched = PHAsset.fetchAssets(with: options)
+            let totalCount: Int = fetched.count
+            guard totalCount > 0 else { return [] }
+
+            var results: [RecentSystemAsset] = []
+            results.reserveCapacity(min(limit, totalCount))
+            var cursor = 0
+
+            while results.count < limit && cursor < totalCount && !Task.isCancelled {
+                let needed: Int = limit - results.count
+                var batch: [RawPhotoKitCandidate] = []
+                batch.reserveCapacity(min(needed + 8, totalCount - cursor))
+                var cutoffDate: Date?
+
+                while cursor < totalCount {
+                    if Task.isCancelled { return [] }
+                    let asset = fetched.object(at: cursor)
+                    guard let creationDate = asset.creationDate else {
+                        cursor += 1
+                        continue
+                    }
+                    if let cutoffDate, creationDate < cutoffDate {
+                        break
+                    }
+                    cursor += 1
+                    if skipsScreenshots && asset.mediaSubtypes.contains(.photoScreenshot) {
+                        continue
+                    }
+                    let localID: String = asset.localIdentifier
+                    if PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(localIdentifier: localID) {
+                        continue
+                    }
+                    let isVideo: Bool = asset.mediaType == .video
+                    let isLive: Bool = asset.mediaSubtypes.contains(.photoLive)
+                    batch.append(RawPhotoKitCandidate(
+                        localIdentifier: localID,
+                        creationDate: creationDate,
+                        isVideo: isVideo,
+                        duration: isVideo && asset.duration > 0 ? asset.duration : nil,
+                        isLivePhoto: isLive
+                    ))
+                    if batch.count == needed, cutoffDate == nil {
+                        cutoffDate = creationDate
+                    }
+                }
+
+                guard !batch.isEmpty else { break }
+
+                batch.sort { lhs, rhs in
+                    if lhs.creationDate != rhs.creationDate { return rhs.creationDate < lhs.creationDate }
+                    return lhs.localIdentifier < rhs.localIdentifier
+                }
+
+                let batchIDs: [String] = batch.map(\.localIdentifier)
+                // design-allow: phone-data 仅对截断后的近期小批量照片查询 iCloud 标识
+                let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: batchIDs)
+                var cloudByLocal: [String: String] = [:]
+                cloudByLocal.reserveCapacity(batchIDs.count)
+                for (localID, outcome) in mappings {
+                    if case .success(let cloudID) = outcome {
+                        cloudByLocal[localID] = cloudID.stringValue
+                    }
+                }
+
+                for item in batch {
+                    let cloudID: String? = cloudByLocal[item.localIdentifier]
+                    if PartnerPhotosWriteGuard.shared.shouldSkipImportEcho(
+                        localIdentifier: item.localIdentifier,
+                        cloudIdentifier: cloudID
+                    ) {
+                        continue
+                    }
+                    results.append(RecentSystemAsset(
+                        localIdentifier: item.localIdentifier,
+                        cloudIdentifier: cloudID,
+                        creationDate: item.creationDate,
+                        isVideo: item.isVideo,
+                        duration: item.duration,
+                        isLivePhoto: item.isLivePhoto
+                    ))
+                    if results.count >= limit { break }
+                }
+            }
+
+            return results
+        }.value
     }
 
     private struct AssetMediaMetadata: Sendable {
@@ -275,6 +532,11 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
                 thumbnailCache.removeObject(forKey: key)
             }
         }
+    }
+
+    func evictAllCachedThumbnails() {
+        thumbnailCache.removeAllObjects()
+        cachedKeysByLocalID.removeAll()
     }
 
     func observeChanges(_ handler: @escaping @Sendable () -> Void) -> (any PhotosChangeObservation)? {
