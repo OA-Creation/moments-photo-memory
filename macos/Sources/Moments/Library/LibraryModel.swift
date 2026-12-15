@@ -848,15 +848,19 @@ final class LibraryViewState {
     /// Measured height of the top People header + strip above section 0 (0 when
     /// hidden), for pixel-exact canvas alignment at the top of the Library.
     @ObservationIgnored var peopleStripTopHeight: CGFloat = 0
-    /// Fixed pool of 1024 observable cell gates indexed strictly by a stable
-    /// FNV-1a hash of `itemID` (never by section/item position), so mid-settle
-    /// sync insertions or deletions never shift any existing item's gate.
-    static let pinchGateCount = 1024
-    @ObservationIgnored let pinchCellGates: [LibraryPinchHydrationBatch] = (0..<LibraryViewState.pinchGateCount).map { _ in
-        let gate = LibraryPinchHydrationBatch()
-        gate.isHydrated = true
-        return gate
-    }
+    /// Upper bound on incremental dehydrate/hydrate ticks per settle so a
+    /// malformed state can never loop forever.
+    static let maxPinchHydrationTicks = 2048
+    /// Default hydration state applied lazily to any `itemID` whose gate has
+    /// not been created yet, allowing `setAllPinchGates(hydrated:)` to flip
+    /// offscreen items in O(visited) (~100-300 cells) instead of mutating a
+    /// multi-thousand-entry static pool, with 0% cross-item gate collisions.
+    @ObservationIgnored private var pinchDefaultHydrated = true
+    /// Per-item observable hydration gates keyed strictly by `itemID` (never
+    /// by section/item position), so mid-settle sync insertions or deletions
+    /// never shift any existing item's gate and flipping N gates wakes
+    /// strictly N cells.
+    @ObservationIgnored private var pinchGatesByID: [String: LibraryPinchHydrationBatch] = [:]
     /// Non-observed set of item IDs whose `Color.clear` placeholder branch is
     /// currently mounted in `LazyVGrid`, updated by `.onAppear`/`.onDisappear`
     /// on the placeholder branch only (zero overhead on normal cells).
@@ -864,17 +868,14 @@ final class LibraryViewState {
     @ObservationIgnored private var pinchPlaceholderHeights: [String: CGFloat] = [:]
     @ObservationIgnored private var pinchDefaultPlaceholderHeight: CGFloat = 140
 
-    func pinchGateIndex(for itemID: String) -> Int {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in itemID.utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        return Int(hash % UInt64(Self.pinchGateCount))
-    }
-
     func pinchGate(for itemID: String) -> LibraryPinchHydrationBatch {
-        pinchCellGates[pinchGateIndex(for: itemID)]
+        if let existing = pinchGatesByID[itemID] {
+            return existing
+        }
+        let gate = LibraryPinchHydrationBatch()
+        gate.isHydrated = pinchDefaultHydrated
+        pinchGatesByID[itemID] = gate
+        return gate
     }
 
     /// Updates exact (and fallback) cell placeholder heights used while cells
@@ -884,10 +885,11 @@ final class LibraryViewState {
         pinchDefaultPlaceholderHeight = max(1, defaultHeight)
     }
 
-    /// Flips all remaining gates to `hydrated` (used once every mounted cell
-    /// or placeholder has been stepped incrementally).
+    /// Flips all existing and future gates to `hydrated` (used once mounted
+    /// cells or placeholders have been stepped incrementally).
     func setAllPinchGates(hydrated: Bool) {
-        for gate in pinchCellGates where gate.isHydrated != hydrated {
+        pinchDefaultHydrated = hydrated
+        for gate in pinchGatesByID.values where gate.isHydrated != hydrated {
             gate.isHydrated = hydrated
         }
     }
@@ -964,7 +966,7 @@ final class LibraryViewState {
     }
 
     var hasDehydratedPinchGates: Bool {
-        pinchCellGates.contains { !$0.isHydrated }
+        !pinchDefaultHydrated || pinchGatesByID.values.contains { !$0.isHydrated }
     }
 
     /// Exact (or default) placeholder height for a dehydrated cell during a
@@ -976,11 +978,13 @@ final class LibraryViewState {
     /// Restores every gate immediately (used on view teardown) and clears
     /// placeholder height storage.
     func endPinchHydration() {
-        for gate in pinchCellGates where !gate.isHydrated {
-            gate.isHydrated = true
-        }
+        setAllPinchGates(hydrated: true)
         pinchMountedPlaceholders.removeAll(keepingCapacity: false)
         pinchPlaceholderHeights = [:]
+        if pinchGatesByID.count > 2048 {
+            let live = Set(marquee.liveItemIDs)
+            pinchGatesByID = pinchGatesByID.filter { live.contains($0.key) }
+        }
     }
 
     /// Clears cached placeholder heights once all gates are hydrated, with
@@ -988,6 +992,10 @@ final class LibraryViewState {
     func clearPinchPlaceholderHeights() {
         pinchMountedPlaceholders.removeAll(keepingCapacity: true)
         pinchPlaceholderHeights = [:]
+        if pinchDefaultHydrated && pinchGatesByID.count > 2048 {
+            let live = Set(marquee.liveItemIDs)
+            pinchGatesByID = pinchGatesByID.filter { live.contains($0.key) }
+        }
     }
     /// The window's width, for how many photos per row it has room for.
     var windowWidth: CGFloat = 0

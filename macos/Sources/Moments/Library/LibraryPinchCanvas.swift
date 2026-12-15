@@ -102,7 +102,10 @@ final class LibraryPinchCanvasContext {
         self.floatingMemoryItemID = floatingMemoryItemID
         self.floatingMemoryLayoutText = floatingMemoryLayoutText
         self.peopleEntries = peopleEntries
-        self.visiblePeopleEntries = snapshot.visiblePeopleEntries.isEmpty ? peopleEntries : snapshot.visiblePeopleEntries
+        let isUnfilteredPeople = !snapshot.showsPeopleRelationFilter || snapshot.peopleRelationFilter == .all
+        self.visiblePeopleEntries = (isUnfilteredPeople && snapshot.visiblePeopleEntries.isEmpty)
+            ? peopleEntries
+            : snapshot.visiblePeopleEntries
         self.showsPeopleRelationFilter = snapshot.showsPeopleRelationFilter
         self.peopleRelationFilter = snapshot.peopleRelationFilter
         self.topContentHeight = topContentHeight
@@ -1909,7 +1912,7 @@ private final class LibraryPinchTierSheet {
             }
             footerPriorityIndices = renderAllVisibleFooters
                 ? Set(visibleFooterIndices)
-                : Set(visibleFooterIndices.prefix(4))
+                : Set(visibleFooterIndices.prefix(2))
         } else {
             visibleFooterIndices = []
             footerPriorityIndices = []
@@ -1945,25 +1948,35 @@ private final class LibraryPinchTierSheet {
         wrapperLayer.isHidden = false
     }
 
+    @discardableResult
     func updateTransform(
         scale: Double,
         pointer: CGPoint,
         viewport: CGSize,
         opacity: Float,
         context: LibraryPinchCanvasContext?,
-        renderer: LibraryPinchTextRenderer
-    ) {
-        guard let layout else { return }
+        renderer: LibraryPinchTextRenderer,
+        renderDeferredFooters: Bool = true
+    ) -> Bool {
+        guard let layout else { return false }
         let safeScale = max(scale, 0.01)
         let origin = layout.layerOrigin(scale: safeScale, pointer: pointer, viewportWidth: layout.viewportWidth)
         contentLayer.position = origin
         contentLayer.transform = CATransform3DMakeScale(safeScale, safeScale, 1)
         wrapperLayer.opacity = opacity
 
-        if !layout.isCompact, let context {
+        if layout.isCompact {
+            hasPendingVisibleFooters = false
+            return false
+        }
+        guard renderDeferredFooters else {
+            return false
+        }
+        if let context {
             let visibleMinY = (0 - Double(origin.y)) / safeScale - 80
             let visibleMaxY = (Double(viewport.height) - Double(origin.y)) / safeScale + 80
-            var renderedBudget = 4
+            var renderedBudget = 2
+            var didRender = false
             var stillPending = false
             for tile in activeTiles where tile.needsFooterRender {
                 guard let placement = tile.placement else { continue }
@@ -1972,15 +1985,22 @@ private final class LibraryPinchTierSheet {
                     if renderedBudget > 0 {
                         tile.renderDeferredFooterIfNeeded(context: context, renderer: renderer)
                         renderedBudget -= 1
+                        didRender = true
                     } else {
                         stillPending = true
                     }
                 }
             }
             hasPendingVisibleFooters = stillPending
+            return didRender
         } else {
             hasPendingVisibleFooters = false
+            return false
         }
+    }
+
+    func clearPendingFooters() {
+        hasPendingVisibleFooters = false
     }
 
     func refreshThumbnail(itemID: String, image: NSImage, isCompactImage: Bool) {
@@ -2062,7 +2082,7 @@ final class LibraryPinchCanvasView: NSView {
     var activeTileCount: Int { activeSheet.tileCount }
     var outgoingTileCount: Int { outgoingSheet.tileCount }
     var pooledTileCount: Int { activeSheet.pooledTileCount + outgoingSheet.pooledTileCount }
-    var hasPendingVisibleFooters: Bool { activeSheet.hasPendingVisibleFooters || outgoingSheet.hasPendingVisibleFooters }
+    var hasPendingVisibleFooters: Bool { activeSheet.hasPendingVisibleFooters }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2138,13 +2158,15 @@ final class LibraryPinchCanvasView: NSView {
         ensureSheetOrder()
         activeSheet.resize(to: bounds)
         outgoingSheet.resize(to: bounds)
+        outgoingSheet.clearPendingFooters()
         outgoingSheet.updateTransform(
             scale: outgoingScale,
             pointer: pointer,
             viewport: bounds.size,
             opacity: 1,
-            context: context,
-            renderer: renderer
+            context: nil,
+            renderer: renderer,
+            renderDeferredFooters: false
         )
         activeSheet.configure(
             layout: newLayout,
@@ -2158,22 +2180,25 @@ final class LibraryPinchCanvasView: NSView {
         CATransaction.commit()
     }
 
+    @discardableResult
     func update(
         activeScale: Double,
         outgoingScale: Double?,
         pointer: CGPoint,
         outgoingOpacity: Float,
-        context: LibraryPinchCanvasContext?
-    ) {
+        context: LibraryPinchCanvasContext?,
+        renderDeferredFooters: Bool = true
+    ) -> Bool {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        activeSheet.updateTransform(
+        let didRenderFooter = activeSheet.updateTransform(
             scale: activeScale,
             pointer: pointer,
             viewport: bounds.size,
             opacity: 1,
             context: context,
-            renderer: renderer
+            renderer: renderer,
+            renderDeferredFooters: renderDeferredFooters
         )
         if let outgoingScale, outgoingOpacity > 0.001 {
             outgoingSheet.updateTransform(
@@ -2181,13 +2206,15 @@ final class LibraryPinchCanvasView: NSView {
                 pointer: pointer,
                 viewport: bounds.size,
                 opacity: outgoingOpacity,
-                context: context,
-                renderer: renderer
+                context: nil,
+                renderer: renderer,
+                renderDeferredFooters: false
             )
         } else {
             outgoingSheet.hide()
         }
         CATransaction.commit()
+        return didRenderFooter
     }
 
     func refreshThumbnail(itemID: String, image: NSImage, isCompactImage: Bool) {

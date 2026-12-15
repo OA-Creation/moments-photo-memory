@@ -1098,8 +1098,22 @@ final class LibraryPinchPerfTests: XCTestCase {
         let canvasBgLuma = luma(x: 850, y: 550)
         let matCenterLuma = luma(x: sampleX, y: (matTopY + matBottomY) / 2)
         let matBorderLuma = luma(x: Int((origin.x + tile.thumbnailFrame.minX + 2).rounded()), y: matTopY + 2)
-        let aboveMatLuma = luma(x: sampleX, y: matTopY - 4)
-        let belowMatLuma = luma(x: sampleX, y: matBottomY + 4)
+        // Live macOS WindowServer GPU compositing respects `root.isGeometryFlipped = true`,
+        // casting positive `shadowOffset.height` (+1 pt crisp, +5 pt ambient) downward to
+        // match SwiftUI's `Paper.printShadow` (CPU `CALayer.render(in:)` into a -1-scaled
+        // CGContext does not flip shadow offsets, so verify the live layer shadow metrics).
+        var positiveShadowOffsets: [CGFloat] = []
+        func collectShadowOffsets(_ layer: CALayer) {
+            if !layer.isHidden && layer.shadowOpacity > 0 {
+                positiveShadowOffsets.append(layer.shadowOffset.height)
+            }
+            for sub in layer.sublayers ?? [] { collectShadowOffsets(sub) }
+        }
+        collectShadowOffsets(root)
+        XCTAssertTrue(positiveShadowOffsets.contains(where: { abs($0 - 1.0) < 0.01 }),
+                      "Expected crisp downward print shadowOffset.height == 1, got \(positiveShadowOffsets)")
+        XCTAssertTrue(positiveShadowOffsets.contains(where: { abs($0 - 5.0) < 0.01 }),
+                      "Expected ambient downward print shadowOffset.height == 5, got \(positiveShadowOffsets)")
         var darkPixelsInFooter = 0
         for y in footerTopY..<min(600, footerBottomY) {
             for x in Int(origin.x + tile.thumbnailFrame.minX)..<Int(origin.x + tile.thumbnailFrame.maxX) {
@@ -1148,13 +1162,15 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertEqual(canvas.pooledTileCount, 0)
     }
 
-    /// Verifies M7: `pinchGateIndex(for:)` depends strictly on `itemID` hash
-    /// and never shifts when sync inserts or removes items ahead of it.
+    /// Verifies M7 & R2-M1: per-item pinch gates are keyed strictly by `itemID`
+    /// with 0% cross-item collisions, never shift when sync inserts or removes
+    /// items ahead of them, and lazily apply `setAllPinchGates(hydrated:)` to
+    /// newly mounted items.
     func testPinchGateIndexStableAcrossSyncInsertions() {
         let state = LibraryViewState()
         let existing = (0..<120).map { "existing-\($0)" }
         state.gridSections = [existing]
-        let before = Dictionary(uniqueKeysWithValues: existing.map { ($0, state.pinchGateIndex(for: $0)) })
+        let before = Dictionary(uniqueKeysWithValues: existing.map { ($0, ObjectIdentifier(state.pinchGate(for: $0))) })
 
         // Simulate CloudKit inserting 7 new photos at the very front of section 0
         // and splitting into a second section mid-settle.
@@ -1162,10 +1178,22 @@ final class LibraryPinchPerfTests: XCTestCase {
         state.gridSections = [inserted + Array(existing.prefix(40)), Array(existing.dropFirst(40))]
 
         var shifted = 0
-        for id in existing where state.pinchGateIndex(for: id) != before[id] {
+        for id in existing where ObjectIdentifier(state.pinchGate(for: id)) != before[id] {
             shifted += 1
         }
         XCTAssertEqual(shifted, 0, "Mid-settle sync insertions must not shift any existing item's pinch gate")
+
+        // Verify 0% cross-item collisions across a 200-cell viewport + prefetch window.
+        let uniqueGates = Set((0..<200).map { ObjectIdentifier(state.pinchGate(for: "photo-\($0)")) })
+        XCTAssertEqual(uniqueGates.count, 200, "Per-item pinch gates must have 0% collisions across mounted cells")
+
+        // Verify `setAllPinchGates(hydrated: false)` applies lazily to unseen items too.
+        state.setAllPinchGates(hydrated: false)
+        XCTAssertFalse(state.pinchGate(for: "never-seen-before-item").isHydrated)
+        XCTAssertTrue(state.hasDehydratedPinchGates)
+        state.setAllPinchGates(hydrated: true)
+        XCTAssertTrue(state.pinchGate(for: "never-seen-before-item").isHydrated)
+        XCTAssertFalse(state.hasDehydratedPinchGates)
     }
 
     /// Verifies M9: writing `LibraryThumbnailSize.storageKey` through standard
@@ -1298,6 +1326,88 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertGreaterThan(headerH, 50)
         let headerImg = renderer.renderSectionHeader(section: section, width: 800, height: headerH, context: ctx)
         XCTAssertNotNil(headerImg)
+    }
+
+    /// Verifies R2-M3: settle `.scrollWheel` filtering ignores trackpad
+    /// `.mayBegin`, `.cancelled`, `.ended` (without momentum), and zero-delta
+    /// resting events, while interrupting on real trackpad/mouse wheel motion.
+    func testScrollWheelFilterIgnoresMayBeginCancelledEndedAndZeroDelta() {
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .mayBegin, momentumPhase: [], deltaX: 0, deltaY: 0))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .mayBegin, momentumPhase: [], deltaX: 0, deltaY: 5))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .cancelled, momentumPhase: [], deltaX: 0, deltaY: 3))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .ended, momentumPhase: [], deltaX: 0, deltaY: 4))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .ended, momentumPhase: .ended, deltaX: 0, deltaY: 4))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .began, momentumPhase: [], deltaX: 0.2, deltaY: -0.4))
+        XCTAssertFalse(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .changed, momentumPhase: [], deltaX: 0, deltaY: 0))
+
+        // Active trackpad scroll, active momentum, and discrete mouse wheel interrupt settle.
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .began, momentumPhase: [], deltaX: 0, deltaY: -4))
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .changed, momentumPhase: [], deltaX: 3, deltaY: 0))
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: .ended, momentumPhase: .changed, deltaX: 0, deltaY: -6))
+        XCTAssertTrue(LibraryPinchScrollFilter.shouldInterruptSettle(phase: [], momentumPhase: [], deltaX: 0, deltaY: -12))
+    }
+
+    /// Verifies R2-S3: selecting a relation filter with zero matching people
+    /// keeps `visiblePeopleEntries` empty rather than falling back to all people.
+    func testPeopleStripRespectsEmptyRelationFilterMatch() {
+        let renderer = LibraryPinchTextRenderer()
+        let alice = PeopleStripEntry(id: "p-alice", personID: "alice", clusterID: nil, name: "Alice", cover: nil, mediaIDs: ["item-1"], relation: .kind(.friend))
+
+        let emptyFilteredSnapshot = LibraryPinchSnapshot(
+            sections: [],
+            itemByID: [:],
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: true,
+            visiblePeopleEntries: [],
+            showsPeopleRelationFilter: true,
+            peopleRelationFilter: .family
+        )
+        let filteredCtx = LibraryPinchCanvasContext(
+            snapshot: emptyFilteredSnapshot,
+            placeNotesByKey: [:],
+            commentCounts: [:],
+            memoryDrafts: [:],
+            selectedIDs: [],
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: [alice],
+            topContentHeight: 140,
+            backingScale: 2,
+            gridWidth: 800,
+            renderer: renderer
+        )
+        XCTAssertTrue(filteredCtx.visiblePeopleEntries.isEmpty, "Zero-match relation filter must not fall back to all peopleEntries")
+
+        let unfilteredSnapshot = LibraryPinchSnapshot(
+            sections: [],
+            itemByID: [:],
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: true,
+            visiblePeopleEntries: [],
+            showsPeopleRelationFilter: true,
+            peopleRelationFilter: .all
+        )
+        let unfilteredCtx = LibraryPinchCanvasContext(
+            snapshot: unfilteredSnapshot,
+            placeNotesByKey: [:],
+            commentCounts: [:],
+            memoryDrafts: [:],
+            selectedIDs: [],
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: [alice],
+            topContentHeight: 140,
+            backingScale: 2,
+            gridWidth: 800,
+            renderer: renderer
+        )
+        XCTAssertEqual(unfilteredCtx.visiblePeopleEntries.map(\.id), ["p-alice"])
     }
 
     private static func countViewsAndTracking(in view: NSView) -> (subviews: Int, tracking: Int) {

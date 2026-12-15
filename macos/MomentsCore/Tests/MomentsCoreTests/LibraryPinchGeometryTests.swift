@@ -240,4 +240,32 @@ final class LibraryPinchGeometryTests: XCTestCase {
         )
         XCTAssertEqual(atOne, midScale, accuracy: 1e-6)
     }
+
+    func testPrewarmTargetCompactStaysActiveAcrossTierCrossAndCompactZoomOut() {
+        let start = 200.0
+        // Stationary / inside ±2% deadband never starts prewarm.
+        XCTAssertNil(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 6, width: start, startWidth: start))
+        XCTAssertNil(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 6, width: start * 1.015, startWidth: start))
+        XCTAssertNil(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 4, width: start * 0.985, startWidth: start))
+
+        // Zooming out from print (4 -> 5 -> 6 -> 8): stays `true` BEFORE and AFTER crossing 5->6.
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 4, width: start * 0.95, startWidth: start), true)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 5, width: start * 0.85, startWidth: start), true)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 6, width: start * 0.72, startWidth: start), true)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 8, width: start * 0.55, startWidth: start), true)
+
+        // Zooming out deeper inside compact (6 -> 8 -> 12): continuously prewarms compact bitmaps.
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 6, width: start * 0.90, startWidth: start), true)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 12, width: start * 0.50, startWidth: start), true)
+
+        // Zooming in from compact (8 -> 6 -> 5 -> 4): stays `false` BEFORE and AFTER crossing 6->5.
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 8, width: start * 1.08, startWidth: start), false)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 6, width: start * 1.25, startWidth: start), false)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 5, width: start * 1.45, startWidth: start), false)
+        XCTAssertEqual(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 4, width: start * 1.80, startWidth: start), false)
+
+        // Very dense compact (12 -> 10) waits until approaching print tiers (<= 8).
+        XCTAssertNil(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 12, width: start * 1.10, startWidth: start))
+        XCTAssertNil(LibraryPinchZoom.prewarmTargetCompact(activeColumns: 10, width: start * 1.20, startWidth: start))
+    }
 }
