@@ -13,12 +13,65 @@ enum CloudSyncEngineError: Error, Equatable, Sendable {
     case invalidCircleZoneName(String)
 }
 
+/// Semantic role of one registered CloudKit zone inside `CloudSyncEngine`.
+///
+/// Unlike `SyncSpace` (which groups every friend/group circle under `.circle`),
+/// `ZoneSlotKind` identifies each zone uniquely so multiple `.circle(id:)`
+/// zones can coexist on the same `CKSyncEngine` database without colliding.
+enum ZoneSlotKind: Hashable, Sendable {
+    case own
+    case ownPreviews
+    case partnerShared
+    case circle(id: String)
+
+    var space: SyncSpace {
+        switch self {
+        case .own:
+            return .own
+        case .ownPreviews:
+            return .ownPreviews
+        case .partnerShared:
+            return .shared
+        case .circle:
+            return .circle
+        }
+    }
+
+    var dailyCircleID: String? {
+        switch self {
+        case .partnerShared:
+            return SyncModelCoding.coupleCircleID
+        case .circle(let id):
+            return id
+        case .own, .ownPreviews:
+            return nil
+        }
+    }
+
+    static func resolve(space: SyncSpace, zoneID: CKRecordZone.ID) throws -> ZoneSlotKind {
+        switch space {
+        case .shared:
+            return .partnerShared
+        case .own:
+            return .own
+        case .ownPreviews:
+            return .ownPreviews
+        case .circle:
+            guard let circleID = CircleZoneDiscovery.circleID(fromZoneName: zoneID.zoneName) else {
+                throw CloudSyncEngineError.invalidCircleZoneName(zoneID.zoneName)
+            }
+            return .circle(id: circleID)
+        }
+    }
+}
+
 /// Runs a single `CKSyncEngine` for one `CKDatabase`, scheduling one or more
-/// metadata zones (`moments-shared` and/or `moments-own`) on that database.
+/// metadata zones (`moments-shared`, `moments-own`, and/or `moments-circle-*`)
+/// keyed by `CKRecordZone.ID` and typed with `ZoneSlotKind`.
 ///
 /// CloudKit allows at most one `CKSyncEngine` per `CKDatabase`. For the owner,
 /// `moments-shared` and `moments-own` share `privateCloudDatabase` and run
-/// inside one `CloudSyncEngine` with two `ZoneSlot`s; for the partner,
+/// inside one `CloudSyncEngine` with separate `ZoneSlot`s; for the partner,
 /// `moments-shared` runs on `sharedCloudDatabase` and `moments-own` runs on
 /// `privateCloudDatabase`. `moments-own-previews` is always passed in
 /// `excludedZoneIDs` and excluded in `nextFetchChangesOptions` so
@@ -62,6 +115,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     struct ZoneRegistration: Sendable {
         let space: SyncSpace
+        let explicitKind: ZoneSlotKind?
         let zoneID: CKRecordZone.ID
         let stateFolder: URL
         let phonePushOnly: Bool
@@ -83,6 +137,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             recordNameKey: Data? = nil
         ) {
             self.space = space
+            self.explicitKind = nil
             self.zoneID = zoneID
             self.stateFolder = stateFolder
             self.phonePushOnly = phonePushOnly
@@ -91,6 +146,40 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.dailyBelongs = dailyBelongs
             self.othersTripsProvider = othersTripsProvider
             self.recordNameKey = recordNameKey
+        }
+
+        init(
+            kind: ZoneSlotKind,
+            zoneID: CKRecordZone.ID,
+            stateFolder: URL,
+            phonePushOnly: Bool = false,
+            isPartner: Bool = false,
+            ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
+            dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
+            othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
+            recordNameKey: Data? = nil
+        ) {
+            self.space = kind.space
+            self.explicitKind = kind
+            self.zoneID = zoneID
+            self.stateFolder = stateFolder
+            self.phonePushOnly = phonePushOnly
+            self.isPartner = isPartner
+            self.ownZoneBelongs = ownZoneBelongs
+            self.dailyBelongs = dailyBelongs
+            self.othersTripsProvider = othersTripsProvider
+            self.recordNameKey = recordNameKey
+        }
+
+        func resolveKind() throws -> ZoneSlotKind {
+            if space == .ownPreviews || explicitKind == .ownPreviews {
+                throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
+            }
+            let derived = try ZoneSlotKind.resolve(space: space, zoneID: zoneID)
+            if let explicitKind, explicitKind != derived {
+                throw CloudSyncEngineError.invalidCircleZoneName(zoneID.zoneName)
+            }
+            return derived
         }
     }
 
@@ -120,7 +209,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private final class ZoneSlot {
-        let space: SyncSpace
+        let kind: ZoneSlotKind
+        var space: SyncSpace { kind.space }
         let zoneID: CKRecordZone.ID
         let stateFolder: URL
         let state: SyncStateStore
@@ -159,6 +249,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         init(
             registration: ZoneRegistration,
+            kind: ZoneSlotKind,
             scope: SyncDatabaseScope,
             accounts: SyncAccountMap,
             store: SwiftDataSyncStore,
@@ -167,7 +258,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         ) throws {
             let state = try SyncStateStore(folder: registration.stateFolder)
             let recordNameBuilder: ((SyncRecordType, String) -> String)?
-            if registration.space == .own {
+            if kind == .own {
                 guard let key = registration.recordNameKey, !key.isEmpty else {
                     throw CloudSyncEngineError.missingRecordNameKey(.own)
                 }
@@ -181,7 +272,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 accounts: accounts,
                 state: state,
                 database: scope,
-                space: registration.space,
+                space: kind.space,
                 local: store,
                 recordNameBuilder: recordNameBuilder
             )
@@ -194,8 +285,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let partnerTripsBox = PartnerTripsBox()
             let phoneWriter: PhoneSyncWriter?
             if registration.phonePushOnly {
-                switch registration.space {
-                case .shared:
+                switch kind {
+                case .partnerShared:
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
                         zone: .shared,
@@ -214,10 +305,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     phoneWriter = PhoneSyncWriter(coordinator: coordinator, zone: .own(belongs: belongs))
                 case .ownPreviews:
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
-                case .circle:
-                    guard let circleID = CircleZoneDiscovery.circleID(fromZoneName: registration.zoneID.zoneName) else {
-                        throw CloudSyncEngineError.invalidCircleZoneName(registration.zoneID.zoneName)
-                    }
+                case .circle(let circleID):
                     let belongs: (SyncRecord) -> Bool = registration.dailyBelongs ?? { _ in false }
                     phoneWriter = PhoneSyncWriter(
                         coordinator: coordinator,
@@ -225,14 +313,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     )
                 }
             } else {
-                if registration.space == .circle,
-                   CircleZoneDiscovery.circleID(fromZoneName: registration.zoneID.zoneName) == nil {
-                    throw CloudSyncEngineError.invalidCircleZoneName(registration.zoneID.zoneName)
+                if kind == .ownPreviews {
+                    throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
                 }
                 phoneWriter = nil
             }
 
-            self.space = registration.space
+            self.kind = kind
             self.zoneID = registration.zoneID
             self.stateFolder = registration.stateFolder
             self.state = state
@@ -251,7 +338,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     let database: CKDatabase?
     let scope: SyncDatabaseScope
     let excludedZoneIDs: Set<CKRecordZone.ID>
-    /// Primary zone ID (`.shared` when registered, otherwise the first zone).
+    /// Primary zone ID (`.partnerShared` when registered, otherwise the first zone).
     let zoneID: CKRecordZone.ID
     private let context: ModelContext
     private let store: SwiftDataSyncStore
@@ -262,13 +349,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let storeExtraAsset: (@Sendable (URL, SyncRecordType, String) -> SyncAssetRef?)?
     private let slots: [ZoneSlot]
     private let slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
-    private let slotsBySpace: [SyncSpace: ZoneSlot]
+    private let zoneIDByKind: [ZoneSlotKind: CKRecordZone.ID]
     private var engine: CKSyncEngine?
     /// This engine stopped and forgot its sync state: whatever was still
     /// under way when that happened writes nothing back into the emptied folder.
     private var forgotten = false
     private var onStatus: (@Sendable (Status) -> Void)?
     private var onSpaceStatus: (@Sendable (SyncSpace, Status) -> Void)?
+    private var onZoneStatus: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Status) -> Void)?
     private var onShareEnded: (@Sendable () -> Void)?
     private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
@@ -279,7 +367,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onStorageRetry: (@Sendable () -> Void)?
     private var onOwnZoneRecreated: (@Sendable () -> Void)?
     private let externalOtherZoneHolds = OSAllocatedUnfairLock<(@Sendable (SyncSpace, SyncRecordKey) -> Bool)?>(initialState: nil)
+    private let externalOtherZoneHoldsByZoneID = OSAllocatedUnfairLock<(@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?>(initialState: nil)
     private var onZoneMembershipChanged: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?
+    private var onZoneMembershipChangedByZone: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Set<SyncRecordKey>) -> Void)?
     private var fetchedBatches = 0
     private var ownZoneRemotelyDeletedCount = 0
     private var handlingOwnZoneRemoteDeletion = false
@@ -397,20 +487,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let database = optionalDatabase
         guard !zones.isEmpty else { throw CloudSyncEngineError.emptyZones }
         var seenZones = Set<CKRecordZone.ID>()
-        var seenSpaces = Set<SyncSpace>()
+        var seenKinds = Set<ZoneSlotKind>()
+        var resolvedRegistrations: [(registration: ZoneRegistration, kind: ZoneSlotKind)] = []
+        resolvedRegistrations.reserveCapacity(zones.count)
         for zone in zones {
-            if zone.space == .ownPreviews {
-                throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
-            }
-            guard seenZones.insert(zone.zoneID).inserted, seenSpaces.insert(zone.space).inserted else {
+            let kind = try zone.resolveKind()
+            guard seenZones.insert(zone.zoneID).inserted, seenKinds.insert(kind).inserted else {
                 throw CloudSyncEngineError.duplicateZoneOrSpace
             }
+            resolvedRegistrations.append((zone, kind))
         }
 
         let context = ModelContext(container)
         context.autosaveEnabled = false
-        let orphanFolder = zones.first(where: { $0.space == .shared })?.stateFolder ?? zones[0].stateFolder
-        let ownAvatars = seenSpaces.contains(.own) ? avatars : nil
+        let orphanFolder = resolvedRegistrations.first(where: { $0.kind == .partnerShared })?.registration.stateFolder
+            ?? zones[0].stateFolder
+        let ownAvatars = seenKinds.contains(.own) ? avatars : nil
         let store = SwiftDataSyncStore(
             context: context,
             accounts: accounts,
@@ -420,10 +512,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         )
 
         var builtSlots: [ZoneSlot] = []
-        builtSlots.reserveCapacity(zones.count)
-        for registration in zones {
+        builtSlots.reserveCapacity(resolvedRegistrations.count)
+        for item in resolvedRegistrations {
             let slot = try ZoneSlot(
-                registration: registration,
+                registration: item.registration,
+                kind: item.kind,
                 scope: scope,
                 accounts: accounts,
                 store: store,
@@ -443,7 +536,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.database = database
         self.scope = scope
         self.excludedZoneIDs = excludedZoneIDs
-        self.zoneID = (builtSlots.first(where: { $0.space == .shared }) ?? builtSlots[0]).zoneID
+        self.zoneID = (builtSlots.first(where: { $0.kind == .partnerShared }) ?? builtSlots[0]).zoneID
         self.context = context
         self.contextID = ObjectIdentifier(context)
         self.store = store
@@ -454,22 +547,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         self.storeExtraAsset = resolvedStoreExtraAsset
         self.slots = builtSlots
         self.slotsByZoneID = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.zoneID, $0) })
-        self.slotsBySpace = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.space, $0) })
+        self.zoneIDByKind = Dictionary(uniqueKeysWithValues: builtSlots.map { ($0.kind, $0.zoneID) })
 
         final class WeakCoordinator {
             weak var value: SyncCoordinator?
             init(_ value: SyncCoordinator) { self.value = value }
         }
         for slot in builtSlots {
-            let siblings = builtSlots.filter { $0.space != slot.space }.map { WeakCoordinator($0.coordinator) }
+            let siblings = builtSlots.filter { $0.zoneID != slot.zoneID }.map { WeakCoordinator($0.coordinator) }
+            let zoneID = slot.zoneID
             let space = slot.space
-            let externalHolds = self.externalOtherZoneHolds
+            let externalZoneHolds = self.externalOtherZoneHoldsByZoneID
+            let externalSpaceHolds = self.externalOtherZoneHolds
             slot.coordinator.otherZonesHold = { key in
                 if siblings.contains(where: { $0.value?.isInZone(key) == true }) {
                     return true
                 }
-                let checker = externalHolds.withLock { $0 }
-                return checker?(space, key) ?? false
+                if let zoneChecker = externalZoneHolds.withLock({ $0 }), zoneChecker(zoneID, key) {
+                    return true
+                }
+                let spaceChecker = externalSpaceHolds.withLock { $0 }
+                return spaceChecker?(space, key) ?? false
             }
         }
     }
@@ -509,31 +607,83 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private var primarySlot: ZoneSlot {
-        slotsBySpace[.shared] ?? slots[0]
+        slot(kind: .partnerShared) ?? slots[0]
     }
 
     private var sharedSlot: ZoneSlot? {
-        slotsBySpace[.shared]
+        slot(kind: .partnerShared)
     }
 
     private var ownSlot: ZoneSlot? {
-        slotsBySpace[.own]
+        slot(kind: .own)
+    }
+
+    private func slot(kind: ZoneSlotKind) -> ZoneSlot? {
+        zoneIDByKind[kind].flatMap { slotsByZoneID[$0] }
+    }
+
+    private func slot(space: SyncSpace) -> ZoneSlot? {
+        switch space {
+        case .shared:
+            return slot(kind: .partnerShared)
+        case .own:
+            return slot(kind: .own)
+        case .ownPreviews:
+            return slot(kind: .ownPreviews)
+        case .circle:
+            return slots.first {
+                if case .circle = $0.kind { return true }
+                return false
+            }
+        }
+    }
+
+    var registeredZoneIDs: Set<CKRecordZone.ID> {
+        Set(slotsByZoneID.keys)
+    }
+
+    var registeredZoneKinds: [CKRecordZone.ID: ZoneSlotKind] {
+        slotsByZoneID.mapValues(\.kind)
     }
 
     var registeredSpaces: Set<SyncSpace> {
         Set(slots.map(\.space))
     }
 
+    func slotKind(for zoneID: CKRecordZone.ID) -> ZoneSlotKind? {
+        slotsByZoneID[zoneID]?.kind
+    }
+
+    func zoneID(for kind: ZoneSlotKind) -> CKRecordZone.ID? {
+        zoneIDByKind[kind]
+    }
+
     var status: Status {
         primarySlot.status
     }
 
+    func status(for zoneID: CKRecordZone.ID) -> Status {
+        slotsByZoneID[zoneID]?.status ?? Status()
+    }
+
+    func status(forKind kind: ZoneSlotKind) -> Status {
+        slot(kind: kind)?.status ?? Status()
+    }
+
     func status(for space: SyncSpace) -> Status {
-        slotsBySpace[space]?.status ?? Status()
+        slot(space: space)?.status ?? Status()
+    }
+
+    func isZoneComplete(zoneID: CKRecordZone.ID) -> Bool {
+        slotsByZoneID[zoneID]?.coordinator.zoneIsComplete ?? false
+    }
+
+    func isZoneComplete(kind: ZoneSlotKind) -> Bool {
+        slot(kind: kind)?.coordinator.zoneIsComplete ?? false
     }
 
     func isZoneComplete(space: SyncSpace) -> Bool {
-        slotsBySpace[space]?.coordinator.zoneIsComplete ?? false
+        slot(space: space)?.coordinator.zoneIsComplete ?? false
     }
 
     var fetchedBatchCount: Int {
@@ -549,8 +699,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return Set(sharedSlot.state.allBaseKeys().lazy.filter { $0.type == .trip }.map(\.id))
     }
 
+    func currentZoneKeys(zoneID: CKRecordZone.ID) -> Set<SyncRecordKey> {
+        guard let slot = slotsByZoneID[zoneID] else { return [] }
+        return Set(slot.state.allBaseKeys())
+    }
+
+    func currentZoneKeys(kind: ZoneSlotKind) -> Set<SyncRecordKey> {
+        guard let slot = slot(kind: kind) else { return [] }
+        return Set(slot.state.allBaseKeys())
+    }
+
     func currentZoneKeys(space: SyncSpace) -> Set<SyncRecordKey> {
-        guard let slot = slotsBySpace[space] else { return [] }
+        guard let slot = slot(space: space) else { return [] }
         return Set(slot.state.allBaseKeys())
     }
 
@@ -569,6 +729,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setSpaceStatusHandler(_ handler: @escaping @Sendable (SyncSpace, Status) -> Void) {
         onSpaceStatus = handler
+    }
+
+    func setZoneStatusHandler(_ handler: @escaping @Sendable (CKRecordZone.ID, ZoneSlotKind, Status) -> Void) {
+        onZoneStatus = handler
     }
 
     func setShareEndedHandler(_ handler: @escaping @Sendable () -> Void) {
@@ -637,14 +801,25 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Surfaces a `quotaExceeded` failure from a companion transport (such as
     /// ``OwnPreviewTransport``) into this engine's `SyncStorageHold` and status.
+    func noteExternalStorageFull(_ error: any Error, zoneID: CKRecordZone.ID) {
+        noteExternalStorageFull(error, slot: slotsByZoneID[zoneID])
+    }
+
     func noteExternalStorageFull(_ error: any Error, space: SyncSpace = .own) {
-        let targetSlot = slotsBySpace[space]
+        noteExternalStorageFull(error, slot: slot(space: space))
+    }
+
+    private func noteExternalStorageFull(_ error: any Error, slot targetSlot: ZoneSlot?) {
         noteFailure(error, during: .send, slot: targetSlot)
         storageIsFull()
     }
 
     func setExternalZoneHold(_ check: (@Sendable (SyncSpace, SyncRecordKey) -> Bool)?) {
         externalOtherZoneHolds.withLock { $0 = check }
+    }
+
+    func setExternalZoneHoldByZoneID(_ check: (@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?) {
+        externalOtherZoneHoldsByZoneID.withLock { $0 = check }
     }
 
     func setZoneMembershipHandler(_ handler: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?) {
@@ -654,9 +829,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    func setZoneMembershipByZoneHandler(_ handler: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Set<SyncRecordKey>) -> Void)?) {
+        onZoneMembershipChangedByZone = handler
+        for slot in slots {
+            notifyZoneMembership(for: slot)
+        }
+    }
+
     private func notifyZoneMembership(for slot: ZoneSlot) {
-        guard let onZoneMembershipChanged else { return }
-        onZoneMembershipChanged(slot.space, Set(slot.state.allBaseKeys()))
+        guard onZoneMembershipChanged != nil || onZoneMembershipChangedByZone != nil else { return }
+        let keys = Set(slot.state.allBaseKeys())
+        onZoneMembershipChanged?(slot.space, keys)
+        onZoneMembershipChangedByZone?(slot.zoneID, slot.kind, keys)
     }
 
     /// The partner's Mac found the share still there after a restore.
@@ -713,10 +897,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    /// Records whether the owner asked iCloud to delete `zoneID`'s zone and is
+    /// waiting for the answer, so a lost response never recreates it.
+    func setZonePendingDeletion(_ pending: Bool, zoneID: CKRecordZone.ID) throws {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        try slot.state.setZonePendingDeletion(pending)
+    }
+
     /// Records whether the owner asked iCloud to delete `space`'s zone and is
     /// waiting for the answer, so a lost response never recreates it.
     func setZonePendingDeletion(_ pending: Bool, space: SyncSpace = .shared) throws {
-        guard let slot = slotsBySpace[space] else { return }
+        guard let slot = slot(space: space) else { return }
         try slot.state.setZonePendingDeletion(pending)
     }
 
@@ -753,7 +944,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot in slots {
             let slotHadState = slot.state.engineState(for: scope) != nil
             slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
-            slot.announcesArrivals = slot.space == .shared && slotHadState && !slot.status.catchingUp
+            slot.announcesArrivals = slot.kind == .partnerShared && slotHadState && !slot.status.catchingUp
             slot.coordinator.zoneIsComplete = false
             slot.fetchedSinceStart = false
         }
@@ -987,7 +1178,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func refreshPartnerOthersTrips(for slot: ZoneSlot, preloadedRecords: [SyncRecord]? = nil) {
-        guard slot.space == .own, slot.phonePushOnly else { return }
+        guard slot.kind == .own, slot.phonePushOnly else { return }
         var trips = slot.othersTripsProvider?() ?? []
         if slot.isPartner {
             if let preloadedRecords {
@@ -1017,14 +1208,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func dailyCircleID(for slot: ZoneSlot) -> String? {
-        switch slot.space {
-        case .shared:
-            return SyncModelCoding.coupleCircleID
-        case .circle:
-            return CircleZoneDiscovery.circleID(fromZoneName: slot.zoneID.zoneName)
-        case .own, .ownPreviews:
-            return nil
-        }
+        slot.kind.dailyCircleID
     }
 
     /// Rejects cross-zone inbound daily records before they can enter
@@ -1035,7 +1219,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let localID = accounts.localID(wireID, type: record.type)
         switch record.type {
         case .circleMeta:
-            return slot.space == .circle && localID == expectedCircleID
+            if case .circle(let circleID) = slot.kind {
+                return localID == circleID
+            }
+            return false
         case .dailyMoment:
             if let existing = try? SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == localID }, in: context),
                !existing.circleID.isEmpty, existing.circleID != expectedCircleID {
@@ -1355,10 +1542,26 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    /// Forgets only `zoneID`'s sync state folder without touching sibling zones.
+    func forget(zoneID: CKRecordZone.ID) throws {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        try forget(slot: slot)
+    }
+
+    /// Forgets only `kind`'s sync state folder without touching sibling zones.
+    func forget(kind: ZoneSlotKind) throws {
+        guard let slot = slot(kind: kind) else { return }
+        try forget(slot: slot)
+    }
+
     /// Forgets only `space`'s sync state folder without touching sibling zones
     /// (for example when the owner stops sharing while keeping `moments-own`).
     func forget(space: SyncSpace) throws {
-        guard let slot = slotsBySpace[space] else { return }
+        guard let slot = slot(space: space) else { return }
+        try forget(slot: slot)
+    }
+
+    private func forget(slot: ZoneSlot) throws {
         verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: false)
         previewPresenceToken = nil
         if let engine {
@@ -1523,7 +1726,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         from: serverRecord,
                         expectedSpace: slot.space,
                         storeAsset: { url, type, recordID in
-                            self.storeAsset(at: url, type: type, recordID: recordID, of: serverRecord, space: slot.space)
+                            self.storeAsset(at: url, type: type, recordID: recordID, of: serverRecord, kind: slot.kind)
                         }
                        ) {
                         guard inboundRecordMatchesSlot(record, slot: slot) else {
@@ -1592,9 +1795,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .fetchedDatabaseChanges(let changes):
             for deletion in changes.deletions {
                 guard let slot = slotsByZoneID[deletion.zoneID] else { continue }
-                if slot.space == .shared {
+                switch slot.kind {
+                case .partnerShared:
                     shareEnded()
-                } else if slot.space == .own {
+                case .own:
                     let reason: OwnZoneRemoteDeletionReason
                     switch deletion.reason {
                     case .purged, .encryptedDataReset:
@@ -1606,6 +1810,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                     ownZoneDeletedInCurrentFetch = true
                     await handleOwnZoneRemotelyDeleted(slot: slot, engine: syncEngine, reason: reason)
+                case .ownPreviews, .circle:
+                    break
                 }
             }
 
@@ -1623,7 +1829,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             guard let slot = slotsByZoneID[event.zoneID] else { break }
             if let error = event.error {
                 slot.zoneFetchFailed = true
-                if slot.space == .own,
+                if slot.kind == .own,
                    (error.code == .userDeletedZone || (error.code == .zoneNotFound && !slot.state.allBaseKeys().isEmpty)) {
                     if !ownZoneDeletedInCurrentFetch {
                         ownZoneDeletedInCurrentFetch = true
@@ -1651,14 +1857,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if zoneFetched {
                     engineFetchedTheZone(for: slot)
                     fetchFinished(for: slot)
-                    if slot.space == .shared, slot.state.isConfirmingShareAfterRestore {
+                    if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {
                         onConfirmShare?()
                     }
                 }
                 if zoneFetched, slot.directReadToken.load() == nil {
                     startTakingDirectReadToken(for: slot)
                 }
-                if zoneFetched, slot.space == .shared {
+                if zoneFetched, slot.kind == .partnerShared {
                     slot.announcesArrivals = true
                 }
                 slot.troubles.ended(.fetch)
@@ -1741,7 +1947,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             switch item {
             case .save(let record, let name, let systemFields, let change):
                 #if DEBUG
-                if slot.space == .shared && (labStorageFull || labBusy) {
+                if slot.kind == .partnerShared && (labStorageFull || labBusy) {
                     let refusal = CKError(labStorageFull ? .quotaExceeded : .serviceUnavailable)
                     labRefused.append((pending: .saveRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)), change: change, error: refusal))
                     continue
@@ -1772,7 +1978,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 toSave.append(ckRecord)
             case .delete(_, let name, let change):
                 #if DEBUG
-                if slot.space == .shared && labBusy {
+                if slot.kind == .partnerShared && labBusy {
                     labRefused.append((pending: .deleteRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)), change: change, error: CKError(.serviceUnavailable)))
                     continue
                 }
@@ -1802,7 +2008,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         code: CKError.Code,
         handledOwnZoneDeletion: inout Bool
     ) async {
-        if slot.space == .own {
+        if slot.kind == .own {
             if code == .userDeletedZone || !slot.state.allBaseKeys().isEmpty {
                 guard !handledOwnZoneDeletion else { return }
                 handledOwnZoneDeletion = true
@@ -1837,7 +2043,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine: CKSyncEngine?,
         reason: OwnZoneRemoteDeletionReason = .zoneDeleted
     ) async -> OwnZoneGhostEviction.Result {
-        guard slot.space == .own, !forgotten, !handlingOwnZoneRemoteDeletion else {
+        guard slot.kind == .own, !forgotten, !handlingOwnZoneRemoteDeletion else {
             return OwnZoneGhostEviction.Result()
         }
         handlingOwnZoneRemoteDeletion = true
@@ -1880,7 +2086,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             )
         }
 
-        try? forget(space: .own)
+        try? forget(slot: slot)
         slot.fetchedSinceStart = false
         slot.engineReadTheZone = false
         slot.coordinator.zoneIsComplete = false
@@ -1933,11 +2139,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
         var arrivals: [SyncArrival] = []
-        var touchedSpaces = Set<SyncSpace>()
+        var touchedZoneIDs = Set<CKRecordZone.ID>()
         store.performRemoteBatch {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
-                if slot.space == .shared, Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: slot.zoneID) {
+                if slot.kind == .partnerShared, Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: slot.zoneID) {
                     slot.fetchBroughtShare = true
                 }
                 if let device = CloudKitRecordCoding.device(from: ckRecord) {
@@ -1956,7 +2162,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 // them as unanchored previews) and forward arrival to the partner.
                 if ckRecord.recordType == SyncRecordType.previewAsset.rawValue,
                    CloudKitRecordCoding.stringField("mediaID", in: ckRecord, type: .previewAsset, space: slot.space) == OnDemandCloudMediaStore.partnerFilmInviteLogicalKey {
-                    if slot.space == .shared,
+                    if slot.kind == .partnerShared,
                        scope == .sharedDatabase,
                        let asset = ckRecord["preview"] as? CKAsset,
                        let url = asset.fileURL,
@@ -1976,11 +2182,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     from: ckRecord,
                     expectedSpace: slot.space,
                     storeAsset: { url, type, recordID in
-                        self.storeAsset(at: url, type: type, recordID: recordID, of: ckRecord, space: slot.space)
+                        self.storeAsset(at: url, type: type, recordID: recordID, of: ckRecord, kind: slot.kind)
                     }
                 ) else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
-                if slot.space == .shared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
+                if slot.kind == .partnerShared, slot.announcesArrivals, let arrival = slot.coordinator.arrival(of: record) {
                     arrivals.append(arrival)
                 }
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
@@ -1992,11 +2198,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 if record.type == .mediaItem {
                     verifiedPreviewReadyMediaIDs.remove(record.id)
-                    if slot.space == .shared {
+                    if slot.kind == .partnerShared {
                         batchPartnerMediaIDs.insert(record.id)
                     }
                 }
-                touchedSpaces.insert(slot.space)
+                touchedZoneIDs.insert(slot.zoneID)
             }
         }
         if !batchWrittenPreviewMediaIDs.isEmpty {
@@ -2011,7 +2217,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         for deletion in deletions {
             guard let slot = slotsByZoneID[deletion.id.zoneID] else { continue }
-            if slot.space == .shared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
+            if slot.kind == .partnerShared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
                 slot.fetchBroughtShare = true
             }
             guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space) else { continue }
@@ -2019,7 +2225,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             }
             slot.fetchBroughtDeletions = true
-            touchedSpaces.insert(slot.space)
+            touchedZoneIDs.insert(slot.zoneID)
         }
         fetchedBatches += 1
         let saved = saveLocal()
@@ -2032,7 +2238,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } else if saved {
             for slot in slots { slot.troubles.savedHere(applied: true) }
         }
-        if saved, touchedSpaces.contains(.own) {
+        let touchedOwn = touchedZoneIDs.contains { slotsByZoneID[$0]?.kind == .own }
+        if saved, touchedOwn {
             Task { @MainActor in
                 LibraryDecisions.shared.reloadFromStore()
             }
@@ -2049,8 +2256,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 await PartnerPhotosAutoSaver.shared.noteMediaAvailable(mediaIDs: arrivedPartnerMediaIDs)
             }
         }
-        for space in touchedSpaces {
-            if let slot = slotsBySpace[space] {
+        for zoneID in touchedZoneIDs {
+            if let slot = slotsByZoneID[zoneID] {
                 notifyZoneMembership(for: slot)
             }
         }
@@ -2061,7 +2268,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func fetchFinished(for slot: ZoneSlot) {
         // Settle records dropped by this zone while another zone held them.
-        if slot.space == .shared && !slot.phonePushOnly {
+        if slot.kind == .partnerShared && !slot.phonePushOnly {
             slot.coordinator.settleDroppedAfterFetch { record in
                 Self.linkWasDeleted(record, zoneHolds: { slot.coordinator.isInZone($0) })
             }
@@ -2080,7 +2287,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.coordinator.waitedForWholeZone = false
             onFetchSettled?()
         }
-        if slot.space == .shared {
+        if slot.kind == .partnerShared {
             onFetchCompleted?(slot.fetchBroughtShare)
             slot.fetchBroughtShare = false
         }
@@ -2170,9 +2377,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         switch ZoneDirectRead.failure(of: error) {
         case .zoneGone:
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
-            if slot.space == .shared, (scope == .sharedDatabase || slot.phonePushOnly), engine != nil {
+            if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), engine != nil {
                 shareEnded()
-            } else if slot.space == .own, !slot.phonePushOnly, scope == .privateDatabase,
+            } else if slot.kind == .own, !slot.phonePushOnly, scope == .privateDatabase,
                       (Self.isUserDeletedZone(error) || !slot.state.allBaseKeys().isEmpty) {
                 let reason: OwnZoneRemoteDeletionReason = Self.isUserDeletedZone(error) ? .userPurged : .zoneDeleted
                 await handleOwnZoneRemotelyDeleted(slot: slot, engine: engine, reason: reason)
@@ -2313,7 +2520,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func isKnownAsIs(_ record: CKRecord, in slot: ZoneSlot) -> Bool {
-        if slot.space == .shared, Self.isShare(recordType: record.recordType, zoneID: record.recordID.zoneID, of: slot.zoneID) {
+        if slot.kind == .partnerShared, Self.isShare(recordType: record.recordType, zoneID: record.recordID.zoneID, of: slot.zoneID) {
             return false
         }
         if record.recordType == SyncSchema.deviceRecordType { return slot.formats == nil }
@@ -2346,7 +2553,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func registrationToSend(for slot: ZoneSlot, now: Date, engine: CKSyncEngine) -> CKRecord? {
         guard let formats = slot.formats, slot.registrationInFlight == nil, registrationMayGo(for: slot, now: now) else { return nil }
         #if DEBUG
-        if slot.space == .shared && (labStorageFull || labBusy) { return nil }
+        if slot.kind == .partnerShared && (labStorageFull || labBusy) { return nil }
         #endif
         guard let due = formats.registrationToSend(now: now) else {
             let ownID = CKRecord.ID(recordName: formats.ownRecordName, zoneID: slot.zoneID)
@@ -2587,10 +2794,28 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return (record[field] as? String, record["overrideName"] as? String, record.recordChangeTag)
     }
 
+    /// Test-only helper: encodes the next outgoing batch for `zoneID` into
+    /// `CKRecord`s without needing a live `CKSyncEngine`.
+    func testBuildOutgoingRecords(forZoneID zoneID: CKRecordZone.ID, now: Date = .now) -> (saves: [CKRecord], deletes: [CKRecord.ID]) {
+        guard let slot = slotsByZoneID[zoneID] else { return ([], []) }
+        return testBuildOutgoingRecords(for: slot, now: now)
+    }
+
+    /// Test-only helper: encodes the next outgoing batch for `kind` into
+    /// `CKRecord`s without needing a live `CKSyncEngine`.
+    func testBuildOutgoingRecords(forKind kind: ZoneSlotKind, now: Date = .now) -> (saves: [CKRecord], deletes: [CKRecord.ID]) {
+        guard let slot = slot(kind: kind) else { return ([], []) }
+        return testBuildOutgoingRecords(for: slot, now: now)
+    }
+
     /// Test-only helper: encodes the next outgoing batch for `space` into
     /// `CKRecord`s without needing a live `CKSyncEngine`.
     func testBuildOutgoingRecords(for space: SyncSpace, now: Date = .now) -> (saves: [CKRecord], deletes: [CKRecord.ID]) {
-        guard let slot = slotsBySpace[space] else { return ([], []) }
+        guard let slot = slot(space: space) else { return ([], []) }
+        return testBuildOutgoingRecords(for: slot, now: now)
+    }
+
+    private func testBuildOutgoingRecords(for slot: ZoneSlot, now: Date) -> (saves: [CKRecord], deletes: [CKRecord.ID]) {
         let outgoing = slot.coordinator.outgoingBatch(limit: 300, now: now, markInFlight: false)
         var saves: [CKRecord] = []
         var deletes: [CKRecord.ID] = []
@@ -2633,29 +2858,45 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    /// Test-only helper: marks `space` as having completed a full initial fetch
+    /// Test-only helper: marks `zoneID` as having completed a full initial fetch
     /// (enabling partner deletion checks and `SyncDeviceRegistry.maySend`).
-    func testMarkZoneComplete(for space: SyncSpace) {
-        guard let slot = slotsBySpace[space] else { return }
+    func testMarkZoneComplete(forZoneID zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
         slot.coordinator.zoneIsComplete = true
         slot.formats?.fetchFromStartCompleted()
     }
 
+    /// Test-only helper: marks `space` as having completed a full initial fetch
+    /// (enabling partner deletion checks and `SyncDeviceRegistry.maySend`).
+    func testMarkZoneComplete(for space: SyncSpace) {
+        guard let slot = slot(space: space) else { return }
+        testMarkZoneComplete(forZoneID: slot.zoneID)
+    }
+
     /// Test-only helper: reports whether `space` currently has `zoneIsComplete`.
     func testIsZoneComplete(for space: SyncSpace) -> Bool {
-        slotsBySpace[space]?.coordinator.zoneIsComplete ?? false
+        slot(space: space)?.coordinator.zoneIsComplete ?? false
     }
 
     /// Test-only helper: returns the current adaptive batch limit for `space`.
     func testSendBatchLimit(for space: SyncSpace) -> Int {
-        slotsBySpace[space]?.sendBatchLimit ?? Self.defaultSendBatchLimit
+        slot(space: space)?.sendBatchLimit ?? Self.defaultSendBatchLimit
     }
 
     /// Test-only helper: simulates building an outgoing save batch (populating
     /// `slot.inFlight` with `ckRecord.recordID.recordName`) and confirming
     /// CloudKit saved those records, returning the in-flight record names used.
+    func testSendAndConfirmNextBatch(forZoneID zoneID: CKRecordZone.ID, now: Date = .now) -> [String] {
+        guard let slot = slotsByZoneID[zoneID] else { return [] }
+        return testSendAndConfirmNextBatch(for: slot, now: now)
+    }
+
     func testSendAndConfirmNextBatch(for space: SyncSpace, now: Date = .now) -> [String] {
-        guard let slot = slotsBySpace[space] else { return [] }
+        guard let slot = slot(space: space) else { return [] }
+        return testSendAndConfirmNextBatch(for: slot, now: now)
+    }
+
+    private func testSendAndConfirmNextBatch(for slot: ZoneSlot, now: Date) -> [String] {
         let outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now)
         var built: [CKRecord] = []
         var registeredNames: [String] = []
@@ -2705,7 +2946,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: routes a simulated `CKError` through `handleFailure`
     /// for all currently pending outgoing changes in `space`.
     func testSimulateSendFailure(_ error: CKError, for space: SyncSpace, now: Date = .now) {
-        guard let slot = slotsBySpace[space] else { return }
+        guard let slot = slot(space: space) else { return }
         let outgoing = slot.coordinator.outgoingBatch(limit: slot.sendBatchLimit, now: now, markInFlight: false)
         var halvedZones = Set<CKRecordZone.ID>()
         for item in outgoing {
@@ -2729,7 +2970,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: exercises `directReadFailed` with a simulated zone-gone
     /// error (`zoneNotFound` or `userDeletedZone`).
     func testSimulateDirectReadZoneGone(_ error: CKError, in space: SyncSpace) async {
-        guard let slot = slotsBySpace[space] else { return }
+        guard let slot = slot(space: space) else { return }
         await directReadFailed(error, in: slot)
     }
 
@@ -2742,7 +2983,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: exercises `directReadFailed(.tokenExpired)` and
     /// verifies `began(.fetch)` is balanced without falsely clearing troubles.
     func testSimulateDirectReadTokenExpired(in space: SyncSpace, answeredFirstPage: Bool = false) async -> (expired: Bool, trouble: SyncTrouble?) {
-        guard let slot = slotsBySpace[space] else { return (false, nil) }
+        guard let slot = slot(space: space) else { return (false, nil) }
         slot.troubles.began(.fetch)
         if answeredFirstPage { slot.troubles.iCloudAnswered(.fetch) }
         await directReadFailed(CKError(.changeTokenExpired), in: slot)
@@ -2755,7 +2996,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: records a fetch trouble to test balance across direct
     /// read failures.
     func testSeedFetchTrouble(_ trouble: SyncTrouble, in space: SyncSpace) {
-        guard let slot = slotsBySpace[space] else { return }
+        guard let slot = slot(space: space) else { return }
         slot.troubles.began(.fetch)
         slot.troubles.failed(trouble, during: .fetch, code: "CKErrorDomain/6")
         slot.troubles.ended(.fetch)
@@ -2777,7 +3018,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } else {
             // Multi-zone private engine: forget only the shared slot; the
             // controller rebuilds the private engine with `.own` alone.
-            try? forget(space: .shared)
+            try? forget(slot: sharedSlot)
             onShareEnded?()
         }
     }
@@ -2787,11 +3028,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         type: SyncRecordType,
         recordID: String,
         of record: CKRecord,
-        space: SyncSpace
+        kind: ZoneSlotKind
     ) -> SyncAssetRef? {
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
-                ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: space)
+                ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)
             guard let mediaID, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
             do {
                 _ = try previews.write(data, mediaID: mediaID)
@@ -2804,7 +3045,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !SharedPreview.isOnDemandMediaKey(mediaID) {
                 batchWrittenPreviewMediaIDs.insert(mediaID)
             }
-            if space == .shared {
+            if kind == .partnerShared {
                 let targetID: String? = if !SharedPreview.isOnDemandMediaKey(mediaID) {
                     mediaID
                 } else if mediaID.hasPrefix(OnDemandCloudMediaKey.motionPrefix) {
@@ -2967,6 +3208,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if needsUpdate { MomentsLog.notice(.sharing, "sync-format-needs-update", count: slot.formats?.zoneFormat) }
         }
         onSpaceStatus?(slot.space, slot.status)
+        onZoneStatus?(slot.zoneID, slot.kind, slot.status)
         if slot === primarySlot {
             onStatus?(slot.status)
         }
