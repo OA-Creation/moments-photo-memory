@@ -293,6 +293,308 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertEqual(indexed[PlaceNote.key(for: "Harbour")]?.map(\.id), ["pn1"])
     }
 
+    func testPinchPrintCardHeightMatchesNormalCardAcrossAllFooterVariants() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let baseDate = Date(timeIntervalSince1970: 1_700_100_000)
+
+        let originalPlace = Place(id: "hp-place-orig", name: "Old Harbour", kind: .spot, latitude: 0.01, longitude: 0.02)
+        let normalPlace = Place(id: "hp-place-norm", name: "Cedar Cove", kind: .spot, latitude: 0.03, longitude: 0.04)
+        context.insert(originalPlace)
+        context.insert(normalPlace)
+
+        let placeNote = PlaceNote(id: "hp-placenote", placeName: "West Pier", text: "Windy lookout above the boats.")
+        context.insert(placeNote)
+
+        // 1. No memory (place + date)
+        let noMemoryItem = MediaItem(
+            id: "hp-no-memory",
+            captureDate: baseDate,
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "No Memory"
+        )
+        noMemoryItem.place = normalPlace
+        context.insert(noMemoryItem)
+
+        // 1b. No memory, no place, no date
+        let bareItem = MediaItem(
+            id: "hp-bare",
+            captureDate: nil,
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "Bare"
+        )
+        context.insert(bareItem)
+
+        // 2. Own memory (multi-line + revision + replies)
+        let ownMemoryItem = MediaItem(
+            id: "hp-own-memory",
+            captureDate: baseDate.addingTimeInterval(3600),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "Own Memory"
+        )
+        ownMemoryItem.place = normalPlace
+        context.insert(ownMemoryItem)
+        let ownMem = Memory(
+            id: "hp-mem-own",
+            text: "Walked along the sea wall after sunset while the ferries crossed the bay with warm cabin lights glowing.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: ownMemoryItem
+        )
+        context.insert(ownMem)
+        let ownRev = MemoryRevision(
+            id: "hp-rev-own",
+            memoryID: ownMem.id,
+            text: "Earlier draft of the evening walk.",
+            baseRevision: 1,
+            memory: ownMem
+        )
+        context.insert(ownRev)
+        ownMem.revisions.append(ownRev)
+        let ownComment = Comment(
+            id: "hp-c-own-1",
+            memoryID: ownMem.id,
+            text: "Love the light here.",
+            authorAccountID: "partner-synthetic"
+        )
+        context.insert(ownComment)
+
+        // 3a. Partner memory only (no own memory)
+        let partnerOnlyItem = MediaItem(
+            id: "hp-partner-only",
+            captureDate: baseDate.addingTimeInterval(7200),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "Partner Only"
+        )
+        partnerOnlyItem.place = normalPlace
+        context.insert(partnerOnlyItem)
+        let partnerMemSolo = Memory(
+            id: "hp-mem-partner-solo",
+            text: "Remember how cold the breeze was when we waited for the last boat back?",
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: partnerOnlyItem
+        )
+        context.insert(partnerMemSolo)
+        let partnerCommentSolo = Comment(
+            id: "hp-c-partner-1",
+            memoryID: partnerMemSolo.id,
+            text: "Yes, we bought hot tea right after!",
+            authorAccountID: MomentsAccount.localID
+        )
+        context.insert(partnerCommentSolo)
+
+        // 3b. Partner memory + own memory + revisions + replies
+        let bothMemoriesItem = MediaItem(
+            id: "hp-both-memories",
+            captureDate: baseDate.addingTimeInterval(10_800),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "Both Memories"
+        )
+        bothMemoriesItem.place = normalPlace
+        context.insert(bothMemoriesItem)
+        let partnerMemBoth = Memory(
+            id: "hp-mem-partner-both",
+            text: "The sky turned violet over the hills right before rain started falling on the promenade.",
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: bothMemoriesItem
+        )
+        context.insert(partnerMemBoth)
+        let ownMemBoth = Memory(
+            id: "hp-mem-own-both",
+            text: "We hid under the awning of the bakery and split a warm loaf.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: bothMemoriesItem
+        )
+        context.insert(ownMemBoth)
+        let bothCommentPartner = Comment(
+            id: "hp-c-both-p",
+            memoryID: partnerMemBoth.id,
+            text: "Best rainstorm of the trip.",
+            authorAccountID: MomentsAccount.localID
+        )
+        let bothCommentOwn = Comment(
+            id: "hp-c-both-o",
+            memoryID: ownMemBoth.id,
+            text: "Still remember the cinnamon smell.",
+            authorAccountID: "partner-synthetic"
+        )
+        context.insert(bothCommentPartner)
+        context.insert(bothCommentOwn)
+
+        // 4a. Manual place correction badge
+        let manualCorrectionItem = MediaItem(
+            id: "hp-manual-correction",
+            captureDate: baseDate.addingTimeInterval(14_400),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "Manual Correction"
+        )
+        manualCorrectionItem.place = originalPlace
+        context.insert(manualCorrectionItem)
+        let manualOverride = PlaceOverride(
+            id: "hp-override-manual",
+            mediaID: manualCorrectionItem.id,
+            nameOverride: "East Pier",
+            mediaItem: manualCorrectionItem
+        )
+        context.insert(manualOverride)
+        manualCorrectionItem.placeOverrides.append(manualOverride)
+
+        // 4b. AI place correction badge + place note + partner & own memory
+        let aiCorrectionItem = MediaItem(
+            id: "hp-ai-correction",
+            captureDate: baseDate.addingTimeInterval(18_000),
+            kind: .photo,
+            width: 1200,
+            height: 900,
+            source: .demo,
+            title: "AI Correction"
+        )
+        aiCorrectionItem.place = originalPlace
+        context.insert(aiCorrectionItem)
+        let aiOverride = PlaceOverride(
+            id: "hp-override-ai",
+            mediaID: aiCorrectionItem.id,
+            nameOverride: "West Pier",
+            mediaItem: aiCorrectionItem
+        )
+        context.insert(aiOverride)
+        aiCorrectionItem.placeOverrides.append(aiOverride)
+        let aiNote = PhotoNote(
+            id: "hp-ai-note",
+            mediaID: aiCorrectionItem.id,
+            authorAccountID: MomentsAccount.localID,
+            text: "Actually taken at West Pier.",
+            createdAt: baseDate.addingTimeInterval(18_100),
+            status: .done
+        )
+        var undoRecord = PhotoNoteUndoRecord()
+        undoRecord.overrides = [
+            PhotoNoteUndoRecord.OverrideChange(
+                mediaID: aiCorrectionItem.id,
+                previousName: nil,
+                created: true,
+                writtenName: "West Pier"
+            )
+        ]
+        aiNote.undoRecord = undoRecord
+        context.insert(aiNote)
+        let aiPartnerMem = Memory(
+            id: "hp-mem-ai-partner",
+            text: "The lighthouse blinked twice just as you pressed the shutter.",
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: aiCorrectionItem
+        )
+        context.insert(aiPartnerMem)
+
+        try context.save()
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let noteService = PhotoNoteService()
+        noteService.loadPlaceFixes(context: context)
+        let selection = SelectionModel()
+        let photoStacks = PhotoStackModel()
+        let state = LibraryViewState()
+        state.commentCounts = LibraryCommentCounts(comments: [
+            ownComment, partnerCommentSolo, bothCommentPartner, bothCommentOwn
+        ])
+        let placeNotesByKey = LibraryKeyedRows<PlaceNote>.indexedByKey([placeNote])
+
+        let cases: [(label: String, item: MediaItem, hasAIPlaceFix: Bool)] = [
+            ("no-memory", noMemoryItem, false),
+            ("bare-no-place-date", bareItem, false),
+            ("own-memory-rev-replies", ownMemoryItem, false),
+            ("partner-memory-only", partnerOnlyItem, false),
+            ("partner-and-own-memories", bothMemoriesItem, false),
+            ("manual-correction-badge", manualCorrectionItem, false),
+            ("ai-correction-badge-and-partner", aiCorrectionItem, true)
+        ]
+
+        func measureHeight(item: MediaItem, width: CGFloat, isPinching: Bool, hasAIPlaceFix: Bool) -> CGFloat {
+            let cell = LibraryPhotoCell(
+                item: item,
+                state: state,
+                placeNotesByKey: placeNotesByKey,
+                isCompact: false,
+                thumbnailCompact: isPinching,
+                isPinching: isPinching,
+                hasAIPlaceFix: hasAIPlaceFix
+            )
+            .frame(width: width)
+            .environment(selection)
+            .environment(photoStacks)
+            .environment(noteService)
+            .environment(store)
+            .modelContainer(container)
+
+            let host = NSHostingView(rootView: cell)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 1200)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        XCTAssertEqual(manualCorrectionItem.placeOverrideName, "East Pier")
+        XCTAssertNotNil(noteService.placeFix(for: aiCorrectionItem))
+
+        for width in [CGFloat(220), CGFloat(380)] {
+            var normalHeights: [String: CGFloat] = [:]
+            for entry in cases {
+                let normalHeight = measureHeight(
+                    item: entry.item,
+                    width: width,
+                    isPinching: false,
+                    hasAIPlaceFix: entry.hasAIPlaceFix
+                )
+                let pinchHeight = measureHeight(
+                    item: entry.item,
+                    width: width,
+                    isPinching: true,
+                    hasAIPlaceFix: entry.hasAIPlaceFix
+                )
+                normalHeights[entry.label] = normalHeight
+                let diff = abs(pinchHeight - normalHeight)
+                XCTAssertGreaterThan(normalHeight, 100, "Unexpected zero/collapsed card height for \(entry.label)")
+                XCTAssertLessThanOrEqual(
+                    diff,
+                    0.5,
+                    "Card height mismatch for \(entry.label) at width \(width): normal=\(normalHeight) pt, pinching=\(pinchHeight) pt (diff=\(diff) pt)"
+                )
+            }
+            // Confirm distinct footer variants genuinely change card height so the parity check cannot pass vacuously.
+            XCTAssertGreaterThan(normalHeights["no-memory"]!, normalHeights["bare-no-place-date"]! + 10)
+            XCTAssertGreaterThan(normalHeights["own-memory-rev-replies"]!, normalHeights["no-memory"]! + 10)
+            XCTAssertGreaterThan(normalHeights["partner-memory-only"]!, normalHeights["no-memory"]! + 20)
+            XCTAssertGreaterThan(normalHeights["partner-and-own-memories"]!, normalHeights["no-memory"]! + 30)
+        }
+    }
+
     private static func countViewsAndTracking(in view: NSView) -> (subviews: Int, tracking: Int) {
         var views = 1
         var tracking = view.trackingAreas.count

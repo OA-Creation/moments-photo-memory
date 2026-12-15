@@ -93,6 +93,7 @@ private struct LibraryPinch: ViewModifier {
         var offset: CGPoint = .zero
         var size: CGSize = .zero
         var insets = EdgeInsets()
+        var phase: ScrollPhase = .idle
     }
 
     private struct Geometry: Equatable {
@@ -111,6 +112,9 @@ private struct LibraryPinch: ViewModifier {
                 geometry.offset = now.offset
                 geometry.size = now.size
                 geometry.insets = EdgeInsets(top: now.top, leading: 0, bottom: now.bottom, trailing: 0)
+            }
+            .onScrollPhaseChange { [geometry] _, phase in
+                geometry.phase = phase
             }
             // Two effects: the correction for the layout's width, which
             // changes at once with the step, and the fingers' width, which
@@ -228,7 +232,23 @@ private struct LibraryPinch: ViewModifier {
         printPrewarmTask = ThumbnailCache.shared.prewarm(sources, width: 560, height: 420)
     }
 
+    /// Brakes an ongoing momentum or animated scroll before anchoring a pinch
+    /// so the grid does not keep drifting under the fingers while zooming.
+    private func brakeScrollInertiaIfNeeded() {
+        guard geometry.phase == .decelerating || geometry.phase == .animating,
+              let scrollView = state.marquee.anchorView?.enclosingScrollView else { return }
+        let clip = scrollView.contentView
+        let insets = scrollView.contentInsets
+        let documentHeight = scrollView.documentView?.frame.height ?? 0
+        let minY = -insets.top
+        let maxY = max(minY, documentHeight - clip.bounds.height + insets.bottom)
+        let clampedY = min(max(clip.bounds.origin.y, minY), maxY)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: clampedY))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
     private func begin(at location: CGPoint) {
+        brakeScrollInertiaIfNeeded()
         // The fingers came down again while the grid was still growing to
         // a sparser step: it takes that step now, and the new pinch starts
         // from it at the fingers' next move, once the scroll view has

@@ -2738,6 +2738,7 @@ private struct LibrarySectionGrid: View {
         let thumbnailCompact = size.isCompact || (isPinching && state.pinchFrozenCompactThumbnails == true)
         let hasActiveOrganizing = !noteService.runningNoteIDs.isEmpty
         let hasActiveReminders = !noteService.reminders.isEmpty
+        let hasPlaceFixes = !noteService.placeFixes.isEmpty
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
             ForEach(items, id: \.id) { item in
                 LibraryPhotoCell(
@@ -2749,6 +2750,7 @@ private struct LibrarySectionGrid: View {
                     isPinching: isPinching,
                     isOrganizing: hasActiveOrganizing && noteService.isOrganizing(item),
                     hasNotOrganizedReminder: hasActiveReminders && noteService.reminder(for: item) != nil,
+                    hasAIPlaceFix: hasPlaceFixes && noteService.placeFix(for: item) != nil,
                     onPlaceClick: { name in PlaceClue.showPhotos(at: name, store: store, selection: selection) },
                     stackCount: stackCounts[item.id] ?? 1,
                     probeToken: pageProbePhaseToken
@@ -2769,7 +2771,7 @@ private struct LibrarySectionGrid: View {
 /// that show it (frame, marks, menu, accessibility) are small views and
 /// modifiers of their own, so a rubber-band drag that selects a row redraws
 /// those, not every photo on screen.
-private struct LibraryPhotoCell: View {
+struct LibraryPhotoCell: View {
     @Environment(SelectionModel.self) private var selection
     let item: MediaItem
     let state: LibraryViewState
@@ -2784,6 +2786,7 @@ private struct LibraryPhotoCell: View {
     var isPinching = false
     var isOrganizing = false
     var hasNotOrganizedReminder = false
+    var hasAIPlaceFix = false
     var onPlaceClick: (String) -> Void = { _ in }
     /// More than one: the cell is a burst, shown as a stack with its cover.
     var stackCount = 1
@@ -2865,7 +2868,13 @@ private struct LibraryPhotoCell: View {
 
             if !isCompact {
                 if isPinching {
-                    PinchPrintFooter(item: item, state: state)
+                    PinchPrintFooter(
+                        item: item,
+                        state: state,
+                        placeNotesByKey: placeNotesByKey,
+                        hasAIPlaceFix: hasAIPlaceFix,
+                        hasNotOrganizedReminder: hasNotOrganizedReminder
+                    )
                 } else {
                     PhotoPlaceLine(item: item, state: state, placeNotesByKey: placeNotesByKey, onPlaceClick: onPlaceClick)
                     // The other person's memories, then the one ruled line where
@@ -2924,16 +2933,31 @@ private struct LibraryPhotoCell: View {
 /// trackpad pinch is actively crossing zoom tiers (`state.isPinching == true`).
 /// Avoids constructing dozens of `Button`, `.help` tooltip/tracking-area, and
 /// accessibility subgraphs across all materialized 6-column cells on the 6→5
-/// crossfade frame, then hands straight back to interactive controls once the
-/// pinch settles on the fewer resting cells.
+/// crossfade frame, while preserving identical content, line count, and height
+/// (including partner memories, correction badges, place notes, revisions, and
+/// reply counts) so settling back to interactive controls never shifts layout.
 private struct PinchPrintFooter: View {
     let item: MediaItem
     let state: LibraryViewState
+    var placeNotesByKey: [String: [PlaceNote]] = [:]
+    var hasAIPlaceFix = false
+    var hasNotOrganizedReminder = false
 
     var body: some View {
         let name = item.namedPlace
         let captureDate = item.effectiveCaptureDate
         if name != nil || captureDate != nil {
+            let overrideName = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let originalPlace: String? = if let overrideName, !overrideName.isEmpty,
+                let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
+                original != overrideName {
+                original
+            } else {
+                nil
+            }
+            let hasPlaceDescription = name.map {
+                !placeNotesByKey.isEmpty && !(placeNotesByKey[PlaceNote.key(for: $0)] ?? []).isEmpty
+            } ?? false
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if let name {
                     Text(name)
@@ -2944,34 +2968,171 @@ private struct PinchPrintFooter: View {
                     Text(PhotoDateEditor.timeText(captureDate, in: item.captureTimeZone))
                         .foregroundStyle(LibraryPalette.muted)
                 }
+                if let originalPlace {
+                    if hasAIPlaceFix {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                            Text(String(localized: "AI · was \(originalPlace)"))
+                                .lineLimit(1)
+                            Text(String(localized: "Undo"))
+                                .underline()
+                        }
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(LibraryPalette.well))
+                    } else {
+                        Text(String(localized: "Corrected, was \(originalPlace)"))
+                            .foregroundStyle(LibraryPalette.muted)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(LibraryPalette.well))
+                    }
+                }
+                if hasPlaceDescription {
+                    Image(systemName: "text.quote")
+                        .foregroundStyle(LibraryPalette.accent)
+                }
             }
             .font(.caption)
         }
 
-        let own = item.memories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
-        let draft = GridMemoryLine.displayedText(itemID: item.id, storedText: own?.text, drafts: state.memoryDrafts)
-        let isEmpty = draft.isEmpty
-        let commentCount = own.flatMap { state.commentCounts?.countsByMemoryID[$0.id] } ?? 0
-        let line = Text(verbatim: isEmpty ? String(localized: "Write a memory…") : draft)
-            .foregroundStyle(isEmpty ? LibraryPalette.muted.opacity(0.65) : LibraryPalette.ink)
-            .lineLimit(isEmpty ? 1 : MemoryEditor.gridLines)
-            .font(.system(.body, design: .serif))
-            .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(.vertical, 4)
-            .background(alignment: .bottom) {
-                LibraryPalette.rule.frame(height: 1)
-            }
-        if commentCount > 0 {
-            VStack(alignment: .leading, spacing: 2) {
-                line
-                Text(String(localized: "\(commentCount) replies"))
-                    .foregroundStyle(Paper.accent)
-                    .font(.caption)
+        let allMemories = item.memories
+        let own: Memory? = if allMemories.isEmpty {
+            nil
+        } else if allMemories.count == 1, allMemories[0].isOwn {
+            allMemories[0]
+        } else {
+            allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
+        }
+        let ownID = own?.id
+        let others: [Memory] = if allMemories.isEmpty || (allMemories.count == 1 && allMemories[0].isOwn) {
+            []
+        } else {
+            allMemories
+                .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        }
+
+        if others.isEmpty {
+            let hasByline = own.map { !$0.revisions.isEmpty } ?? false
+            let commentCount = own.flatMap { state.commentCounts?.countsByMemoryID[$0.id] } ?? 0
+            if !hasByline && !hasNotOrganizedReminder && commentCount == 0 {
+                ownMemoryLine(own: own)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let own, hasByline {
+                        staticByline(hasRevisions: true, showsName: false, name: "")
+                    }
+                    ownMemoryLine(own: own)
+                    if hasNotOrganizedReminder {
+                        AINotOrganizedLine(item: item)
+                    }
+                    if commentCount > 0 {
+                        staticReplyCount(commentCount)
+                    }
+                }
             }
         } else {
-            line
+            let showsNames = others.contains { !$0.isOwn }
+            let myName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.myNameKey) ?? "") : ""
+            let partnerName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey) ?? "") : ""
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(others, id: \.id) { memory in
+                    VStack(alignment: .leading, spacing: 2) {
+                        let authorLabel = showsNames ? AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName) : ""
+                        staticByline(hasRevisions: !memory.revisions.isEmpty, showsName: showsNames, name: authorLabel)
+                        Text(memory.text)
+                            .font(.system(.body, design: .serif))
+                            .foregroundStyle(LibraryPalette.ink)
+                            .lineLimit(MemoryEditor.gridLines)
+                            .truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let count = state.commentCounts?.countsByMemoryID[memory.id], count > 0 {
+                            staticReplyCount(count)
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    let myLabel = showsNames ? AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName) : ""
+                    if let own {
+                        staticByline(hasRevisions: !own.revisions.isEmpty, showsName: showsNames, name: myLabel)
+                    } else if showsNames {
+                        Text(myLabel)
+                            .font(.caption)
+                            .foregroundStyle(LibraryPalette.accent)
+                            .lineLimit(1)
+                    }
+                    ownMemoryLine(own: own)
+                    if hasNotOrganizedReminder {
+                        AINotOrganizedLine(item: item)
+                    }
+                    if let own, let count = state.commentCounts?.countsByMemoryID[own.id], count > 0 {
+                        staticReplyCount(count)
+                    }
+                }
+            }
         }
+    }
+
+    @ViewBuilder
+    private func ownMemoryLine(own: Memory?) -> some View {
+        let draft = GridMemoryLine.displayedText(itemID: item.id, storedText: own?.text, drafts: state.memoryDrafts)
+        let isFloatingHere = state.floatingMemoryItemID == item.id
+        let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
+        Group {
+            if isFloatingHere {
+                Text(verbatim: sized.isEmpty ? " " : sized)
+                    .lineLimit(MemoryEditor.gridLines)
+                    .opacity(0)
+            } else if draft.isEmpty {
+                Text(String(localized: "Write a memory…"))
+                    .foregroundStyle(LibraryPalette.muted.opacity(0.65))
+                    .lineLimit(1)
+            } else {
+                Text(verbatim: draft)
+                    .foregroundStyle(LibraryPalette.ink)
+                    .lineLimit(MemoryEditor.gridLines)
+            }
+        }
+        .font(.system(.body, design: .serif))
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(.vertical, 4)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(LibraryPalette.rule)
+                .frame(height: 1)
+                .opacity(isFloatingHere ? 0 : 1)
+        }
+    }
+
+    @ViewBuilder
+    private func staticByline(hasRevisions: Bool, showsName: Bool, name: String) -> some View {
+        if showsName || hasRevisions {
+            HStack(spacing: 8) {
+                if showsName {
+                    Text(name)
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.accent)
+                        .lineLimit(1)
+                }
+                if hasRevisions {
+                    Text(String(localized: "Earlier versions"))
+                        .foregroundStyle(Paper.accent)
+                        .font(.caption)
+                }
+            }
+        }
+    }
+
+    private func staticReplyCount(_ count: Int) -> some View {
+        Text(String(localized: "\(count) replies"))
+            .foregroundStyle(Paper.accent)
+            .font(.caption)
     }
 }
 
