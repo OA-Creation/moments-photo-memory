@@ -767,7 +767,7 @@ final class PhoneActions {
         case .unchanged:
             let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
             if session.didPersistIntermediateDraft,
-               storedText == session.baseline?.text,
+               storedText == (session.baseline?.text ?? ""),
                storedText != before {
                 memoryDrafts[photoID] = before
                 guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
