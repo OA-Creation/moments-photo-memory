@@ -10,7 +10,9 @@ import SwiftUI
 /// The large view of one photo, opened by a double click, Space or Return:
 /// a card over the dimmed window with the photo on the left and what is
 /// known about it on the right. The arrow keys page through the photos the
-/// screen showed; Esc, ⌘[, Space or a click outside the card closes it.
+/// screen showed; Esc, ⌘[, ⌘↑, Space or a click outside the card closes it;
+/// Z toggles between current zoom and 100% actual size; period (.) toggles
+/// favorite; ⌘I shows or hides the info column.
 struct PhotoViewer: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(PhotoStackModel.self) private var stacks
@@ -19,6 +21,7 @@ struct PhotoViewer: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ViewerFlight.self) private var flight: ViewerFlight?
+    @Environment(ViewerCommands.self) private var viewerCommands: ViewerCommands?
     let request: ViewerRequest
     let libraryState: LibraryViewState
     @State private var item: MediaItem?
@@ -69,9 +72,17 @@ struct PhotoViewer: View {
     /// SwiftUI only hears whether it is at fit, zoomed or at the most.
     @State private var zoomController = PhotoZoomController()
     @State private var zoomState = PhotoZoomState.fit
+    /// Remembered magnification before pressing Z to jump to 100% actual size.
+    @State private var zoomBeforeActualSizeToggle: Double?
     @State private var hoverLocation: CGPoint?
     @State private var areaSize: CGSize = .zero
     @State private var eventMonitor: Any?
+    @State private var responderObserver = ViewerResponderObserver()
+    @State private var isFirstResponderText = false
+    /// Whether the right-hand info column is visible (toggled by ⌘I).
+    @State private var showingInfo = true
+    /// Mirrors the open photo's favorite state so the header button and menu stay in sync.
+    @State private var isFavorite = false
     /// The neighbouring photos, ready to slide in beside the open one.
     @State private var previousImage: NSImage?
     @State private var nextImage: NSImage?
@@ -98,7 +109,17 @@ struct PhotoViewer: View {
 
     /// A text field or text view in this window is being typed in.
     private var isTyping: Bool {
-        isEditingText || NSApp.keyWindow?.firstResponder is NSText
+        isEditingText || isFirstResponderText || Self.isTextOrPopoverKeyWindow()
+    }
+
+    private var canZoomPhoto: Bool {
+        player == nil && image != nil
+    }
+
+    private static func isTextOrPopoverKeyWindow() -> Bool {
+        guard let window = NSApp.keyWindow else { return false }
+        if !window.styleMask.contains(.titled) { return true }
+        return window.firstResponder is NSText
     }
 
     /// The request as it is now. The event monitor keeps the copy of this view
@@ -166,6 +187,8 @@ struct PhotoViewer: View {
                 flight?.retire(viewerID)
                 stopVideo()
                 removeEventMonitor()
+                responderObserver.stop()
+                viewerCommands?.reset()
                 stacks.dismissLastChange()
             }
     }
@@ -182,10 +205,12 @@ struct PhotoViewer: View {
                 headerBar
                 HStack(spacing: 0) {
                     imageArea
-                    infoPanel
-                        .frame(width: 340)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .background(Paper.raised)
+                    if showingInfo {
+                        infoPanel
+                            .frame(width: 340)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .background(Paper.raised)
+                    }
                 }
             }
             .background(Paper.canvas)
@@ -217,6 +242,8 @@ struct PhotoViewer: View {
             }
             isFocused = true
             installEventMonitor()
+            startResponderObserver()
+            registerCommands()
             rebuildPaging()
             // An Undo offer from earlier (the Library's Unstack) is not about this photo.
             stacks.dismissLastChange()
@@ -232,7 +259,12 @@ struct PhotoViewer: View {
         // When a field in the column lets go of the keyboard, the arrows page again.
         .onChange(of: isEditingText) { _, editing in
             if !editing { isFocused = true }
+            syncCommands()
         }
+        .onChange(of: isMakingPostcard) { _, _ in syncCommands() }
+        .onChange(of: selection.pendingDeletion != nil) { _, _ in syncCommands() }
+        .onChange(of: player != nil) { _, _ in syncCommands() }
+        .onChange(of: image != nil) { _, _ in syncCommands() }
         // Key presses reach these handlers even while a field in the column
         // has the keyboard; then the keys are the field's own.
         .onKeyPress(.leftArrow) { !isTyping && page(-1) ? .handled : .ignored }
@@ -314,6 +346,38 @@ struct PhotoViewer: View {
                 stackActions(stack)
             }
             if let item {
+                if item.deletedAt == nil {
+                    let favoriteLabel = isFavorite ? String(localized: "Unfavorite") : String(localized: "Favorite")
+                    Button {
+                        toggleFavorite()
+                    } label: {
+                        Image(systemName: isFavorite ? "heart.fill" : "heart")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(isFavorite ? Paper.accent : LibraryPalette.muted)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(favoriteLabel)
+                    .accessibilityValue(isFavorite ? "1" : "0")
+                    .accessibilityIdentifier("viewer.favorite")
+                    .help(favoriteLabel)
+                }
+                let infoLabel = showingInfo ? String(localized: "Hide Info") : String(localized: "Show Info")
+                Button {
+                    toggleInfo()
+                } label: {
+                    Image(systemName: showingInfo ? "info.circle.fill" : "info.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(showingInfo ? Paper.accent : LibraryPalette.muted)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(infoLabel)
+                .accessibilityValue(showingInfo ? "1" : "0")
+                .accessibilityIdentifier("viewer.info")
+                .help(infoLabel)
                 if item.kind != .video, item.deletedAt == nil {
                     headerButton("envelope", label: String(localized: "Make Postcard"), identifier: "viewer.postcard") {
                         isMakingPostcard = true
@@ -473,8 +537,137 @@ struct PhotoViewer: View {
 
     /// A new photo, or the same one shown again, starts at fit.
     private func resetZoom() {
+        zoomBeforeActualSizeToggle = nil
         zoomController.fit()
         zoomState = .fit
+    }
+
+    private var photoPixelSize: CGSize {
+        let metaWidth = CGFloat(item?.width ?? 0)
+        let metaHeight = CGFloat(item?.height ?? 0)
+        let rep = image?.representations.first
+        let imageWidth = CGFloat(rep?.pixelsWide ?? 0)
+        let imageHeight = CGFloat(rep?.pixelsHigh ?? 0)
+        let fallbackWidth = image?.size.width ?? 0
+        let fallbackHeight = image?.size.height ?? 0
+        return CGSize(
+            width: max(metaWidth, imageWidth, fallbackWidth),
+            height: max(metaHeight, imageHeight, fallbackHeight)
+        )
+    }
+
+    /// Toggles between the current zoom level and 100% actual pixels (`Z` in Apple Photos).
+    private func toggleActualSizeZoom() {
+        guard canZoomPhoto, let scrollView = zoomController.scrollView else { return }
+        let backingScale = scrollView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let actualScale = ViewerActualSizeZoom.actualSizeScale(
+            pixelSize: photoPixelSize,
+            fittedSize: fittedSize,
+            backingScale: backingScale
+        )
+        let result = ViewerActualSizeZoom.toggle(
+            currentScale: zoomController.scale,
+            actualScale: actualScale,
+            rememberedScale: zoomBeforeActualSizeToggle
+        )
+        zoomBeforeActualSizeToggle = result.rememberedScale
+        if result.targetScale <= PhotoZoomGeometry.zoomedThreshold {
+            scrollView.fit(animated: true)
+        } else {
+            let visible = scrollView.contentView.bounds
+            scrollView.zoom(to: result.targetScale, at: CGPoint(x: visible.midX, y: visible.midY), animated: true)
+        }
+    }
+
+    private var currentPhotoIsFavorite: Bool {
+        guard let item else { return false }
+        if item.isFavorite { return true }
+        return counterpartItems(for: item).contains(where: \.isFavorite)
+    }
+
+    /// Toggles favorite on the open photo and any folded duplicate counterparts (`.` in Apple Photos).
+    private func toggleFavorite() {
+        guard let item, item.deletedAt == nil else { return }
+        let counterparts = counterpartItems(for: item)
+        let favorited = ([item] + counterparts).filter(\.isFavorite)
+        let nextValue: Bool
+        if !favorited.isEmpty {
+            for entry in favorited {
+                entry.setFavorite(false, accountID: MomentsAccount.localID, context: modelContext)
+            }
+            nextValue = false
+        } else {
+            item.setFavorite(true, accountID: MomentsAccount.localID, context: modelContext)
+            nextValue = true
+        }
+        if modelContext.saveOrReport() {
+            isFavorite = nextValue
+            syncCommands()
+        }
+    }
+
+    /// Shows or hides the right-hand info column (`⌘I` in Apple Photos).
+    private func toggleInfo() {
+        guard !isMakingPostcard, selection.pendingDeletion == nil else { return }
+        hasEntered = true
+        let next = !showingInfo
+        if !next {
+            libraryState.focusedMemoryItemID = nil
+            isEditingInfo = false
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+        if reduceMotion {
+            showingInfo = next
+        } else {
+            withAnimation(Motion.settle) {
+                showingInfo = next
+            }
+        }
+        if !next {
+            isFocused = true
+        }
+        syncCommands()
+    }
+
+    private func startResponderObserver() {
+        isFirstResponderText = Self.isTextOrPopoverKeyWindow()
+        responderObserver.start { active in
+            if isFirstResponderText != active {
+                isFirstResponderText = active
+                syncCommands()
+            }
+        }
+    }
+
+    private func registerCommands() {
+        guard let viewerCommands else { return }
+        viewerCommands.close = {
+            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            close()
+        }
+        viewerCommands.toggleZoom = {
+            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            toggleActualSizeZoom()
+        }
+        viewerCommands.toggleFavorite = {
+            guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil else { return }
+            toggleFavorite()
+        }
+        viewerCommands.toggleInfo = {
+            toggleInfo()
+        }
+        syncCommands()
+    }
+
+    private func syncCommands() {
+        guard let viewerCommands else { return }
+        viewerCommands.isOpen = selection.viewerRequest != nil
+        viewerCommands.isTyping = isTyping
+        viewerCommands.isModalPresented = isMakingPostcard || selection.pendingDeletion != nil
+        viewerCommands.isFavorite = isFavorite
+        viewerCommands.isShowingInfo = showingInfo
+        viewerCommands.canZoomPhoto = canZoomPhoto
+        viewerCommands.canFavoritePhoto = item != nil && item?.deletedAt == nil
     }
 
     /// Pressing and holding a Live Photo at fit plays it, as in Photos.
@@ -515,18 +708,45 @@ struct PhotoViewer: View {
     private func handle(_ event: NSEvent) -> Bool {
         guard selection.viewerRequest != nil, !isMakingPostcard else { return false }
         if event.type == .keyDown {
-            // Esc in "Delete from Moments?" cancels the alert only.
+            // Esc and viewer shortcuts yield to the "Delete from Moments?" alert.
             guard selection.pendingDeletion == nil else { return false }
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             // ⌘[ is the window's Back, and the open photo is the first
             // thing it leaves, wherever the keyboard is.
-            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+            if modifiers == .command,
                event.charactersIgnoringModifiers == "[" {
                 close()
                 return true
             }
-            // 53 is Esc. Popovers (the date editor) and menus handle their own.
-            guard event.keyCode == 53, let window = event.window, window.styleMask.contains(.titled),
-                  !(window.firstResponder is NSText) else { return false }
+            // Popovers (the date editor) and menus handle their own keys.
+            guard let window = event.window, window.styleMask.contains(.titled) else { return false }
+            // ⌘I shows or hides the info column (matches Apple Photos).
+            if modifiers == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "i" {
+                toggleInfo()
+                return true
+            }
+            // Text fields keep ⌘↑, Z, ., and Esc for themselves.
+            guard !(window.firstResponder is NSText), !isEditingText else { return false }
+            // ⌘↑ closes the viewer back to the grid (matches Apple Photos).
+            if modifiers == .command, event.keyCode == 126 || event.specialKey == .upArrow {
+                close()
+                return true
+            }
+            // Z toggles between current zoom and 100% actual size (matches Apple Photos).
+            if modifiers.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "z" {
+                guard canZoomPhoto else { return false }
+                toggleActualSizeZoom()
+                return true
+            }
+            // Period (.) toggles favorite (matches Apple Photos).
+            if modifiers.isEmpty, event.charactersIgnoringModifiers == "." {
+                guard item?.deletedAt == nil else { return false }
+                toggleFavorite()
+                return true
+            }
+            // 53 is Esc.
+            guard event.keyCode == 53 else { return false }
             close()
             return true
         }
@@ -1076,9 +1296,13 @@ struct PhotoViewer: View {
         guard let found = model(id) else {
             item = nil
             image = nil
+            isFavorite = false
+            syncCommands()
             return
         }
         item = found
+        isFavorite = currentPhotoIsFavorite
+        syncCommands()
         #if DEBUG
         // The viewer has useful content only after the selected model has
         // been fetched. Opening the sheet itself is shell readiness.
@@ -1739,5 +1963,157 @@ private struct LivePhotoKitView: NSViewRepresentable {
         } else if !isPlaying, context.coordinator.isCurrentlyPlaying {
             view.stopPlayback()
         }
+    }
+}
+
+/// Shared state connecting the open `PhotoViewer` to the macOS menu bar
+/// (`Image` and `View` commands in `MomentsApp`), so menus show live titles,
+/// shortcuts and disabled states (including while typing in a text field).
+@MainActor
+@Observable
+final class ViewerCommands {
+    var isOpen = false
+    var isTyping = false
+    var isModalPresented = false
+    var isFavorite = false
+    var isShowingInfo = false
+    var canZoomPhoto = false
+    var canFavoritePhoto = false
+
+    var close: (() -> Void)?
+    var toggleZoom: (() -> Void)?
+    var toggleFavorite: (() -> Void)?
+    var toggleInfo: (() -> Void)?
+
+    var canClose: Bool { isOpen && !isModalPresented && !isTyping }
+    var canZoom: Bool { isOpen && !isModalPresented && !isTyping && canZoomPhoto }
+    var canFavorite: Bool { isOpen && !isModalPresented && !isTyping && canFavoritePhoto }
+    var canToggleInfo: Bool { isOpen && !isModalPresented }
+
+    func reset() {
+        isOpen = false
+        isTyping = false
+        isModalPresented = false
+        isFavorite = false
+        isShowingInfo = false
+        canZoomPhoto = false
+        canFavoritePhoto = false
+        close = nil
+        toggleZoom = nil
+        toggleFavorite = nil
+        toggleInfo = nil
+    }
+}
+
+/// Computes the magnification needed to show a photo at 100% actual pixels and
+/// toggles between the current zoom level and 100% (`Z` in Apple Photos).
+enum ViewerActualSizeZoom {
+    /// Minimum magnification above fit before `Z` falls back to 200%, so small
+    /// photos that already fit at >= 100% pixels still visibly toggle.
+    static let minimumActualSizeScale: Double = 1.05
+    /// Tolerance for treating the current magnification as already at 100%.
+    static let targetTolerance: Double = 0.03
+
+    struct ToggleResult: Equatable {
+        let targetScale: Double
+        let rememberedScale: Double?
+    }
+
+    static func actualSizeScale(
+        pixelSize: CGSize,
+        fittedSize: CGSize,
+        backingScale: CGFloat
+    ) -> Double {
+        guard pixelSize.width > 0, pixelSize.height > 0,
+              fittedSize.width > 0, fittedSize.height > 0 else {
+            return PhotoZoomGeometry.doubleClickScale
+        }
+        let scaleFactor = max(backingScale, 1)
+        let fittedPixelsWidth = fittedSize.width * scaleFactor
+        let fittedPixelsHeight = fittedSize.height * scaleFactor
+        let ratio = Double(max(pixelSize.width / fittedPixelsWidth, pixelSize.height / fittedPixelsHeight))
+        guard ratio > minimumActualSizeScale else {
+            return PhotoZoomGeometry.doubleClickScale
+        }
+        return PhotoZoomGeometry.clampedScale(ratio)
+    }
+
+    static func toggle(
+        currentScale: Double,
+        actualScale: Double,
+        rememberedScale: Double?
+    ) -> ToggleResult {
+        if abs(currentScale - actualScale) <= targetTolerance {
+            let back = PhotoZoomGeometry.clampedScale(rememberedScale ?? 1)
+            return ToggleResult(
+                targetScale: back < PhotoZoomGeometry.fitSnapScale ? 1 : back,
+                rememberedScale: nil
+            )
+        }
+        return ToggleResult(
+            targetScale: actualScale,
+            rememberedScale: currentScale < PhotoZoomGeometry.fitSnapScale ? 1 : currentScale
+        )
+    }
+}
+
+/// Watches the key window's `firstResponder` so `ViewerCommands` disables
+/// typing-conflicting menu shortcuts (`⌘↑`, `Z`, `.`) immediately when a text
+/// field or popover takes focus.
+@MainActor
+final class ViewerResponderObserver {
+    private var keyWindowObservers: [NSObjectProtocol] = []
+    private var firstResponderObservation: NSKeyValueObservation?
+    private weak var observedWindow: NSWindow?
+    private var onChange: ((Bool) -> Void)?
+
+    func start(onChange: @escaping (Bool) -> Void) {
+        stop()
+        self.onChange = onChange
+        let center = NotificationCenter.default
+        keyWindowObservers = [
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.attachToKeyWindow() }
+            },
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.attachToKeyWindow() }
+            }
+        ]
+        attachToKeyWindow()
+    }
+
+    func stop() {
+        for token in keyWindowObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        keyWindowObservers.removeAll()
+        firstResponderObservation?.invalidate()
+        firstResponderObservation = nil
+        observedWindow = nil
+        onChange = nil
+    }
+
+    private func attachToKeyWindow() {
+        let window = NSApp.keyWindow
+        if observedWindow !== window {
+            firstResponderObservation?.invalidate()
+            firstResponderObservation = nil
+            observedWindow = window
+            if let window {
+                firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.report() }
+                }
+            }
+        }
+        report()
+    }
+
+    private func report() {
+        guard let window = NSApp.keyWindow else {
+            onChange?(false)
+            return
+        }
+        let active = !window.styleMask.contains(.titled) || (window.firstResponder is NSText)
+        onChange?(active)
     }
 }

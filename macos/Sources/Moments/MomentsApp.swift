@@ -35,6 +35,7 @@ struct MomentsApp: App {
     /// Built-in updates (Sparkle): Moments › Check for Updates… and the
     /// switch in Settings › About.
     @State private var updates = AppUpdates.makeForApp()
+    @State private var viewerCommands = ViewerCommands()
 
     #if DEBUG
     private var isUITestSmallWindow: Bool {
@@ -393,6 +394,7 @@ struct MomentsApp: App {
                     .environment(libraryStore)
                     .environment(photosImportController)
                     .environment(sharing)
+                    .environment(viewerCommands)
                     .onAppear {
                         sharing.configure(container: modelContainer)
                         importController.configure(container: modelContainer)
@@ -550,6 +552,34 @@ struct MomentsApp: App {
                     .keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Import from Apple Photos…") { showingPhotosImport = true }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
+            }
+            CommandMenu("Image") {
+                Button("Close Viewer") {
+                    viewerCommands.close?()
+                }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(!viewerCommands.canClose)
+
+                Button(viewerCommands.isFavorite ? String(localized: "Unfavorite") : String(localized: "Favorite")) {
+                    viewerCommands.toggleFavorite?()
+                }
+                .keyboardShortcut(".", modifiers: [])
+                .disabled(!viewerCommands.canFavorite)
+            }
+            CommandGroup(before: .sidebar) {
+                Button("Zoom") {
+                    viewerCommands.toggleZoom?()
+                }
+                .keyboardShortcut("z", modifiers: [])
+                .disabled(!viewerCommands.canZoom)
+
+                Button(viewerCommands.isShowingInfo ? String(localized: "Hide Info") : String(localized: "Show Info")) {
+                    viewerCommands.toggleInfo?()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!viewerCommands.canToggleInfo)
+
+                Divider()
             }
             CheckForUpdatesCommand(updates: updates)
         }
