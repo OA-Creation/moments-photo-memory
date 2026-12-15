@@ -11,6 +11,7 @@ targets:
       - path: Sources/Moments/NetworkStatus.swift
       - path: Sources/Moments/ProbeStandIns.swift
       - path: Sources/Moments/SchemaV10Frozen.swift
+      - path: Sources/Moments/SchemaV11Frozen.swift
       - path: Sources/Moments/SchemaV7Frozen.swift
       - path: Sources/Moments/SelectionModel.swift
       - path: Sources/Moments/UnitTestHost.swift
