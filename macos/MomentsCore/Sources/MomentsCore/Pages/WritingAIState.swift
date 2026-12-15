@@ -270,7 +270,7 @@ public enum WritingAIStateLayout {
         switch kind {
         case .offline: return "No connection · will retry"
         case .unavailable: return "the model couldn't answer"
-        case .notSetUp, .badKey, .noBalance, .quotaUsedUp, .regionNotServed, .forbidden,
+        case .notSetUp, .badKey, .noBalance, .quotaUsedUp, .periodQuotaExhausted, .regionNotServed, .forbidden,
              .modelNotFound, .addressNotFound, .badRequest, .badAnswer, .refused,
              .insecureAddress, .cannotConnect, .timedOut, .rateLimited, .serverError,
              .overloaded, .other:
