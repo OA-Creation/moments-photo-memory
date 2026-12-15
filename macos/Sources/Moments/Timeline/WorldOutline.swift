@@ -26,60 +26,91 @@ struct WorldOutline: Sendable {
         return WorldOutline(data: data) ?? WorldOutline(rings: [])
     }()
 
+    /// Decodes the bundled outline off the main thread during app startup so
+    /// the first photo viewer or chapter map never blocks Frame 0 on disk I/O.
+    static func prewarm() {
+        Task.detached(priority: .utility) {
+            _ = Self.shared
+        }
+    }
+
     init(rings: [Ring]) {
         self.rings = rings
     }
 
     init?(data: Data) {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 8, bytes[0..<4].elementsEqual("MWL1".utf8) else { return nil }
-        func uint32(_ at: Int) -> Int {
-            Int(bytes[at]) | Int(bytes[at + 1]) << 8 | Int(bytes[at + 2]) << 16 | Int(bytes[at + 3]) << 24
-        }
-        func int16(_ at: Int) -> Double {
-            Double(Int16(bitPattern: UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8)) / 90
-        }
-        let count = uint32(4)
-        var offset = 8
-        var rings: [Ring] = []
-        rings.reserveCapacity(count)
-        for _ in 0..<count {
-            guard offset + 4 <= bytes.count else { return nil }
-            let pointCount = uint32(offset)
-            offset += 4
-            guard offset + pointCount * 4 <= bytes.count else { return nil }
-            var points: [SIMD2<Double>] = []
-            points.reserveCapacity(pointCount)
-            for index in 0..<pointCount {
-                points.append(SIMD2(int16(offset + index * 4), int16(offset + index * 4 + 2)))
+        let parsed: [Ring]? = data.withUnsafeBytes { raw in
+            guard raw.count >= 8,
+                  raw[0] == 0x4D, raw[1] == 0x57, raw[2] == 0x4C, raw[3] == 0x31 else {
+                return nil
             }
-            offset += pointCount * 4
-            // Rings that cross the 180° meridian (Russia's far east, Fiji)
-            // jump from +180 to -180; unwrap them so they stay one shape,
-            // and add a copy a world away so both sides of the line see it.
-            for index in points.indices.dropFirst() {
-                let step = points[index].x - points[index - 1].x
-                if step > 180 { points[index].x -= 360 } else if step < -180 { points[index].x += 360 }
+            @inline(__always)
+            func uint32(_ at: Int) -> Int {
+                Int(raw[at]) | Int(raw[at + 1]) << 8 | Int(raw[at + 2]) << 16 | Int(raw[at + 3]) << 24
             }
-            let ring = Self.ring(points)
-            rings.append(ring)
-            if ring.maxLongitude > 180 {
-                rings.append(Self.ring(points.map { SIMD2($0.x - 360, $0.y) }))
-            } else if ring.minLongitude < -180 {
-                rings.append(Self.ring(points.map { SIMD2($0.x + 360, $0.y) }))
+            @inline(__always)
+            func int16(_ at: Int) -> Double {
+                Double(Int16(bitPattern: UInt16(raw[at]) | UInt16(raw[at + 1]) << 8)) / 90
             }
+            let count = uint32(4)
+            var offset = 8
+            var rings: [Ring] = []
+            rings.reserveCapacity(min(count, raw.count / 4))
+            for _ in 0..<count {
+                guard offset + 4 <= raw.count else { return nil }
+                let pointCount = uint32(offset)
+                offset += 4
+                guard offset + pointCount * 4 <= raw.count else { return nil }
+                var points: [SIMD2<Double>] = []
+                points.reserveCapacity(pointCount)
+                var prevLon: Double = 0
+                for index in 0..<pointCount {
+                    var lon = int16(offset + index * 4)
+                    let lat = int16(offset + index * 4 + 2)
+                    if index > 0 {
+                        // Rings that cross the 180° meridian (Russia's far east, Fiji)
+                        // jump from +180 to -180; unwrap them so they stay one shape.
+                        let step = lon - prevLon
+                        if step > 180 { lon -= 360 } else if step < -180 { lon += 360 }
+                    }
+                    prevLon = lon
+                    points.append(SIMD2(lon, lat))
+                }
+                offset += pointCount * 4
+                let ring = Self.ring(points)
+                rings.append(ring)
+                if ring.maxLongitude > 180 {
+                    rings.append(Self.ring(points.map { SIMD2($0.x - 360, $0.y) }))
+                } else if ring.minLongitude < -180 {
+                    rings.append(Self.ring(points.map { SIMD2($0.x + 360, $0.y) }))
+                }
+            }
+            return rings
         }
-        self.rings = rings
+        guard let parsed else { return nil }
+        self.rings = parsed
     }
 
     private static func ring(_ points: [SIMD2<Double>]) -> Ring {
-        let longitudes = points.map(\.x), latitudes = points.map(\.y)
+        guard let first = points.first else {
+            return Ring(points: points, minLongitude: 0, maxLongitude: 0, minLatitude: 0, maxLatitude: 0)
+        }
+        var minLon = first.x
+        var maxLon = first.x
+        var minLat = first.y
+        var maxLat = first.y
+        for point in points.dropFirst() {
+            if point.x < minLon { minLon = point.x }
+            if point.x > maxLon { maxLon = point.x }
+            if point.y < minLat { minLat = point.y }
+            if point.y > maxLat { maxLat = point.y }
+        }
         return Ring(
             points: points,
-            minLongitude: longitudes.min() ?? 0,
-            maxLongitude: longitudes.max() ?? 0,
-            minLatitude: latitudes.min() ?? 0,
-            maxLatitude: latitudes.max() ?? 0
+            minLongitude: minLon,
+            maxLongitude: maxLon,
+            minLatitude: minLat,
+            maxLatitude: maxLat
         )
     }
 

@@ -21,6 +21,11 @@ struct PhotoInfoPanel: View {
     @Binding var isEditing: Bool
     /// Just opened: the lines come in one after another under the photo.
     let entrance: Bool
+    /// While the viewer's GPU open flight is in the air, renders visually
+    /// identical lightweight SwiftUI text/surfaces instead of mounting AppKit
+    /// `NSTextField`, `NSTextView`, `Menu`, `Popover`, and `Canvas` subtrees
+    /// mid-flight; upgrades seamlessly once `TransitionFreezeGate` settles.
+    let isInFlight: Bool
 
     /// Loaded lazily after `TransitionFreezeGate` settles (and cached by
     /// `PhotoInfoPanelCache`) so opening `PhotoViewer` never attaches two cold
@@ -51,13 +56,16 @@ struct PhotoInfoPanel: View {
         counterpartItems: [MediaItem] = [],
         libraryState: LibraryViewState,
         isEditing: Binding<Bool>,
-        entrance: Bool = false
+        entrance: Bool = false,
+        isInFlight: Bool = false
     ) {
         self.item = item
         self.counterpartItems = counterpartItems
         self.libraryState = libraryState
         _isEditing = isEditing
         self.entrance = entrance
+        self.isInFlight = isInFlight
+        _placeText = State(initialValue: item.namedPlace ?? "")
     }
 
     var body: some View {
@@ -89,11 +97,19 @@ struct PhotoInfoPanel: View {
                 row(String(localized: "Chapter")) { tripField }
                     .entrance(2, active: entrance)
                 if hasPeople {
-                    row(String(localized: "People")) { peopleList(visibleFaces: shownFaces.visible, ignoredFaces: shownFaces.ignored) }
-                        .entrance(3, active: entrance)
+                    row(String(localized: "People")) {
+                        if isInFlight {
+                            inFlightPeopleList(visibleFaces: shownFaces.visible, ignoredFaces: shownFaces.ignored)
+                        } else {
+                            peopleList(visibleFaces: shownFaces.visible, ignoredFaces: shownFaces.ignored)
+                        }
+                    }
+                    .entrance(3, active: entrance)
                 }
                 row(String(localized: "Memory")) {
-                    if counterpartItems.isEmpty {
+                    if isInFlight {
+                        inFlightMemoryPreview
+                    } else if counterpartItems.isEmpty {
                         PhotoMemories(item: item, state: libraryState, isLarge: true)
                     } else {
                         MergedPhotoMemories(primary: item, counterparts: counterpartItems, state: libraryState)
@@ -104,16 +120,23 @@ struct PhotoInfoPanel: View {
             .padding(20)
         }
         .onAppear {
-            placeText = item.namedPlace ?? ""
-            if trips.isEmpty, let cached = PhotoInfoPanelCache.cachedTrips(for: store) {
-                trips = cached
-            }
-            if people.isEmpty, !faces.isEmpty, let cached = PhotoInfoPanelCache.cachedPeople(for: store) {
-                people = cached
+            let currentPlace = item.namedPlace ?? ""
+            if placeText != currentPlace { placeText = currentPlace }
+            if !TransitionFreezeGate.shared.isInFlight {
+                if trips.isEmpty, let cached = PhotoInfoPanelCache.cachedTrips(for: store) {
+                    trips = cached
+                }
+                if people.isEmpty, !faces.isEmpty, let cached = PhotoInfoPanelCache.cachedPeople(for: store) {
+                    people = cached
+                }
             }
         }
         .task(id: panelListsKey) {
+            let waited = TransitionFreezeGate.shared.isInFlight
             await TransitionFreezeGate.shared.waitUntilSettled()
+            if waited {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             guard !Task.isCancelled else { return }
             trips = PhotoInfoPanelCache.loadTrips(in: modelContext, store: store)
             if !faces.isEmpty {
@@ -147,38 +170,45 @@ struct PhotoInfoPanel: View {
 
     // MARK: Date and time
 
+    @ViewBuilder
     private var dateSection: some View {
-        Button {
-            showingDatePicker = true
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.effectiveCaptureDate.map { PhotoDateEditor.dayText($0, in: item.captureTimeZone) } ?? String(localized: "Add a date"))
-                        .font(PaperType.title)
-                        .foregroundStyle(item.effectiveCaptureDate == nil ? LibraryPalette.muted : LibraryPalette.ink)
-                    Image(systemName: "pencil")
-                        .font(.caption)
+        let content = VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.effectiveCaptureDate.map { PhotoDateEditor.dayText($0, in: item.captureTimeZone) } ?? String(localized: "Add a date"))
+                    .font(PaperType.title)
+                    .foregroundStyle(item.effectiveCaptureDate == nil ? LibraryPalette.muted : LibraryPalette.ink)
+                Image(systemName: "pencil")
+                    .font(.caption)
+                    .foregroundStyle(LibraryPalette.muted)
+                    .opacity(isHoveringDate || showingDatePicker ? 1 : 0)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let time = item.effectiveCaptureDate.map({ PhotoDateEditor.timeText($0, in: item.captureTimeZone) }) {
+                    Text(time)
+                        .font(.callout)
                         .foregroundStyle(LibraryPalette.muted)
-                        .opacity(isHoveringDate || showingDatePicker ? 1 : 0)
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let time = item.effectiveCaptureDate.map({ PhotoDateEditor.timeText($0, in: item.captureTimeZone) }) {
-                        Text(time)
-                            .font(.callout)
-                            .foregroundStyle(LibraryPalette.muted)
-                    }
-                    if item.userCorrectedCaptureDateUTC != nil {
-                        editedMark
-                    }
+                if item.userCorrectedCaptureDateUTC != nil {
+                    editedMark
                 }
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHoveringDate = $0 }
-        .help(String(localized: "Adjust date and time"))
-        .accessibilityIdentifier("viewer.date")
-        .popover(isPresented: $showingDatePicker, arrowEdge: .bottom) { datePopover }
+        .contentShape(Rectangle())
+
+        if isInFlight {
+            content
+        } else {
+            Button {
+                showingDatePicker = true
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringDate = $0 }
+            .help(String(localized: "Adjust date and time"))
+            .accessibilityIdentifier("viewer.date")
+            .popover(isPresented: $showingDatePicker, arrowEdge: .bottom) { datePopover }
+        }
     }
 
     private var editedMark: some View {
@@ -198,26 +228,61 @@ struct PhotoInfoPanel: View {
 
     private var placeField: some View {
         VStack(alignment: .leading, spacing: 4) {
-            TextField("", text: $placeText, prompt: Text(String(localized: "Add a place")))
-                .textFieldStyle(.plain)
-                .foregroundStyle(LibraryPalette.ink)
-                .focused($field, equals: .place)
-                .modifier(InlineFieldUnderline(isFocused: field == .place, reduceMotion: reduceMotion))
-                .onSubmit { commitPlace() }
-                .onExitCommand {
-                    placeText = item.namedPlace ?? ""
-                    field = nil
-                }
-                .onChange(of: field) { old, _ in
-                    if old == .place { commitPlace() }
-                }
-                .help(String(localized: "Type a place name. Return saves; empty goes back to the place found when importing."))
-                .accessibilityIdentifier("viewer.place")
+            if isInFlight {
+                let shownPlace = item.namedPlace ?? ""
+                Text(shownPlace.isEmpty ? String(localized: "Add a place") : shownPlace)
+                    .foregroundStyle(shownPlace.isEmpty ? LibraryPalette.muted.opacity(0.6) : LibraryPalette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(InlineFieldUnderline(isFocused: false, reduceMotion: reduceMotion))
+            } else {
+                TextField("", text: $placeText, prompt: Text(String(localized: "Add a place")))
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(LibraryPalette.ink)
+                    .focused($field, equals: .place)
+                    .modifier(InlineFieldUnderline(isFocused: field == .place, reduceMotion: reduceMotion))
+                    .onSubmit { commitPlace() }
+                    .onExitCommand {
+                        placeText = item.namedPlace ?? ""
+                        field = nil
+                    }
+                    .onChange(of: field) { old, _ in
+                        if old == .place { commitPlace() }
+                    }
+                    .help(String(localized: "Type a place name. Return saves; empty goes back to the place found when importing."))
+                    .accessibilityIdentifier("viewer.place")
+            }
             if let correctedFrom {
                 Text(String(localized: "Corrected, was \(correctedFrom)"))
                     .font(.caption2)
                     .foregroundStyle(LibraryPalette.muted)
             }
+        }
+    }
+
+    /// Visually identical memory preview shown only while the viewer open
+    /// flight is active, avoiding constructing an AppKit vertical `NSTextView`
+    /// during the 0.24 s animation while still reserving partner memory lines.
+    private var inFlightMemoryPreview: some View {
+        let allItems = counterpartItems.isEmpty ? [item] : [item] + counterpartItems
+        let allMemories = allItems.flatMap(\.memories)
+        let ownID = item.memories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }?.id
+        let others = allMemories
+            .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let draft = libraryState.draft(for: item)
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(others, id: \.id) { memory in
+                Text(memory.text)
+                    .font(.system(.body, design: .serif))
+                    .foregroundStyle(LibraryPalette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text(draft.isEmpty ? String(localized: "Write a memory…") : draft)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(draft.isEmpty ? LibraryPalette.muted.opacity(0.6) : LibraryPalette.ink)
+                .lineLimit(4...20)
+                .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+                .modifier(MemoryFieldChrome(isLarge: true, isFocused: false, reduceMotion: reduceMotion))
         }
     }
 
@@ -228,48 +293,68 @@ struct PhotoInfoPanel: View {
     private var locationLine: some View {
         let manual = item.manualLocation?.point
         if let point = manual ?? item.cameraLocation {
-            PhotoMiniMap(stops: [TripRouteStop(name: "", latitude: point.latitude, longitude: point.longitude)], width: 150, height: 72) {
-                selection.showOnMap(item.id, title: item.namedPlace ?? String(localized: "Map"))
-            }
-            .accessibilityIdentifier("viewer.place.map")
-            HStack(spacing: 5) {
-                if manual != nil {
-                    ManualLocationPin(size: 11)
-                    Text(String(localized: "Set by hand"))
-                        .accessibilityIdentifier("viewer.location.manual")
-                } else {
-                    Text(String(localized: "Camera location"))
-                }
-                TrailingMenuButton(
-                    identifier: "viewer.location.menu",
-                    accessibilityLabel: String(localized: "Change Location…"),
-                    help: String(localized: "Change Location…"),
-                    style: .borderless
-                ) {
-                    TrailingMenuItem.action(title: String(localized: "Change Location…")) {
-                        selection.locationItemIDs = [item.id]
+            if isInFlight {
+                RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
+                    .fill(Paper.well)
+                    .frame(width: 150, height: 72)
+                HStack(spacing: 5) {
+                    if manual != nil {
+                        ManualLocationPin(size: 11)
+                        Text(String(localized: "Set by hand"))
+                    } else {
+                        Text(String(localized: "Camera location"))
                     }
-                    if hasOwnManualLocation {
-                        if item.cameraLocation != nil {
-                            TrailingMenuItem.action(title: String(localized: "Use Camera Location")) {
-                                clearLocation()
-                            }
-                        } else {
-                            TrailingMenuItem.action(title: String(localized: "Clear Location")) {
-                                clearLocation()
-                            }
-                        }
-                    }
-                } label: {
                     Image(systemName: "ellipsis")
                         .font(.caption)
                         .foregroundStyle(LibraryPalette.muted)
                         .frame(width: 18, height: 14)
-                        .contentShape(Rectangle())
                 }
+                .font(.caption)
+                .foregroundStyle(LibraryPalette.muted)
+            } else {
+                PhotoMiniMap(stops: [TripRouteStop(name: "", latitude: point.latitude, longitude: point.longitude)], width: 150, height: 72) {
+                    selection.showOnMap(item.id, title: item.namedPlace ?? String(localized: "Map"))
+                }
+                .accessibilityIdentifier("viewer.place.map")
+                HStack(spacing: 5) {
+                    if manual != nil {
+                        ManualLocationPin(size: 11)
+                        Text(String(localized: "Set by hand"))
+                            .accessibilityIdentifier("viewer.location.manual")
+                    } else {
+                        Text(String(localized: "Camera location"))
+                    }
+                    TrailingMenuButton(
+                        identifier: "viewer.location.menu",
+                        accessibilityLabel: String(localized: "Change Location…"),
+                        help: String(localized: "Change Location…"),
+                        style: .borderless
+                    ) {
+                        TrailingMenuItem.action(title: String(localized: "Change Location…")) {
+                            selection.locationItemIDs = [item.id]
+                        }
+                        if hasOwnManualLocation {
+                            if item.cameraLocation != nil {
+                                TrailingMenuItem.action(title: String(localized: "Use Camera Location")) {
+                                    clearLocation()
+                                }
+                            } else {
+                                TrailingMenuItem.action(title: String(localized: "Clear Location")) {
+                                    clearLocation()
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.caption)
+                            .foregroundStyle(LibraryPalette.muted)
+                            .frame(width: 18, height: 14)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(LibraryPalette.muted)
             }
-            .font(.caption)
-            .foregroundStyle(LibraryPalette.muted)
         } else {
             HStack(spacing: 6) {
                 Text(String(localized: "No location"))
@@ -313,7 +398,9 @@ struct PhotoInfoPanel: View {
 
     @ViewBuilder
     private var tripField: some View {
-        if isCreatingTrip || (isRenamingTrip && item.trip != nil) {
+        if isInFlight {
+            InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
+        } else if isCreatingTrip || (isRenamingTrip && item.trip != nil) {
             TextField("", text: $tripNameText, prompt: Text(isCreatingTrip ? String(localized: "Chapter name") : item.trip?.name ?? ""))
                 .textFieldStyle(.plain)
                 .foregroundStyle(LibraryPalette.ink)
@@ -443,6 +530,32 @@ struct PhotoInfoPanel: View {
               let name = people.first(where: { $0.id == personID })?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.isEmpty else { return nil }
         return name
+    }
+
+    /// Visually identical lightweight People list shown while the opening GPU
+    /// flight is in the air, avoiding face-crop decoding and multi-item `Menu`
+    /// construction during the 0.24 s animation.
+    private func inFlightPeopleList(visibleFaces: [FaceObservation], ignoredFaces: [FaceObservation]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(visibleFaces, id: \.id) { face in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Paper.well)
+                        .frame(width: 30, height: 30)
+                    let label = name(of: face)
+                    InlineMenuLabel(text: label ?? String(localized: "Who is this?"), isPlaceholder: label == nil)
+                }
+            }
+            ForEach(ignoredFaces, id: \.id) { _ in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Paper.well)
+                        .frame(width: 30, height: 30)
+                        .opacity(0.55)
+                    InlineMenuLabel(text: String(localized: "Ignored"), isPlaceholder: true)
+                }
+            }
+        }
     }
 
     private func peopleList(visibleFaces: [FaceObservation], ignoredFaces: [FaceObservation]) -> some View {

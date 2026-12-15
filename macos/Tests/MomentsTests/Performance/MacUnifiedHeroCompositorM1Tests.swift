@@ -1010,4 +1010,116 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         XCTAssertLessThan(midFrame.minY, fromRect.minY - 20, "Must rise toward top cover after same-frame retarget")
         XCTAssertGreaterThan(midFrame.minY, predictedTo.minY + 10, "Same-frame retarget must NOT snap to top edge")
     }
+
+    /// Regression test for 120 Hz retarget starvation (maple 2026-12-15 open
+    /// stutter): rapid sub-16 ms retargets after the first frame has already
+    /// committed must sample the live presentation layer and continue forward
+    /// instead of snapping back to the initial `fromRect`.
+    func testRapid120HzRetargetsAfterFirstFrameDoNotSnapBackToInitialStart() throws {
+        let img = makeTestImage(width: 400, height: 300)
+        let fromRect = CGRect(x: 120, y: 180, width: 128, height: 96)
+        let baseTarget = CGRect(x: 42, y: 144, width: 476, height: 357)
+
+        func makeSpec(to target: CGRect) -> MacHeroCardSpec {
+            MacHeroCardSpec(
+                id: "viewer-120hz-retarget",
+                image: img,
+                solidFill: nil,
+                fromRect: fromRect,
+                fromRotation: 0,
+                fromBorder: 0,
+                fromCornerRadius: 0,
+                fromFocus: CoverFocus(x: 0.5, y: 0.5),
+                toRect: target,
+                toRotation: 0,
+                toBorder: 0,
+                toCornerRadius: 0,
+                toFocus: CoverFocus(x: 0.5, y: 0.5),
+                step: .open,
+                showsShadow: false,
+                shadowOpacity: 0,
+                shadowRadius: 0,
+                shadowOffset: .zero,
+                backs: [],
+                backsStepAsideOnStart: false,
+                backsReturnDelay: 0,
+                fadeOutOnArrival: false,
+                isFadingOut: false
+            )
+        }
+
+        let view = MacHeroCompositorView(frame: NSRect(x: 0, y: 0, width: 900, height: 652))
+        view.apply(spec: makeSpec(to: baseTarget))
+
+        let win = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 900, height: 652),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.alphaValue = 0
+        win.contentView = view
+        win.layoutIfNeeded()
+        win.displayIfNeeded()
+        CATransaction.flush()
+
+        // Let the opening spring advance 60 ms so the flying photo is well past fromRect.
+        let tStart = CACurrentMediaTime()
+        while CACurrentMediaTime() < tStart + 0.06 {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+        }
+        let widthBeforeRetargets = view.currentHeroPresentationBoundingFrame.width
+        XCTAssertGreaterThan(widthBeforeRetargets, fromRect.width + 40)
+
+        // Fire 6 rapid 8 ms retargets (120 Hz cadence) with slight target shifts.
+        var minWidthDuringRetargets = widthBeforeRetargets
+        for step in 1...6 {
+            let shifted = baseTarget.offsetBy(dx: CGFloat(step) * 0.5, dy: CGFloat(step) * 0.5)
+            view.apply(spec: makeSpec(to: shifted))
+            CATransaction.flush()
+            let tStep = CACurrentMediaTime()
+            while CACurrentMediaTime() < tStep + 0.008 {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
+            }
+            minWidthDuringRetargets = min(minWidthDuringRetargets, view.currentHeroPresentationBoundingFrame.width)
+        }
+
+        XCTAssertGreaterThanOrEqual(
+            minWidthDuringRetargets,
+            widthBeforeRetargets - 4,
+            "120 Hz retargets snapped flying width backwards (\(minWidthDuringRetargets) < \(widthBeforeRetargets))"
+        )
+        let widthAfter = view.currentHeroPresentationBoundingFrame.width
+        XCTAssertGreaterThan(widthAfter, widthBeforeRetargets + 20, "Hero must continue growing during rapid retargets")
+    }
+
+    func testWorldOutlineBinaryParseAndPrewarm() {
+        WorldOutline.prewarm()
+        let outline = WorldOutline.shared
+        XCTAssertFalse(outline.rings.isEmpty, "Bundled WorldOutline.bin must parse into landmass rings")
+        for ring in outline.rings.prefix(16) {
+            XCTAssertGreaterThanOrEqual(ring.points.count, 3)
+            XCTAssertTrue(ring.minLatitude >= -90.1 && ring.maxLatitude <= 90.1)
+            XCTAssertLessThanOrEqual(ring.minLatitude, ring.maxLatitude)
+            XCTAssertLessThanOrEqual(ring.minLongitude, ring.maxLongitude)
+        }
+    }
+
+    func testPhotoStackModelCachesStackPagingAndEmptyStacksFastPath() {
+        let model = PhotoStackModel()
+        let ids = (0..<2500).map { "photo-\($0)" }
+        let first = model.cachedPaging(for: ids)
+        let second = model.cachedPaging(for: ids)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.pages.count, ids.count)
+        XCTAssertEqual(first.orderedItemIDs, ids)
+        XCTAssertEqual(first.page(of: "photo-1234"), 1234)
+        XCTAssertEqual(first.orderedIndex(of: "photo-1234"), 1234)
+        XCTAssertEqual(first.neighbour(of: "photo-1234", offset: 1), "photo-1235")
+
+        let reversed = Array(ids.reversed())
+        let third = model.cachedPaging(for: reversed)
+        XCTAssertEqual(third.page(of: "photo-2499"), 0)
+        XCTAssertNotEqual(first, third)
+    }
 }

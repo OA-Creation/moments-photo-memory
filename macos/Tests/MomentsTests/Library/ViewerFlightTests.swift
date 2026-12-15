@@ -232,4 +232,146 @@ final class ViewerFlightTests: XCTestCase {
         XCTAssertEqual(closedZoomStates, [false, true])
         XCTAssertEqual(scrollView.magnification, 2.0, accuracy: 0.001)
     }
+
+    func testDoubleClickAfterDeselectReusesRecentlyClearedCellFrame() throws {
+        let flight = makeFlight()
+        flight.gridAppeared()
+        flight.setCell("a", frame: cell)
+        // First click on an already-selected photo deselects it and tears down
+        // its ViewerZoomSourceMarker (`cacheForDoubleClick: true`).
+        flight.setCell("a", frame: nil, cacheForDoubleClick: true)
+        // Second click opens the viewer immediately without waiting for remount.
+        flight.open("a", reduceMotion: false)
+        let shot = try XCTUnwrap(flight.shot, "Opening right after deselect must reuse recently cleared cell frame on Frame 0")
+        XCTAssertEqual(shot.from, cell)
+        XCTAssertTrue(flight.isInFlightNonObserved)
+        flight.land(shot.id, closing: false)
+        XCTAssertFalse(flight.isInFlightNonObserved)
+    }
+
+    func testScrollingFocusedCellOffscreenDoesNotReuseLastClearedCell() {
+        let flight = makeFlight()
+        flight.gridAppeared()
+        flight.setCell("a", frame: cell)
+        // Scrolling the focused cell offscreen clears it without `cacheForDoubleClick`.
+        flight.setCell("a", frame: nil, cacheForDoubleClick: false)
+        flight.open("a", reduceMotion: false)
+        XCTAssertNil(flight.shot, "An offscreen scrolled cell must not reuse its stale pre-scroll rect")
+    }
+
+    func testLeavingGridClearsLastClearedCellAndFades() {
+        let flight = makeFlight()
+        flight.gridAppeared()
+        flight.setCell("a", frame: cell)
+        flight.setCell("a", frame: nil, cacheForDoubleClick: true)
+        // Leaving the Library page drops sourceGrids to 0 and clears cached frames.
+        flight.gridDisappeared()
+        flight.open("a", reduceMotion: false)
+        XCTAssertNil(flight.shot, "Opening on a screen with no grid must fade instead of flying from a stale grid cell")
+        XCTAssertFalse(flight.hidesViewerPhoto)
+    }
+
+    func testWindowBoundsChangeInvalidatesLastClearedCell() {
+        let flight = makeFlight()
+        flight.gridAppeared()
+        flight.setCell("a", frame: cell)
+        flight.setCell("a", frame: nil, cacheForDoubleClick: true)
+        flight.bounds = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        flight.open("a", reduceMotion: false)
+        XCTAssertNil(flight.shot, "Resizing the window must invalidate cached cell coordinates")
+    }
+
+    func testInterruptOpeningImmediatelyClearsFlightAndRevealsPhoto() throws {
+        let flight = makeFlight()
+        flight.setCell("a", frame: cell)
+        flight.open("a", reduceMotion: false)
+        XCTAssertNotNil(flight.shot)
+        XCTAssertTrue(flight.hidesViewerPhoto)
+        XCTAssertTrue(flight.isInFlightNonObserved)
+
+        flight.interruptOpening()
+        XCTAssertNil(flight.shot)
+        XCTAssertFalse(flight.hidesViewerPhoto)
+        XCTAssertFalse(flight.isInFlightNonObserved)
+    }
+
+    func testOpenViewerSkipsOnOpenViewerHookWhenViewerAlreadyOpen() {
+        let selection = SelectionModel()
+        var openedIDs: [String] = []
+        let token = selection.registerOpenViewerHandler { id in
+            openedIDs.append(id)
+        }
+        selection.openViewer("a", in: ["a", "b"])
+        XCTAssertEqual(openedIDs, ["a"])
+
+        // Switching photos while the viewer is already open must not trigger a second open flight.
+        selection.openViewer("b", in: ["a", "b"])
+        XCTAssertEqual(openedIDs, ["a"])
+
+        // After closing, opening again fires the hook.
+        selection.viewerRequest = nil
+        selection.openViewer("b", in: ["a", "b"])
+        XCTAssertEqual(openedIDs, ["a", "b"])
+
+        // Unregistering with a mismatched token leaves the active handler intact.
+        selection.unregisterOpenViewerHandler(UUID())
+        selection.viewerRequest = nil
+        selection.openViewer("a", in: ["a", "b"])
+        XCTAssertEqual(openedIDs, ["a", "b", "a"])
+
+        selection.unregisterOpenViewerHandler(token)
+        selection.viewerRequest = nil
+        selection.openViewer("b", in: ["a", "b"])
+        XCTAssertEqual(openedIDs, ["a", "b", "a"])
+    }
+
+    func testZoomControllerQueuesActionsUntilScrollViewAttaches() {
+        let controller = PhotoZoomController()
+        // Trigger zoom commands while PhotoZoomView is still deferred during flight.
+        controller.zoom(by: 1.5)
+        controller.zoom(byMagnification: 0.25, at: CGPoint(x: 300, y: 200))
+        var customRan = false
+        controller.enqueueWhenReady { _ in customRan = true }
+        XCTAssertFalse(customRan)
+
+        let scrollView = PhotoZoomScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        scrollView.setFittedSize(CGSize(width: 400, height: 300))
+        controller.attach(scrollView)
+
+        XCTAssertTrue(customRan, "Queued custom zoom action must run as soon as PhotoZoomScrollView attaches")
+        XCTAssertGreaterThan(scrollView.magnification, 1.5, "Queued zoom actions must apply upon scroll view attach")
+    }
+
+    func testOpenIfNeededDeduplicatesSynchronousOpen() throws {
+        let flight = makeFlight()
+        flight.setCell("a", frame: cell)
+        flight.open("a", reduceMotion: false)
+        let firstID = try XCTUnwrap(flight.shot?.id)
+
+        // Subsequent .onChange(of: isClosed) must not restart the same open flight.
+        flight.openIfNeeded("a", reduceMotion: false)
+        XCTAssertEqual(flight.shot?.id, firstID)
+
+        // Closing resets activeOpenID so reopening the same photo starts a fresh flight.
+        flight.viewerClosed()
+        flight.openIfNeeded("a", reduceMotion: false)
+        let secondID = try XCTUnwrap(flight.shot?.id)
+        XCTAssertNotEqual(secondID, firstID)
+    }
+
+    func testPredictedPhotoRectAccountsForVisibleFilmstrip() throws {
+        // Landscape (width-constrained): midY shifts upward when the filmstrip takes bottom space.
+        let landscape = NSImage(size: NSSize(width: 1600, height: 1200))
+        let landscapeNoStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: landscape, in: window, showsThumbnails: false))
+        let landscapeWithStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: landscape, in: window, showsThumbnails: true))
+        XCTAssertLessThan(landscapeWithStrip.midY, landscapeNoStrip.midY, "Visible filmstrip must shift predicted photo center upward")
+
+        // Portrait (height-constrained): height shrinks and midY shifts upward.
+        let portrait = NSImage(size: NSSize(width: 1200, height: 1600))
+        let portraitNoStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: portrait, in: window, showsThumbnails: false))
+        let portraitWithStrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: portrait, in: window, showsThumbnails: true))
+        XCTAssertLessThan(portraitWithStrip.height, portraitNoStrip.height, "Visible filmstrip must shrink height-constrained photo")
+        XCTAssertLessThan(portraitWithStrip.midY, portraitNoStrip.midY, "Visible filmstrip must shift portrait photo center upward")
+    }
 }

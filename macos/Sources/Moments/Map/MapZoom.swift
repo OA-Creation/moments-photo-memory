@@ -183,19 +183,24 @@ struct MapZoomStack<Map: View, Page: View>: View {
 }
 
 /// A button on a small map: the large map it opens grows out of it.
+private final class MapZoomFrameBox {
+    var rect: CGRect = .zero
+}
+
 struct MapZoomButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: () -> Label
     @Environment(MapZoom.self) private var zoom: MapZoom?
     @Environment(SelectionModel.self) private var selection: SelectionModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Where it is in the window.
-    @State private var frame: CGRect = .zero
+    /// Where it is in the window, kept out of SwiftUI observation so ancestor
+    /// entrance/scale animations never trigger redundant label/Canvas redraws.
+    @State private var frameBox = MapZoomFrameBox()
 
     var body: some View {
         Button {
             if let zoom {
-                zoom.open(from: frame, reduceMotion: reduceMotion, covered: selection?.viewerRequest != nil, show: action)
+                zoom.open(from: frameBox.rect, reduceMotion: reduceMotion, covered: selection?.viewerRequest != nil, show: action)
             } else {
                 action()
             }
@@ -205,7 +210,7 @@ struct MapZoomButton<Label: View>: View {
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .global)
         } action: { frame in
-            self.frame = frame
+            frameBox.rect = frame
         }
     }
 }

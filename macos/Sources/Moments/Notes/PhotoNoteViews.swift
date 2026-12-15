@@ -275,11 +275,12 @@ private struct PhotoPlaceCorrectedText: View {
     var body: some View {
         // Just corrected by AI: the new name comes in like ink.
         // Not while the photo viewer covers the grid, or the
-        // ink would dry where nobody sees it.
-        if selection.viewerRequest == nil,
-           let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
+        // ink would dry where nobody sees it. Check `placeFix` first so grid
+        // cells without an active AI fix do not observe `selection.viewerRequest`.
+        if let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
            original != name,
-           let fix = notes.placeFix(for: item) {
+           let fix = notes.placeFix(for: item),
+           selection.viewerRequest == nil {
             let key = PhotoNoteService.PlaceFix.revealKey(noteID: fix.noteID, mediaID: item.id)
             // A new correction is a new view, so it plays.
             InkRevealText(text: name, once: key).id(key)

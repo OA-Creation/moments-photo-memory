@@ -12,6 +12,9 @@ import AppKit
 ///   x, y (screen points from the top left, as XCUITest reports frames).
 /// - `scroll <x> <y> <steps> <dx> <dy> <momentum 0|1>`: two fingers moving,
 ///   then for a flick the momentum after they lift.
+/// - `click <x> <y>` / `doubleClick <x> <y>`: real left-mouse events queued
+///   via `NSApp.postEvent`, avoiding XCUITest's post-click idle-wait
+///   accessibility tree walk during animated frame-time measurements.
 @MainActor
 enum UITestGestures {
     static let notification = Notification.Name("moments.uitest.gesture")
@@ -41,12 +44,14 @@ enum UITestGestures {
                              dx: numbers[3], dy: numbers[4], momentum: numbers[5] == 1)
             }
         case "click" where numbers.count == 2:
-            Task { await click(at: CGPoint(x: numbers[0], y: numbers[1])) }
+            Task { await postClick(at: CGPoint(x: numbers[0], y: numbers[1]), count: 1) }
+        case "doubleClick" where numbers.count == 2:
+            Task { await postClick(at: CGPoint(x: numbers[0], y: numbers[1]), count: 2) }
         case "pinch-click" where numbers.count == 7:
             Task {
                 await pinch(total: numbers[0], steps: Int(numbers[1]), at: CGPoint(x: numbers[2], y: numbers[3]))
                 try? await Task.sleep(for: .milliseconds(Int(numbers[4])))
-                await click(at: CGPoint(x: numbers[5], y: numbers[6]))
+                await sendClick(at: CGPoint(x: numbers[5], y: numbers[6]))
             }
         case "toggle-sidebar":
             NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
@@ -101,7 +106,7 @@ enum UITestGestures {
     /// Posts a real mouseDown + mouseUp pair through `NSApp.sendEvent` so local
     /// event monitors (such as the post-pinch settle interrupt) receive it at
     /// the exact requested moment without XCUITest's animation-quiescence wait.
-    private static func click(at point: CGPoint) async {
+    private static func sendClick(at point: CGPoint) async {
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         func post(_ type: CGEventType) {
             guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return }
@@ -142,6 +147,49 @@ enum UITestGestures {
             try? await Task.sleep(for: .milliseconds(16))
         }
         send(0, 0, phase: 0, momentum: 3)
+    }
+
+    /// Delivers left-mouse click(s) through AppKit's event queue at top-left
+    /// screen coordinates `point` (matching XCUITest element frames). Posting
+    /// each down/up pair together lets SwiftUI `Button`'s modal `mouseDown`
+    /// tracking loop immediately dequeue the matching `leftMouseUp`.
+    private static func postClick(at point: CGPoint, count: Int) async {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
+        let winPoint = NSPoint(
+            x: point.x - window.frame.minX,
+            y: (screenHeight - point.y) - window.frame.minY
+        )
+        for tap in 1...max(1, count) {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let down = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: winPoint,
+                modifierFlags: [],
+                timestamp: now,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: tap * 2 - 1,
+                clickCount: tap,
+                pressure: 1
+            ), let up = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: winPoint,
+                modifierFlags: [],
+                timestamp: now + 0.015,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: tap * 2,
+                clickCount: tap,
+                pressure: 0
+            ) {
+                NSApp.postEvent(down, atStart: false)
+                NSApp.postEvent(up, atStart: false)
+            }
+            if tap < count {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
     }
 }
 #endif

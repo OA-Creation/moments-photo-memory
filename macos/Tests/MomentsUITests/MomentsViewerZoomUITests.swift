@@ -110,6 +110,112 @@ final class MomentsViewerZoomUITests: XCTestCase {
         capture(app, "viewer-zoom-04-panned")
     }
 
+    /// Regression test for maple's double-click open stutter on a large 2,500+
+    /// library: verifies opening both an already-selected photo (whose first
+    /// click deselects it) and a warm photo completes in a single hero flight
+    /// leg (`retargets == 1`, `photoMoved == 1`) without mid-flight restarts,
+    /// long main-thread stalls, or dropped frames, and upgrades interactive
+    /// controls cleanly after landing.
+    func testDoubleClickOpenOnLargeLibraryStaysSmoothWithoutMidFlightRetargets() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting",
+            "-MomentsUITestGestures",
+            "-MomentsUITestForceMotion",
+            "-MomentsUITestStressCount", "2500",
+            "-MomentsUITestChapters", "30",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN"
+        ]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: timeout))
+
+        let photos = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        XCTAssertTrue(photos.element(boundBy: 0).waitForExistence(timeout: 30), "2,500-photo synthetic library did not load")
+        let viewer = app.descendants(matching: .any).matching(identifier: "viewer").firstMatch
+        let selectionCount = app.descendants(matching: .any).matching(identifier: "library.selectionCount").firstMatch
+        XCTAssertTrue(selectionCount.waitForExistence(timeout: timeout), "Library selection count probe missing")
+        // Allow initial background grid warm-up to settle before timing opens.
+        settle(2.5)
+
+        // Capture click coordinates ahead of time and deliver clicks via
+        // `UITestGestures` (`NSApp.postEvent`) so XCUITest's post-click
+        // idle-wait accessibility walk does not stall the app mid-flight.
+        let p0 = photos.element(boundBy: 0).frame
+        let p1 = photos.element(boundBy: 1).frame
+        let p2 = photos.element(boundBy: 2).frame
+
+        // 1. Cold open warm-up (photo 0): verify single-leg flight, then close.
+        send("doubleClick \(p0.midX) \(p0.midY)")
+        let coldMetrics = try waitForOpenMetrics(app, afterSequence: 0)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Viewer did not close after cold open")
+        settle(0.3)
+
+        // 2. Already-selected photo double-click (exact recording scenario):
+        // first click deselects photo 1; second click must still launch on Frame 0.
+        send("click \(p1.midX) \(p1.midY)")
+        XCTAssertTrue(wait(for: selectionCount, value: "1"), "Clicking photo 1 did not select it before double-click")
+        send("doubleClick \(p1.midX) \(p1.midY)")
+        let selectedMetrics = try waitForOpenMetrics(app, afterSequence: coldMetrics.sequence)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Viewer did not close after selected-photo open")
+        settle(0.3)
+
+        // 3. Warm open (photo 2): verify smooth single-leg open and interactive upgrade after landing.
+        send("doubleClick \(p2.midX) \(p2.midY)")
+        let warmMetrics = try waitForOpenMetrics(app, afterSequence: selectedMetrics.sequence)
+
+        let summary = "cold=\(coldMetrics.raw) | selected=\(selectedMetrics.raw) | warm=\(warmMetrics.raw)"
+        print("VIEWER-OPEN-METRICS " + summary)
+        let note = XCTAttachment(string: summary)
+        note.name = "viewer-open-metrics-2500"
+        note.lifetime = .keepAlways
+        add(note)
+
+        let strict = ProcessInfo.processInfo.environment["MOMENTS_VIEWER_OPEN_BENCH_STRICT"] == "1"
+
+        // Structural guarantees: single GPU flight leg, single geometry report, no cell-remount stall.
+        XCTAssertEqual(coldMetrics.kind, "OPEN")
+        XCTAssertEqual(coldMetrics.retargets, 1, "Cold open triggered mid-flight hero retargets: \(coldMetrics.raw)")
+        XCTAssertEqual(coldMetrics.photoMoved, 1, "Cold open spammed photoMoved during card scale transition: \(coldMetrics.raw)")
+
+        XCTAssertGreaterThan(selectedMetrics.sequence, coldMetrics.sequence)
+        XCTAssertEqual(selectedMetrics.kind, "OPEN")
+        XCTAssertEqual(selectedMetrics.retargets, 1, "Selected-photo open retargeted mid-flight: \(selectedMetrics.raw)")
+        XCTAssertEqual(selectedMetrics.photoMoved, 1, "Selected-photo open spammed photoMoved: \(selectedMetrics.raw)")
+        XCTAssertLessThan(selectedMetrics.landMs, 750, "Selected-photo open waited for cell remount or restarted: \(selectedMetrics.raw)")
+
+        XCTAssertGreaterThan(warmMetrics.sequence, selectedMetrics.sequence)
+        XCTAssertEqual(warmMetrics.kind, "OPEN")
+        XCTAssertEqual(warmMetrics.retargets, 1, "Warm open retargeted mid-flight: \(warmMetrics.raw)")
+        XCTAssertEqual(warmMetrics.photoMoved, 1, "Warm open spammed photoMoved: \(warmMetrics.raw)")
+        XCTAssertLessThan(warmMetrics.landMs, 700, "Warm open flight stretched past settling duration: \(warmMetrics.raw)")
+
+        // Strict frame & stall targets (≤ 33 ms frame, ≤ 50 ms main-thread stall) are
+        // enforced in dedicated uncontended benchmark runs; regular shared-VM CI runs
+        // keep a generous stall ceiling to catch regressions without host-load flakes.
+        if strict {
+            XCTAssertLessThanOrEqual(selectedMetrics.maxStallMs, 50, "Selected-photo open stalled main thread > 50 ms: \(selectedMetrics.raw)")
+            XCTAssertLessThanOrEqual(selectedMetrics.maxFrameMs, 33.5, "Selected-photo open exceeded 33 ms frame budget: \(selectedMetrics.raw)")
+            XCTAssertLessThanOrEqual(warmMetrics.maxStallMs, 50, "Warm open stalled main thread > 50 ms: \(warmMetrics.raw)")
+            XCTAssertLessThanOrEqual(warmMetrics.maxFrameMs, 33.5, "Warm open exceeded 33 ms frame budget: \(warmMetrics.raw)")
+        } else {
+            XCTAssertLessThanOrEqual(selectedMetrics.maxStallMs, 150, "Selected-photo open stalled main thread severely: \(selectedMetrics.raw)")
+            XCTAssertLessThanOrEqual(warmMetrics.maxStallMs, 150, "Warm open stalled main thread severely: \(warmMetrics.raw)")
+        }
+
+        let placeField = app.textFields["viewer.place"]
+        XCTAssertTrue(placeField.waitForExistence(timeout: 5), "Interactive PhotoInfoPanel did not upgrade after landing")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: timeout), "Viewer did not close after Esc")
+        app.terminate()
+    }
+
     // MARK: Helpers
 
     private func launch() -> XCUIApplication {
@@ -177,6 +283,21 @@ final class MomentsViewerZoomUITests: XCTestCase {
         return try XCTUnwrap(ZoomState(debug.label), "Could not read \(debug.label)")
     }
 
+    private func waitForOpenMetrics(_ app: XCUIApplication, afterSequence previous: Int) throws -> OpenMetrics {
+        // Keep XCUITest quiet during the ~0.4 s open flight so AX tree walks do
+        // not distort frame timing, then wait deterministically for the new report.
+        settle(0.8)
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.viewerOpenMetrics").firstMatch
+        XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.viewerOpenMetrics (a DEBUG build with -MomentsUITestForceMotion is needed)")
+        let advanced = NSPredicate { object, _ in
+            guard let element = object as? XCUIElement,
+                  let parsed = OpenMetrics(element.label) else { return false }
+            return parsed.kind == "OPEN" && parsed.sequence > previous
+        }
+        XCTAssertTrue(wait(for: debug, advanced), "Open metrics did not advance past seq=\(previous): \(debug.label)")
+        return try XCTUnwrap(OpenMetrics(debug.label), "Could not read \(debug.label)")
+    }
+
     private func capture(_ app: XCUIApplication, _ name: String) {
         // Only the app's window, never the rest of the desktop.
         let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
@@ -226,5 +347,45 @@ private struct ZoomState {
         let u = (point.x - frame.minX) / frame.width
         let v = (point.y - frame.minY) / frame.height
         return CGPoint(x: visible.minX + u * visible.width, y: visible.minY + v * visible.height)
+    }
+}
+
+/// `debug.viewerOpenMetrics`'s label:
+/// "seq=… kind=OPEN maxFrame=… maxStall=… land=… retargets=… photoMoved=… frames=…".
+private struct OpenMetrics {
+    let raw: String
+    let sequence: Int
+    let kind: String
+    let maxFrameMs: Double
+    let maxStallMs: Double
+    let landMs: Double
+    let retargets: Int
+    let photoMoved: Int
+    let frames: Int
+
+    init?(_ label: String) {
+        var fields: [String: String] = [:]
+        for part in label.split(separator: " ") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2 else { continue }
+            fields[String(pair[0])] = String(pair[1])
+        }
+        guard let seq = fields["seq"].flatMap(Int.init),
+              let kind = fields["kind"],
+              let maxFrame = fields["maxFrame"].flatMap(Double.init),
+              let maxStall = fields["maxStall"].flatMap(Double.init),
+              let land = fields["land"].flatMap(Double.init),
+              let retargets = fields["retargets"].flatMap(Int.init),
+              let photoMoved = fields["photoMoved"].flatMap(Int.init),
+              let frames = fields["frames"].flatMap(Int.init) else { return nil }
+        self.raw = label
+        self.sequence = seq
+        self.kind = kind
+        self.maxFrameMs = maxFrame
+        self.maxStallMs = maxStall
+        self.landMs = land
+        self.retargets = retargets
+        self.photoMoved = photoMoved
+        self.frames = frames
     }
 }

@@ -42,10 +42,21 @@ final class ViewerFlight {
     private(set) var hidesViewerPhoto = false
 
     @ObservationIgnored private var cells: [String: CGRect] = [:]
+    /// Recently cleared cell frame, kept briefly so double-clicking an already-
+    /// selected photo (whose first click deselects it and tears down its marker)
+    /// still launches its open flight on Frame 0 without waiting for remount.
+    @ObservationIgnored private var lastClearedCell: (id: String, frame: CGRect, at: Date)?
+    /// The item ID whose opening was already initiated synchronously, so a
+    /// subsequent `.onChange(of: isClosed)` does not restart the same flight.
+    @ObservationIgnored private var activeOpenID: String?
     /// Where the open viewer shows its photo.
     @ObservationIgnored private var photoRect: CGRect?
     /// The window area the flying photo is drawn in.
-    @ObservationIgnored var bounds: CGRect = .zero
+    @ObservationIgnored var bounds: CGRect = .zero {
+        didSet {
+            if bounds != oldValue { lastClearedCell = nil }
+        }
+    }
     /// When the open photo lands; the sharp image does not fade in before.
     @ObservationIgnored private(set) var landsAt: Date = .distantPast
     @ObservationIgnored private var nextID = 0
@@ -68,19 +79,47 @@ final class ViewerFlight {
     }
     @ObservationIgnored private var freezeToken: TransitionFreezeGate.Token?
 
+    /// Non-observed snapshot of whether this flight currently holds an active
+    /// transition freeze window, so `PhotoViewerOverlay.body` can seed
+    /// `PhotoViewer` without subscribing to `TransitionFreezeGate.isInFlight`.
+    var isInFlightNonObserved: Bool { freezeToken != nil }
+
     /// How long a flight may wait for a frame before the plain fade wins.
     static let patience: Duration = .milliseconds(200)
 
     /// Deterministically computes where `PhotoViewer` lays out `image` inside
-    /// `bounds` on Frame 0.
-    static func predictedPhotoRect(for image: NSImage, in bounds: CGRect) -> CGRect? {
-        MacHeroLayout.predictedViewerPhotoRect(imageSize: image.size, in: bounds)
+    /// `bounds` on Frame 0, accounting for the persisted bottom filmstrip when on.
+    static func predictedPhotoRect(
+        for image: NSImage,
+        in bounds: CGRect,
+        showsThumbnails: Bool = UserDefaults.standard.bool(forKey: ViewerFilmstripStorage.key)
+    ) -> CGRect? {
+        let bottomInset: CGFloat = showsThumbnails ? PhotoFilmstripLayout.Metrics.mac.barHeight + 1 : 0
+        return MacHeroLayout.predictedViewerPhotoRect(imageSize: image.size, in: bounds, bottomInset: bottomInset)
     }
 
     func gridAppeared() { sourceGrids += 1 }
-    func gridDisappeared() { sourceGrids = max(0, sourceGrids - 1) }
+    func gridDisappeared() {
+        sourceGrids = max(0, sourceGrids - 1)
+        if sourceGrids == 0 { lastClearedCell = nil }
+    }
 
-    func setCell(_ id: String, frame: CGRect?) {
+    /// Invalidates any briefly cached deselected-cell frame (e.g. when grid
+    /// columns change or layout shifts invalidate prior cell coordinates).
+    func clearRecentCellCache() {
+        lastClearedCell = nil
+    }
+
+    func setCell(_ id: String, frame: CGRect?, cacheForDoubleClick: Bool = false) {
+        if frame == nil {
+            if cacheForDoubleClick, let previous = cells[id] {
+                lastClearedCell = (id: id, frame: previous, at: .now)
+            } else if lastClearedCell?.id == id {
+                lastClearedCell = nil
+            }
+        } else {
+            lastClearedCell = nil
+        }
         cells[id] = frame
         if let frame, awaitedCell == id {
             awaitedCell = nil
@@ -88,8 +127,19 @@ final class ViewerFlight {
         }
     }
 
+    /// Starts an open flight only if `open(_:reduceMotion:)` was not already
+    /// triggered synchronously for `id` (e.g. via `SelectionModel.onOpenViewer`).
+    func openIfNeeded(_ id: String, reduceMotion: Bool) {
+        guard activeOpenID != id else { return }
+        open(id, reduceMotion: reduceMotion)
+    }
+
     /// The viewer opened `id`.
     func open(_ id: String, reduceMotion: Bool) {
+        #if DEBUG
+        ViewerOpenMetrics.shared.begin("OPEN", detail: "id=\(id)")
+        #endif
+        activeOpenID = id
         nextID += 1
         landsAt = .now
         awaitedCell = nil
@@ -100,11 +150,18 @@ final class ViewerFlight {
             Self.note("open:faded(reduce motion)")
             return
         }
+        let recentWindow = max(NSEvent.doubleClickInterval, 0.5) + 0.15
         if let cell = cells[id] {
             startOpening(id, from: cell)
         } else if sourceGrids == 0 {
             // Opened from a screen without marked cells: the plain fade.
+            lastClearedCell = nil
             Self.note("open:faded(no grid)")
+        } else if let recent = lastClearedCell,
+                  recent.id == id,
+                  Date.now.timeIntervalSince(recent.at) <= recentWindow {
+            lastClearedCell = nil
+            startOpening(id, from: recent.frame)
         } else {
             // The cell may say where it is a frame later; the photo stays
             // hidden for that long rather than appear and then jump.
@@ -151,6 +208,9 @@ final class ViewerFlight {
     /// a new position turns the flight towards it.
     func photoMoved(_ rect: CGRect, by viewer: UUID) {
         guard !retiredViewers.contains(viewer) else { return }
+        #if DEBUG
+        ViewerOpenMetrics.shared.recordPhotoMoved(rect)
+        #endif
         photoRect = rect
         photoViewer = viewer
         guard var shot, !shot.isClosing, shot.to != rect else { return }
@@ -165,6 +225,9 @@ final class ViewerFlight {
     /// The flying photo arrived where it was heading.
     func land(_ id: Int, closing: Bool) {
         guard let landed = shot, landed.id == id, landed.isClosing == closing else { return }
+        #if DEBUG
+        ViewerOpenMetrics.shared.recordLanded(closing: closing)
+        #endif
         if closing {
             Self.note("close:landed")
         } else {
@@ -174,6 +237,22 @@ final class ViewerFlight {
         hidesViewerPhoto = false
         landsAt = .now
         endFreezeWindow()
+    }
+
+    /// Immediately cuts short an active opening flight (or pending cell wait)
+    /// when the user interrupts with zoom/pinch so `PhotoZoomView` mounts and
+    /// takes over right away.
+    func interruptOpening() {
+        if let active = shot, !active.isClosing {
+            abort(active.id, reason: "interrupted")
+            return
+        }
+        if awaitedCell != nil {
+            awaitedCell = nil
+            hidesViewerPhoto = false
+            endFreezeWindow()
+            Self.note("open:faded(interrupted)")
+        }
     }
 
     private func abort(_ id: Int, reason: String) {
@@ -187,6 +266,10 @@ final class ViewerFlight {
     /// The viewer is closing on `itemID`; it shrinks back into `cellID`'s
     /// cell. `image` stands in when the grid's thumbnail is not at hand.
     func close(_ itemID: String, into cellID: String, by viewer: UUID, image: NSImage?, reduceMotion: Bool, isZoomed: Bool) {
+        #if DEBUG
+        ViewerOpenMetrics.shared.begin("CLOSE", detail: "id=\(itemID) isZoomed=\(isZoomed)")
+        #endif
+        activeOpenID = nil
         let from: CGRect? = photoRect
         retire(viewer)
         awaitedCell = nil
@@ -255,6 +338,7 @@ final class ViewerFlight {
 
     /// The viewer went away by any route; ends what `close` did not start.
     func viewerClosed() {
+        activeOpenID = nil
         awaitedCell = nil
         photoRect = nil
         if shot?.isClosing != true {
@@ -431,7 +515,12 @@ private struct ViewerZoomSourceMarkerContent: View {
                 } action: { frame in
                     flight.setCell(itemID, frame: frame)
                 }
-                .onDisappear { flight.setCell(itemID, frame: nil) }
+                .onDisappear {
+                    // Only cache the cleared frame for immediate double-click reuse
+                    // when focus left this cell (first click deselected it), never
+                    // when a still-focused cell scrolled offscreen or tore down.
+                    flight.setCell(itemID, frame: nil, cacheForDoubleClick: selection.focusedItemID != itemID)
+                }
         }
     }
 }

@@ -31,14 +31,14 @@ struct PhotoZoomView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PhotoZoomScrollView {
         let scrollView = PhotoZoomScrollView()
-        controller.scrollView = scrollView
         update(scrollView, animation: nil)
+        controller.attach(scrollView)
         return scrollView
     }
 
     func updateNSView(_ scrollView: PhotoZoomScrollView, context: Context) {
-        controller.scrollView = scrollView
         update(scrollView, animation: context.transaction.disablesAnimations ? nil : context.transaction.animation)
+        controller.attach(scrollView)
     }
 
     private func update(_ scrollView: PhotoZoomScrollView, animation: Animation?) {
@@ -93,27 +93,78 @@ enum PhotoZoomState: Equatable {
 @MainActor
 final class PhotoZoomController {
     weak var scrollView: PhotoZoomScrollView?
+    /// Zoom actions triggered while `PhotoZoomView` is deferred during the open
+    /// flight; replayed immediately once `makeNSView` attaches the scroll view.
+    /// The `Bool` parameter tells each action whether animation is allowed
+    /// (`false` for non-final queued actions so `magnification` compounds accurately).
+    private var pendingActions: [(PhotoZoomScrollView, Bool) -> Void] = []
 
     var isZoomed: Bool { (scrollView?.magnification ?? 1) > PhotoZoomGeometry.zoomedThreshold }
     var scale: Double { Double(scrollView?.magnification ?? 1) }
 
+    func attach(_ scrollView: PhotoZoomScrollView) {
+        self.scrollView = scrollView
+        guard !pendingActions.isEmpty else { return }
+        let actions = pendingActions
+        pendingActions.removeAll()
+        for (index, action) in actions.enumerated() {
+            action(scrollView, index == actions.count - 1)
+        }
+    }
+
+    /// Runs `action` immediately if `scrollView` is mounted, or queues it to
+    /// execute on the first frame `PhotoZoomView` attaches.
+    func enqueueWhenReady(_ action: @escaping (PhotoZoomScrollView) -> Void) {
+        enqueueWhenReadyWithAnimation { scrollView, _ in action(scrollView) }
+    }
+
+    private func enqueueWhenReadyWithAnimation(_ action: @escaping (PhotoZoomScrollView, Bool) -> Void) {
+        if let scrollView {
+            action(scrollView, true)
+        } else {
+            pendingActions.append(action)
+        }
+    }
+
+    func clearPendingActions() {
+        pendingActions.removeAll()
+    }
+
     /// The buttons and ⌘= / ⌘−: zoom around the middle of what is shown.
     func zoom(by factor: Double) {
-        guard let scrollView else { return }
-        let visible = scrollView.contentView.bounds
-        let target = PhotoZoomGeometry.clampedScale(scale * factor)
-        scrollView.zoom(to: target < 1.02 ? 1 : target, at: CGPoint(x: visible.midX, y: visible.midY), animated: true)
+        enqueueWhenReadyWithAnimation { scrollView, animated in
+            let current = Double(scrollView.magnification)
+            let visible = scrollView.contentView.bounds
+            let target = PhotoZoomGeometry.clampedScale(current * factor)
+            scrollView.zoom(to: target < 1.02 ? 1 : target, at: CGPoint(x: visible.midX, y: visible.midY), animated: animated)
+        }
     }
 
     /// ⌘ with the scroll wheel or two fingers zooms around the pointer.
     func zoom(byScrolling delta: Double, at windowPoint: CGPoint) {
-        guard let scrollView else { return }
-        let target = PhotoZoomGeometry.clampedScale(scale * exp(delta / 120))
-        let point = scrollView.contentView.convert(windowPoint, from: nil)
-        scrollView.zoom(to: target < 1.005 ? 1 : target, at: point, animated: false)
+        enqueueWhenReadyWithAnimation { scrollView, _ in
+            let current = Double(scrollView.magnification)
+            let target = PhotoZoomGeometry.clampedScale(current * exp(delta / 120))
+            let point = scrollView.contentView.convert(windowPoint, from: nil)
+            scrollView.zoom(to: target < 1.005 ? 1 : target, at: point, animated: false)
+        }
     }
 
-    func fit() { scrollView?.fit(animated: false) }
+    /// Initial trackpad magnify delta received before `PhotoZoomScrollView`
+    /// finishes mounting, applied around `windowPoint` as soon as it attaches.
+    func zoom(byMagnification magnification: Double, at windowPoint: CGPoint) {
+        enqueueWhenReadyWithAnimation { scrollView, _ in
+            let current = Double(scrollView.magnification)
+            let target = PhotoZoomGeometry.clampedScale(current * max(0.01, 1 + magnification))
+            let point = scrollView.contentView.convert(windowPoint, from: nil)
+            scrollView.zoom(to: target < 1.005 ? 1 : target, at: point, animated: false)
+        }
+    }
+
+    func fit(clearPending: Bool = true) {
+        if clearPending { pendingActions.removeAll() }
+        scrollView?.fit(animated: false)
+    }
 }
 
 /// The photo's document view: the soft image under the sharp one, both

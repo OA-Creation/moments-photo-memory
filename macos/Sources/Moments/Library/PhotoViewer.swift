@@ -38,7 +38,15 @@ struct PhotoViewer: View {
     /// Over once the column's lines have come in after opening; paging
     /// shows the next photo's lines at once.
     @State private var hasEntered = false
-    @State private var openedAt = Date()
+    /// Flips true once the opening GPU flight settles so heavy AppKit controls
+    /// (`PhotoInfoPanel`'s interactive fields/mini-map, `pagingButtons`'s
+    /// `.regularMaterial`) never block the 0.24 s open animation.
+    @State private var hasSettledOpenFlight = false
+    /// Unscaled local coordinate space inside `viewerShell`, immune to
+    /// `PhotoViewerOverlay`'s `.scale(0.985 -> 1.0)` entrance transition so
+    /// `photoMoved` reports the settled destination rect without mid-flight
+    /// retarget storms.
+    private static let shellCoordinateSpace = "moments.viewer.shell"
     /// This viewer, for the flight's bookkeeping.
     @State private var viewerID = UUID()
     /// Why the open photo shows only small, or its video doesn't play: the
@@ -75,9 +83,11 @@ struct PhotoViewer: View {
     @State private var zoomState = PhotoZoomState.fit
     /// Remembered magnification before pressing Z to jump to 100% actual size.
     @State private var zoomBeforeActualSizeToggle: Double?
-    @State private var hoverLocation: CGPoint?
+    /// Non-observed runtime state (hover point, open timestamp, local event
+    /// monitor) kept out of `@State` so Frame 0 and pointer movement never
+    /// invalidate `PhotoViewer.body`.
+    @State private var runtimeBox = ViewerRuntimeBox()
     @State private var areaSize: CGSize = .zero
-    @State private var eventMonitor: Any?
     @State private var responderObserver = ViewerResponderObserver()
     @State private var isFirstResponderText = false
     /// Whether the right-hand info column is visible (toggled by ⌘I).
@@ -104,6 +114,34 @@ struct PhotoViewer: View {
     /// The shots of the open photo's stack, oldest first.
     @State private var stackMembers: [MediaItem] = []
     @FocusState private var isFocused: Bool
+
+    init(
+        request: ViewerRequest,
+        libraryState: LibraryViewState,
+        initialItem: MediaItem? = nil,
+        initialBounds: CGRect = .zero,
+        initialPaging: StackPaging = .empty,
+        initialReduceMotion: Bool = false,
+        initialInFlight: Bool = false
+    ) {
+        self.request = request
+        self.libraryState = libraryState
+        _item = State(initialValue: initialItem)
+        _image = State(initialValue: Self.bestCachedImage(for: request.itemID))
+        _isFavorite = State(initialValue: initialItem?.isFavorite ?? false)
+        _paging = State(initialValue: initialPaging)
+        if initialBounds.width > 0, initialBounds.height > 0 {
+            let showsThumbnails = UserDefaults.standard.bool(forKey: ViewerFilmstripStorage.key)
+            let bottomInset: CGFloat = showsThumbnails ? PhotoFilmstripLayout.Metrics.mac.barHeight + 1 : 0
+            _areaSize = State(initialValue: MacHeroLayout.viewerImageAreaSize(
+                in: initialBounds,
+                infoPanelWidth: MacHeroLayout.viewerInfoPanelWidth,
+                bottomInset: bottomInset
+            ))
+        }
+        let effectiveReduceMotion = initialReduceMotion && !ViewerFlight.forcesMotion
+        _hasSettledOpenFlight = State(initialValue: effectiveReduceMotion || !initialInFlight)
+    }
 
     /// A text field in the column has the keyboard: Esc and the arrows are its own.
     private var isEditingText: Bool {
@@ -168,8 +206,7 @@ struct PhotoViewer: View {
     /// grid does.
     @discardableResult
     private func rebuildPaging() -> StackPaging {
-        let ordered = stacks.duplicates.isEmpty ? live.itemIDs : stacks.duplicates.foldOrderedIDs(live.itemIDs)
-        let next = StackPaging(order: ordered, stacks: stacks.index)
+        let next = stacks.cachedPaging(for: live.itemIDs)
         if next != paging {
             paging = next
             pagingGeneration &+= 1
@@ -224,7 +261,10 @@ struct PhotoViewer: View {
             .background(Paper.canvas)
             .clipShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
-            .shadow(color: Paper.shadow.opacity(0.22), radius: 24, y: 8)
+            // Hardware-composited rounded card shadow (`CALayer.shadowPath`) so
+            // `.scale(0.985 -> 1.0)` entrance/exit transitions never re-blur a
+            // full-window radius-24 shadow through RenderBox every frame.
+            .background { ViewerCardShadow() }
             // Undo for a person changed in the column, over the card.
             .overlay(alignment: .bottom) { CorrectionUndoBar() }
             // Like a file preview in Claude: the card covers the window, sidebar
@@ -233,6 +273,7 @@ struct PhotoViewer: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("viewer")
         }
+        .coordinateSpace(name: Self.shellCoordinateSpace)
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -244,15 +285,34 @@ struct PhotoViewer: View {
         .onAppear {
             // The photo is there in the first frame, so it can fly out of
             // its cell: the full image when it is ready, else the grid's.
-            openedAt = Date()
+            runtimeBox.openedAt = Date()
+            if item == nil, let liveItem = store.liveItem(id: request.itemID), !liveItem.isDeleted {
+                item = liveItem
+                isFavorite = currentPhotoIsFavorite
+            }
             if image == nil {
                 image = Self.bestCachedImage(for: request.itemID)
             }
-            isFocused = true
+            if areaSize == .zero, let bounds = flight?.bounds, bounds.width > 0, bounds.height > 0 {
+                let bottomInset: CGFloat = showingThumbnails ? PhotoFilmstripLayout.Metrics.mac.barHeight + 1 : 0
+                areaSize = MacHeroLayout.viewerImageAreaSize(
+                    in: bounds,
+                    infoPanelWidth: showingInfo ? MacHeroLayout.viewerInfoPanelWidth : 0,
+                    bottomInset: bottomInset
+                )
+            }
+            if reduceMotion && !ViewerFlight.forcesMotion, !hasSettledOpenFlight {
+                hasSettledOpenFlight = true
+            }
+            if !isFocused {
+                isFocused = true
+            }
             installEventMonitor()
             startResponderObserver()
             registerCommands()
-            rebuildPaging()
+            if paging.orderedItemIDs.isEmpty {
+                rebuildPaging()
+            }
             // An Undo offer from earlier (the Library's Unstack) is not about this photo.
             stacks.dismissLastChange()
             #if DEBUG
@@ -261,7 +321,20 @@ struct PhotoViewer: View {
             #endif
         }
         .task {
-            try? await Task.sleep(for: .milliseconds(500))
+            if !hasSettledOpenFlight {
+                await TransitionFreezeGate.shared.waitUntilSettled()
+                guard !Task.isCancelled else { return }
+                // Let `PhotoZoomView` mount on the landing tick first, then
+                // upgrade `PhotoInfoPanel` and `pagingButtons` on the next frame.
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
+                hasSettledOpenFlight = true
+            }
+            let remaining = max(0, 0.5 - Date().timeIntervalSince(runtimeBox.openedAt))
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard !Task.isCancelled else { return }
             hasEntered = true
         }
         // When a field in the column lets go of the keyboard, the arrows page again.
@@ -484,22 +557,20 @@ struct PhotoViewer: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(16)
                 }
-                pagingButtons
+                if hasSettledOpenFlight || isHovering {
+                    pagingButtons
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Tracked on the whole area, not the photo, so it survives the
             // photo being replaced while paging.
             .onContinuousHover { phase in
-                if case .active(let location) = phase { hoverLocation = location } else { hoverLocation = nil }
+                if case .active(let location) = phase { runtimeBox.hoverLocation = location } else { runtimeBox.hoverLocation = nil }
             }
-            .background {
-                GeometryReader { geometry in
-                    Color.clear
-                        .onAppear { areaSize = geometry.size }
-                        .onChange(of: geometry.size) { _, size in
-                            areaSize = size
-                        }
-                }
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { size in
+                if areaSize != size { areaSize = size }
             }
             VStack(spacing: 10) {
                 StackChangeUndoBar()
@@ -542,15 +613,18 @@ struct PhotoViewer: View {
     /// A small floating bar under the photo, like Claude's file preview.
     private var zoomBar: some View {
         HStack(spacing: 2) {
-            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoomState.isZoomed) { zoomController.zoom(by: 1 / 1.5) }
+            zoomButton("minus.magnifyingglass", label: String(localized: "Zoom out"), enabled: zoomState.isZoomed) { performZoom(by: 1 / 1.5) }
                 .keyboardShortcut("-", modifiers: .command)
-            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoomState != .maximum) { zoomController.zoom(by: 1.5) }
+            zoomButton("plus.magnifyingglass", label: String(localized: "Zoom in"), enabled: zoomState != .maximum) { performZoom(by: 1.5) }
                 .keyboardShortcut("=", modifiers: .command)
         }
         .padding(4)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
+        .background {
+            RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous)
+                .fill(Paper.raised)
+                .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
+        }
         .overlay(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous).strokeBorder(Paper.shadow.opacity(0.08)))
-        .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
     }
 
     private func zoomButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -575,11 +649,28 @@ struct PhotoViewer: View {
         return Self.fittedSize(image.size, in: CGSize(width: areaSize.width - 2 * Self.photoInset, height: areaSize.height - 2 * Self.photoInset))
     }
 
+    /// Ends any active opening GPU flight so an interrupting zoom or pinch
+    /// mounts `PhotoZoomView` right away instead of dropping the input.
+    private func interruptOpenFlightForZoom() {
+        if flight?.hidesViewerPhoto == true {
+            flight?.interruptOpening()
+        }
+        if !hasSettledOpenFlight {
+            hasSettledOpenFlight = true
+        }
+    }
+
+    private func performZoom(by factor: Double) {
+        interruptOpenFlightForZoom()
+        zoomController.zoom(by: factor)
+    }
+
     /// A new photo, or the same one shown again, starts at fit.
-    private func resetZoom() {
-        zoomBeforeActualSizeToggle = nil
-        zoomController.fit()
-        zoomState = .fit
+    private func resetZoom(clearPending: Bool = true) {
+        if zoomBeforeActualSizeToggle != nil { zoomBeforeActualSizeToggle = nil }
+        if clearPending { zoomController.clearPendingActions() }
+        if zoomController.isZoomed { zoomController.fit(clearPending: clearPending) }
+        if zoomState != .fit { zoomState = .fit }
     }
 
     private var photoPixelSize: CGSize {
@@ -598,24 +689,31 @@ struct PhotoViewer: View {
 
     /// Toggles between the current zoom level and 100% actual pixels (`Z` in Apple Photos).
     private func toggleActualSizeZoom() {
-        guard canZoomPhoto, let scrollView = zoomController.scrollView else { return }
-        let backingScale = scrollView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let actualScale = ViewerActualSizeZoom.actualSizeScale(
-            pixelSize: photoPixelSize,
-            fittedSize: fittedSize,
-            backingScale: backingScale
-        )
-        let result = ViewerActualSizeZoom.toggle(
-            currentScale: zoomController.scale,
-            actualScale: actualScale,
-            rememberedScale: zoomBeforeActualSizeToggle
-        )
-        zoomBeforeActualSizeToggle = result.rememberedScale
-        if result.targetScale <= PhotoZoomGeometry.zoomedThreshold {
-            scrollView.fit(animated: true)
-        } else {
-            let visible = scrollView.contentView.bounds
-            scrollView.zoom(to: result.targetScale, at: CGPoint(x: visible.midX, y: visible.midY), animated: true)
+        guard canZoomPhoto else { return }
+        if zoomController.scrollView == nil {
+            interruptOpenFlightForZoom()
+        }
+        let pixelSize = photoPixelSize
+        let fitted = fittedSize
+        zoomController.enqueueWhenReady { scrollView in
+            let backingScale = scrollView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            let actualScale = ViewerActualSizeZoom.actualSizeScale(
+                pixelSize: pixelSize,
+                fittedSize: fitted,
+                backingScale: backingScale
+            )
+            let result = ViewerActualSizeZoom.toggle(
+                currentScale: Double(scrollView.magnification),
+                actualScale: actualScale,
+                rememberedScale: zoomBeforeActualSizeToggle
+            )
+            zoomBeforeActualSizeToggle = result.rememberedScale
+            if result.targetScale <= PhotoZoomGeometry.zoomedThreshold {
+                scrollView.fit(animated: true)
+            } else {
+                let visible = scrollView.contentView.bounds
+                scrollView.zoom(to: result.targetScale, at: CGPoint(x: visible.midX, y: visible.midY), animated: true)
+            }
         }
     }
 
@@ -667,6 +765,7 @@ struct PhotoViewer: View {
     private func toggleInfo() {
         guard !isMakingPostcard, selection.pendingDeletion == nil else { return }
         hasEntered = true
+        hasSettledOpenFlight = true
         let next = !showingInfo
         if !next {
             libraryState.focusedMemoryItemID = nil
@@ -722,14 +821,19 @@ struct PhotoViewer: View {
 
     private func syncCommands() {
         guard let viewerCommands else { return }
-        viewerCommands.isOpen = selection.viewerRequest != nil
-        viewerCommands.isTyping = isTyping
-        viewerCommands.isModalPresented = isMakingPostcard || selection.pendingDeletion != nil
-        viewerCommands.isFavorite = isFavorite
-        viewerCommands.isShowingInfo = showingInfo
-        viewerCommands.isShowingThumbnails = showingThumbnails
-        viewerCommands.canZoomPhoto = canZoomPhoto
-        viewerCommands.canFavoritePhoto = item != nil && item?.deletedAt == nil
+        let isOpen = selection.viewerRequest != nil
+        if viewerCommands.isOpen != isOpen { viewerCommands.isOpen = isOpen }
+        let typing = isTyping
+        if viewerCommands.isTyping != typing { viewerCommands.isTyping = typing }
+        let modal = isMakingPostcard || selection.pendingDeletion != nil
+        if viewerCommands.isModalPresented != modal { viewerCommands.isModalPresented = modal }
+        if viewerCommands.isFavorite != isFavorite { viewerCommands.isFavorite = isFavorite }
+        if viewerCommands.isShowingInfo != showingInfo { viewerCommands.isShowingInfo = showingInfo }
+        if viewerCommands.isShowingThumbnails != showingThumbnails { viewerCommands.isShowingThumbnails = showingThumbnails }
+        let canZoom = canZoomPhoto
+        if viewerCommands.canZoomPhoto != canZoom { viewerCommands.canZoomPhoto = canZoom }
+        let canFavorite = item != nil && item?.deletedAt == nil
+        if viewerCommands.canFavoritePhoto != canFavorite { viewerCommands.canFavoritePhoto = canFavorite }
     }
 
     /// Pressing and holding a Live Photo at fit plays it, as in Photos.
@@ -760,8 +864,8 @@ struct PhotoViewer: View {
     /// next Esc closes. The mouse wheel or ⌘-scroll zooms around the pointer;
     /// two fingers on the trackpad move a zoomed photo, as in Preview.
     private func installEventMonitor() {
-        guard eventMonitor == nil else { return }
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown]) { event in
+        guard runtimeBox.eventMonitor == nil else { return }
+        runtimeBox.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .magnify]) { event in
             let consumed = MainActor.assumeIsolated { handle(event) }
             return consumed ? nil : event
         }
@@ -817,13 +921,22 @@ struct PhotoViewer: View {
             close()
             return true
         }
-        guard hoverLocation != nil else { return false }
+        if event.type == .magnify {
+            guard flight?.hidesViewerPhoto == true, canZoomPhoto else { return false }
+            interruptOpenFlightForZoom()
+            if event.magnification != 0 {
+                zoomController.zoom(byMagnification: Double(event.magnification), at: event.locationInWindow)
+            }
+            return false
+        }
+        guard runtimeBox.hoverLocation != nil else { return false }
         let wheel = !event.hasPreciseScrollingDeltas || (event.phase.isEmpty && event.momentumPhase.isEmpty)
         let canZoom = player == nil && image != nil
         if event.modifierFlags.contains(.command) {
             guard canZoom else { return false }
             let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
             guard delta != 0 else { return true }
+            interruptOpenFlightForZoom()
             zoomController.zoom(byScrolling: Double(delta), at: event.locationInWindow)
             return true
         }
@@ -958,8 +1071,8 @@ struct PhotoViewer: View {
     }
 
     private func removeEventMonitor() {
-        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
-        eventMonitor = nil
+        if let monitor = runtimeBox.eventMonitor { NSEvent.removeMonitor(monitor) }
+        runtimeBox.eventMonitor = nil
     }
 
     /// The right-hand column: when, where, who, and the words written for
@@ -974,7 +1087,8 @@ struct PhotoViewer: View {
                 counterpartItems: counterparts,
                 libraryState: libraryState,
                 isEditing: $isEditingInfo,
-                entrance: !hasEntered
+                entrance: !hasEntered,
+                isInFlight: !hasSettledOpenFlight
             )
             .id(item.id)
         } else {
@@ -1050,27 +1164,40 @@ struct PhotoViewer: View {
                     .shadow(color: Paper.shadow.opacity(0.12), radius: 10, y: 4)
                     .opacity(hidden || zoomState.isZoomed ? 0 : 1)
                     .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .global)
-                    } action: { rect in
-                        flight?.photoMoved(rect, by: viewerID)
+                        proxy.frame(in: .named(Self.shellCoordinateSpace))
+                    } action: { localRect in
+                        guard localRect.width >= 1, localRect.height >= 1, let flight else { return }
+                        let origin = flight.bounds.origin
+                        flight.photoMoved(localRect.offsetBy(dx: origin.x, dy: origin.y), by: viewerID)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 // Pinch, double click, two-finger and mouse panning, ⌘-scroll.
-                PhotoZoomView(
-                    controller: zoomController,
-                    photoID: live.itemID,
-                    image: image,
-                    softImage: softImage,
-                    sharpOpacity: sharpOpacity,
-                    fittedSize: fitted,
-                    hidesPhoto: hidden,
-                    reduceMotion: reduceMotion,
-                    title: title,
-                    canPressForLivePhoto: currentLivePhotoSource != nil,
-                    onZoomStateChange: { zoomState = $0 },
-                    onPressAtFit: { pressLivePhoto($0) }
-                )
+                // Mounted once the GPU open flight lands (`!hidden`) so Frame 0
+                // and the `.scale(0.985)` card fade never pay for an invisible
+                // `NSScrollView` layout pass while `MacHeroCompositor` is flying.
+                if hidden {
+                    // Keep double-click dismissal responsive during the opening GPU flight
+                    // so the flying photo reverses mid-air instead of swallowing clicks.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { close() }
+                } else {
+                    PhotoZoomView(
+                        controller: zoomController,
+                        photoID: live.itemID,
+                        image: image,
+                        softImage: softImage,
+                        sharpOpacity: sharpOpacity,
+                        fittedSize: fitted,
+                        hidesPhoto: hidden,
+                        reduceMotion: reduceMotion,
+                        title: title,
+                        canPressForLivePhoto: currentLivePhotoSource != nil,
+                        onZoomStateChange: { zoomState = $0 },
+                        onPressAtFit: { pressLivePhoto($0) }
+                    )
+                }
                 if isPlayingLivePhoto, !zoomState.isZoomed {
                     Group {
                         if let liveVideoPlayer {
@@ -1375,8 +1502,8 @@ struct PhotoViewer: View {
 
     private func load(_ id: String, probeToken: UInt64?) async {
         stopVideo()
-        originalProblem = nil
-        isLoadingSharp = false
+        if originalProblem != nil { originalProblem = nil }
+        if isLoadingSharp { isLoadingSharp = false }
         guard let found = model(id) else {
             item = nil
             image = nil
@@ -1384,8 +1511,13 @@ struct PhotoViewer: View {
             syncCommands()
             return
         }
-        item = found
-        isFavorite = currentPhotoIsFavorite
+        if item?.id != found.id {
+            item = found
+        }
+        let favorite = currentPhotoIsFavorite
+        if isFavorite != favorite {
+            isFavorite = favorite
+        }
         syncCommands()
         #if DEBUG
         // The viewer has useful content only after the selected model has
@@ -1393,13 +1525,15 @@ struct PhotoViewer: View {
         PageProbe.contentReady(token: probeToken)
         #endif
         loadStackMembers()
-        resetZoom()
+        resetZoom(clearPending: zoomController.scrollView != nil)
         if let cached = PhotoViewerImageCache.shared.image(for: id) {
-            image = cached
+            if image !== cached { image = cached }
             #if DEBUG
             PageProbe.thumbnailReady(token: probeToken)
             #endif
+            let waited = TransitionFreezeGate.shared.isInFlight
             await TransitionFreezeGate.shared.waitUntilSettled()
+            if waited { try? await Task.sleep(for: .milliseconds(50)) }
             guard !Task.isCancelled else { return }
             if found.kind == .video { startVideo(found) }
             await loadNeighbours()
@@ -1424,9 +1558,11 @@ struct PhotoViewer: View {
             PageProbe.thumbnailReady(token: probeToken)
             #endif
         }
-        // Defer 2000 px full-size decode and neighbour pre-warming until the GPU
-        // open flight settles so Frame 0–24 stay locked at 120Hz.
+        // Defer 2000 px full-size decode and neighbour pre-warming until after
+        // the GPU open flight settles and interactive controls finish mounting.
+        let waited = TransitionFreezeGate.shared.isInFlight
         await TransitionFreezeGate.shared.waitUntilSettled()
+        if waited { try? await Task.sleep(for: .milliseconds(50)) }
         guard !Task.isCancelled else { return }
         async let neighbours: Void = loadNeighbours()
         // The photo on screen is the one thing downloaded from iCloud.
@@ -1451,10 +1587,10 @@ struct PhotoViewer: View {
             image = full
             return
         }
-        let landsAt: Date = flight?.landsAt ?? openedAt
+        let landsAt: Date = flight?.landsAt ?? runtimeBox.openedAt
         let delay: Double = ViewerZoomPath.sharpRevealDelay(
-            elapsed: Date().timeIntervalSince(openedAt),
-            landsAt: landsAt.timeIntervalSince(openedAt)
+            elapsed: Date().timeIntervalSince(runtimeBox.openedAt),
+            landsAt: landsAt.timeIntervalSince(runtimeBox.openedAt)
         )
         var transaction = Transaction()
         transaction.disablesAnimations = true
@@ -1474,7 +1610,7 @@ struct PhotoViewer: View {
     private func loadStackMembers() {
         let ids = stackShots
         guard ids.count > 1 else {
-            stackMembers = []
+            if !stackMembers.isEmpty { stackMembers = [] }
             return
         }
         guard stackMembers.map(\.id) != ids else { return }
@@ -1594,16 +1730,19 @@ struct PhotoViewer: View {
 
     private func stopVideo() {
         stopLivePhoto()
+        guard videoRequestID != nil || isLoadingVideo || playbackWatch != nil || player != nil || scopedURL != nil else {
+            return
+        }
         videoRequest = UUID()
         if let requestID = videoRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
             videoRequestID = nil
         }
-        isLoadingVideo = false
+        if isLoadingVideo { isLoadingVideo = false }
         playbackWatch?.cancel()
         playbackWatch = nil
         player?.pause()
-        player = nil
+        if player != nil { player = nil }
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
     }
@@ -1686,11 +1825,16 @@ struct PhotoViewer: View {
     }
 
     private func stopLivePhoto() {
+        guard liveHoldTask != nil || isPressingLivePhoto || isHoveringLivePill || isPlayingLivePhoto
+            || livePhotoRequestID != nil || livePlaybackEndObserver != nil
+            || liveVideoPlayer != nil || livePhoto != nil || liveScopedURL != nil else {
+            return
+        }
         liveHoldTask?.cancel()
         liveHoldTask = nil
-        isPressingLivePhoto = false
-        isHoveringLivePill = false
-        isPlayingLivePhoto = false
+        if isPressingLivePhoto { isPressingLivePhoto = false }
+        if isHoveringLivePill { isHoveringLivePill = false }
+        if isPlayingLivePhoto { isPlayingLivePhoto = false }
         livePhotoRequest = UUID()
         if let requestID = livePhotoRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
@@ -1701,8 +1845,8 @@ struct PhotoViewer: View {
             livePlaybackEndObserver = nil
         }
         liveVideoPlayer?.pause()
-        liveVideoPlayer = nil
-        livePhoto = nil
+        if liveVideoPlayer != nil { liveVideoPlayer = nil }
+        if livePhoto != nil { livePhoto = nil }
         liveScopedURL?.stopAccessingSecurityScopedResource()
         liveScopedURL = nil
     }
@@ -2143,6 +2287,66 @@ enum ViewerActualSizeZoom {
             targetScale: actualScale,
             rememberedScale: currentScale < PhotoZoomGeometry.fitSnapScale ? 1 : currentScale
         )
+    }
+}
+
+/// Non-observed runtime state so pointer movement, open timestamp, and the
+/// local NSEvent monitor never invalidate `PhotoViewer.body`.
+private final class ViewerRuntimeBox {
+    var hoverLocation: CGPoint?
+    var openedAt = Date()
+    var eventMonitor: Any?
+}
+
+/// Hardware-composited rounded card backdrop with an explicit `CALayer.shadowPath`
+/// so `.scale(0.985 -> 1.0)` entrance and exit transitions scale on the GPU
+/// without forcing RenderBox to software-blur a full-window shadow every frame.
+private struct ViewerCardShadow: NSViewRepresentable {
+    func makeNSView(context: Context) -> ViewerCardShadowView { ViewerCardShadowView() }
+    func updateNSView(_ nsView: ViewerCardShadowView, context: Context) {}
+}
+
+private final class ViewerCardShadowView: NSView {
+    private var lastShadowSize: CGSize = .zero
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        configureLayer()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        configureLayer()
+        guard let layer else { return }
+        let size = bounds.size
+        guard size != lastShadowSize, size.width > 0, size.height > 0 else { return }
+        lastShadowSize = size
+        let r = min(PaperRadius.card, min(size.width, size.height) / 2)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
+        CATransaction.commit()
+    }
+
+    private func configureLayer() {
+        guard let layer else { return }
+        layer.masksToBounds = false
+        layer.backgroundColor = Paper.cgColor(Paper.canvas)
+        layer.cornerRadius = PaperRadius.card
+        layer.cornerCurve = .continuous
+        layer.shadowColor = Paper.cgColor(Paper.shadow)
+        layer.shadowOpacity = 0.22
+        layer.shadowRadius = 24
+        // Core Animation shadowOffset uses Quartz bottom-up Y on macOS.
+        layer.shadowOffset = CGSize(width: 0, height: -8)
     }
 }
 

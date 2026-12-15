@@ -34,6 +34,21 @@ enum MacHeroLayout {
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
+    /// Deterministically computes `PhotoViewer`'s image area size inside
+    /// `windowBounds` on Frame 0 so `PhotoViewer` and `ViewerFlight` agree on
+    /// layout immediately without a `.zero`-size intermediate frame.
+    static func viewerImageAreaSize(
+        in windowBounds: CGRect,
+        headerBarHeight: CGFloat = viewerHeaderBarHeight,
+        infoPanelWidth: CGFloat = viewerInfoPanelWidth,
+        cardPadding: CGFloat = viewerCardPadding,
+        bottomInset: CGFloat = 0
+    ) -> CGSize {
+        let areaWidth = max(0, windowBounds.width - 2 * cardPadding - infoPanelWidth)
+        let areaHeight = max(0, windowBounds.height - 2 * cardPadding - headerBarHeight - bottomInset)
+        return CGSize(width: areaWidth, height: areaHeight)
+    }
+
     /// Deterministically predicts `PhotoViewer`'s fitted photo rect in window
     /// coordinates on Frame 0 so `ViewerFlight` launches immediately without
     /// waiting 2–3 frames for `GeometryReader`.
@@ -43,20 +58,26 @@ enum MacHeroLayout {
         headerBarHeight: CGFloat = viewerHeaderBarHeight,
         infoPanelWidth: CGFloat = viewerInfoPanelWidth,
         cardPadding: CGFloat = viewerCardPadding,
-        photoInset: CGFloat = viewerPhotoInset
+        photoInset: CGFloat = viewerPhotoInset,
+        bottomInset: CGFloat = 0
     ) -> CGRect? {
         guard imageSize.width > 0, imageSize.height > 0,
               windowBounds.width > 0, windowBounds.height > 0 else { return nil }
         let areaX = windowBounds.minX + cardPadding
         let areaY = windowBounds.minY + cardPadding + headerBarHeight
-        let areaWidth = windowBounds.width - 2 * cardPadding - infoPanelWidth
-        let areaHeight = windowBounds.height - 2 * cardPadding - headerBarHeight
-        guard areaWidth > 2 * photoInset, areaHeight > 2 * photoInset else { return nil }
-        let available = CGSize(width: areaWidth - 2 * photoInset, height: areaHeight - 2 * photoInset)
+        let area = viewerImageAreaSize(
+            in: windowBounds,
+            headerBarHeight: headerBarHeight,
+            infoPanelWidth: infoPanelWidth,
+            cardPadding: cardPadding,
+            bottomInset: bottomInset
+        )
+        guard area.width > 2 * photoInset, area.height > 2 * photoInset else { return nil }
+        let available = CGSize(width: area.width - 2 * photoInset, height: area.height - 2 * photoInset)
         let fitted = fittedSize(imageSize, in: available)
         guard fitted.width >= 1, fitted.height >= 1 else { return nil }
-        let x = areaX + (areaWidth - fitted.width) / 2
-        let y = areaY + (areaHeight - fitted.height) / 2
+        let x = areaX + (area.width - fitted.width) / 2
+        let y = areaY + (area.height - fitted.height) / 2
         return CGRect(x: x, y: y, width: fitted.width, height: fitted.height)
     }
 
@@ -256,7 +277,10 @@ final class MacHeroCompositorView: NSView {
     private var currentTargetRotation: Double = 0
     private var currentStep: MotionStep = .open
     private var hasAnimatedHero: Bool = false
+    private var firstLegStartedAt: CFTimeInterval = 0
+    #if DEBUG
     private var activeLegStartedAt: CFTimeInterval = 0
+    #endif
     private var activeLegStart: HeroStartSnapshot?
     private var backsMountedCount: Int = 0
     private var backsAnimated: Bool = false
@@ -379,7 +403,10 @@ final class MacHeroCompositorView: NSView {
         currentTargetRect = nil
         currentTargetFocus = nil
         hasAnimatedHero = false
+        firstLegStartedAt = 0
+        #if DEBUG
         activeLegStartedAt = 0
+        #endif
         activeLegStart = nil
         backsAnimated = false
         hasStartedFadeOut = false
@@ -639,13 +666,19 @@ final class MacHeroCompositorView: NSView {
         // Capture the true visual start state:
         // - Before the first animation leg starts (`!hasAnimatedHero`), the model
         //   layers hold `fromRect` / `fromFocus` / `fromBorder` from `setupFreshFlight`.
-        // - If a retarget arrives before the prior leg has committed and rendered
-        //   at least one frame (`now - activeLegStartedAt < 0.016`, e.g. `ChapterCover`
+        // - If a retarget arrives before the FIRST leg has committed and rendered
+        //   at least one frame (`now - firstLegStartedAt < 0.016`, e.g. `ChapterCover`
         //   reporting `693 -> 710 -> 693` on Frame 0 as legacy scrollbars lay out) or
         //   while `presentation()` is nil, fall back to `activeLegStart` rather than
         //   the already-mutated model layer (`targetRect`), which would otherwise
-        //   erase the flight and snap straight to the destination!
-        let useLivePresentation = hasAnimatedHero && (now - activeLegStartedAt) >= 0.016
+        //   erase the flight and snap straight to the destination. Comparing against
+        //   `firstLegStartedAt` (never reset by subsequent retargets) prevents a
+        //   120Hz retarget stream (8.3ms apart) from starving `useLivePresentation`
+        //   and snapping the layer backwards in mid-air.
+        #if DEBUG
+        let prevLegStartedAt = activeLegStartedAt
+        #endif
+        let useLivePresentation = hasAnimatedHero && (now - firstLegStartedAt) >= 0.016
         let heroPres = useLivePresentation ? heroContainer.presentation() : nil
         let photoPres = useLivePresentation ? heroPhotoLayer.presentation() : nil
         let paperPres = useLivePresentation ? heroPaperLayer.presentation() : nil
@@ -686,8 +719,13 @@ final class MacHeroCompositorView: NSView {
             paperPosition: curPaperPos,
             paperOpacity: curPaperOpacity
         )
+        if !hasAnimatedHero {
+            firstLegStartedAt = now
+        }
         hasAnimatedHero = true
+        #if DEBUG
         activeLegStartedAt = now
+        #endif
 
         let targetBounds = CGRect(origin: .zero, size: targetRect.size)
         let targetPos = CGPoint(x: targetRect.midX, y: targetRect.midY)
@@ -711,6 +749,17 @@ final class MacHeroCompositorView: NSView {
         let boundsAnim = Self.springRect(keyPath: "bounds", from: currentBounds, to: targetBounds, step: spec.step)
         let posAnim = Self.springPoint(keyPath: "position", from: currentPos, to: targetPos, step: spec.step)
         let rotAnim = Self.springFloat(keyPath: "transform.rotation.z", from: currentRot, to: targetRot, step: spec.step)
+        #if DEBUG
+        ViewerOpenMetrics.shared.recordAnimateHero(
+            legID: legID,
+            dtMs: prevLegStartedAt > 0 ? (now - prevLegStartedAt) * 1000 : -1,
+            useLivePres: useLivePresentation,
+            fromW: currentBounds.width,
+            toW: targetBounds.width,
+            target: targetRect,
+            settlingDuration: boundsAnim.settlingDuration
+        )
+        #endif
 
         heroContainer.bounds = targetBounds
         heroContainer.position = targetPos
