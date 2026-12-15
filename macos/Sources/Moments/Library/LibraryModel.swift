@@ -700,6 +700,15 @@ enum LibraryFilterEngine {
 }
 
 #if os(macOS)
+/// Per-batch hydration gate observed only by the small slice of grid cells
+/// belonging to that batch during a pinch settle commit, so flipping it
+/// hydrates only those cells without re-evaluating `LibrarySectionGrid.body`.
+@MainActor
+@Observable
+final class LibraryPinchHydrationBatch {
+    var isHydrated = false
+}
+
 /// State owned above the sidebar's detail switch so drafts, editing focus, and
 /// the last scroll anchor survive while the user visits Places, Timeline, or
 /// Footprints.
@@ -778,6 +787,7 @@ final class LibraryViewState {
             orderedItemIDs = gridSections.flatMap { $0 }
             // Screens without stacks (a group's page) page through what they show.
             viewerItemIDs = orderedItemIDs
+            rebuildPinchSectionLookup(from: gridSections)
         }
     }
     @ObservationIgnored private var suppressingGridSectionsDidSet = false
@@ -785,6 +795,9 @@ final class LibraryViewState {
     /// Every photo the grid shows, each stack's shots in place of its cell,
     /// for the viewer, which folds them itself.
     @ObservationIgnored var viewerItemIDs: [String] = []
+    /// O(1) lookup from photo ID to `(section, item)` indices in `gridSections`,
+    /// so starting a pinch anchors in constant time even on 50,000 photos.
+    @ObservationIgnored var pinchSectionLookup: [String: (section: Int, item: Int)] = [:]
 
     /// Sets `gridSections`, `orderedItemIDs` and `viewerItemIDs` together when
     /// the flattened order was already computed off the main thread.
@@ -794,9 +807,192 @@ final class LibraryViewState {
         suppressingGridSectionsDidSet = false
         self.orderedItemIDs = orderedItemIDs
         self.viewerItemIDs = viewerItemIDs
+        rebuildPinchSectionLookup(from: sections)
     }
+
+    private func rebuildPinchSectionLookup(from sections: [[String]]) {
+        var lookup: [String: (section: Int, item: Int)] = [:]
+        lookup.reserveCapacity(orderedItemIDs.count)
+        for (sectionIndex, ids) in sections.enumerated() {
+            for (itemIndex, id) in ids.enumerated() where lookup[id] == nil {
+                lookup[id] = (sectionIndex, itemIndex)
+            }
+        }
+        pinchSectionLookup = lookup
+    }
+
     /// Columns in the Library grid: its rows and the up and down arrows.
     var gridColumns = LibraryThumbnailSize.defaultColumns
+    /// Authoritative chosen column count updated by pinch or toolbar zoom
+    /// without firing `NSUserDefaultsDidChangeNotification` across the 8
+    /// `@AppStorage` filter bindings on `LibraryView`.
+    var chosenGridColumns: Int? = nil
+    /// Live column step shown by `LibraryZoomControl` while the CALayer pinch
+    /// canvas is scaling across steps without reflowing the real grid.
+    var pinchPreviewColumns: Int? = nil
+    /// Non-observed flag set while the CALayer pinch canvas covers the grid,
+    /// keeping `.scrollPosition` from clobbering `topSectionScrollID` without
+    /// forcing `LibrarySectionGrid` to re-evaluate cells on pinch start/end.
+    @ObservationIgnored var isCanvasPinching = false
+    /// Latest section/item/memory snapshot published by `LibraryView` for the
+    /// CALayer pinch canvas to read in O(1) without copying arrays.
+    @ObservationIgnored var pinchSnapshot: LibraryPinchSnapshot?
+    /// Measured height of the top People header + strip above section 0 (0 when
+    /// hidden), for pixel-exact canvas alignment at the top of the Library.
+    @ObservationIgnored var peopleStripTopHeight: CGFloat = 0
+    /// Fixed pool of 384 observable single-cell gates (`(section * 127 + itemIndex) % 384`)
+    /// so every materialized cell in a viewport has its own gate with zero
+    /// collisions, enabling exact 1-cell or 2-cell per-tick dehydration and
+    /// hydration behind the opaque pinch canvas.
+    static let pinchGateCount = 384
+    static let pinchGateChunkSize = 1
+    @ObservationIgnored let pinchCellGates: [LibraryPinchHydrationBatch] = (0..<LibraryViewState.pinchGateCount).map { _ in
+        let gate = LibraryPinchHydrationBatch()
+        gate.isHydrated = true
+        return gate
+    }
+    /// Non-observed set of item IDs whose `Color.clear` placeholder branch is
+    /// currently mounted in `LazyVGrid`, updated by `.onAppear`/`.onDisappear`
+    /// on the placeholder branch only (zero overhead on normal cells).
+    @ObservationIgnored var pinchMountedPlaceholders: Set<String> = []
+    @ObservationIgnored private var pinchPlaceholderHeights: [String: CGFloat] = [:]
+    @ObservationIgnored private var pinchDefaultPlaceholderHeight: CGFloat = 140
+
+    func pinchGateIndex(for itemID: String) -> Int {
+        if let loc = pinchSectionLookup[itemID] {
+            return (loc.section * 127 + (loc.item / Self.pinchGateChunkSize)) % Self.pinchGateCount
+        }
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in itemID.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return Int(hash % UInt64(Self.pinchGateCount))
+    }
+
+    func pinchGate(for itemID: String) -> LibraryPinchHydrationBatch {
+        pinchCellGates[pinchGateIndex(for: itemID)]
+    }
+
+    /// Deduplicated gate indices covering `itemIDs` in their given order.
+    func pinchGateIndices(for itemIDs: [String]) -> [Int] {
+        var seen = Array(repeating: false, count: Self.pinchGateCount)
+        var order: [Int] = []
+        order.reserveCapacity(min(itemIDs.count, Self.pinchGateCount))
+        for id in itemIDs {
+            let idx = pinchGateIndex(for: id)
+            if !seen[idx] {
+                seen[idx] = true
+                order.append(idx)
+            }
+        }
+        return order
+    }
+
+    /// Updates exact (and fallback) cell placeholder heights used while cells
+    /// are dehydrated during a pinch settle commit behind the opaque canvas.
+    func setPinchPlaceholderHeights(_ heights: [String: CGFloat], defaultHeight: CGFloat) {
+        pinchPlaceholderHeights = heights
+        pinchDefaultPlaceholderHeight = max(1, defaultHeight)
+    }
+
+    /// Flips all gates not in `activeGates` to `hydrated` in a single batch.
+    func setOffscreenPinchGates(except activeGates: Set<Int>, hydrated: Bool) {
+        for idx in 0..<Self.pinchGateCount where !activeGates.contains(idx) {
+            let gate = pinchCellGates[idx]
+            if gate.isHydrated != hydrated {
+                gate.isHydrated = hydrated
+            }
+        }
+    }
+
+    /// Flips all remaining gates to `hydrated` (used once every mounted cell
+    /// or placeholder has been stepped incrementally).
+    func setAllPinchGates(hydrated: Bool) {
+        for gate in pinchCellGates where gate.isHydrated != hydrated {
+            gate.isHydrated = hydrated
+        }
+    }
+
+    /// Flips a small slice of gates (1–2 cells per tick).
+    func setPinchGates(_ indices: ArraySlice<Int>, hydrated: Bool) {
+        for idx in indices {
+            let gate = pinchCellGates[idx]
+            if gate.isHydrated != hydrated {
+                gate.isHydrated = hydrated
+            }
+        }
+    }
+
+    /// Dehydrates up to `maxCells` currently mounted `LibraryPhotoCellContent`s
+    /// (from `marquee.liveItemIDs`), returning how many live gates were flipped.
+    func dehydrateNextMountedCells(maxCells: Int) -> Int {
+        guard maxCells > 0 else { return 0 }
+        var flipped = 0
+        for id in marquee.liveItemIDs {
+            let gate = pinchGate(for: id)
+            guard gate.isHydrated else { continue }
+            gate.isHydrated = false
+            flipped += 1
+            if flipped >= maxCells { break }
+        }
+        return flipped
+    }
+
+    /// Hydrates up to `maxCells` currently mounted `Color.clear` placeholders
+    /// (prioritizing `priorityOrder` near the anchor first, then any other
+    /// prefetched placeholders in `LazyVGrid`), returning how many gates flipped.
+    func hydrateNextMountedPlaceholders(maxCells: Int, priorityOrder: [String]) -> Int {
+        guard maxCells > 0, !pinchMountedPlaceholders.isEmpty else { return 0 }
+        var flipped = 0
+        for id in priorityOrder where pinchMountedPlaceholders.contains(id) {
+            pinchMountedPlaceholders.remove(id)
+            let gate = pinchGate(for: id)
+            guard !gate.isHydrated else { continue }
+            gate.isHydrated = true
+            flipped += 1
+            if flipped >= maxCells { return flipped }
+        }
+        if flipped < maxCells && !pinchMountedPlaceholders.isEmpty {
+            let remaining = Array(pinchMountedPlaceholders)
+            for id in remaining {
+                pinchMountedPlaceholders.remove(id)
+                let gate = pinchGate(for: id)
+                guard !gate.isHydrated else { continue }
+                gate.isHydrated = true
+                flipped += 1
+                if flipped >= maxCells { break }
+            }
+        }
+        return flipped
+    }
+
+    var hasDehydratedPinchGates: Bool {
+        pinchCellGates.contains { !$0.isHydrated }
+    }
+
+    /// Exact (or default) placeholder height for a dehydrated cell during a
+    /// settle commit behind the opaque pinch canvas.
+    func pinchPlaceholderHeight(for itemID: String) -> CGFloat {
+        pinchPlaceholderHeights[itemID] ?? pinchDefaultPlaceholderHeight
+    }
+
+    /// Restores every gate immediately (used on view teardown) and clears
+    /// placeholder height storage.
+    func endPinchHydration() {
+        for gate in pinchCellGates where !gate.isHydrated {
+            gate.isHydrated = true
+        }
+        pinchMountedPlaceholders.removeAll(keepingCapacity: false)
+        pinchPlaceholderHeights = [:]
+    }
+
+    /// Clears cached placeholder heights once all gates are hydrated, with
+    /// zero SwiftUI observation churn.
+    func clearPinchPlaceholderHeights() {
+        pinchMountedPlaceholders.removeAll(keepingCapacity: true)
+        pinchPlaceholderHeights = [:]
+    }
     /// True while a trackpad pinch gesture is actively resizing or settling the
     /// grid, so non-essential scroll-position writes and cold thumbnail
     /// upgrades stay out of the way of crossfade frames.

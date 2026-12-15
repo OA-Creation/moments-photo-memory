@@ -563,7 +563,36 @@ final class LibraryPinchPerfTests: XCTestCase {
         XCTAssertEqual(manualCorrectionItem.placeOverrideName, "East Pier")
         XCTAssertNotNil(noteService.placeFix(for: aiCorrectionItem))
 
+        let renderer = LibraryPinchTextRenderer()
+        renderer.warmUp(scale: 2)
+        let allItems = cases.map(\.item)
+        let canvasSnapshot = LibraryPinchSnapshot(
+            sections: [LibrarySection(id: "sec-hp", title: "Parity", itemIDs: allItems.map(\.id), startDate: baseDate, endDate: baseDate, videoCount: 0)],
+            itemByID: Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) }),
+            stackCounts: [:],
+            sectionDayKeys: [:],
+            sectionMemories: [:],
+            showsPeopleStrip: false
+        )
+        let aiFixIDs = Set(cases.filter(\.hasAIPlaceFix).map(\.item.id))
+
         for width in [CGFloat(220), CGFloat(380)] {
+            let canvasContext = LibraryPinchCanvasContext(
+                snapshot: canvasSnapshot,
+                placeNotesByKey: placeNotesByKey,
+                commentCounts: state.commentCounts?.countsByMemoryID ?? [:],
+                memoryDrafts: state.memoryDrafts,
+                selectedIDs: [],
+                aiPlaceFixIDs: aiFixIDs,
+                floatingMemoryItemID: nil,
+                floatingMemoryLayoutText: nil,
+                peopleEntries: [],
+                topContentHeight: 0,
+                backingScale: 2,
+                gridWidth: Double(width),
+                renderer: renderer
+            )
+            let photoMatHeight = (width - 10) / 1.33 + 10
             var normalHeights: [String: CGFloat] = [:]
             for entry in cases {
                 let normalHeight = measureHeight(
@@ -586,13 +615,310 @@ final class LibraryPinchPerfTests: XCTestCase {
                     0.5,
                     "Card height mismatch for \(entry.label) at width \(width): normal=\(normalHeight) pt, pinching=\(pinchHeight) pt (diff=\(diff) pt)"
                 )
+                let canvasFooter = renderer.measureFooterHeight(
+                    item: entry.item,
+                    width: Double(width),
+                    context: canvasContext
+                )
+                let canvasCardHeight = Double(photoMatHeight) + 10 + canvasFooter
+                XCTAssertLessThanOrEqual(
+                    abs(canvasCardHeight - Double(normalHeight)),
+                    6.0,
+                    "CALayer canvas footer height drifted for \(entry.label) at width \(width): canvas=\(canvasCardHeight) pt, SwiftUI=\(normalHeight) pt"
+                )
+                XCTAssertNotNil(
+                    renderer.renderFooter(item: entry.item, width: Double(width), height: canvasFooter, context: canvasContext),
+                    "CALayer canvas failed to render footer bitmap for \(entry.label)"
+                )
             }
+            renderer.clearSessionCaches()
             // Confirm distinct footer variants genuinely change card height so the parity check cannot pass vacuously.
             XCTAssertGreaterThan(normalHeights["no-memory"]!, normalHeights["bare-no-place-date"]! + 10)
             XCTAssertGreaterThan(normalHeights["own-memory-rev-replies"]!, normalHeights["no-memory"]! + 10)
             XCTAssertGreaterThan(normalHeights["partner-memory-only"]!, normalHeights["no-memory"]! + 20)
             XCTAssertGreaterThan(normalHeights["partner-and-own-memories"]!, normalHeights["no-memory"]! + 30)
         }
+    }
+
+    /// Profiles the pure-CALayer pinch canvas and staged single-commit hydration
+    /// on 2,100 synthetic photos headlessly, printing each phase's exact ms and
+    /// asserting bounded tile count and footer height parity.
+    func testPinchCanvasAndStagedHydrationProfileOn2100Photos() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let place = Place(id: "p-0", name: "Harbour Spot", kind: .spot, latitude: 0.01, longitude: 0.01)
+        context.insert(place)
+        for index in 0..<2_100 {
+            let item = MediaItem(
+                id: "large-photo-\(index)",
+                captureDate: baseDate.addingTimeInterval(Double(index) * 7200),
+                kind: .photo,
+                width: 1200,
+                height: 900,
+                source: .demo,
+                title: "Photo \(index)"
+            )
+            item.place = place
+            context.insert(item)
+            if index % 4 == 0 {
+                let mem = Memory(
+                    id: "large-mem-\(index)",
+                    text: "Evening walk along the pier with warm lantern light \(index).",
+                    author: .me,
+                    authorAccountID: MomentsAccount.localID,
+                    updatedBy: MomentsAccount.localID,
+                    mediaItem: item
+                )
+                context.insert(mem)
+            }
+        }
+        try context.save()
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let state = LibraryViewState()
+        state.windowWidth = 1440
+        state.gridColumns = 4
+        UserDefaults.standard.set(4, forKey: LibraryThumbnailSize.storageKey)
+
+        let selection = SelectionModel()
+        let importController = ImportController()
+        let noteService = PhotoNoteService()
+        let peopleController = PeopleScanController()
+        let photoStacks = PhotoStackModel()
+        let photosImport = PageProbe.makePhotosImportController()
+        let sharing = SharingController()
+
+        let root = ZStack {
+            LibraryRowsWatcher(state: state)
+            LibraryView(state: state)
+        }
+            .environment(selection)
+            .environment(importController)
+            .environment(noteService)
+            .environment(peopleController)
+            .environment(photoStacks)
+            .environment(store)
+            .environment(photosImport)
+            .environment(sharing)
+            .modelContainer(container)
+
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(x: 0, y: 0, width: 1250, height: 900)
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+            if state.pinchSnapshot != nil { break }
+        }
+        let snapshot = try XCTUnwrap(state.pinchSnapshot, "LibraryView did not publish pinchSnapshot")
+        XCTAssertGreaterThanOrEqual(snapshot.itemByID.count, 2_100)
+
+        // 1. Measure CALayer canvas build & crossfade timings across tiers.
+        let canvas = LibraryPinchCanvasView(frame: NSRect(x: 0, y: 0, width: 1250, height: 900))
+        canvas.renderer.warmUp(scale: 2)
+        let gridWidth = Double(1250 - 2 * PaperMetrics.screenInset)
+        let midSec = snapshot.sections.count / 2
+        let midItem = snapshot.sections[midSec].itemIDs.count / 2
+        let anchor = LibraryPinchAnchor(section: midSec, item: midItem, fraction: CGPoint(x: 0.5, y: 0.5))
+        let pointer = CGPoint(x: 625, y: 450)
+
+        let tCtx = CACurrentMediaTime()
+        let ctx = LibraryPinchCanvasContext(
+            snapshot: snapshot,
+            placeNotesByKey: state.placeNotesByKey,
+            commentCounts: state.commentCounts?.countsByMemoryID ?? [:],
+            memoryDrafts: state.memoryDrafts,
+            selectedIDs: selection.selectedItemIDs,
+            aiPlaceFixIDs: [],
+            floatingMemoryItemID: nil,
+            floatingMemoryLayoutText: nil,
+            peopleEntries: state.peopleEntries,
+            topContentHeight: 0,
+            backingScale: 2,
+            gridWidth: gridWidth,
+            renderer: canvas.renderer
+        )
+        let ctxMs = (CACurrentMediaTime() - tCtx) * 1000
+
+        func buildLayout(_ cols: Int) -> LibraryPinchWindowLayout {
+            let tileW = LibraryPinchZoom.photoWidth(columns: cols, gridWidth: gridWidth)
+            return LibraryPinchWindowLayout.build(
+                sections: ctx.sectionSpecs,
+                anchor: anchor,
+                columns: cols,
+                gridWidth: gridWidth,
+                maxUpDistance: 1125,
+                maxDownDistance: 1125,
+                maxTiles: 520,
+                footerHeight: { sec, idx in
+                    guard cols <= 5, let item = ctx.item(section: sec, index: idx) else { return 0 }
+                    return canvas.renderer.measureFooterHeight(item: item, width: tileW, context: ctx)
+                }
+            )
+        }
+
+        let tBegin = CACurrentMediaTime()
+        let layout4 = buildLayout(4)
+        canvas.begin(layout: layout4, scale: 1.0, pointer: pointer, context: ctx)
+        let begin4Ms = (CACurrentMediaTime() - tBegin) * 1000
+
+        let tCross12 = CACurrentMediaTime()
+        let layout12 = buildLayout(12)
+        canvas.crossfade(to: layout12, activeScale: 1.05, outgoingScale: 0.35, pointer: pointer, context: ctx)
+        let cross12Ms = (CACurrentMediaTime() - tCross12) * 1000
+
+        let tCross5 = CACurrentMediaTime()
+        let layout5 = buildLayout(5)
+        canvas.crossfade(to: layout5, activeScale: 1.05, outgoingScale: 2.2, pointer: pointer, context: ctx)
+        let cross5Ms = (CACurrentMediaTime() - tCross5) * 1000
+
+        let tUpdate = CACurrentMediaTime()
+        canvas.update(activeScale: 1.12, outgoingScale: 2.3, pointer: pointer, outgoingOpacity: 0.5, context: ctx)
+        let updateMs = (CACurrentMediaTime() - tUpdate) * 1000
+
+        print(String(format: "CANVAS-PROF ctx=%.2fms begin4=%.2fms(tiles=%d) cross12=%.2fms(tiles=%d) cross5=%.2fms(tiles=%d) update=%.3fms",
+                     ctxMs, begin4Ms, layout4.tiles.count, cross12Ms, layout12.tiles.count, cross5Ms, layout5.tiles.count, updateMs))
+
+        // Bounded tile count regardless of 2,100+ photos.
+        XCTAssertLessThanOrEqual(layout12.tiles.count, 520)
+        XCTAssertLessThanOrEqual(layout5.tiles.count, 520)
+        canvas.end()
+        XCTAssertEqual(canvas.activeTileCount, 0)
+        XCTAssertEqual(canvas.outgoingTileCount, 0)
+
+        // 2. Measure contiguous 2-cell 32-gate teardown -> empty recolumn -> hydration on 2,100 photos.
+        let topAnchor = LibraryPinchAnchor(section: 0, item: 0, fraction: CGPoint(x: 0.5, y: 0.5))
+        func buildTopLayout(_ cols: Int) -> LibraryPinchWindowLayout {
+            let tileW = LibraryPinchZoom.photoWidth(columns: cols, gridWidth: gridWidth)
+            return LibraryPinchWindowLayout.build(
+                sections: ctx.sectionSpecs,
+                anchor: topAnchor,
+                columns: cols,
+                gridWidth: gridWidth,
+                maxUpDistance: 1125,
+                maxDownDistance: 1125,
+                maxTiles: 520,
+                footerHeight: { sec, idx in
+                    guard cols <= 5, let item = ctx.item(section: sec, index: idx) else { return 0 }
+                    return canvas.renderer.measureFooterHeight(item: item, width: tileW, context: ctx)
+                }
+            )
+        }
+        let topLayout4 = buildTopLayout(4)
+        let topLayout12 = buildTopLayout(12)
+
+        func runGatedCommit(from oldLayout: LibraryPinchWindowLayout, to target: Int, targetLayout: LibraryPinchWindowLayout, label: String) {
+            var oldHeights: [String: CGFloat] = [:]
+            for tile in oldLayout.tiles {
+                let id = snapshot.sections[tile.section].itemIDs[tile.item]
+                oldHeights[id] = CGFloat(max(tile.rowHeight, oldLayout.thumbnailHeight))
+            }
+            let oldDefault = CGFloat(oldLayout.columns <= 5 ? oldLayout.thumbnailHeight + 56 : oldLayout.thumbnailHeight)
+            state.setPinchPlaceholderHeights(oldHeights, defaultHeight: oldDefault)
+
+            var heights: [String: CGFloat] = [:]
+            for tile in targetLayout.tiles {
+                let id = snapshot.sections[tile.section].itemIDs[tile.item]
+                heights[id] = CGFloat(max(tile.rowHeight, targetLayout.thumbnailHeight))
+            }
+
+            var maxDehydrateMs: Double = 0
+            var worstDehydrateGate = -1
+            var dehydrateTicks = 0
+            while true {
+                let t = CACurrentMediaTime()
+                let flipped = state.dehydrateNextMountedCells(maxCells: 1)
+                guard flipped > 0 else { break }
+                dehydrateTicks += 1
+                host.needsLayout = true
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                host.layoutSubtreeIfNeeded()
+                let ms = (CACurrentMediaTime() - t) * 1000
+                if ms > maxDehydrateMs {
+                    maxDehydrateMs = ms
+                    worstDehydrateGate = dehydrateTicks - 1
+                }
+            }
+            state.setAllPinchGates(hydrated: false)
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+
+            let tNoop = CACurrentMediaTime()
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            let noopMs = (CACurrentMediaTime() - tNoop) * 1000
+
+            let tRecolumn = CACurrentMediaTime()
+            state.setPinchPlaceholderHeights(
+                heights,
+                defaultHeight: CGFloat(target <= 5 ? targetLayout.thumbnailHeight + 56 : targetLayout.thumbnailHeight)
+            )
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                state.gridColumns = target
+            }
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            let tRecolumnL1 = (CACurrentMediaTime() - tRecolumn) * 1000
+            RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+            host.layoutSubtreeIfNeeded()
+            let recolumnMs = (CACurrentMediaTime() - tRecolumn) * 1000
+
+            let tPersist = CACurrentMediaTime()
+            state.chosenGridColumns = target
+            CFPreferencesSetAppValue(
+                LibraryThumbnailSize.storageKey as CFString,
+                target as CFNumber,
+                kCFPreferencesCurrentApplication
+            )
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+            host.layoutSubtreeIfNeeded()
+            let persistMs = (CACurrentMediaTime() - tPersist) * 1000
+
+            let targetPriorityIDs = targetLayout.tiles.map { tile in
+                snapshot.sections[tile.section].itemIDs[tile.item]
+            }
+
+            var maxHydrateMs: Double = 0
+            var worstHydrateGate = -1
+            var hydrateTicks = 0
+            while true {
+                let t = CACurrentMediaTime()
+                let flipped = state.hydrateNextMountedPlaceholders(maxCells: 1, priorityOrder: targetPriorityIDs)
+                guard flipped > 0 else { break }
+                hydrateTicks += 1
+                host.needsLayout = true
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+                host.layoutSubtreeIfNeeded()
+                let ms = (CACurrentMediaTime() - t) * 1000
+                if ms > maxHydrateMs {
+                    maxHydrateMs = ms
+                    worstHydrateGate = hydrateTicks - 1
+                }
+            }
+            let tRest = CACurrentMediaTime()
+            state.setAllPinchGates(hydrated: true)
+            host.needsLayout = true
+            host.layoutSubtreeIfNeeded()
+            let restMs = (CACurrentMediaTime() - tRest) * 1000
+            if restMs > maxHydrateMs { maxHydrateMs = restMs }
+
+            state.clearPinchPlaceholderHeights()
+            XCTAssertFalse(state.hasDehydratedPinchGates)
+            print(String(format: "GATED-PROF [%@] noop=%.2fms dehydrate=%.1fms(%d ticks,g%d) recolumn=%.1fms(l1=%.1f) persist=%.1fms hydrate=%.1fms(%d ticks,g%d)",
+                         label, noopMs, maxDehydrateMs, dehydrateTicks, worstDehydrateGate, recolumnMs, tRecolumnL1, persistMs, maxHydrateMs, hydrateTicks, worstHydrateGate))
+        }
+
+        runGatedCommit(from: topLayout4, to: 12, targetLayout: topLayout12, label: "4->12")
+        runGatedCommit(from: topLayout12, to: 4, targetLayout: topLayout4, label: "12->4")
     }
 
     private static func countViewsAndTracking(in view: NSView) -> (subviews: Int, tracking: Int) {

@@ -950,6 +950,13 @@ struct FaceCropView: View {
         cache.countLimit = 256
         return cache
     }()
+
+    /// Returns a face avatar already decoded in memory, without decoding on the
+    /// main thread (used by the Library pinch canvas when the people strip is
+    /// visible at the top of the grid).
+    static func cachedImage(for key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
     let data: Data
     /// The face's own ID. `Data` hashes only its first 80 bytes, which are the
     /// same JPEG header for every crop, so a data-derived key could show one

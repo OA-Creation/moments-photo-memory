@@ -37,13 +37,21 @@ private struct LibraryGridColumnsObserver: View {
     @AppStorage(LibraryThumbnailSize.storageKey) private var chosen = LibraryThumbnailSize.defaultColumns
 
     var body: some View {
-        let columns = LibraryThumbnailSize.shown(chosen: chosen, windowWidth: state.windowWidth).columns
+        let activeChosen = state.chosenGridColumns ?? chosen
+        let columns = LibraryThumbnailSize.shown(chosen: activeChosen, windowWidth: state.windowWidth).columns
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
+            .onChange(of: chosen) { _, updated in
+                if state.chosenGridColumns != updated {
+                    state.chosenGridColumns = updated
+                }
+            }
             .onChange(of: columns, initial: true) { _, columns in
-                if state.gridColumns != columns { state.gridColumns = columns }
-                state.marquee.layoutChanged()
+                if state.gridColumns != columns {
+                    state.gridColumns = columns
+                    state.marquee.layoutChanged()
+                }
             }
     }
 }
@@ -184,9 +192,22 @@ struct LibraryZoomControl: View {
     /// The window's steps, smallest photos first, as the slider runs.
     private var steps: [Int] { LibraryThumbnailSize.steps(windowWidth: state.windowWidth).reversed() }
 
+    private var effectiveChosen: Int { state.chosenGridColumns ?? chosen }
+
     private var position: Int {
-        let shown = LibraryThumbnailSize.shown(chosen: chosen, windowWidth: state.windowWidth).columns
+        let shown = state.pinchPreviewColumns
+            ?? LibraryThumbnailSize.shown(chosen: effectiveChosen, windowWidth: state.windowWidth).columns
         return steps.firstIndex(of: shown) ?? 0
+    }
+
+    private var chosenBinding: Binding<Int> {
+        Binding(
+            get: { effectiveChosen },
+            set: { next in
+                state.chosenGridColumns = next
+                if chosen != next { chosen = next }
+            }
+        )
     }
 
     var body: some View {
@@ -197,7 +218,7 @@ struct LibraryZoomControl: View {
                 .help(String(localized: "Smaller thumbnails (⌘−)"))
                 .accessibilityIdentifier("library.zoom-out")
             Slider(
-                value: Self.sliderBinding(steps: steps, position: position, chosen: $chosen),
+                value: Self.sliderBinding(steps: steps, position: position, chosen: chosenBinding),
                 in: 0...Double(max(steps.count - 1, 1)),
                 step: 1
             )
@@ -234,9 +255,11 @@ struct LibraryZoomControl: View {
     }
 
     private func zoom(_ step: Int) {
-        if let next = LibraryThumbnailSize.zoomed(chosen: chosen, by: step, windowWidth: state.windowWidth),
-           next != chosen {
-            chosen = next
+        let current = effectiveChosen
+        if let next = LibraryThumbnailSize.zoomed(chosen: current, by: step, windowWidth: state.windowWidth),
+           next != current {
+            state.chosenGridColumns = next
+            if chosen != next { chosen = next }
         }
     }
 }

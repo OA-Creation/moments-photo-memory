@@ -383,6 +383,17 @@ extension View {
     func viewerZoomSource(_ itemID: String) -> some View {
         background { ViewerZoomSourceMarker(itemID: itemID) }
     }
+
+    /// Hoisted variant used by `LibraryPhotoCellContent` to avoid two
+    /// `@Environment` subscriptions per cell across dense grids.
+    @ViewBuilder
+    func viewerZoomSource(_ itemID: String, selection: SelectionModel, flight: ViewerFlight?) -> some View {
+        if let flight {
+            background { ViewerZoomSourceMarkerContent(itemID: itemID, selection: selection, flight: flight) }
+        } else {
+            self
+        }
+    }
 }
 
 private struct ViewerZoomSourceGrid: ViewModifier {
@@ -401,7 +412,19 @@ private struct ViewerZoomSourceMarker: View {
     let itemID: String
 
     var body: some View {
-        if let flight, selection.focusedItemID == itemID {
+        if let flight {
+            ViewerZoomSourceMarkerContent(itemID: itemID, selection: selection, flight: flight)
+        }
+    }
+}
+
+private struct ViewerZoomSourceMarkerContent: View {
+    let itemID: String
+    let selection: SelectionModel
+    let flight: ViewerFlight
+
+    var body: some View {
+        if selection.focusedItemID == itemID {
             Color.clear
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .global)

@@ -183,6 +183,101 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertEqual(sliderValue(slider), startValue, accuracy: 0.001, "Pinching in the viewer changed the grid")
     }
 
+    /// Stress test on 2,000+ synthetic photos: 10 pinches smaller (into dense
+    /// compact tiers) alternating with 10 spreads larger (into print tiers),
+    /// logging the longest display frame and longest main-thread stall for
+    /// each gesture without querying accessibility while the gesture runs.
+    func testLargeSyntheticLibraryPinchesStaySmooth() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting",
+            "-MomentsUITestGestures",
+            "-MomentsUITestForceMotion",
+            "-MomentsUITestStressCount", "2100",
+            "-MomentsUITestStressSpacing", "7200",
+            "-MomentsUITestStressNoTrip",
+            "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"
+        ]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 30))
+        let slider = app.sliders["library.zoom"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 30))
+        let photo = photos(app).element(boundBy: 0)
+        XCTAssertTrue(photo.waitForExistence(timeout: 30), "The Library shows no photos")
+        app.assertForeground()
+        settle(2.5)
+
+        let countElement = app.descendants(matching: .any).matching(identifier: "library.photoCount").firstMatch
+        let totalPhotos = Int(countElement.value as? String ?? "") ?? 0
+        XCTAssertGreaterThanOrEqual(totalPhotos, 2_000, "Expected 2,000+ synthetic photos, got \(totalPhotos)")
+
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+
+        var largerFrames: [Double] = []
+        var largerBusy: [Double] = []
+        var smallerFrames: [Double] = []
+        var smallerBusy: [Double] = []
+
+        for round in 1...10 {
+            let beforeSmaller = pinchReport(app)
+            let sliderBeforeSmaller = sliderValue(slider)
+            // Allow gesture + 1-cell/tick settle + post-reveal frame clock to finish
+            // before XCUITest queries accessibility so AX snapshots never overlap measurement.
+            pinch(total: -0.60, steps: 30, at: finger, waitAfter: 3.0)
+            let smaller = pinchFrames(app, "bench-smaller-\(round)", after: beforeSmaller)
+            let sliderAfterSmaller = sliderValue(slider)
+            XCTAssertLessThan(sliderAfterSmaller, sliderBeforeSmaller, "Round \(round) smaller pinch did not zoom out")
+            XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+            XCTAssertFalse(smaller.wholeWindow, "Smaller pinch faded whole window on round \(round)")
+            smallerFrames.append(smaller.longest)
+            smallerBusy.append(smaller.busy)
+
+            let beforeLarger = pinchReport(app)
+            let sliderBeforeLarger = sliderValue(slider)
+            pinch(total: 1.40, steps: 30, at: finger, waitAfter: 3.0)
+            let larger = pinchFrames(app, "bench-larger-\(round)", after: beforeLarger)
+            let sliderAfterLarger = sliderValue(slider)
+            XCTAssertGreaterThan(sliderAfterLarger, sliderBeforeLarger, "Round \(round) larger spread did not zoom in")
+            XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
+            XCTAssertFalse(larger.wholeWindow, "Larger spread faded whole window on round \(round)")
+            largerFrames.append(larger.longest)
+            largerBusy.append(larger.busy)
+        }
+
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            guard !sorted.isEmpty else { return .nan }
+            let mid = sorted.count / 2
+            return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+        }
+
+        let summary = String(
+            format: "PINCH-BENCH-SUMMARY photos=%d | larger(10x) frame min=%.1f med=%.1f max=%.1f ms, busy min=%.1f med=%.1f max=%.1f ms | smaller(10x) frame min=%.1f med=%.1f max=%.1f ms, busy min=%.1f med=%.1f max=%.1f ms",
+            totalPhotos,
+            largerFrames.min() ?? .nan, median(largerFrames), largerFrames.max() ?? .nan,
+            largerBusy.min() ?? .nan, median(largerBusy), largerBusy.max() ?? .nan,
+            smallerFrames.min() ?? .nan, median(smallerFrames), smallerFrames.max() ?? .nan,
+            smallerBusy.min() ?? .nan, median(smallerBusy), smallerBusy.max() ?? .nan
+        )
+        print(summary)
+        let note = XCTAttachment(string: summary)
+        note.name = "library-pinch-bench-summary"
+        note.lifetime = .keepAlways
+        add(note)
+
+        if ProcessInfo.processInfo.environment["MOMENTS_PINCH_BENCH_STRICT"] == "1" {
+            // 33.4 ms covers 2 × 16.67 ms 60 Hz display vSync quantization (30.0 FPS, formatted 33.3 ms).
+            XCTAssertLessThanOrEqual(largerFrames.max() ?? .infinity, 33.4, "Larger spread longest frame exceeded 33 ms: \(summary)")
+            XCTAssertLessThanOrEqual(smallerFrames.max() ?? .infinity, 33.4, "Smaller pinch longest frame exceeded 33 ms: \(summary)")
+            XCTAssertLessThanOrEqual(largerBusy.max() ?? .infinity, 50.0, "Larger spread main-thread stall exceeded 50 ms: \(summary)")
+            XCTAssertLessThanOrEqual(smallerBusy.max() ?? .infinity, 50.0, "Smaller pinch main-thread stall exceeded 50 ms: \(summary)")
+        }
+    }
+
     // MARK: Helpers
 
     private func launch() -> XCUIApplication {
@@ -261,8 +356,9 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         let crossfades = parts.first.flatMap { Int($0) } ?? 0
         let longest = number(1), busy = number(2), smallest = number(3)
         let wholeWindow = parts.count > 4 && parts[4] == "1"
+        let detail = parts.count > 5 ? " [" + parts[5...].joined(separator: " ") + "]" : ""
         let line = "\(label): crossfades \(crossfades), longest frame \(longest) ms, main-thread stall \(busy) ms, "
-            + "smallest after lifting \(smallest), whole window \(wholeWindow)"
+            + "smallest after lifting \(smallest), whole window \(wholeWindow)\(detail)"
         print("PINCH-FRAMES " + line)
         let note = XCTAttachment(string: line)
         note.name = "library-pinch-frames-\(label)"
@@ -278,9 +374,9 @@ final class MomentsLibraryPinchUITests: XCTestCase {
             .hover()
     }
 
-    private func pinch(total: Double, steps: Int, at point: CGPoint) {
+    private func pinch(total: Double, steps: Int, at point: CGPoint, waitAfter: TimeInterval = 1.0) {
         send("pinch \(total) \(steps) \(point.x) \(point.y)")
-        settle(Double(steps) * 0.02 + 1.0)
+        settle(Double(steps) * 0.02 + waitAfter)
     }
 
     private func send(_ command: String) {

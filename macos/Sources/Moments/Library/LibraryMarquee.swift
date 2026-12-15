@@ -137,6 +137,19 @@ final class LibraryMarquee {
         return best.map { ($0.id, $0.frame) }
     }
 
+    /// The current content-space frame of `id` if its cell is on screen in the
+    /// latest layout; used by the pinch canvas to align its handoff pixel-exact
+    /// with the settled SwiftUI grid before withdrawing.
+    func liveFrame(of id: String) -> CGRect? {
+        guard live[id] != nil, let frame = frames[id], frame.layout == layout else { return nil }
+        return frame.rect
+    }
+
+    /// Snapshot of every photo ID whose cell is currently mounted in the grid.
+    var liveItemIDs: [String] {
+        Array(live.keys)
+    }
+
     // MARK: Drag
 
     /// Called for every change of the background's drag gesture, from the
@@ -496,8 +509,8 @@ extension View {
     }
 
     /// A photo the rubber band can select.
-    func libraryMarqueeTarget(_ id: String, marquee: LibraryMarquee) -> some View {
-        modifier(LibraryMarqueeTarget(id: id, marquee: marquee))
+    func libraryMarqueeTarget(_ id: String, marquee: LibraryMarquee, revealState: LibraryViewState? = nil) -> some View {
+        modifier(LibraryMarqueeTarget(id: id, marquee: marquee, revealState: revealState))
     }
 }
 
@@ -538,6 +551,7 @@ private struct LibraryMarqueeSelection: ViewModifier {
 private struct LibraryMarqueeTarget: ViewModifier {
     let id: String
     let marquee: LibraryMarquee
+    let revealState: LibraryViewState?
 
     func body(content: Content) -> some View {
         content
@@ -546,7 +560,12 @@ private struct LibraryMarqueeTarget: ViewModifier {
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(LibraryMarquee.space)) }) { frame in
                 marquee.report(id, frame: frame)
             }
-            .onAppear { marquee.appeared(id) }
+            .onAppear {
+                marquee.appeared(id)
+                if let revealState, revealState.pendingRevealItemID == id {
+                    revealState.appearedRevealItemID = id
+                }
+            }
             .onDisappear { marquee.disappeared(id) }
     }
 }

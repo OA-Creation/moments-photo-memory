@@ -1374,14 +1374,20 @@ struct ThumbnailView: View {
             .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             .task(id: "\(photoID)#\(cache.editions.count(of: photoID))-\(width)x\(height)") {
                 let id = photoID
-                slot.begin(id)
                 if let cached = ThumbnailCache.shared.cachedImage(for: id, width: width, height: height) {
-                    slot.finish(id, loaded: cached)
+                    // When `slot.picture == nil`, `body` already read `cached`
+                    // synchronously from RAM cache; writing `slot.finish` on
+                    // first mount would trigger a redundant second body/layout
+                    // pass. Only update `slot` when replacing an earlier image.
+                    if slot.picture != nil && (slot.photoID != id || slot.picture !== cached) {
+                        slot.finish(id, loaded: cached)
+                    }
                     #if DEBUG
                     if let probeToken { PageProbe.thumbnailReady(token: probeToken) }
                     #endif
                     return
                 }
+                slot.begin(id)
                 guard let resolvedSource = explicitSource ?? item.map(ThumbnailSource.init(item:)) else { return }
                 let hadStandIn = !slot.acceptsPreview(for: id) || ThumbnailCache.shared.bestCachedImage(for: id) != nil
                 let loaded = await ThumbnailCache.shared.image(
