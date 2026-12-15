@@ -13,6 +13,8 @@ import UserNotifications
 enum PartnerNotifier {
     /// Notifications longer than this are cut with an ellipsis.
     static let bodyLimit = 140
+    /// Maximum wait for on-device translation before posting the original text.
+    static let translationTimeout: Duration = .seconds(1)
 
     struct Content: Equatable {
         var title: String
@@ -57,17 +59,91 @@ enum PartnerNotifier {
         return String(flat.prefix(bodyLimit - 1)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
+    /// Single reusable notification-body translation hook (also reused by S5b
+    /// daily/circle notifications): translates only `.partner` text, protects
+    /// person names/nicknames, hits L0 cache immediately, waits at most `timeout`
+    /// (1 s), and falls back safely to the original text on timeout/off/error.
+    static func translatedBody(
+        for text: String,
+        id: String = "",
+        author: TranslationContentAuthor = .partner,
+        partnerName: String? = nil,
+        glossary: TranslationGlossary? = nil,
+        defaults: UserDefaults = .standard,
+        timeout: Duration = translationTimeout,
+        bridge: TranslationSyncBridge = .shared
+    ) async -> String {
+        guard author == .partner else { return shortened(text) }
+        let resolvedGlossary = bridge.effectiveGlossary(
+            defaults: defaults,
+            extraNicknames: partnerName.map { [$0] } ?? [],
+            override: glossary
+        )
+        let resolved = await bridge.translateForNotification(
+            text: text, id: id, author: author, glossary: resolvedGlossary, timeout: timeout
+        )
+        return shortened(resolved ?? text)
+    }
+
+    /// Resolves notification contents concurrently under a shared `timeout` budget.
+    static func prepareContents(
+        for notices: [SyncArrivalNotices.Notice],
+        partner: String,
+        glossary: TranslationGlossary? = nil,
+        defaults: UserDefaults = .standard,
+        timeout: Duration = translationTimeout,
+        bridge: TranslationSyncBridge = .shared
+    ) async -> [Content] {
+        guard !notices.isEmpty else { return [] }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        return await withTaskGroup(of: (Int, Content).self) { group in
+            for (index, notice) in notices.enumerated() {
+                let base = content(for: notice, partner: partner)
+                guard case .single(let arrival) = notice else {
+                    group.addTask { (index, base) }
+                    continue
+                }
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                let itemTimeout: Duration = remaining > .zero ? remaining : .zero
+                group.addTask { @MainActor in
+                    let body = await translatedBody(
+                        for: arrival.text, id: arrival.recordID, author: .partner,
+                        partnerName: partner, glossary: glossary, defaults: defaults,
+                        timeout: itemTimeout, bridge: bridge
+                    )
+                    return (index, Content(title: base.title, body: body, memoryID: base.memoryID))
+                }
+            }
+            var resolved = Array<Content?>(repeating: nil, count: notices.count)
+            for await (index, item) in group { resolved[index] = item }
+            return resolved.compactMap { $0 }
+        }
+    }
+
     /// Posts the arrivals of one fetch, asking for permission the first time.
-    static func post(_ arrivals: [SyncArrival], defaults: UserDefaults = .standard) {
+    static func post(
+        _ arrivals: [SyncArrival],
+        defaults: UserDefaults = .standard,
+        timeout: Duration = translationTimeout,
+        bridge: TranslationSyncBridge = .shared
+    ) {
         let notices = SyncArrivalNotices.notices(for: arrivals)
         guard !notices.isEmpty else { return }
         armInk(for: notices)
         let partner = AuthorNames.label(isOwn: false, defaults: defaults)
-        let contents = notices.map { content(for: $0, partner: partner) }
+        let hasSingle = notices.contains { if case .single = $0 { return true }; return false }
+        if !hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
         Task {
             let center = UNUserNotificationCenter.current()
             let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            guard granted else { return }
+            guard granted else {
+                if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
+                return
+            }
+            let contents = await prepareContents(
+                for: notices, partner: partner, defaults: defaults, timeout: timeout, bridge: bridge
+            )
+            if hasSingle { bridge.enqueuePrewarm(arrivals: arrivals, defaults: defaults) }
             for content in contents {
                 let note = UNMutableNotificationContent()
                 note.title = content.title

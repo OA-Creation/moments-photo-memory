@@ -185,3 +185,4 @@ Translation/TranslationCache.swift
 Translation/TranslationCoordinator.swift
 Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
+Translation/TranslationSyncBridge.swift
