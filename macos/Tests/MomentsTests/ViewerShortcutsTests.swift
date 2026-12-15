@@ -74,6 +74,7 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertFalse(commands.canZoom)
         XCTAssertFalse(commands.canFavorite)
         XCTAssertFalse(commands.canToggleInfo)
+        XCTAssertFalse(commands.canToggleThumbnails)
 
         commands.isOpen = true
         commands.canZoomPhoto = true
@@ -82,13 +83,15 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertTrue(commands.canZoom)
         XCTAssertTrue(commands.canFavorite)
         XCTAssertTrue(commands.canToggleInfo)
+        XCTAssertTrue(commands.canToggleThumbnails)
 
-        // While typing in a text field, ⌘↑ / Z / . disable so the field keeps them, while ⌘I stays available.
+        // While typing in a text field, ⌘↑ / Z / . / ⌥S disable so the field keeps them, while ⌘I stays available.
         commands.isTyping = true
         XCTAssertFalse(commands.canClose)
         XCTAssertFalse(commands.canZoom)
         XCTAssertFalse(commands.canFavorite)
         XCTAssertTrue(commands.canToggleInfo)
+        XCTAssertFalse(commands.canToggleThumbnails)
 
         // While a modal sheet or delete alert is open, none of the viewer shortcuts run.
         commands.isTyping = false
@@ -97,12 +100,15 @@ final class ViewerShortcutsTests: XCTestCase {
         XCTAssertFalse(commands.canZoom)
         XCTAssertFalse(commands.canFavorite)
         XCTAssertFalse(commands.canToggleInfo)
+        XCTAssertFalse(commands.canToggleThumbnails)
 
         commands.reset()
         XCTAssertFalse(commands.isOpen)
         XCTAssertFalse(commands.isShowingInfo)
+        XCTAssertFalse(commands.isShowingThumbnails)
         XCTAssertFalse(commands.isFavorite)
         XCTAssertFalse(commands.canClose)
         XCTAssertFalse(commands.canToggleInfo)
+        XCTAssertFalse(commands.canToggleThumbnails)
     }
 }
