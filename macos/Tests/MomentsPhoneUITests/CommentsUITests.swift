@@ -52,6 +52,51 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the reply sent from the notification card did not appear under the memory")
     }
 
+    func testCommentActionButtonsMeetMinimumTouchTargetAndInlineComposerCanBeCancelled() {
+        launch(open: "photo/D0017")
+        _ = expect("writing.memory", "photo page did not open for D0017")
+
+        let replyButton: XCUIElement = expectScrolled(
+            "comments.reply.demo-comment-1",
+            "the Reply button under the partner's comment is missing"
+        )
+        let deleteButton: XCUIElement = expectScrolled(
+            "comments.delete.demo-comment-2",
+            "the Delete button under own reply is missing"
+        )
+        let writeBackButton: XCUIElement = expectScrolled(
+            "comments.writeBack.demo-memory-D0017-me",
+            "the Write back button under the memory is missing"
+        )
+
+        XCTAssertGreaterThanOrEqual(replyButton.frame.width, 44, "Reply touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(replyButton.frame.height, 44, "Reply touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(deleteButton.frame.width, 44, "Delete touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(deleteButton.frame.height, 44, "Delete touch target height must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(writeBackButton.frame.width, 44, "Write back touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(writeBackButton.frame.height, 44, "Write back touch target height must be at least 44pt")
+
+        replyButton.tap()
+
+        let field: XCUIElement = expectScrolled(
+            "comments.composer.field",
+            "tapping Reply did not open the inline composer"
+        )
+        let cancel: XCUIElement = expect(
+            "comments.composer.cancel",
+            "the inline reply composer must provide a close/cancel button"
+        )
+        XCTAssertGreaterThanOrEqual(cancel.frame.width, 44, "Cancel touch target width must be at least 44pt")
+        XCTAssertGreaterThanOrEqual(cancel.frame.height, 44, "Cancel touch target height must be at least 44pt")
+
+        cancel.tap()
+
+        XCTAssertTrue(
+            field.waitForNonExistence(timeout: timeout),
+            "tapping Close did not collapse the inline reply composer"
+        )
+    }
+
     private func waitForEnabled(_ element: XCUIElement, timeout wait: TimeInterval = 5) -> Bool {
         let deadline: Date = Date().addingTimeInterval(wait)
         while Date() < deadline {

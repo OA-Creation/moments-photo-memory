@@ -386,10 +386,12 @@ enum ChapterReadAccessibility {
         locale: Locale
     ) -> String {
         var parts: [String] = []
-        if let placeName, !placeName.isEmpty {
-            parts.append(placeName)
-        } else if !title.isEmpty {
-            parts.append(title)
+        let trimmedPlace: String? = placeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle: String = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedPlace, !trimmedPlace.isEmpty {
+            parts.append(trimmedPlace)
+        } else if !trimmedTitle.isEmpty {
+            parts.append(trimmedTitle)
         }
         if let date {
             parts.append(date.formatted(.dateTime.month().day().hour().minute().locale(locale)))

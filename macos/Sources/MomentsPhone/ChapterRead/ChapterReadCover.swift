@@ -252,6 +252,7 @@ struct ChapterReadCover: View {
                     .disabled(true)
                     .glassEffect(PhoneGlass.onPhoto.glass(interactive: false), in: Capsule())
                     .accessibilityLabel("Film")
+                    .accessibilityValue(String(localized: "Loading"))
                     .accessibilityIdentifier("chapter.film.play")
                 } else {
                     PhoneGlassButton(
@@ -383,6 +384,7 @@ struct ChapterReadTopBar: View {
                     leadingWidth = width
                 }
             }
+            .accessibilitySortPriority(3)
             .accessibilityIdentifier("chapter.back")
 
             Spacer(minLength: ChapterReadTopBarLayout.controlSpacing)
@@ -399,6 +401,7 @@ struct ChapterReadTopBar: View {
                 }
             }
             .layoutPriority(1)
+            .accessibilitySortPriority(1)
             .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
                 proxy.size.width
             } action: { (width: CGFloat) in
@@ -430,6 +433,7 @@ struct ChapterReadTopBar: View {
                     .allowsHitTesting(false)
                     .transition(.opacity)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilitySortPriority(2)
                     .accessibilityIdentifier("chapter.bar.title")
             }
         }

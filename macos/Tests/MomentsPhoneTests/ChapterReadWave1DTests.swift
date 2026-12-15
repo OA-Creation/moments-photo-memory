@@ -58,6 +58,37 @@ final class ChapterReadWave1DTests: XCTestCase {
         XCTAssertEqual(label, "Morning coffee")
     }
 
+    func testPhotoAccessibilityLabelTrimsWhitespaceBeforeFallback() {
+        let photoLabel = ChapterReadAccessibility.photoLabel(
+            placeName: "   \n ",
+            title: "\t  ",
+            date: nil,
+            isVideo: false,
+            locale: Locale(identifier: "en_US")
+        )
+        XCTAssertEqual(photoLabel, String(localized: "Photo"))
+
+        let videoLabel = ChapterReadAccessibility.photoLabel(
+            placeName: "  ",
+            title: " \n ",
+            date: nil,
+            isVideo: true,
+            locale: Locale(identifier: "en_US")
+        )
+        XCTAssertEqual(videoLabel, String(localized: "Video"))
+    }
+
+    // MARK: - Unified comment composer presentation (iOS-5.3)
+
+    func testMemoryCommentsPresentationAllowsCancelOnlyForOnDemandComposersAndKeepsOpenPhotoReachable() {
+        XCTAssertTrue(MemoryCommentsPresentation.showsCancelButton(alwaysShowsComposer: false))
+        XCTAssertFalse(MemoryCommentsPresentation.showsCancelButton(alwaysShowsComposer: true))
+
+        XCTAssertTrue(MemoryCommentsPresentation.showsOpenPhotoLink(hasOpenPhotoRoute: true, hasThreads: true))
+        XCTAssertFalse(MemoryCommentsPresentation.showsOpenPhotoLink(hasOpenPhotoRoute: true, hasThreads: false))
+        XCTAssertFalse(MemoryCommentsPresentation.showsOpenPhotoLink(hasOpenPhotoRoute: false, hasThreads: true))
+    }
+
     // MARK: - Collapsed ChapterReadTopBar centering (iOS-5.1)
 
     func testCollapsedTitleUsesSymmetricPaddingWhenTrailingGroupIsWiderThanBackButton() {
