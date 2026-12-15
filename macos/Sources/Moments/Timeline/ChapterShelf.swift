@@ -510,6 +510,19 @@ final class ChapterShelf {
     @ObservationIgnored private var faceFocusByPhoto: [String: CoverFocus] = [:]
     /// Lazily computed Vision focus per photo when no stored or face focus exists.
     @ObservationIgnored private var computedFocusByPhoto: [String: CoverFocus] = [:]
+    /// In-flight Vision focus tasks keyed by photo ID to deduplicate concurrent requests.
+    @ObservationIgnored private var inFlightFocus: [String: Task<CoverFocus, Never>] = [:]
+    /// Cached `TripCoverChoice` dictionary keyed by raw stored string.
+    @ObservationIgnored private var cachedManualCovers: (raw: String, choices: [String: String])?
+    /// Cached `NearestPlaceIndex` reused across rebuilds when places did not move.
+    @ObservationIgnored private var cachedPlaceIndex: (serial: Int, placeRevision: Int, index: NearestPlaceIndex)?
+    /// Structural store revisions at the last completed full build.
+    @ObservationIgnored private var lastBuiltStructureKey: ShelfStructureKey?
+    /// Whether the last completed build read a current `ReplicaSnapshot`.
+    @ObservationIgnored private var lastBuiltWasCurrent = false
+    /// Counts full timeline builds completed (used by unit tests to verify
+    /// lightweight paths skip redundant full rebuilds).
+    @ObservationIgnored private(set) var fullBuildCount = 0
     /// Burst stack index computed off-main from `PhotoRecord`s during shelf build.
     @ObservationIgnored private var stackIndex: PhotoStackIndex = .empty
     /// Cross-partner duplicate resolution across chapters on the shelf.
@@ -671,12 +684,22 @@ final class ChapterShelf {
     /// True when the user explicitly chose a manual cover for `chapterID`.
     func hasManualCover(for chapterID: String) -> Bool {
         _ = decisionRevision
-        let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        let chosen = decodedManualCovers()
         guard let hand = chosen[chapterID], !hand.isEmpty else { return false }
         if let chapter = chapters[chapterID] {
             return chapter.containsItem(id: hand) || chapter.containsItem(id: duplicateResolution.primaryID(for: hand))
         }
         return true
+    }
+
+    private func decodedManualCovers() -> [String: String] {
+        let raw: String = decisions.string(forKey: TripCoverChoice.defaultsKey) ?? ""
+        if let cachedManualCovers, cachedManualCovers.raw == raw {
+            return cachedManualCovers.choices
+        }
+        let decoded: [String: String] = TripCoverChoice.decode(raw)
+        cachedManualCovers = (raw, decoded)
+        return decoded
     }
 
     /// Best framing focus for a chapter's cover photo:
@@ -705,19 +728,30 @@ final class ChapterShelf {
         return computedFocusByPhoto[photoID]
     }
 
-    /// Computes face/saliency focus off the main thread once for `photoID` when
-    /// no focus is stored yet, caching the result in memory for this session.
+    /// Computes face/saliency focus on `VisionLane` (never on Swift's
+    /// cooperative pool) once for `photoID` when no focus is stored yet,
+    /// deduplicating concurrent requests and caching the result in memory.
     func ensureFocus(for photoID: String, image: CGImage) async -> CoverFocus? {
         if let existing = photoFocus(for: photoID) {
             return existing
         }
-        let computed: CoverFocus? = await Task.detached(priority: .utility) {
-            ChapterCoverLooks.focus(of: image)
-        }.value
-        let resolved = computed ?? CoverFocus(x: 0.5, y: 0.5)
-        computedFocusByPhoto[photoID] = resolved
-        decisionRevision &+= 1
-        return resolved
+        if let inFlight = inFlightFocus[photoID] {
+            return await inFlight.value
+        }
+        let task = Task<CoverFocus, Never> { @MainActor [weak self] in
+            let computed: CoverFocus? = await VisionLane.run {
+                ChapterCoverLooks.focus(of: image)
+            }
+            let resolved = computed ?? CoverFocus(x: 0.5, y: 0.5)
+            if let self {
+                self.computedFocusByPhoto[photoID] = resolved
+                self.inFlightFocus.removeValue(forKey: photoID)
+                self.decisionRevision &+= 1
+            }
+            return resolved
+        }
+        inFlightFocus[photoID] = task
+        return await task.value
     }
 
     /// Natural aspect ratio (`width / height`) for `photoID`, if known.
@@ -910,7 +944,7 @@ final class ChapterShelf {
 
     /// Re-applies cover choices and framing decisions to already-built cards.
     func reloadDecisionViews() {
-        let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
         cards = cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
@@ -920,12 +954,42 @@ final class ChapterShelf {
         decisionRevision &+= 1
     }
 
+    private struct ShelfStructureKey: Equatable {
+        let serial: Int
+        let photoPlaceRevision: Int
+        let chapterSourcesRevision: Int
+        let photoFaceRevision: Int
+    }
+
     /// Builds the shelf again when the library moved since the last build.
     /// Returns true when the shelf now matches the library.
     @discardableResult
     func refresh() async -> Bool {
         let key: Int = buildKey
         if key == builtKey { return true }
+        let structureKey = ShelfStructureKey(
+            serial: store.serial,
+            photoPlaceRevision: store.photoPlaceRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
+            photoFaceRevision: store.photoFaceRevision
+        )
+        // When only `photoReplica.generation` moved after a current build
+        // (for example a favorite or comment save that touched no photo,
+        // place, chapter, memory or face), update merged favorites without
+        // rebuilding the whole timeline.
+        if isBuilt,
+           lastBuiltWasCurrent,
+           lastBuiltStructureKey == structureKey,
+           let replicaSnapshot = store.photoReplica.photosSnapshot() {
+            let updatedFavorites = Self.mergedFavorites(from: replicaSnapshot, resolution: duplicateResolution)
+            let changed: Bool = updatedFavorites != mergedFavoriteIDs
+            mergedFavoriteIDs = updatedFavorites
+            if changed && !duplicateResolution.isEmpty {
+                revision &+= 1
+            }
+            builtKey = key
+            return key == buildKey
+        }
         buildsBegun += 1
         let build: Int = buildsBegun
         guard let photos: ChaptersPhotoSource.Photos = await ChaptersPhotoSource.photos(from: store),
@@ -946,10 +1010,28 @@ final class ChapterShelf {
                     endDate: trip.endDate
                 )
             }
-        let index: NearestPlaceIndex = NearestPlaceIndex(places: store.places)
+        let serial: Int = store.serial
+        let placeRevision: Int = store.placeRevision
+        let reusedPlaceIndex: NearestPlaceIndex? = (cachedPlaceIndex?.serial == serial && cachedPlaceIndex?.placeRevision == placeRevision)
+            ? cachedPlaceIndex?.index
+            : nil
+        let placeTable: PlaceTable? = reusedPlaceIndex == nil ? store.photoReplica.placeTable() : nil
+        let fallbackPlaceEntries: [NearestPlaceIndex.Entry]
+        if reusedPlaceIndex == nil && placeTable == nil {
+            fallbackPlaceEntries = store.places.compactMap { place in
+                guard let latitude = place.latitude, let longitude = place.longitude,
+                      let name = PlaceDisplayName.resolvedName(of: place) else { return nil }
+                return NearestPlaceIndex.Entry(point: GeoPoint(latitude: latitude, longitude: longitude), name: name)
+            }
+        } else {
+            fallbackPlaceEntries = []
+        }
         let calendar: Calendar = calendar
         let snapshots: [TimelineItemSnapshot] = photos.snapshots
         let built = await Task.detached(priority: .userInitiated) { () -> ShelfBuildOutput in
+            let index: NearestPlaceIndex = reusedPlaceIndex
+                ?? placeTable.map(NearestPlaceIndex.init(placeTable:))
+                ?? NearestPlaceIndex(entries: fallbackPlaceEntries)
             let hinted: [TimelineItemSnapshot] = snapshots.map { (snapshot: TimelineItemSnapshot) -> TimelineItemSnapshot in
                 snapshot.withPlaceHint(snapshot.chapterPlaceHint(in: index))
             }
@@ -968,6 +1050,7 @@ final class ChapterShelf {
             let offlinePlaces = ChapterShelf.extractOfflinePlaces(for: shelved)
             return ShelfBuildOutput(
                 shelved: shelved,
+                placeIndex: index,
                 aspectRatios: aspects,
                 faceFocuses: faceFocuses,
                 stackIndex: stacks,
@@ -988,6 +1071,7 @@ final class ChapterShelf {
             }
         }
         self.photos = byPhoto
+        cachedPlaceIndex = (serial, placeRevision, built.placeIndex)
         aspectRatios = built.aspectRatios
         faceFocusByPhoto = built.faceFocuses
         stackIndex = built.stackIndex
@@ -995,7 +1079,7 @@ final class ChapterShelf {
         memoryOwnerByID = built.memoryOwnerByID
         mergedFavoriteIDs = built.mergedFavoriteIDs
         offlinePlacesByChapterID = built.offlinePlacesByChapterID
-        let chosen = TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "")
+        let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
         cards = shelved.map { (chapter: TimelineTrip) -> ChapterCard in
             let coverIDs = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: built.duplicateResolution)
@@ -1006,6 +1090,9 @@ final class ChapterShelf {
             )
         }
         isBuilt = true
+        fullBuildCount &+= 1
+        lastBuiltStructureKey = structureKey
+        lastBuiltWasCurrent = replicaSnapshot != nil
         revision &+= 1
         // A save during the build leaves the key moved: the next refresh
         // builds again.
@@ -1013,8 +1100,20 @@ final class ChapterShelf {
         return key == buildKey
     }
 
+    nonisolated private static func mergedFavorites(
+        from snapshot: ReplicaSnapshot,
+        resolution: CrossPartnerDuplicateResolution
+    ) -> Set<String> {
+        var result = Set<String>()
+        for (_, record) in snapshot.tables.recordByRow where !record.isDeleted && record.isFavorite {
+            result.insert(resolution.primaryID(for: record.id))
+        }
+        return result
+    }
+
     private struct ShelfBuildOutput: Sendable {
         let shelved: [TimelineTrip]
+        let placeIndex: NearestPlaceIndex
         let aspectRatios: [String: Double]
         let faceFocuses: [String: CoverFocus]
         let stackIndex: PhotoStackIndex

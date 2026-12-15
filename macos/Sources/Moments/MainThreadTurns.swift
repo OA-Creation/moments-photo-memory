@@ -65,6 +65,9 @@ enum MainThreadTurns {
     private nonisolated static let trackingMode: String = RunLoop.Mode.tracking.rawValue
     #endif
 
+    /// Whether `start()` has installed the main run loop observer.
+    static var isRunning: Bool { observer != nil }
+
     /// Seconds since the person last clicked, scrolled, dragged or typed in
     /// Moments; `nil` before any input, and before `start()`.
     static var secondsSinceInput: Double? {

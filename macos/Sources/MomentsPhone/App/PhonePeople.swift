@@ -47,6 +47,15 @@ final class PhonePeople {
     @ObservationIgnored private let avatars: PersonAvatarFiles?
     @ObservationIgnored private let authorNamesDefaults: UserDefaults?
     @ObservationIgnored private let avatarCache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private var avatarFileStamps: [String: AvatarFileStamp] = [:]
+    @ObservationIgnored private var avatarPrewarmTask: Task<Void, Never>?
+    @ObservationIgnored private var builtKey: Int?
+
+    private struct AvatarFileStamp: Equatable, Sendable {
+        let path: String
+        let modified: Date?
+        let size: Int?
+    }
 
     init(
         store: LibraryStore,
@@ -61,15 +70,26 @@ final class PhonePeople {
         avatarCache.countLimit = 128
     }
 
-    /// Moves whenever synced people, faces, or decisions may have changed.
+    /// Moves whenever synced people, faces, relations, or initial hydration state
+    /// may have changed. Intentionally excludes `writtenTextRevision` so typing
+    /// or auto-saving memories never invalidates people or avatar caches.
     var buildKey: Int {
         var hasher = Hasher()
         hasher.combine(store.serial)
+        hasher.combine(store.isInitialLoadInProgress)
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.keyFaceRevision)
         hasher.combine(store.relationRevision)
-        hasher.combine(store.writtenTextRevision)
         return hasher.finalize()
+    }
+
+    /// Runs `refresh()` only when `buildKey` has moved since the last refresh,
+    /// avoiding duplicate cold-launch reloads between `PhoneSession.openOwn`
+    /// and `PhoneRootView`'s `.task(id:)`.
+    func refreshIfNeeded() {
+        let key: Int = buildKey
+        guard builtKey != key else { return }
+        refresh()
     }
 
     /// Visible person IDs appearing in `photoID`.
@@ -109,6 +129,12 @@ final class PhonePeople {
         let rawByPhoto: [String: Set<String>]
         if !storeIndex.isEmpty {
             rawByPhoto = storeIndex
+        } else if store.isInitialLoadInProgress {
+            // Never bypass LibraryStore's asynchronous hydration with a
+            // main-thread whole-table FaceObservation fetch during cold launch.
+            // `buildKey` includes `store.isInitialLoadInProgress`, so once
+            // hydration completes `refreshIfNeeded()` reloads from `storeIndex`.
+            rawByPhoto = [:]
         } else {
             let faces: [FaceObservation] = (try? context.fetch(FetchDescriptor<FaceObservation>())) ?? []
             var fallback: [String: Set<String>] = [:]
@@ -163,10 +189,74 @@ final class PhonePeople {
             AuthorNamesFollowPeople.apply(people: fetchedPeople, relations: relations, defaults: authorNamesDefaults)
         }
 
-        avatarCache.removeAllObjects()
+        // Retain cached avatar UIImages whose backing file is unchanged;
+        // evict only removed or modified files and prewarm missing ones off-main.
+        var nextStamps: [String: AvatarFileStamp] = [:]
+        var urlsToPrewarm: [URL] = []
+        for entry in entries {
+            guard let url = entry.avatarFileURL else { continue }
+            let stamp = Self.fileStamp(for: url, fileManager: fileManager)
+            nextStamps[entry.id] = stamp
+            let key = url.path as NSString
+            if avatarFileStamps[entry.id] != stamp {
+                avatarCache.removeObject(forKey: key)
+            }
+            if avatarCache.object(forKey: key) == nil {
+                urlsToPrewarm.append(url)
+            }
+        }
+        for (oldID, oldStamp) in avatarFileStamps where nextStamps[oldID] == nil {
+            avatarCache.removeObject(forKey: oldStamp.path as NSString)
+        }
+        avatarFileStamps = nextStamps
+
         people = entries
         personIDsByPhoto = filteredByPhoto
+        builtKey = buildKey
         revision &+= 1
+        prewarmAvatars(urlsToPrewarm)
+    }
+
+    private func prewarmAvatars(_ urls: [URL]) {
+        avatarPrewarmTask?.cancel()
+        guard !urls.isEmpty else {
+            avatarPrewarmTask = nil
+            return
+        }
+        let maxPixelSize: Int = PersonAvatarFiles.maxPixelSize
+        avatarPrewarmTask = Task { @MainActor [weak self] in
+            let decoded: [(path: String, image: UIImage)] = await Task.detached(priority: .utility) { () -> [(path: String, image: UIImage)] in
+                var results: [(path: String, image: UIImage)] = []
+                results.reserveCapacity(urls.count)
+                for url in urls {
+                    if Task.isCancelled { break }
+                    guard let cgImage = ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize) else { continue }
+                    results.append((url.path, UIImage(cgImage: cgImage)))
+                }
+                return results
+            }.value
+            guard let self, !Task.isCancelled, !decoded.isEmpty else { return }
+            var addedNew = false
+            for item in decoded {
+                let key = item.path as NSString
+                if self.avatarCache.object(forKey: key) == nil {
+                    self.avatarCache.setObject(item.image, forKey: key)
+                    addedNew = true
+                }
+            }
+            if addedNew {
+                self.revision &+= 1
+            }
+        }
+    }
+
+    private static func fileStamp(for url: URL, fileManager: FileManager) -> AvatarFileStamp {
+        let attributes = try? fileManager.attributesOfItem(atPath: url.path)
+        return AvatarFileStamp(
+            path: url.path,
+            modified: attributes?[.modificationDate] as? Date,
+            size: attributes?[.size] as? Int
+        )
     }
 
     private static func loadAvatarImage(from url: URL, cache: NSCache<NSString, UIImage>) -> UIImage? {
