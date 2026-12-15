@@ -433,4 +433,170 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         XCTAssertEqual(betaStatusAfter.pendingCount, 1)
         XCTAssertEqual(betaKeysAfter, [SyncRecordKey(.dailyMoment, "beta-fetched")])
     }
+
+    private func makeSharedTripCK(id: String, name: String, zoneID: CKRecordZone.ID) throws -> CKRecord {
+        try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .trip, id: id, fields: [
+                "name": .string(name),
+                "updatedAt": .date(t0),
+                "updatedBy": .string("_owner"),
+                SyncSchema.idField: .string(id),
+                SyncSchema.formatField: .int(1)
+            ]),
+            space: .shared,
+            recordName: SyncRecordName.make(type: .trip, id: id),
+            zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+    }
+
+    /// Regression test: `.zoneNotFound` / `.userDeletedZone` on a `.circle(id:)`
+    /// slot must never call `shareEnded()` or alter the couple `.partnerShared`
+    /// slot's state, status, or share lifecycle across sharedDatabase, private
+    /// pending-deletion, and iPhone push-only topologies, while `.partnerShared`
+    /// keeps its exact original behavior.
+    @MainActor
+    func testCircleZoneNotFoundDoesNotEndPartnerShareWhilePartnerSharedPreservesBehavior() async throws {
+        // 1. Shared database (participant hosting both partnerShared and a friend's circle).
+        let sharedDBContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(sharedDBContainer)
+        let partnerAccounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
+        let sharedDBCoupleZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+        let sharedDBCircleZone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "circle-alpha"), ownerName: "_friend")
+        let sharedDBEngine = try CloudSyncEngine.makeForTesting(
+            container: sharedDBContainer,
+            scope: .sharedDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedDBCoupleZone, stateFolder: dir("znf-sdb-shared")),
+                .init(kind: .circle(id: "circle-alpha"), zoneID: sharedDBCircleZone, stateFolder: dir("znf-sdb-circle"))
+            ],
+            accounts: partnerAccounts,
+            previews: SharedPreviewFiles(folder: dir("znf-sdb-previews"))
+        )
+        let sharedDBEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await sharedDBEngine.setShareEndedHandler { sharedDBEnded.withLock { $0 += 1 } }
+
+        let coupleTripCK = try makeSharedTripCK(id: "t-couple-sdb", name: "Couple Trip", zoneID: sharedDBCoupleZone)
+        await sharedDBEngine.testApplyFetched(modifications: [coupleTripCK], deletions: [])
+        await sharedDBEngine.testSeedFetchTrouble(.offline, in: .shared)
+        let sdbKeysBefore = await sharedDBEngine.currentZoneKeys(zoneID: sharedDBCoupleZone)
+        let sdbStatusBefore = await sharedDBEngine.status(for: sharedDBCoupleZone)
+        XCTAssertEqual(sdbKeysBefore, [SyncRecordKey(.trip, "t-couple-sdb")])
+        XCTAssertEqual(sdbStatusBefore.trouble, .offline)
+
+        await sharedDBEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: sharedDBCircleZone)
+        await sharedDBEngine.testSimulateZoneNotFound(.userDeletedZone, forZoneID: sharedDBCircleZone)
+        XCTAssertEqual(sharedDBEnded.withLock { $0 }, 0)
+        let sdbKeysAfterCircle = await sharedDBEngine.currentZoneKeys(zoneID: sharedDBCoupleZone)
+        let sdbStatusAfterCircle = await sharedDBEngine.status(for: sharedDBCoupleZone)
+        XCTAssertEqual(sdbKeysAfterCircle, sdbKeysBefore)
+        XCTAssertEqual(sdbStatusAfterCircle, sdbStatusBefore)
+
+        // Original partnerShared behavior: sharedDatabase zoneNotFound still ends the share.
+        await sharedDBEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: sharedDBCoupleZone)
+        XCTAssertEqual(sharedDBEnded.withLock { $0 }, 1)
+        let sdbKeysAfterPartner = await sharedDBEngine.currentZoneKeys(zoneID: sharedDBCoupleZone)
+        let sdbStatusAfterPartner = await sharedDBEngine.status(for: sharedDBCoupleZone)
+        XCTAssertTrue(sdbKeysAfterPartner.isEmpty)
+        XCTAssertNil(sdbStatusAfterPartner.trouble)
+
+        // 2. Private database Mac (owner hosting partnerShared + own + circle).
+        let privateMacContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(privateMacContainer)
+        try seedLibrary(in: privateMacContainer)
+        let privateMacEngine = try CloudSyncEngine.makeForTesting(
+            container: privateMacContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("znf-mac-shared")),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("znf-mac-own"), recordNameKey: ownKey),
+                .init(kind: .circle(id: "circle-alpha"), zoneID: alphaCircleZoneID, stateFolder: dir("znf-mac-circle"))
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("znf-mac-previews"))
+        )
+        let privateMacEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await privateMacEngine.setShareEndedHandler { privateMacEnded.withLock { $0 += 1 } }
+
+        _ = await privateMacEngine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        _ = await privateMacEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+        _ = await privateMacEngine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+        await privateMacEngine.testSeedFetchTrouble(.offline, in: .shared)
+        let macSharedKeysBefore = await privateMacEngine.currentZoneKeys(zoneID: sharedZoneID)
+        let macOwnKeysBefore = await privateMacEngine.currentZoneKeys(zoneID: ownZoneID)
+        let macSharedStatusBefore = await privateMacEngine.status(for: sharedZoneID)
+        XCTAssertFalse(macSharedKeysBefore.isEmpty)
+        XCTAssertFalse(macOwnKeysBefore.isEmpty)
+        XCTAssertEqual(macSharedStatusBefore.trouble, .offline)
+
+        // Deleting a circle marks only that circle pending deletion; zoneNotFound / userDeletedZone on it must not touch partnerShared.
+        try await privateMacEngine.setZonePendingDeletion(true, zoneID: alphaCircleZoneID)
+        await privateMacEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: alphaCircleZoneID)
+        await privateMacEngine.testSimulateZoneNotFound(.userDeletedZone, forZoneID: alphaCircleZoneID)
+        XCTAssertEqual(privateMacEnded.withLock { $0 }, 0)
+        let macSharedKeysAfterCircle = await privateMacEngine.currentZoneKeys(zoneID: sharedZoneID)
+        let macSharedStatusAfterCircle = await privateMacEngine.status(for: sharedZoneID)
+        let macOwnKeysAfterCircle = await privateMacEngine.currentZoneKeys(zoneID: ownZoneID)
+        XCTAssertEqual(macSharedKeysAfterCircle, macSharedKeysBefore)
+        XCTAssertEqual(macSharedStatusAfterCircle, macSharedStatusBefore)
+        XCTAssertEqual(macOwnKeysAfterCircle, macOwnKeysBefore)
+
+        // Original partnerShared behavior on private Mac: without pending deletion it recreates (does not end); with pending deletion it ends only partnerShared.
+        await privateMacEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: sharedZoneID)
+        XCTAssertEqual(privateMacEnded.withLock { $0 }, 0)
+        let macSharedKeysStillLive = await privateMacEngine.currentZoneKeys(zoneID: sharedZoneID)
+        XCTAssertEqual(macSharedKeysStillLive, macSharedKeysBefore)
+
+        try await privateMacEngine.setZonePendingDeletion(true, zoneID: sharedZoneID)
+        await privateMacEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: sharedZoneID)
+        XCTAssertEqual(privateMacEnded.withLock { $0 }, 1)
+        let macSharedKeysAfterEnd = await privateMacEngine.currentZoneKeys(zoneID: sharedZoneID)
+        let macSharedStatusAfterEnd = await privateMacEngine.status(for: sharedZoneID)
+        let macOwnKeysAfterEnd = await privateMacEngine.currentZoneKeys(zoneID: ownZoneID)
+        XCTAssertTrue(macSharedKeysAfterEnd.isEmpty)
+        XCTAssertNil(macSharedStatusAfterEnd.trouble)
+        XCTAssertEqual(macOwnKeysAfterEnd, macOwnKeysBefore)
+
+        // 3. Private database iPhone (phonePushOnly hosting partnerShared + own + circle).
+        let phoneContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(phoneContainer)
+        let phoneEngine = try CloudSyncEngine.makeForTesting(
+            container: phoneContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("znf-ph-shared"), phonePushOnly: true),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("znf-ph-own"), phonePushOnly: true, recordNameKey: ownKey),
+                .init(kind: .circle(id: "circle-alpha"), zoneID: alphaCircleZoneID, stateFolder: dir("znf-ph-circle"), phonePushOnly: true)
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("znf-ph-previews"))
+        )
+        let phoneEnded = OSAllocatedUnfairLock<Int>(initialState: 0)
+        await phoneEngine.setShareEndedHandler { phoneEnded.withLock { $0 += 1 } }
+
+        let phoneTripCK = try makeSharedTripCK(id: "t-couple-phone", name: "Phone Shared", zoneID: sharedZoneID)
+        await phoneEngine.testApplyFetched(modifications: [phoneTripCK], deletions: [])
+        await phoneEngine.testSeedFetchTrouble(.offline, in: .shared)
+        let phoneSharedKeysBefore = await phoneEngine.currentZoneKeys(zoneID: sharedZoneID)
+        let phoneSharedStatusBefore = await phoneEngine.status(for: sharedZoneID)
+        XCTAssertEqual(phoneSharedKeysBefore, [SyncRecordKey(.trip, "t-couple-phone")])
+        XCTAssertEqual(phoneSharedStatusBefore.trouble, .offline)
+
+        await phoneEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: alphaCircleZoneID)
+        await phoneEngine.testSimulateZoneNotFound(.userDeletedZone, forZoneID: alphaCircleZoneID)
+        XCTAssertEqual(phoneEnded.withLock { $0 }, 0)
+        let phoneSharedKeysAfterCircle = await phoneEngine.currentZoneKeys(zoneID: sharedZoneID)
+        let phoneSharedStatusAfterCircle = await phoneEngine.status(for: sharedZoneID)
+        XCTAssertEqual(phoneSharedKeysAfterCircle, phoneSharedKeysBefore)
+        XCTAssertEqual(phoneSharedStatusAfterCircle, phoneSharedStatusBefore)
+
+        // Original partnerShared behavior on phonePushOnly: userDeletedZone still ends the share.
+        await phoneEngine.testSimulateZoneNotFound(.userDeletedZone, forZoneID: sharedZoneID)
+        XCTAssertEqual(phoneEnded.withLock { $0 }, 1)
+        let phoneSharedKeysAfterEnd = await phoneEngine.currentZoneKeys(zoneID: sharedZoneID)
+        let phoneSharedStatusAfterEnd = await phoneEngine.status(for: sharedZoneID)
+        XCTAssertTrue(phoneSharedKeysAfterEnd.isEmpty)
+        XCTAssertNil(phoneSharedStatusAfterEnd.trouble)
+    }
 }

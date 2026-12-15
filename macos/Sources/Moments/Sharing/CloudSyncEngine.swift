@@ -2004,7 +2004,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func handleZoneNotFound(
         in slot: ZoneSlot,
-        engine: CKSyncEngine,
+        engine: CKSyncEngine?,
         code: CKError.Code,
         handledOwnZoneDeletion: inout Bool
     ) async {
@@ -2015,14 +2015,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let reason: OwnZoneRemoteDeletionReason = code == .userDeletedZone ? .userPurged : .zoneDeleted
                 await handleOwnZoneRemotelyDeleted(slot: slot, engine: engine, reason: reason)
             } else if !slot.phonePushOnly, scope == .privateDatabase {
-                engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
+                engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
             }
             return
         }
         if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
-            engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
-        } else {
+            engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
+        } else if slot.kind == .partnerShared {
             shareEnded()
+        } else {
+            MomentsLog.notice(.sharing, "non-partner-zone-not-found")
         }
     }
 
@@ -2972,6 +2974,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testSimulateDirectReadZoneGone(_ error: CKError, in space: SyncSpace) async {
         guard let slot = slot(space: space) else { return }
         await directReadFailed(error, in: slot)
+    }
+
+    /// Test-only helper: exercises `handleZoneNotFound` with a simulated
+    /// `.zoneNotFound` or `.userDeletedZone` send failure for `zoneID`.
+    func testSimulateZoneNotFound(_ code: CKError.Code, forZoneID zoneID: CKRecordZone.ID) async {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        var handledOwnZoneDeletion = false
+        await handleZoneNotFound(
+            in: slot,
+            engine: engine,
+            code: code,
+            handledOwnZoneDeletion: &handledOwnZoneDeletion
+        )
     }
 
     /// Test-only helper: returns whether any own-zone records remain locally.
