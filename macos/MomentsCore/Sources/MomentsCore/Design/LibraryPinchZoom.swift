@@ -43,7 +43,19 @@ public enum LibraryPinchZoom {
     /// fingers, twice as wide). Past the largest or smallest step it gives
     /// at most `overshoot` more, ever more stiffly.
     public static func fingerWidth(startColumns: Int, magnification: Double, steps: [Int], gridWidth: Double) -> Double {
-        let start = photoWidth(columns: startColumns, gridWidth: gridWidth)
+        fingerWidth(
+            startWidth: photoWidth(columns: startColumns, gridWidth: gridWidth),
+            magnification: magnification,
+            steps: steps,
+            gridWidth: gridWidth
+        )
+    }
+
+    /// Same as `fingerWidth(startColumns:...)`, starting from an explicit visual
+    /// photo width (for example when a new pinch interrupts an in-flight settle
+    /// glide mid-scale).
+    public static func fingerWidth(startWidth: Double, magnification: Double, steps: [Int], gridWidth: Double) -> Double {
+        let start = startWidth.isFinite && startWidth > 0 ? startWidth : 1
         let raw = start * max(magnification, 0.01)
         guard let fewest = steps.min(), let most = steps.max() else { return raw }
         let largest = photoWidth(columns: fewest, gridWidth: gridWidth)

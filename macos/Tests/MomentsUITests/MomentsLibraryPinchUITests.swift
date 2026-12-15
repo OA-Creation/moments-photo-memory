@@ -225,9 +225,9 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         for round in 1...10 {
             let beforeSmaller = pinchReport(app)
             let sliderBeforeSmaller = sliderValue(slider)
-            // Allow gesture + 1-cell/tick settle + post-reveal frame clock to finish
+            // Allow gesture + visible-first settle (~0.35 s) + post-reveal frame clock to finish
             // before XCUITest queries accessibility so AX snapshots never overlap measurement.
-            pinch(total: -0.60, steps: 30, at: finger, waitAfter: 3.0)
+            pinch(total: -0.60, steps: 30, at: finger, waitAfter: 1.0)
             let smaller = pinchFrames(app, "bench-smaller-\(round)", after: beforeSmaller)
             let sliderAfterSmaller = sliderValue(slider)
             XCTAssertLessThan(sliderAfterSmaller, sliderBeforeSmaller, "Round \(round) smaller pinch did not zoom out")
@@ -238,7 +238,7 @@ final class MomentsLibraryPinchUITests: XCTestCase {
 
             let beforeLarger = pinchReport(app)
             let sliderBeforeLarger = sliderValue(slider)
-            pinch(total: 1.40, steps: 30, at: finger, waitAfter: 3.0)
+            pinch(total: 1.40, steps: 30, at: finger, waitAfter: 1.0)
             let larger = pinchFrames(app, "bench-larger-\(round)", after: beforeLarger)
             let sliderAfterLarger = sliderValue(slider)
             XCTAssertGreaterThan(sliderAfterLarger, sliderBeforeLarger, "Round \(round) larger spread did not zoom in")
@@ -278,12 +278,392 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         }
     }
 
+    /// Verifies M1/M2/M3/M5 visually pixel-by-pixel at 1.000x across print
+    /// (4-col, 5-col, with People strip, section faces, chapter memory, partner
+    /// memories, AI correction badge, and 2-line CJK wrapped memory) and
+    /// compact (6-col, 8-col) tiers: the live CALayer pinch canvas must match
+    /// the settled SwiftUI grid underneath with minimal pixel delta.
+    func testCanvasMatchesSettledGridAtOneXAcrossPrintAndCompactTiers() throws {
+        continueAfterFailure = true
+        let app = launch(extraArguments: ["-MomentsUITestPeople", "-MomentsUITestPinchSamples"])
+        let zoomOut = app.buttons["library.zoom-out"]
+        XCTAssertTrue(zoomOut.waitForExistence(timeout: timeout))
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("pinch_verify_shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        // Ensure sidebar starts visible so crop aligns with the real detail pane.
+        let sidebarTrips = app.descendants(matching: .any).matching(identifier: "sidebar.trips").firstMatch
+        if !sidebarTrips.exists || !sidebarTrips.isHittable {
+            send("toggle-sidebar")
+            settle(0.6)
+        }
+
+        let tiers = ["4col-print", "5col-print", "6col-compact", "8col-compact"]
+        for (idx, tier) in tiers.enumerated() {
+            if idx > 0 {
+                zoomOut.click()
+                settle(0.8)
+            }
+            let anchor = try middlePhoto(app)
+            let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+            hover(app, at: finger)
+            settle(0.3)
+
+            let window = app.windows.firstMatch
+            let leftCropPt: CGFloat
+            if sidebarTrips.exists && sidebarTrips.isHittable {
+                leftCropPt = max(20, sidebarTrips.frame.maxX - window.frame.minX + 16)
+            } else {
+                leftCropPt = 12
+            }
+            let settledBefore = window.screenshot().image
+
+            // Hold a zero-zoom pinch (~3.2 s) and capture `canvasLive`
+            // IMMEDIATELY after 0.45 s — BEFORE any slow AX queries — then
+            // confirm `debug.libraryPinchActive == "1"` right after the shot so
+            // we have mathematical proof the CALayer canvas was live on screen.
+            send("pinch 0.0001 200 \(finger.x) \(finger.y)")
+            settle(0.45)
+            let canvasLive = window.screenshot().image
+            let wasCanvasActive = pinchCanvasActive(app)
+            let scale = pinchScale(app)
+            let geomInfo = pinchGeomLog(app)
+            XCTAssertTrue(wasCanvasActive, "CALayer pinch canvas was not active during canvasLive screenshot on \(tier)")
+            XCTAssertEqual(scale, 1.0, accuracy: 0.01, "Canvas scale drifted from 1.000 on \(tier)")
+
+            // Wait for release and confirm canvas withdrew cleanly.
+            let endDeadline = Date().addingTimeInterval(4.5)
+            while pinchCanvasActive(app), Date() < endDeadline {
+                settle(0.2)
+            }
+            settle(0.5)
+            XCTAssertFalse(pinchCanvasActive(app), "Canvas did not withdraw after release on \(tier)")
+            XCTAssertEqual(pinchScale(app), 1.0, accuracy: 0.001)
+            let settledAfter = window.screenshot().image
+
+            let outURL = outDir.appendingPathComponent("cmp_\(tier).png")
+            let stats = try compareGridViewport(
+                settled: settledBefore,
+                canvas: canvasLive,
+                windowFrame: window.frame,
+                cropLeftInsetPt: leftCropPt,
+                cropTopInsetPt: 56,
+                outputURL: outURL
+            )
+            let afterStats = try compareGridViewport(
+                settled: settledAfter,
+                canvas: canvasLive,
+                windowFrame: window.frame,
+                cropLeftInsetPt: leftCropPt,
+                cropTopInsetPt: 56,
+                outputURL: nil
+            )
+            let msg = String(
+                format: "PIXEL-PARITY tier=%@ active=%d beforeDiff=%.2f(pct>20=%.2f%%) afterDiff=%.2f(pct>20=%.2f%%) winFrame=(%.0f,%.0f,%.0f,%.0f) geom=[%@]",
+                tier, wasCanvasActive ? 1 : 0, stats.meanAbsDiff, stats.pctOver20 * 100, afterStats.meanAbsDiff, afterStats.pctOver20 * 100,
+                window.frame.minX, window.frame.minY, window.frame.width, window.frame.height, geomInfo
+            )
+            print(msg)
+            let att = XCTAttachment(string: msg)
+            att.name = "pixel-parity-\(tier)"
+            att.lifetime = .keepAlways
+            add(att)
+            if let sideBySide = NSImage(contentsOf: outURL) {
+                let imgAtt = XCTAttachment(image: sideBySide)
+                imgAtt.name = "cmp-\(tier).png"
+                imgAtt.lifetime = .keepAlways
+                add(imgAtt)
+            }
+            XCTAssertLessThan(stats.meanAbsDiff, 8.0, "Canvas vs settled pixel drift too high on \(tier): \(msg)")
+            XCTAssertLessThan(stats.pctOver20, 0.08, "Too many differing pixels on \(tier): \(msg)")
+        }
+    }
+
+    /// Verifies M4: after lifting fingers on a 2,100-photo library (crossing
+    /// both compact and print tiers), clicking a photo within ~40 ms
+    /// immediately interrupts the settle glide and selects the photo within
+    /// < 100 ms of lifting fingers (no 1.7-2.5 s lock).
+    func testGridBecomesInteractiveWithin100msAfterLiftingFingers() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting",
+            "-MomentsUITestGestures",
+            "-MomentsUITestForceMotion",
+            "-MomentsUITestStressCount", "2100",
+            "-MomentsUITestStressSpacing", "3600",
+            "-MomentsUITestStressNoTrip",
+            "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"
+        ]
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 30))
+        let slider = app.sliders["library.zoom"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 30))
+        XCTAssertTrue(photos(app).element(boundBy: 0).waitForExistence(timeout: 30))
+        settle(2.0)
+
+        let window = app.windows.firstMatch
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        // Column 0 of the anchor's row is guaranteed to hold a real photo at
+        // every column count (even if the anchor's row is the last partial row).
+        let firstPhotoMinX = photos(app).allElementsBoundByIndex
+            .filter { window.frame.contains($0.frame) }
+            .map(\.frame.minX)
+            .min() ?? (window.frame.minX + 230)
+        let guaranteedPhotoPoint = CGPoint(x: firstPhotoMinX + 24, y: finger.y)
+        let emptyMarginPoint = CGPoint(x: firstPhotoMinX - 12, y: finger.y)
+        let selCountEl = app.descendants(matching: .any).matching(identifier: "library.selectionCount").firstMatch
+        XCTAssertTrue(selCountEl.waitForExistence(timeout: 10))
+        let sliderStart = sliderValue(slider)
+
+        func sendPinchAndClick(total: Double, steps: Int, at pt: CGPoint, delayMs: Int, clickAt: CGPoint)
+            -> (payload: String, inAppElapsedMs: Double, inAppFromLiftMs: Double, inAppSel: Int) {
+            var payload: String? = nil
+            let token = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("moments.uitest.click.done"),
+                object: nil,
+                queue: .main
+            ) { note in
+                payload = note.object as? String ?? ""
+            }
+            defer {
+                DistributedNotificationCenter.default().removeObserver(token)
+            }
+            send("pinch-click \(total) \(steps) \(pt.x) \(pt.y) \(delayMs) \(clickAt.x) \(clickAt.y)")
+            let deadline = Date().addingTimeInterval(6.0)
+            while payload == nil, Date() < deadline {
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
+            }
+            let text = payload ?? ""
+            func parseDouble(_ key: String) -> Double {
+                for part in text.split(separator: " ") where part.hasPrefix("\(key)=") {
+                    return Double(part.dropFirst(key.count + 1)) ?? .nan
+                }
+                return .nan
+            }
+            func parseInt(_ key: String) -> Int {
+                for part in text.split(separator: " ") where part.hasPrefix("\(key)=") {
+                    return Int(part.dropFirst(key.count + 1)) ?? -1
+                }
+                return -1
+            }
+            return (text, parseDouble("elapsed"), parseDouble("fromLift"), parseInt("sel"))
+        }
+
+        func waitSelectionCount(_ expected: String, timeout: TimeInterval = 1.5) -> String {
+            let deadline = Date().addingTimeInterval(timeout)
+            var current = (selCountEl.value as? String) ?? "0"
+            while current != expected, Date() < deadline {
+                settle(0.05)
+                current = (selCountEl.value as? String) ?? "0"
+            }
+            return current
+        }
+
+        // 1. Pinch smaller (4 -> compact), wait exact 40 ms after finger lift,
+        //    then fire a real mouse click through NSApp.sendEvent.
+        hover(app, at: finger)
+        let r1 = sendPinchAndClick(total: -0.60, steps: 25, at: finger, delayMs: 40, clickAt: guaranteedPhotoPoint)
+        let selected1 = waitSelectionCount("1")
+        let sliderAfter1 = sliderValue(slider)
+        let geom1 = pinchGeomLog(app)
+        print(String(format: "INTERACT-CHECK smaller->click axSel=%@ inAppSel=%d inAppElapsed=%.1fms inAppFromLift=%.1fms slider=%.0f->%.0f payload=[%@] geom=[%@]", selected1, r1.inAppSel, r1.inAppElapsedMs, r1.inAppFromLiftMs, sliderStart, sliderAfter1, r1.payload, geom1))
+        XCTAssertLessThan(sliderAfter1, sliderStart, "Smaller pinch did not zoom out before click")
+        XCTAssertEqual(r1.inAppSel, 1, "Click 40 ms after lifting from smaller pinch did not select a photo: \(r1.payload)")
+        XCTAssertEqual(selected1, "1", "UI selection count did not reflect selection after smaller pinch: \(r1.payload) | \(geom1)")
+        XCTAssertLessThan(r1.inAppElapsedMs, 100.0, "In-app interrupt + click latency exceeded 100 ms: \(r1.payload)")
+        XCTAssertLessThan(r1.inAppFromLiftMs, 100.0, "Total lift-to-interactive click time exceeded 100 ms: \(r1.payload)")
+
+        // 2. Clear selection by clicking the empty left margin inside the grid,
+        //    hover back onto `finger`, then spread larger (compact -> print)
+        //    and click exact 40 ms after lift!
+        send("click \(emptyMarginPoint.x) \(emptyMarginPoint.y)")
+        let cleared = waitSelectionCount("0", timeout: 1.5)
+        XCTAssertEqual(cleared, "0", "Failed to clear selection before larger spread")
+        hover(app, at: finger)
+        settle(0.2)
+        let r2 = sendPinchAndClick(total: 1.40, steps: 25, at: finger, delayMs: 40, clickAt: guaranteedPhotoPoint)
+        let selected2 = waitSelectionCount("1")
+        let sliderAfter2 = sliderValue(slider)
+        let geom2 = pinchGeomLog(app)
+        print(String(format: "INTERACT-CHECK larger->click axSel=%@ inAppSel=%d inAppElapsed=%.1fms inAppFromLift=%.1fms slider=%.0f->%.0f payload=[%@] geom=[%@]", selected2, r2.inAppSel, r2.inAppElapsedMs, r2.inAppFromLiftMs, sliderAfter1, sliderAfter2, r2.payload, geom2))
+        XCTAssertGreaterThan(sliderAfter2, sliderAfter1, "Larger spread did not zoom back toward print before click")
+        XCTAssertEqual(r2.inAppSel, 1, "Click 40 ms after lifting from larger spread did not select a photo: \(r2.payload) | \(geom2)")
+        XCTAssertEqual(selected2, "1", "UI selection count did not reflect selection after larger spread: \(r2.payload) | \(geom2)")
+        XCTAssertLessThan(r2.inAppElapsedMs, 100.0, "In-app interrupt + click latency exceeded 100 ms: \(r2.payload)")
+        XCTAssertLessThan(r2.inAppFromLiftMs, 100.0, "Total lift-to-interactive click time exceeded 100 ms: \(r2.payload)")
+    }
+
+    /// Verifies M6: toggling the sidebar mid-pinch via `toggleSidebar(_:)`
+    /// rebuilds the active canvas sheet for the full window width without
+    /// clipping or locking up.
+    func testCanvasAdaptsToSidebarToggleMidPinch() throws {
+        let app = launch()
+        let window = app.windows.firstMatch
+        let sidebarTrips = app.descendants(matching: .any).matching(identifier: "sidebar.trips").firstMatch
+        if !sidebarTrips.exists || !sidebarTrips.isHittable {
+            send("toggle-sidebar")
+            settle(0.6)
+        }
+        XCTAssertTrue(sidebarTrips.waitForExistence(timeout: timeout), "Sidebar should start visible")
+        defer {
+            if !sidebarTrips.exists || !sidebarTrips.isHittable {
+                send("toggle-sidebar")
+                settle(0.4)
+            }
+        }
+
+        let anchor = try middlePhoto(app)
+        let finger = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
+        hover(app, at: finger)
+
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("pinch_verify_shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        send("pinch 0.0001 220 \(finger.x) \(finger.y)")
+        settle(0.35)
+        send("toggle-sidebar")
+        settle(0.65)
+        let midShot = window.screenshot().image
+        let wasActive = pinchCanvasActive(app)
+        XCTAssertTrue(wasActive, "Canvas was not active during midShot after sidebar toggle")
+        capture(app, "library-pinch-sidebar-mid")
+        let endDeadline = Date().addingTimeInterval(4.5)
+        while pinchCanvasActive(app), Date() < endDeadline {
+            settle(0.2)
+        }
+        settle(0.5)
+        let afterShot = window.screenshot().image
+        XCTAssertEqual(pinchScale(app), 1.0, accuracy: 0.001)
+        XCTAssertFalse(sidebarTrips.isHittable, "Sidebar did not actually collapse during mid-pinch toggle")
+
+        // Compare full width (sidebar now collapsed!) between mid-pinch rebuilt
+        // canvas and settled post-pinch grid.
+        let outURL = outDir.appendingPathComponent("cmp_sidebar_toggle.png")
+        let stats = try compareGridViewport(
+            settled: afterShot,
+            canvas: midShot,
+            windowFrame: window.frame,
+            cropLeftInsetPt: 16,
+            cropTopInsetPt: 56,
+            outputURL: outURL
+        )
+        if let sideBySide = NSImage(contentsOf: outURL) {
+            let imgAtt = XCTAttachment(image: sideBySide)
+            imgAtt.name = "cmp-sidebar-toggle.png"
+            imgAtt.lifetime = .keepAlways
+            add(imgAtt)
+        }
+        print(String(format: "SIDEBAR-MID-PARITY active=%d meanAbsDiff=%.2f pct>20=%.2f%%", wasActive ? 1 : 0, stats.meanAbsDiff, stats.pctOver20 * 100))
+        XCTAssertLessThan(stats.meanAbsDiff, 8.0, "Canvas did not adapt to sidebar toggle mid-pinch")
+    }
+
+    private func compareGridViewport(
+        settled: NSImage,
+        canvas: NSImage,
+        windowFrame: CGRect,
+        cropLeftInsetPt: CGFloat = 210,
+        cropTopInsetPt: CGFloat = 95,
+        outputURL: URL?
+    ) throws -> (meanAbsDiff: Double, pctOver20: Double) {
+        guard let cgA = settled.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let cgB = canvas.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            throw XCTSkip("Could not extract CGImage from window screenshot")
+        }
+        let scale = CGFloat(cgA.width) / max(windowFrame.width, 1)
+        let cropRect = CGRect(
+            x: Int((cropLeftInsetPt * scale).rounded()),
+            y: Int((cropTopInsetPt * scale).rounded()),
+            width: max(1, cgA.width - Int(((cropLeftInsetPt + 24) * scale).rounded())),
+            height: max(1, cgA.height - Int(((cropTopInsetPt + 20) * scale).rounded()))
+        )
+        guard let cropA = cgA.cropping(to: cropRect),
+              let cropB = cgB.cropping(to: cropRect) else {
+            throw XCTSkip("Could not crop viewport region \(cropRect)")
+        }
+        let w = min(cropA.width, cropB.width)
+        let h = min(cropA.height, cropB.height)
+        let bpr = w * 4
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        var bufA = [UInt8](repeating: 0, count: h * bpr)
+        var bufB = [UInt8](repeating: 0, count: h * bpr)
+        func draw(_ src: CGImage, into buf: inout [UInt8]) {
+            buf.withUnsafeMutableBytes { raw in
+                if let ctx = CGContext(
+                    data: raw.baseAddress,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bpr,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.draw(src, in: CGRect(x: 0, y: 0, width: w, height: h))
+                }
+            }
+        }
+        draw(cropA, into: &bufA)
+        draw(cropB, into: &bufB)
+
+        var diffBuf = [UInt8](repeating: 255, count: h * bpr)
+        var totalAbs: Double = 0
+        var over20 = 0
+        let pixels = w * h
+        for i in 0..<pixels {
+            let o = i * 4
+            let dr = abs(Int(bufA[o]) - Int(bufB[o]))
+            let dg = abs(Int(bufA[o + 1]) - Int(bufB[o + 1]))
+            let db = abs(Int(bufA[o + 2]) - Int(bufB[o + 2]))
+            totalAbs += Double(dr + dg + db) / 3.0
+            let mx = max(dr, max(dg, db))
+            if mx > 20 { over20 += 1 }
+            diffBuf[o] = UInt8(min(255, dr * 4))
+            diffBuf[o + 1] = UInt8(min(255, dg * 4))
+            diffBuf[o + 2] = UInt8(min(255, db * 4))
+            diffBuf[o + 3] = 255
+        }
+
+        if let outputURL {
+            let outW = w * 3
+            var outBuf = [UInt8](repeating: 255, count: h * outW * 4)
+            for row in 0..<h {
+                let srcOff = row * bpr
+                let dstOff = row * outW * 4
+                for x in 0..<bpr {
+                    outBuf[dstOff + x] = bufA[srcOff + x]
+                    outBuf[dstOff + bpr + x] = bufB[srcOff + x]
+                    outBuf[dstOff + bpr * 2 + x] = diffBuf[srcOff + x]
+                }
+            }
+            outBuf.withUnsafeMutableBytes { raw in
+                if let ctx = CGContext(
+                    data: raw.baseAddress,
+                    width: outW,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: outW * 4,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ), let combined = ctx.makeImage() {
+                    let rep = NSBitmapImageRep(cgImage: combined)
+                    if let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: outputURL)
+                    }
+                }
+            }
+        }
+
+        return (totalAbs / Double(max(pixels, 1)), Double(over20) / Double(max(pixels, 1)))
+    }
+
     // MARK: Helpers
 
-    private func launch() -> XCUIApplication {
+    private func launch(extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MomentsUITesting", "-MomentsUITestGestures", "-MomentsUITestForceMotion",
-                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + extraArguments
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
@@ -332,6 +712,18 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchFrames").firstMatch
         XCTAssertTrue(debug.waitForExistence(timeout: timeout), "No debug.libraryPinchFrames (a DEBUG build is needed)")
         return debug.value as? String ?? ""
+    }
+
+    private func pinchGeomLog(_ app: XCUIApplication) -> String {
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchGeom").firstMatch
+        guard debug.waitForExistence(timeout: 2) else { return "" }
+        return debug.value as? String ?? ""
+    }
+
+    private func pinchCanvasActive(_ app: XCUIApplication) -> Bool {
+        let debug = app.descendants(matching: .any).matching(identifier: "debug.libraryPinchActive").firstMatch
+        guard debug.waitForExistence(timeout: 2) else { return false }
+        return (debug.value as? String) == "1"
     }
 
     /// Step changes cross-faded since launch; the longest frame and the

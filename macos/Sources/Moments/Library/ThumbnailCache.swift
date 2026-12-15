@@ -701,16 +701,28 @@ final class ThumbnailCache {
         return image
     }
 
-    /// Pre-decodes upcoming print-size thumbnails at low priority without
-    /// starving active gesture or layout frames. Cancelling the returned task
-    /// stops remaining items cleanly.
-    func prewarm(_ sources: [ThumbnailSource], width: Int, height: Int) -> Task<Void, Never> {
+    /// Pre-decodes upcoming thumbnails at low priority without starving active
+    /// gesture or layout frames. Cancelling the returned task stops remaining
+    /// items cleanly; `onDecoded` notifies callers (such as the CALayer pinch
+    /// canvas) as each bitmap becomes ready in RAM.
+    func prewarm(
+        _ sources: [ThumbnailSource],
+        width: Int,
+        height: Int,
+        onDecoded: ((_ id: String, _ image: ThumbnailImage) -> Void)? = nil
+    ) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             guard let self else { return }
             for source in sources {
                 guard !Task.isCancelled else { return }
-                if self.cachedImage(for: source.id, width: width, height: height) != nil { continue }
-                _ = await self.image(for: source, width: width, height: height, priority: .utility)
+                if let cached = self.cachedImage(for: source.id, width: width, height: height) {
+                    onDecoded?(source.id, cached)
+                    continue
+                }
+                if let loaded = await self.image(for: source, width: width, height: height, priority: .utility) {
+                    guard !Task.isCancelled else { return }
+                    onDecoded?(source.id, loaded)
+                }
             }
         }
     }
@@ -1319,7 +1331,25 @@ struct ThumbnailView: View {
     /// the pinch.
     let preferBestCached: Bool
 
+    /// Non-observed fallback holder keeping the last shown bitmap for `photoID`
+    /// across cache evictions or edits without causing a second SwiftUI body
+    /// evaluation on initial RAM cache hit.
+    private final class FallbackBox {
+        var photoID: String?
+        var picture: ThumbnailImage?
+
+        func store(_ id: String, image: ThumbnailImage) {
+            photoID = id
+            picture = image
+        }
+
+        func picture(for id: String) -> ThumbnailImage? {
+            photoID == id ? picture : nil
+        }
+    }
+
     @State private var slot = ThumbnailSlot<ThumbnailImage>()
+    @State private var fallback = FallbackBox()
 
     init(item: MediaItem, width: Int, height: Int, probeToken: UInt64? = nil, preferBestCached: Bool = false) {
         self.photoID = item.id
@@ -1349,7 +1379,14 @@ struct ThumbnailView: View {
         let cache = ThumbnailCache.shared
         let best = preferBestCached ? cache.bestCachedImage(for: photoID) : nil
         let exact = best == nil ? cache.cachedImage(for: photoID, width: width, height: height) : nil
-        let fallbackBest = (best == nil && exact == nil) ? cache.bestCachedImage(for: photoID) : nil
+        let _ = {
+            if let hit = best ?? exact, fallback.photoID != photoID || fallback.picture !== hit {
+                fallback.store(photoID, image: hit)
+            }
+        }()
+        let fallbackBest = (best == nil && exact == nil)
+            ? (cache.bestCachedImage(for: photoID) ?? fallback.picture(for: photoID))
+            : nil
         let shown = slot.shown(
             for: photoID,
             exact: best ?? exact,
@@ -1375,10 +1412,10 @@ struct ThumbnailView: View {
             .task(id: "\(photoID)#\(cache.editions.count(of: photoID))-\(width)x\(height)") {
                 let id = photoID
                 if let cached = ThumbnailCache.shared.cachedImage(for: id, width: width, height: height) {
-                    // When `slot.picture == nil`, `body` already read `cached`
-                    // synchronously from RAM cache; writing `slot.finish` on
-                    // first mount would trigger a redundant second body/layout
-                    // pass. Only update `slot` when replacing an earlier image.
+                    // Remember `cached` in the non-observed fallback box so a
+                    // later edit or cache eviction keeps showing it without
+                    // triggering a redundant frame-2 body evaluation on mount.
+                    fallback.store(id, image: cached)
                     if slot.picture != nil && (slot.photoID != id || slot.picture !== cached) {
                         slot.finish(id, loaded: cached)
                     }
@@ -1387,16 +1424,18 @@ struct ThumbnailView: View {
                     #endif
                     return
                 }
+                let hadFallback = fallback.picture(for: id) != nil
                 slot.begin(id)
                 guard let resolvedSource = explicitSource ?? item.map(ThumbnailSource.init(item:)) else { return }
-                let hadStandIn = !slot.acceptsPreview(for: id) || ThumbnailCache.shared.bestCachedImage(for: id) != nil
+                let hadStandIn = !slot.acceptsPreview(for: id) || hadFallback || ThumbnailCache.shared.bestCachedImage(for: id) != nil
                 let loaded = await ThumbnailCache.shared.image(
                     for: resolvedSource,
                     width: width,
                     height: height,
                     allowNetworkAccess: true,
                     onOpportunisticPreview: { preview in
-                        if slot.acceptsPreview(for: id) {
+                        if slot.acceptsPreview(for: id) && !hadFallback {
+                            fallback.store(id, image: preview)
                             slot.finish(id, loaded: preview)
                         }
                     }
@@ -1404,6 +1443,7 @@ struct ThumbnailView: View {
                 // A newer task may already have set this view's image.
                 guard !Task.isCancelled else { return }
                 if let loaded {
+                    fallback.store(id, image: loaded)
                     if hadStandIn {
                         slot.finish(id, loaded: loaded)
                     } else {

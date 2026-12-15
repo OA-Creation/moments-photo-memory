@@ -242,6 +242,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPeople") {
                     try? DemoSeeder.seedPeopleForUITests(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPinchSamples") {
+                    try? Self.seedPinchParitySamples(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestCrowd") {
                     try? DemoSeeder.addSyntheticCrowd(context: container.mainContext)
                 }
@@ -504,6 +507,131 @@ struct MomentsApp: App {
         .modifier(BackupRestoreAlert())
         .preferredColorScheme(.light)
     }
+
+    #if DEBUG
+    /// UI tests (`-MomentsUITestPinchSamples`): seeds synthetic partner
+    /// memories, a 2-line CJK wrapped memory, an AI place correction badge,
+    /// a trip memory, and section faces on the top visible `journeyB` row so
+    /// 1.000x pinch-canvas pixel-parity tests exercise every rich footer and
+    /// header element live in the window.
+    @MainActor
+    private static func seedPinchParitySamples(context: ModelContext) throws {
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+            .filter { $0.tripID == "journeyB" }
+            .sorted { ($0.captureDate ?? .distantPast, $0.id) < ($1.captureDate ?? .distantPast, $1.id) }
+        guard items.count >= 3 else { return }
+
+        // Item 0: partner memory + own 2-line wrapped memory + reply count.
+        let item0 = items[0]
+        let partnerMem0 = Memory(
+            id: "pinch-sample-partner-0",
+            text: "傍晚海风很大，我们在渡口边喝热茶边等船。",
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: item0
+        )
+        context.insert(partnerMem0)
+        context.insert(Comment(
+            id: "pinch-sample-comment-0",
+            memoryID: partnerMem0.id,
+            text: "那天热茶特别香。",
+            authorAccountID: MomentsAccount.localID
+        ))
+        context.insert(Memory(
+            id: "pinch-sample-own-0",
+            text: "灯光照在水面上像一条长长的金色小路。",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: item0
+        ))
+
+        // Item 1: AI correction badge (`AI · was … Undo`) + partner memory.
+        let item1 = items[1]
+        let override = PlaceOverride(
+            id: "pinch-sample-override-1",
+            mediaID: item1.id,
+            nameOverride: "West Pier",
+            mediaItem: item1
+        )
+        context.insert(override)
+        item1.placeOverrides.append(override)
+        let aiNote = PhotoNote(
+            id: "pinch-sample-ai-note-1",
+            mediaID: item1.id,
+            authorAccountID: MomentsAccount.localID,
+            text: "Actually taken at West Pier.",
+            createdAt: .now,
+            status: .done
+        )
+        var undo = PhotoNoteUndoRecord()
+        undo.overrides = [
+            PhotoNoteUndoRecord.OverrideChange(
+                mediaID: item1.id,
+                previousName: nil,
+                created: true,
+                writtenName: "West Pier"
+            )
+        ]
+        aiNote.undoRecord = undo
+        context.insert(aiNote)
+        context.insert(Memory(
+            id: "pinch-sample-partner-1",
+            text: "The lighthouse blinked twice right when you clicked.",
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: item1
+        ))
+
+        // Item 2: long 2-line CJK wrapped memory.
+        context.insert(Memory(
+            id: "pinch-sample-cjk-2",
+            text: "海风吹过灯塔旁边的石阶，我们在黄昏前的渡口等最后一班船",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: items[2]
+        ))
+
+        // Section / trip memory for `journeyB`.
+        context.insert(CollectionMemory(
+            id: "pinch-sample-trip-mem",
+            scope: .trip,
+            scopeKey: "journeyB",
+            text: "海边慢走的一周，记得傍晚风很大。"
+        ))
+
+        // Attach seeded faces to `journeyB` so section faces render in its header too.
+        let existingFaces = try context.fetch(FetchDescriptor<FaceObservation>())
+        if let alexFace = existingFaces.first(where: { $0.personID == "demo-person-alex" }) {
+            context.insert(FaceObservation(
+                id: "pinch-sample-face-alex",
+                mediaID: item0.id,
+                rect: (0.35, 0.3, 0.3, 0.3),
+                embedding: Data(),
+                cropData: alexFace.cropData,
+                quality: 1,
+                personID: "demo-person-alex",
+                confirmed: true
+            ))
+        }
+        if let samFace = existingFaces.first(where: { $0.personID == "demo-person-sam" }) {
+            context.insert(FaceObservation(
+                id: "pinch-sample-face-sam",
+                mediaID: item1.id,
+                rect: (0.35, 0.3, 0.3, 0.3),
+                embedding: Data(),
+                cropData: samFace.cropData,
+                quality: 1,
+                personID: "demo-person-sam",
+                confirmed: true
+            ))
+        }
+        try context.save()
+    }
+    #endif
 
     /// Routes a clicked system notification (`PageLink`) into the window:
     /// opens the photo of a partner memory/comment in the viewer, opens a

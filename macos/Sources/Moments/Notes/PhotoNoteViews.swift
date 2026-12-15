@@ -118,6 +118,8 @@ struct AIAddedMark: View {
             Button(String(localized: "Undo"), action: undo)
                 .buttonStyle(.plain)
                 .underline()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .help(String(localized: "Take back what AI added from this memory"))
         }
         .font(.caption)
@@ -244,6 +246,8 @@ struct PhotoPlaceLine: View {
                     } label: {
                         Text(PhotoDateEditor.timeText(captureDate, in: item.captureTimeZone))
                             .foregroundStyle(LibraryPalette.muted)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                     .help(String(localized: "Adjust date and time"))

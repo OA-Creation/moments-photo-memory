@@ -48,6 +48,7 @@ private struct LibraryGridColumnsObserver: View {
                 }
             }
             .onChange(of: columns, initial: true) { _, columns in
+                guard !state.isCanvasPinching else { return }
                 if state.gridColumns != columns {
                     state.gridColumns = columns
                     state.marquee.layoutChanged()
@@ -75,24 +76,38 @@ private struct LibraryGridInteraction: ViewModifier {
             // they belong to the text, not to the grid.
             .onMoveCommand { direction in
                 guard selection.viewerRequest == nil, !Self.isEditingText else { return }
+                state.onCancelPinchForInteraction?()
                 move(direction)
             }
             .onExitCommand {
                 guard selection.viewerRequest == nil, !Self.isEditingText else { return }
+                state.onCancelPinchForInteraction?()
                 selection.clear()
             }
-            .onKeyPress(.space) { openFocused() }
-            .onKeyPress(.return) { openFocused() }
+            .onKeyPress(.space) {
+                state.onCancelPinchForInteraction?()
+                return openFocused()
+            }
+            .onKeyPress(.return) {
+                state.onCancelPinchForInteraction?()
+                return openFocused()
+            }
             // Delete asks first and ⌘⌫ deletes at once, as in Photos.
             .onKeyPress(keys: [.delete, .deleteForward]) { press in
-                deleteSelection(confirm: !press.modifiers.contains(.command))
+                state.onCancelPinchForInteraction?()
+                return deleteSelection(confirm: !press.modifiers.contains(.command))
             }
             // Edit ▸ Delete.
-            .onDeleteCommand { _ = deleteSelection(confirm: true) }
+            .onDeleteCommand {
+                state.onCancelPinchForInteraction?()
+                _ = deleteSelection(confirm: true)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .momentsDeleteWithoutAsking)) { _ in
+                state.onCancelPinchForInteraction?()
                 _ = deleteSelection(confirm: false)
             }
             .onCommand(#selector(NSResponder.selectAll(_:))) {
+                state.onCancelPinchForInteraction?()
                 selection.select(state.orderedItemIDs, focus: selection.focusedItemID)
             }
             // A click on a photo makes the grid the keyboard target; the
@@ -204,6 +219,7 @@ struct LibraryZoomControl: View {
         Binding(
             get: { effectiveChosen },
             set: { next in
+                state.onCancelPinchForInteraction?()
                 state.chosenGridColumns = next
                 if chosen != next { chosen = next }
             }
@@ -255,6 +271,7 @@ struct LibraryZoomControl: View {
     }
 
     private func zoom(_ step: Int) {
+        state.onCancelPinchForInteraction?()
         let current = effectiveChosen
         if let next = LibraryThumbnailSize.zoomed(chosen: current, by: step, windowWidth: state.windowWidth),
            next != current {

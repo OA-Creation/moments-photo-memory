@@ -440,16 +440,29 @@ struct LibraryView: View {
     let state: LibraryViewState
     @Binding var firstLaunchCompleted: Bool
 
-    /// The search field, and the filters behind the toolbar's Filter
-    /// button. People and places can also be clicked where they show.
-    @AppStorage(LibraryFilterKeys.query) private var query = ""
-    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
-    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
-    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
-    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
-    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
+    /// The search field, and the filters behind the toolbar's Filter button,
+    /// read through `state.filters` (mirrored by `LibraryFilterDefaultsObserver`)
+    /// so unrelated `UserDefaults` writes never invalidate `LibraryView.body`.
+    private var query: String { state.filters.query }
+    private var typeRaw: String { state.filters.typeRaw }
+    private var fromDateInterval: Double { state.filters.fromDateInterval }
+    private var toDateInterval: Double { state.filters.toDateInterval }
+    private var placeFilterID: String { state.filters.placeFilterID }
+    private var tripFilterKey: String { state.filters.tripFilterKey }
+    private var memoryFilterRaw: String { state.filters.memoryFilterRaw }
+    private var personFilterID: String { state.filters.personFilterID }
+
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { state.filters.query },
+            set: { setQuery($0) }
+        )
+    }
+
+    private func setQuery(_ next: String) {
+        if state.filters.query != next { state.filters.query = next }
+        UserDefaults.standard.set(next, forKey: LibraryFilterKeys.query)
+    }
 
     /// Active sort mode while a search query is typed (`Relevance` surfaces
     /// title/place/person hits first; `Time` restores chronological chapters).
@@ -555,13 +568,29 @@ struct LibraryView: View {
                 key: saved.key,
                 memoriesKey: saved.memoriesKey
             ))
+            let preseedShowsPeople = !state.peopleEntries.isEmpty
+                && !LibraryFilterKeys.criteria(
+                    query: state.filters.query,
+                    typeRaw: state.filters.typeRaw,
+                    fromDateInterval: state.filters.fromDateInterval,
+                    toDateInterval: state.filters.toDateInterval,
+                    placeFilterID: state.filters.placeFilterID,
+                    tripFilterKey: state.filters.tripFilterKey,
+                    memoryFilterRaw: state.filters.memoryFilterRaw,
+                    personFilterID: state.filters.personFilterID
+                ).isFiltered
             state.pinchSnapshot = LibraryPinchSnapshot(
                 sections: saved.sections,
                 itemByID: saved.itemByID,
                 stackCounts: saved.stackCounts,
                 sectionDayKeys: saved.sectionDayKeys,
                 sectionMemories: saved.sectionMemories,
-                showsPeopleStrip: !state.peopleEntries.isEmpty
+                showsPeopleStrip: preseedShowsPeople,
+                visiblePeopleEntries: state.peopleEntries,
+                showsPeopleRelationFilter: PersonRelationFilter.shouldShow(
+                    namedPeopleCount: state.peopleEntries.filter { $0.personID != nil }.count
+                ),
+                peopleRelationFilter: .all
             )
         }
     }
@@ -961,11 +990,18 @@ struct LibraryView: View {
         }
         #endif
         .background { LibraryPeopleIndexer(state: state) }
+        .background { LibraryFilterDefaultsObserver(filters: state.filters) }
+        .onChange(of: state.peopleEntries.map(\.id)) { _, _ in
+            refreshPinchSnapshot()
+        }
+        .onChange(of: peopleRelationFilter) { _, _ in
+            refreshPinchSnapshot()
+        }
         .reportsLibraryGridColumns(to: state)
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .modifier(LibrarySearchField(query: $query))
+        .modifier(LibrarySearchField(query: queryBinding))
         .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
@@ -987,10 +1023,9 @@ struct LibraryView: View {
                                 .id("library.people.top")
                         }
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
-                            state.peopleStripTopHeight = height
-                        }
-                        .onDisappear {
-                            state.peopleStripTopHeight = 0
+                            if height > 0 {
+                                state.peopleStripTopHeight = height
+                            }
                         }
                     }
                     ForEach(cachedSections) { section in
@@ -1037,7 +1072,7 @@ struct LibraryView: View {
                 // nil (a section's photos at the top), which did the same;
                 // the last heading is where the Library opens again.
                 id: Binding(get: { state.topSectionScrollID }, set: { id in
-                    guard let id, !state.marquee.isDragging, !state.isPinching, !state.isCanvasPinching, state.topSectionScrollID != id else { return }
+                    guard let id, !state.marquee.isDragging, !state.isCanvasPinching, state.topSectionScrollID != id else { return }
                     state.topSectionScrollID = id
                     // Where all photos were left, for the way back from a
                     // person's or a place's photos. Ignore the stale frame
@@ -1340,6 +1375,10 @@ struct LibraryView: View {
             sectionDayKeys: cachedSectionDayKeys,
             sectionMemories: cachedSectionMemories
         )
+        refreshPinchSnapshot()
+    }
+
+    private func refreshPinchSnapshot() {
         let showsPeople = selection.libraryScope == nil && !cachedHasScope && !criteria.isFiltered && !state.peopleEntries.isEmpty
         if !showsPeople { state.peopleStripTopHeight = 0 }
         state.pinchSnapshot = LibraryPinchSnapshot(
@@ -1348,7 +1387,10 @@ struct LibraryView: View {
             stackCounts: cachedStackCounts,
             sectionDayKeys: cachedSectionDayKeys,
             sectionMemories: cachedSectionMemories,
-            showsPeopleStrip: showsPeople
+            showsPeopleStrip: showsPeople,
+            visiblePeopleEntries: visiblePeopleEntries,
+            showsPeopleRelationFilter: showsPeopleRelationFilter,
+            peopleRelationFilter: peopleRelationFilter
         )
     }
 
@@ -2117,7 +2159,7 @@ struct LibraryView: View {
                     HStack(spacing: 6) {
                         ForEach(suggestions) { suggestion in
                             Button {
-                                query = suggestion.queryText
+                                setQuery(suggestion.queryText)
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: Self.suggestionSymbol(for: suggestion.kind))
@@ -2757,6 +2799,51 @@ struct LibraryPhotoMenuContext {
     let reduceMotion: Bool
 }
 
+/// Zero-size observer mirroring the 8 Library search/filter `@AppStorage` keys
+/// into `LibraryFilterState` so unrelated `UserDefaults` writes never rebuild
+/// `LibraryView.body`.
+private struct LibraryFilterDefaultsObserver: View {
+    let filters: LibraryFilterState
+    @AppStorage(LibraryFilterKeys.query) private var query = ""
+    @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
+    @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
+    @AppStorage(LibraryFilterKeys.toDate) private var toDateInterval = 0.0
+    @AppStorage(LibraryFilterKeys.place) private var placeFilterID = ""
+    @AppStorage(LibraryFilterKeys.trip) private var tripFilterKey = ""
+    @AppStorage(LibraryFilterKeys.memory) private var memoryFilterRaw = LibraryMemoryFilter.all.rawValue
+    @AppStorage(LibraryFilterKeys.person) private var personFilterID = ""
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: query, initial: true) { _, value in
+                if filters.query != value { filters.query = value }
+            }
+            .onChange(of: typeRaw, initial: true) { _, value in
+                if filters.typeRaw != value { filters.typeRaw = value }
+            }
+            .onChange(of: fromDateInterval, initial: true) { _, value in
+                if filters.fromDateInterval != value { filters.fromDateInterval = value }
+            }
+            .onChange(of: toDateInterval, initial: true) { _, value in
+                if filters.toDateInterval != value { filters.toDateInterval = value }
+            }
+            .onChange(of: placeFilterID, initial: true) { _, value in
+                if filters.placeFilterID != value { filters.placeFilterID = value }
+            }
+            .onChange(of: tripFilterKey, initial: true) { _, value in
+                if filters.tripFilterKey != value { filters.tripFilterKey = value }
+            }
+            .onChange(of: memoryFilterRaw, initial: true) { _, value in
+                if filters.memoryFilterRaw != value { filters.memoryFilterRaw = value }
+            }
+            .onChange(of: personFilterID, initial: true) { _, value in
+                if filters.personFilterID != value { filters.personFilterID = value }
+            }
+    }
+}
+
 /// Section-shared reference bag passed into each `LibraryPinchHydratedCell`
 /// so SwiftUI's AttributeGraph stores and diffs one pointer instead of 15
 /// copied fields (dictionaries, closures, flags) per grid cell.
@@ -2765,8 +2852,6 @@ private final class LibraryGridCellContext {
     let noteService: PhotoNoteService
     let placeNotesByKey: [String: [PlaceNote]]
     let isCompact: Bool
-    let thumbnailCompact: Bool
-    let isPinching: Bool
     let hasActiveOrganizing: Bool
     let hasActiveReminders: Bool
     let hasPlaceFixes: Bool
@@ -2779,8 +2864,6 @@ private final class LibraryGridCellContext {
         noteService: PhotoNoteService,
         placeNotesByKey: [String: [PlaceNote]],
         isCompact: Bool,
-        thumbnailCompact: Bool,
-        isPinching: Bool,
         hasActiveOrganizing: Bool,
         hasActiveReminders: Bool,
         hasPlaceFixes: Bool,
@@ -2792,8 +2875,6 @@ private final class LibraryGridCellContext {
         self.noteService = noteService
         self.placeNotesByKey = placeNotesByKey
         self.isCompact = isCompact
-        self.thumbnailCompact = thumbnailCompact
-        self.isPinching = isPinching
         self.hasActiveOrganizing = hasActiveOrganizing
         self.hasActiveReminders = hasActiveReminders
         self.hasPlaceFixes = hasPlaceFixes
@@ -2829,8 +2910,6 @@ private struct LibrarySectionGrid: View {
     }
 
     var body: some View {
-        let isPinching = state.isPinching
-        let thumbnailCompact = size.isCompact || (isPinching && state.pinchFrozenCompactThumbnails == true)
         let menuContext = LibraryPhotoMenuContext(
             selection: selection,
             flight: flight,
@@ -2845,8 +2924,6 @@ private struct LibrarySectionGrid: View {
             noteService: noteService,
             placeNotesByKey: placeNotesByKey,
             isCompact: size.isCompact,
-            thumbnailCompact: thumbnailCompact,
-            isPinching: isPinching,
             hasActiveOrganizing: !noteService.runningNoteIDs.isEmpty,
             hasActiveReminders: !noteService.reminders.isEmpty,
             hasPlaceFixes: !noteService.placeFixes.isEmpty,
@@ -2910,8 +2987,6 @@ private struct LibraryPinchHydratedCell: View {
                     state: state,
                     placeNotesByKey: context.placeNotesByKey,
                     isCompact: false,
-                    thumbnailCompact: context.thumbnailCompact,
-                    isPinching: context.isPinching,
                     isOrganizing: context.hasActiveOrganizing && context.noteService.isOrganizing(item),
                     hasNotOrganizedReminder: context.hasActiveReminders && context.noteService.reminder(for: item) != nil,
                     hasAIPlaceFix: context.hasPlaceFixes && context.noteService.placeFix(for: item) != nil,
@@ -2970,8 +3045,7 @@ private struct CompactLibraryPhotoCell: View {
                 flight: menu.flight,
                 reduceMotion: menu.reduceMotion,
                 itemID: itemID,
-                isCompact: true,
-                isPinching: context.isPinching
+                isCompact: true
             )
         }
         .modifier(LibraryPhotoCornerBadges(item: item, stackCount: stackCount, isCompact: true))
@@ -3025,11 +3099,6 @@ struct LibraryPhotoCell: View {
     /// The smallest zoom levels: a dense grid of photos only; place, memory
     /// and note are read and written in the large viewer.
     var isCompact = false
-    /// Thumbnail request tier (280×280 vs 560×420), frozen during active pinch
-    /// so crossing 6↔5 never cancels/restarts dozens of `.task`s in one frame.
-    var thumbnailCompact = false
-    /// True while a trackpad pinch is actively resizing or settling the grid.
-    var isPinching = false
     var isOrganizing = false
     var hasNotOrganizedReminder = false
     var hasAIPlaceFix = false
@@ -3051,8 +3120,6 @@ struct LibraryPhotoCell: View {
             state: state,
             placeNotesByKey: placeNotesByKey,
             isCompact: isCompact,
-            thumbnailCompact: thumbnailCompact,
-            isPinching: isPinching,
             isOrganizing: isOrganizing,
             hasNotOrganizedReminder: hasNotOrganizedReminder,
             hasAIPlaceFix: hasAIPlaceFix,
@@ -3074,8 +3141,6 @@ private struct LibraryPhotoCellContent: View {
     let state: LibraryViewState
     let placeNotesByKey: [String: [PlaceNote]]
     let isCompact: Bool
-    let thumbnailCompact: Bool
-    let isPinching: Bool
     let isOrganizing: Bool
     let hasNotOrganizedReminder: Bool
     let hasAIPlaceFix: Bool
@@ -3095,25 +3160,15 @@ private struct LibraryPhotoCellContent: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     photoTile
-                    if isPinching {
-                        PinchPrintFooter(
-                            item: item,
-                            state: state,
-                            placeNotesByKey: placeNotesByKey,
-                            hasAIPlaceFix: hasAIPlaceFix,
-                            hasNotOrganizedReminder: hasNotOrganizedReminder
-                        )
-                    } else {
-                        PhotoPlaceLine(item: item, state: state, placeNotesByKey: placeNotesByKey, onPlaceClick: onPlaceClick)
-                        // The other person's memories, then the one ruled line where
-                        // your own is written and changed.
-                        PhotoMemories(
-                            item: item,
-                            state: state,
-                            isOrganizing: isOrganizing,
-                            hasNotOrganizedReminder: hasNotOrganizedReminder
-                        )
-                    }
+                    PhotoPlaceLine(item: item, state: state, placeNotesByKey: placeNotesByKey, onPlaceClick: onPlaceClick)
+                    // The other person's memories, then the one ruled line where
+                    // your own is written and changed.
+                    PhotoMemories(
+                        item: item,
+                        state: state,
+                        isOrganizing: isOrganizing,
+                        hasNotOrganizedReminder: hasNotOrganizedReminder
+                    )
                 }
             }
         }
@@ -3132,10 +3187,9 @@ private struct LibraryPhotoCellContent: View {
             // and only its frame and mat change.
             ThumbnailView(
                 item: item,
-                width: thumbnailCompact ? 280 : 560,
-                height: thumbnailCompact ? 280 : 420,
-                probeToken: probeToken,
-                preferBestCached: !isCompact && thumbnailCompact
+                width: isCompact ? 280 : 560,
+                height: isCompact ? 280 : 420,
+                probeToken: probeToken
             )
                 .aspectRatio(isCompact ? 1 : 1.33, contentMode: .fit)
                 .viewerZoomSource(item.id, selection: selection, flight: flight)
@@ -3156,8 +3210,7 @@ private struct LibraryPhotoCellContent: View {
                 flight: nil,
                 reduceMotion: reduceMotion,
                 itemID: item.id,
-                isCompact: isCompact,
-                isPinching: isPinching
+                isCompact: isCompact
             )
         }
         // Outside the button, so the count and media kind are their own
@@ -3218,213 +3271,6 @@ private struct PrintMatModifier: ViewModifier {
     }
 }
 
-/// Visually identical, non-interactive print-cell footer used only while a
-/// trackpad pinch is actively crossing zoom tiers (`state.isPinching == true`).
-/// Avoids constructing dozens of `Button`, `.help` tooltip/tracking-area, and
-/// accessibility subgraphs across all materialized 6-column cells on the 6→5
-/// crossfade frame, while preserving identical content, line count, and height
-/// (including partner memories, correction badges, place notes, revisions, and
-/// reply counts) so settling back to interactive controls never shifts layout.
-private struct PinchPrintFooter: View {
-    let item: MediaItem
-    let state: LibraryViewState
-    var placeNotesByKey: [String: [PlaceNote]] = [:]
-    var hasAIPlaceFix = false
-    var hasNotOrganizedReminder = false
-
-    var body: some View {
-        let name = item.namedPlace
-        let captureDate = item.effectiveCaptureDate
-        if name != nil || captureDate != nil {
-            let overrideName = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let originalPlace: String? = if let overrideName, !overrideName.isEmpty,
-                let original = item.place.flatMap(PlaceDisplayName.resolvedName(of:)),
-                original != overrideName {
-                original
-            } else {
-                nil
-            }
-            let hasPlaceDescription = name.map {
-                !placeNotesByKey.isEmpty && !(placeNotesByKey[PlaceNote.key(for: $0)] ?? []).isEmpty
-            } ?? false
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let name {
-                    Text(name)
-                        .foregroundStyle(LibraryPalette.ink)
-                        .lineLimit(1)
-                }
-                if let captureDate {
-                    Text(PhotoDateEditor.timeText(captureDate, in: item.captureTimeZone))
-                        .foregroundStyle(LibraryPalette.muted)
-                }
-                if let originalPlace {
-                    if hasAIPlaceFix {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                            Text(String(localized: "AI · was \(originalPlace)"))
-                                .lineLimit(1)
-                            Text(String(localized: "Undo"))
-                                .underline()
-                        }
-                        .font(.caption)
-                        .foregroundStyle(LibraryPalette.muted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(LibraryPalette.well))
-                    } else {
-                        Text(String(localized: "Corrected, was \(originalPlace)"))
-                            .foregroundStyle(LibraryPalette.muted)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(LibraryPalette.well))
-                    }
-                }
-                if hasPlaceDescription {
-                    Image(systemName: "text.quote")
-                        .foregroundStyle(LibraryPalette.accent)
-                }
-            }
-            .font(.caption)
-        }
-
-        let allMemories = item.memories
-        let own: Memory? = if allMemories.isEmpty {
-            nil
-        } else if allMemories.count == 1, allMemories[0].isOwn {
-            allMemories[0]
-        } else {
-            allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }
-        }
-        let ownID = own?.id
-        let others: [Memory] = if allMemories.isEmpty || (allMemories.count == 1 && allMemories[0].isOwn) {
-            []
-        } else {
-            allMemories
-                .filter { $0.id != ownID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-        }
-
-        if others.isEmpty {
-            let hasByline = own.map { !$0.revisions.isEmpty } ?? false
-            let commentCount = own.flatMap { state.commentCounts?.countsByMemoryID[$0.id] } ?? 0
-            if !hasByline && !hasNotOrganizedReminder && commentCount == 0 {
-                ownMemoryLine(own: own)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let own, hasByline {
-                        staticByline(hasRevisions: true, showsName: false, name: "")
-                    }
-                    ownMemoryLine(own: own)
-                    if hasNotOrganizedReminder {
-                        AINotOrganizedLine(item: item)
-                    }
-                    if commentCount > 0 {
-                        staticReplyCount(commentCount)
-                    }
-                }
-            }
-        } else {
-            let showsNames = others.contains { !$0.isOwn }
-            let myName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.myNameKey) ?? "") : ""
-            let partnerName = showsNames ? (UserDefaults.standard.string(forKey: AuthorNames.partnerNameKey) ?? "") : ""
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(others, id: \.id) { memory in
-                    VStack(alignment: .leading, spacing: 2) {
-                        let authorLabel = showsNames ? AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName) : ""
-                        staticByline(hasRevisions: !memory.revisions.isEmpty, showsName: showsNames, name: authorLabel)
-                        Text(memory.text)
-                            .font(.system(.body, design: .serif))
-                            .foregroundStyle(LibraryPalette.ink)
-                            .lineLimit(MemoryEditor.gridLines)
-                            .truncationMode(.tail)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let count = state.commentCounts?.countsByMemoryID[memory.id], count > 0 {
-                            staticReplyCount(count)
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    let myLabel = showsNames ? AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName) : ""
-                    if let own {
-                        staticByline(hasRevisions: !own.revisions.isEmpty, showsName: showsNames, name: myLabel)
-                    } else if showsNames {
-                        Text(myLabel)
-                            .font(.caption)
-                            .foregroundStyle(LibraryPalette.accent)
-                            .lineLimit(1)
-                    }
-                    ownMemoryLine(own: own)
-                    if hasNotOrganizedReminder {
-                        AINotOrganizedLine(item: item)
-                    }
-                    if let own, let count = state.commentCounts?.countsByMemoryID[own.id], count > 0 {
-                        staticReplyCount(count)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func ownMemoryLine(own: Memory?) -> some View {
-        let draft = GridMemoryLine.displayedText(itemID: item.id, storedText: own?.text, drafts: state.memoryDrafts)
-        let isFloatingHere = state.floatingMemoryItemID == item.id
-        let sized = isFloatingHere ? (state.floatingMemoryLayoutText ?? draft) : draft
-        Group {
-            if isFloatingHere {
-                Text(verbatim: sized.isEmpty ? " " : sized)
-                    .lineLimit(MemoryEditor.gridLines)
-                    .opacity(0)
-            } else if draft.isEmpty {
-                Text(String(localized: "Write a memory…"))
-                    .foregroundStyle(LibraryPalette.muted.opacity(0.65))
-                    .lineLimit(1)
-            } else {
-                Text(verbatim: draft)
-                    .foregroundStyle(LibraryPalette.ink)
-                    .lineLimit(MemoryEditor.gridLines)
-            }
-        }
-        .font(.system(.body, design: .serif))
-        .truncationMode(.tail)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(.vertical, 4)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(LibraryPalette.rule)
-                .frame(height: 1)
-                .opacity(isFloatingHere ? 0 : 1)
-        }
-    }
-
-    @ViewBuilder
-    private func staticByline(hasRevisions: Bool, showsName: Bool, name: String) -> some View {
-        if showsName || hasRevisions {
-            HStack(spacing: 8) {
-                if showsName {
-                    Text(name)
-                        .font(.caption)
-                        .foregroundStyle(LibraryPalette.accent)
-                        .lineLimit(1)
-                }
-                if hasRevisions {
-                    Text(String(localized: "Earlier versions"))
-                        .foregroundStyle(Paper.accent)
-                        .font(.caption)
-                }
-            }
-        }
-    }
-
-    private func staticReplyCount(_ count: Int) -> some View {
-        Text(String(localized: "\(count) replies"))
-            .foregroundStyle(Paper.accent)
-            .font(.caption)
-    }
-}
-
 /// Combined accent selection border, top-leading select circle, and (in
 /// compact cells) focused viewer zoom-source tracker sharing one
 /// `SelectionModel` observation per cell (`EmptyView` when unselected &
@@ -3435,7 +3281,6 @@ private struct LibraryPhotoSelectionOverlay: View {
     let reduceMotion: Bool
     let itemID: String
     let isCompact: Bool
-    let isPinching: Bool
 
     var body: some View {
         #if DEBUG
@@ -3472,31 +3317,20 @@ private struct LibraryPhotoSelectionOverlay: View {
         }
     }
 
-    @ViewBuilder
     private func selectCircle(isSelected: Bool) -> some View {
-        if isPinching && !isSelected {
-            Image(systemName: "circle")
+        Button {
+            selection.click(itemID, command: true)
+        } label: {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                 .font(isCompact ? .body : .title3)
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(.white, Paper.shadow.opacity(0.45))
                 .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                .padding(isCompact ? 6 : 11)
-                .allowsHitTesting(false)
-        } else {
-            Button {
-                selection.click(itemID, command: true)
-            } label: {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(isCompact ? .body : .title3)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Paper.shadow.opacity(0.45))
-                    .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
-                    .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "Select"))
-            .padding(isCompact ? 6 : 11)
+                .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Select"))
+        .padding(isCompact ? 6 : 11)
     }
 }
 

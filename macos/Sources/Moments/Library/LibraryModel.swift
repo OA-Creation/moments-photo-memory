@@ -821,11 +821,16 @@ final class LibraryViewState {
         pinchSectionLookup = lookup
     }
 
+    /// Observable copy of the 8 Library search/filter `UserDefaults` keys,
+    /// updated by a zero-size `LibraryFilterDefaultsObserver` so unrelated
+    /// `UserDefaults` writes (such as grid column changes) never invalidate
+    /// `LibraryView.body`.
+    let filters = LibraryFilterState()
     /// Columns in the Library grid: its rows and the up and down arrows.
     var gridColumns = LibraryThumbnailSize.defaultColumns
-    /// Authoritative chosen column count updated by pinch or toolbar zoom
-    /// without firing `NSUserDefaultsDidChangeNotification` across the 8
-    /// `@AppStorage` filter bindings on `LibraryView`.
+    /// Authoritative chosen column count kept in lockstep with `UserDefaults`
+    /// (`LibraryThumbnailSize.storageKey`) so pinch and toolbar zoom read the
+    /// latest value synchronously.
     var chosenGridColumns: Int? = nil
     /// Live column step shown by `LibraryZoomControl` while the CALayer pinch
     /// canvas is scaling across steps without reflowing the real grid.
@@ -834,18 +839,19 @@ final class LibraryViewState {
     /// keeping `.scrollPosition` from clobbering `topSectionScrollID` without
     /// forcing `LibrarySectionGrid` to re-evaluate cells on pinch start/end.
     @ObservationIgnored var isCanvasPinching = false
+    /// Invoked by toolbar zoom controls and keyboard navigation to flush or
+    /// cancel an active pinch/settle before mutating grid state or selection.
+    @ObservationIgnored var onCancelPinchForInteraction: (() -> Void)?
     /// Latest section/item/memory snapshot published by `LibraryView` for the
     /// CALayer pinch canvas to read in O(1) without copying arrays.
     @ObservationIgnored var pinchSnapshot: LibraryPinchSnapshot?
     /// Measured height of the top People header + strip above section 0 (0 when
     /// hidden), for pixel-exact canvas alignment at the top of the Library.
     @ObservationIgnored var peopleStripTopHeight: CGFloat = 0
-    /// Fixed pool of 384 observable single-cell gates (`(section * 127 + itemIndex) % 384`)
-    /// so every materialized cell in a viewport has its own gate with zero
-    /// collisions, enabling exact 1-cell or 2-cell per-tick dehydration and
-    /// hydration behind the opaque pinch canvas.
-    static let pinchGateCount = 384
-    static let pinchGateChunkSize = 1
+    /// Fixed pool of 1024 observable cell gates indexed strictly by a stable
+    /// FNV-1a hash of `itemID` (never by section/item position), so mid-settle
+    /// sync insertions or deletions never shift any existing item's gate.
+    static let pinchGateCount = 1024
     @ObservationIgnored let pinchCellGates: [LibraryPinchHydrationBatch] = (0..<LibraryViewState.pinchGateCount).map { _ in
         let gate = LibraryPinchHydrationBatch()
         gate.isHydrated = true
@@ -859,9 +865,6 @@ final class LibraryViewState {
     @ObservationIgnored private var pinchDefaultPlaceholderHeight: CGFloat = 140
 
     func pinchGateIndex(for itemID: String) -> Int {
-        if let loc = pinchSectionLookup[itemID] {
-            return (loc.section * 127 + (loc.item / Self.pinchGateChunkSize)) % Self.pinchGateCount
-        }
         var hash: UInt64 = 14_695_981_039_346_656_037
         for byte in itemID.utf8 {
             hash ^= UInt64(byte)
@@ -874,36 +877,11 @@ final class LibraryViewState {
         pinchCellGates[pinchGateIndex(for: itemID)]
     }
 
-    /// Deduplicated gate indices covering `itemIDs` in their given order.
-    func pinchGateIndices(for itemIDs: [String]) -> [Int] {
-        var seen = Array(repeating: false, count: Self.pinchGateCount)
-        var order: [Int] = []
-        order.reserveCapacity(min(itemIDs.count, Self.pinchGateCount))
-        for id in itemIDs {
-            let idx = pinchGateIndex(for: id)
-            if !seen[idx] {
-                seen[idx] = true
-                order.append(idx)
-            }
-        }
-        return order
-    }
-
     /// Updates exact (and fallback) cell placeholder heights used while cells
     /// are dehydrated during a pinch settle commit behind the opaque canvas.
     func setPinchPlaceholderHeights(_ heights: [String: CGFloat], defaultHeight: CGFloat) {
         pinchPlaceholderHeights = heights
         pinchDefaultPlaceholderHeight = max(1, defaultHeight)
-    }
-
-    /// Flips all gates not in `activeGates` to `hydrated` in a single batch.
-    func setOffscreenPinchGates(except activeGates: Set<Int>, hydrated: Bool) {
-        for idx in 0..<Self.pinchGateCount where !activeGates.contains(idx) {
-            let gate = pinchCellGates[idx]
-            if gate.isHydrated != hydrated {
-                gate.isHydrated = hydrated
-            }
-        }
     }
 
     /// Flips all remaining gates to `hydrated` (used once every mounted cell
@@ -914,14 +892,9 @@ final class LibraryViewState {
         }
     }
 
-    /// Flips a small slice of gates (1–2 cells per tick).
-    func setPinchGates(_ indices: ArraySlice<Int>, hydrated: Bool) {
-        for idx in indices {
-            let gate = pinchCellGates[idx]
-            if gate.isHydrated != hydrated {
-                gate.isHydrated = hydrated
-            }
-        }
+    /// True while any currently mounted grid cell still has a hydrated gate.
+    var hasHydratedMountedCells: Bool {
+        marquee.liveItemIDs.contains { pinchGate(for: $0).isHydrated }
     }
 
     /// Dehydrates up to `maxCells` currently mounted `LibraryPhotoCellContent`s
@@ -940,12 +913,19 @@ final class LibraryViewState {
     }
 
     /// Hydrates up to `maxCells` currently mounted `Color.clear` placeholders
-    /// (prioritizing `priorityOrder` near the anchor first, then any other
-    /// prefetched placeholders in `LazyVGrid`), returning how many gates flipped.
-    func hydrateNextMountedPlaceholders(maxCells: Int, priorityOrder: [String]) -> Int {
+    /// (prioritizing `priorityOrder` near the anchor first). When `allowedIDs`
+    /// is non-nil, only placeholders inside `allowedIDs` (the visible viewport)
+    /// are hydrated so reveal happens immediately without waiting on offscreen
+    /// prefetch rows.
+    func hydrateNextMountedPlaceholders(
+        maxCells: Int,
+        allowedIDs: Set<String>? = nil,
+        priorityOrder: [String]
+    ) -> Int {
         guard maxCells > 0, !pinchMountedPlaceholders.isEmpty else { return 0 }
         var flipped = 0
         for id in priorityOrder where pinchMountedPlaceholders.contains(id) {
+            if let allowedIDs, !allowedIDs.contains(id) { continue }
             pinchMountedPlaceholders.remove(id)
             let gate = pinchGate(for: id)
             guard !gate.isHydrated else { continue }
@@ -953,7 +933,7 @@ final class LibraryViewState {
             flipped += 1
             if flipped >= maxCells { return flipped }
         }
-        if flipped < maxCells && !pinchMountedPlaceholders.isEmpty {
+        if allowedIDs == nil, flipped < maxCells, !pinchMountedPlaceholders.isEmpty {
             let remaining = Array(pinchMountedPlaceholders)
             for id in remaining {
                 pinchMountedPlaceholders.remove(id)
@@ -962,6 +942,22 @@ final class LibraryViewState {
                 gate.isHydrated = true
                 flipped += 1
                 if flipped >= maxCells { break }
+            }
+        }
+        return flipped
+    }
+
+    /// Hydrates every mounted placeholder in `ids` immediately (used when a
+    /// user clicks, scrolls, or presses a key within 100 ms of lifting fingers).
+    @discardableResult
+    func hydrateMountedPlaceholders(matching ids: Set<String>) -> Int {
+        var flipped = 0
+        for id in ids {
+            pinchMountedPlaceholders.remove(id)
+            let gate = pinchGate(for: id)
+            if !gate.isHydrated {
+                gate.isHydrated = true
+                flipped += 1
             }
         }
         return flipped
@@ -993,14 +989,6 @@ final class LibraryViewState {
         pinchMountedPlaceholders.removeAll(keepingCapacity: true)
         pinchPlaceholderHeights = [:]
     }
-    /// True while a trackpad pinch gesture is actively resizing or settling the
-    /// grid, so non-essential scroll-position writes and cold thumbnail
-    /// upgrades stay out of the way of crossfade frames.
-    var isPinching = false
-    /// Frozen compact/print thumbnail request tier while `isPinching` is true,
-    /// so crossing 6↔5 mid-pinch never cancels/restarts dozens of `.task`s
-    /// across materialized cells; updates to match `gridColumns` once settled.
-    var pinchFrozenCompactThumbnails: Bool? = nil
     /// The window's width, for how many photos per row it has room for.
     var windowWidth: CGFloat = 0
     /// Rubber-band selection on the grid; its rectangle redraws on its own.
@@ -1016,6 +1004,33 @@ final class LibraryViewState {
 
     func clearDraft(for item: MediaItem) {
         memoryDrafts.removeValue(forKey: item.id)
+    }
+}
+
+/// Observable mirror of the 8 Library search/filter `UserDefaults` keys so
+/// `LibraryView` itself holds zero `@AppStorage` bindings and is never
+/// invalidated by unrelated `UserDefaults` writes (such as grid column zoom).
+@MainActor
+@Observable
+final class LibraryFilterState {
+    var query: String
+    var typeRaw: String
+    var fromDateInterval: Double
+    var toDateInterval: Double
+    var placeFilterID: String
+    var tripFilterKey: String
+    var memoryFilterRaw: String
+    var personFilterID: String
+
+    init(defaults: UserDefaults = .standard) {
+        self.query = defaults.string(forKey: LibraryFilterKeys.query) ?? ""
+        self.typeRaw = defaults.string(forKey: LibraryFilterKeys.type) ?? LibraryMediaTypeFilter.all.rawValue
+        self.fromDateInterval = defaults.double(forKey: LibraryFilterKeys.fromDate)
+        self.toDateInterval = defaults.double(forKey: LibraryFilterKeys.toDate)
+        self.placeFilterID = defaults.string(forKey: LibraryFilterKeys.place) ?? ""
+        self.tripFilterKey = defaults.string(forKey: LibraryFilterKeys.trip) ?? ""
+        self.memoryFilterRaw = defaults.string(forKey: LibraryFilterKeys.memory) ?? LibraryMemoryFilter.all.rawValue
+        self.personFilterID = defaults.string(forKey: LibraryFilterKeys.person) ?? ""
     }
 }
 #endif

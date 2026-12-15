@@ -75,6 +75,11 @@ final class LibraryMarquee {
     /// counted for the last time.
     private var settling: Task<Void, Never>?
     weak var anchorView: NSView?
+    /// Exact width of `LibraryMarquee.space` (the scroll view's laid-out
+    /// content including horizontal padding, excluding sidebar safe-area
+    /// insets and any classic vertical scrollbar).
+    private(set) var contentWidth: CGFloat = 0
+    var onContentWidthChanged: ((CGFloat) -> Void)?
     private weak var scrollView: NSScrollView?
     private var displayLink: CADisplayLink?
     private var linkTarget: LinkTarget?
@@ -108,6 +113,15 @@ final class LibraryMarquee {
     func disappeared(_ id: String) {
         let count = (live[id] ?? 0) - 1
         live[id] = count > 0 ? count : nil
+    }
+
+    func reportContentWidth(_ width: CGFloat) {
+        let changed = abs(contentWidth - width) > 0.5
+        contentWidth = width
+        layoutChanged()
+        if changed {
+            onContentWidthChanged?(width)
+        }
     }
 
     /// The grid was regrouped, filtered, zoomed or resized: photos it does
@@ -526,7 +540,9 @@ private struct LibraryMarqueeSelection: ViewModifier {
             // invalidates the marquee from `LibraryGridColumnsObserver` so this
             // modifier never holds `@AppStorage` over the scroll content.
             .onChange(of: state.orderedItemIDs) { marquee.layoutChanged() }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { _ in marquee.layoutChanged() }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                marquee.reportContentWidth(width)
+            }
             .background(alignment: .topLeading) {
                 Color.clear
                     .contentShape(Rectangle())

@@ -201,4 +201,40 @@ final class LibraryPinchGeometryTests: XCTestCase {
         XCTAssertTrue(LibraryPinchCrossfadeCurve.isDone(elapsed: 0.30))
         XCTAssertFalse(LibraryPinchCrossfadeCurve.isDone(elapsed: 0.15))
     }
+
+    func testLazyHeaderHeightMeasuresOnlyVisitedSections() {
+        let sections = (0..<200).map { _ in LibraryPinchSectionSpec(photoCount: 30, headerHeight: 0) }
+        var measuredSections: Set<Int> = []
+        let layout = LibraryPinchWindowLayout.build(
+            sections: sections,
+            anchor: LibraryPinchAnchor(section: 100, item: 15, fraction: CGPoint(x: 0.5, y: 0.5)),
+            columns: 5,
+            gridWidth: 1_000,
+            maxUpDistance: 700,
+            maxDownDistance: 700,
+            headerHeight: { sec in
+                measuredSections.insert(sec)
+                return 48
+            }
+        )
+        XCTAssertFalse(layout.headers.isEmpty)
+        XCTAssertLessThanOrEqual(measuredSections.count, 4, "Lazy header callback should visit only sections near anchor")
+        for header in layout.headers {
+            XCTAssertEqual(header.frame.height, 48, accuracy: 1e-6)
+        }
+    }
+
+    func testFingerWidthStartWidthPreservesMidScaleOnInterrupt() {
+        let steps = [3, 4, 5, 6, 8, 10, 12]
+        let gridWidth = 1_000.0
+        let col6 = LibraryPinchZoom.photoWidth(columns: 6, gridWidth: gridWidth)
+        let midScale = col6 * 1.12
+        let atOne = LibraryPinchZoom.fingerWidth(
+            startWidth: midScale,
+            magnification: 1.0,
+            steps: steps,
+            gridWidth: gridWidth
+        )
+        XCTAssertEqual(atOne, midScale, accuracy: 1e-6)
+    }
 }

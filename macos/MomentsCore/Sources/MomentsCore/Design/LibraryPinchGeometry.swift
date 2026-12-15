@@ -130,6 +130,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         maxUpDistance: Double,
         maxDownDistance: Double,
         maxTiles: Int = 700,
+        headerHeight: ((_ section: Int) -> Double)? = nil,
         footerHeight: (_ section: Int, _ item: Int) -> Double = { _, _ in 0 }
     ) -> LibraryPinchWindowLayout {
         let cols = max(columns, 1)
@@ -223,11 +224,19 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         var upHeaders: [LibraryPinchHeaderPlacement] = []
         var downTiles: [LibraryPinchTilePlacement] = []
         var downHeaders: [LibraryPinchHeaderPlacement] = []
-        var remainingBudget = max(0, tileBudget - anchorRowBuilt.tiles.count)
+        let remainingBudget = max(0, tileBudget - anchorRowBuilt.tiles.count)
 
         // Split remaining budget cleanly so neither direction starves the other.
         var upBudget = remainingBudget / 2
         var downBudget = remainingBudget - upBudget
+
+        func resolvedHeaderHeight(for section: Int) -> Double {
+            if let headerHeight {
+                let measured = headerHeight(section)
+                return measured.isFinite ? max(measured, 0) : 0
+            }
+            return sections[section].headerHeight
+        }
 
         // Walk UPWARD from anchorRow - 1.
         var reachedTop = false
@@ -257,7 +266,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
                     row -= 1
                     if cursorY < -safeUp { break }
                 } else {
-                    let headerH = sections[sec].headerHeight
+                    let headerH = resolvedHeaderHeight(for: sec)
                     let headerTop = cursorY - headerH
                     upHeaders.append(LibraryPinchHeaderPlacement(
                         section: sec,
@@ -330,7 +339,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
                     }
                     if cursorY > safeDown { break }
                     sec += 1
-                    let headerH = sections[sec].headerHeight
+                    let headerH = resolvedHeaderHeight(for: sec)
                     downHeaders.append(LibraryPinchHeaderPlacement(
                         section: sec,
                         frame: CGRect(x: safeInset, y: cursorY, width: safeGridWidth, height: headerH)
@@ -352,9 +361,6 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
                 }
             }
         }
-
-        remainingBudget = downBudget
-        _ = remainingBudget
 
         var allHeaders: [LibraryPinchHeaderPlacement] = []
         allHeaders.reserveCapacity(upHeaders.count + downHeaders.count)
@@ -468,6 +474,27 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
             item: hit.item,
             fraction: CGPoint(x: fx, y: fy)
         )
+    }
+
+    /// Returns the tile whose thumbnail/mat frame contains `viewportPoint` at
+    /// the given `scale` and `pointer`, or `nil` when pointing at empty space.
+    public func tile(
+        atViewportPoint viewportPoint: CGPoint,
+        scale: Double,
+        pointer: CGPoint,
+        viewportWidth: Double
+    ) -> LibraryPinchTilePlacement? {
+        guard !tiles.isEmpty else { return nil }
+        let s = max(scale.isFinite ? scale : 1, 0.01)
+        let origin = layerOrigin(scale: s, pointer: pointer, viewportWidth: viewportWidth)
+        let localPoint = CGPoint(
+            x: (Double(viewportPoint.x) - Double(origin.x)) / s,
+            y: (Double(viewportPoint.y) - Double(origin.y)) / s
+        )
+        if let exact = tiles.first(where: { $0.thumbnailFrame.contains(localPoint) }) {
+            return exact
+        }
+        return tiles.first { $0.thumbnailFrame.insetBy(dx: -3, dy: -3).contains(localPoint) }
     }
 }
 
